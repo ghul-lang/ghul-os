@@ -1,0 +1,49 @@
+// The part of UEFI the kernel uses, to take the machine over from the firmware.
+namespace Firmware is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // Offsets in the system table and in the table of boot services.
+    BOOT_SERVICES: int => 96
+    GET_MEMORY_MAP: int => 56
+    EXIT_BOOT_SERVICES: int => 232
+
+    // Offsets in the workspace: four values, then the memory map.
+    MAP_SIZE: int => 0
+    MAP_KEY: int => 8
+    ENTRY_SIZE: int => 16
+    ENTRY_VERSION: int => 24
+    MAP: int => 32
+    MAP_CAPACITY: int => 16384 - MAP
+
+    ATTEMPTS: int => 4
+
+    /// Ends the firmware's boot services. True if the kernel now has the machine to
+    /// itself. The map can change between the two calls, and then both are repeated.
+    leave(image: word, system_table: word) -> bool is
+        let services = read[word](system_table, BOOT_SERVICES)
+        let space = Machine.workspace()
+
+        for attempt in 0..ATTEMPTS do
+            write(space, MAP_SIZE, word(MAP_CAPACITY))
+
+            let status = Machine.firmware_call(
+                read[word](services, GET_MEMORY_MAP),
+                space + word(MAP_SIZE),
+                space + word(MAP),
+                space + word(MAP_KEY),
+                space + word(ENTRY_SIZE),
+                space + word(ENTRY_VERSION))
+
+            if status != 0w then
+                return false
+            fi
+
+            if Machine.firmware_call(read[word](services, EXIT_BOOT_SERVICES), image, read[word](space, MAP_KEY), 0w, 0w, 0w) == 0w then
+                return true
+            fi
+        od
+
+        false
+    si
+si
