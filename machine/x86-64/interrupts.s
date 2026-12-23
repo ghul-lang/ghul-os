@@ -3,7 +3,8 @@
 # - 0 to 31, the processor's faults: machine_fault(saved) in faults.ghul, on a stack
 #   kept for it, so that a fault caused by a full stack can be reported.
 # - 32 to 47, the old interrupt controllers, and 48, the timer: machine_interrupt(vector)
-#   in timer.ghul, on the stack of whatever was interrupted, which then carries on.
+#   in timer.ghul, on the stack of whatever was interrupted, or the kernel's if that was a
+#   program. What was interrupted then carries on, unless a program is to be left.
 # - 255, which the interrupt controller raises when an interrupt went away: nothing.
 
 .set CODE, 8
@@ -132,8 +133,6 @@ save:
     and     $-16, %rsp
     cld
     call    machine_fault
-    cmpb    $0, program_is_ended(%rip)
-    jne     program_leave
     mov     %rbx, %rsp
     mov     (%rsp), %rax
     mov     8(%rsp), %rdx
@@ -146,7 +145,7 @@ save:
     mov     80(%rsp), %r10
     mov     88(%rsp), %r11
     add     $152, %rsp
-    iretq
+    jmp     return
 
 # The interrupted code expects every register back. rbx keeps the stack pointer,
 # because the floating point registers are saved at a multiple of 16.
@@ -182,6 +181,14 @@ interrupt:
     pop     %rcx
     pop     %rax
     add     $16, %rsp
+
+# Goes back to what a fault or an interrupt was in, with its registers as they were. A program
+# that is to be left is left here instead.
+return:
+    testb   $3, 8(%rsp)
+    jz      ignore
+    cmpb    $0, program_is_to_leave(%rip)
+    jne     program_left
 ignore:
     iretq
 
@@ -224,10 +231,18 @@ calls_on:
     wrmsr
     ret
 
-# program_run(start, stack): runs a program until it ends. Interrupts and kernel calls use
-# this stack from here down while it runs, and program_leave returns from here.
-.globl program_run
-program_run:
+# Where a program's registers are while it isn't running, in the page kept for them: first in
+# the order the unwinder has them, then where it was, its flags, and what fxsave saves.
+.set STATE_STACK, 56
+.set STATE_PLACE, 128
+.set STATE_FLAGS, 136
+.set STATE_FLOATING, 256
+
+# program_enter(state): runs a program from where it was, until it is to be left. Interrupts
+# and kernel calls use this stack from here down while it runs, and program_left returns from
+# here.
+.globl program_enter
+program_enter:
     pushfq
     push    %rbx
     push    %rbp
@@ -238,35 +253,55 @@ program_run:
     cli
     mov     %rsp, kernel_stack(%rip)
     mov     %rsp, task + 4(%rip)
-    movb    $0, program_is_ended(%rip)
+    mov     %rdi, program_state(%rip)
+    movb    $0, program_is_to_leave(%rip)
     push    $PROGRAM_DATA | 3
-    push    %rsi
-    push    $0x202                          # interrupts on
+    push    STATE_STACK(%rdi)
+    push    STATE_FLAGS(%rdi)
     push    $PROGRAM_CODE | 3
-    push    %rdi
-
-    # Nothing of the kernel's is left in the registers.
-    fninit
-    ldmxcsr default_mode(%rip)
-    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-    pxor    %xmm\n, %xmm\n
+    push    STATE_PLACE(%rdi)
+    fxrstor64 STATE_FLOATING(%rdi)
+    mov     (%rdi), %rax
+    mov     8(%rdi), %rdx
+    mov     16(%rdi), %rcx
+    mov     24(%rdi), %rbx
+    mov     32(%rdi), %rsi
+    mov     48(%rdi), %rbp
+    .irp n, 8, 9, 10, 11, 12, 13, 14, 15
+    mov     \n * 8(%rdi), %r\n
     .endr
-    .irp r, eax, ebx, ecx, edx, esi, edi, ebp, r8d, r9d, r10d, r11d, r12d, r13d, r14d, r15d
-    xor     %\r, %\r
-    .endr
+    mov     40(%rdi), %rdi
     iretq
 
-# program_end(): has the running program not carry on, once the kernel is done with what
-# it asked for or did.
-.globl program_end
-program_end:
-    movb    $1, program_is_ended(%rip)
+# program_leave(): has the running program not carry on, once the kernel is done with what
+# it asked for or did. program_enter returns, and can be called again.
+.globl program_leave
+program_leave:
+    movb    $1, program_is_to_leave(%rip)
     ret
 
-program_leave:
-    cli
+# Leaves a program. Its registers are its own, but for the stack pointer, which is at what
+# iretq would use to go back to it. Interrupts are off.
+program_left:
+    push    %rax
+    mov     program_state(%rip), %rax
+    mov     %rdx, 8(%rax)
+    mov     %rcx, 16(%rax)
+    mov     %rbx, 24(%rax)
+    mov     %rsi, 32(%rax)
+    mov     %rdi, 40(%rax)
+    mov     %rbp, 48(%rax)
+    .irp n, 8, 9, 10, 11, 12, 13, 14, 15
+    mov     %r\n, \n * 8(%rax)
+    .endr
+    pop     (%rax)
+    pop     STATE_PLACE(%rax)
+    add     $8, %rsp
+    pop     STATE_FLAGS(%rax)
+    pop     STATE_STACK(%rax)
+    fxsave64 STATE_FLOATING(%rax)
+
     cld
-    movb    $0, program_is_ended(%rip)
     ldmxcsr default_mode(%rip)
     mov     kernel_stack(%rip), %rsp
     pop     %r15
@@ -276,6 +311,19 @@ program_leave:
     pop     %rbp
     pop     %rbx
     popfq
+    ret
+
+# program_state_new(state, start, stack, argument): prepares to enter a program for the first
+# time. The page is zeroed, so nothing of the kernel's is left in its registers.
+.globl program_state_new
+program_state_new:
+    mov     %rsi, STATE_PLACE(%rdi)
+    mov     %rdx, STATE_STACK(%rdi)
+    mov     %rcx, 40(%rdi)
+    movq    $0x202, STATE_FLAGS(%rdi)       # interrupts on
+    movw    $0x37F, STATE_FLOATING(%rdi)    # as fninit has it
+    mov     default_mode(%rip), %eax
+    mov     %eax, STATE_FLOATING + 24(%rdi)
     ret
 
 # A kernel call: the number in rax, up to three arguments in rdi, rsi and rdx, and the
@@ -307,8 +355,6 @@ program_call:
     mov     %rax, %rdi
     call    kernel_call
     cli
-    cmpb    $0, program_is_ended(%rip)
-    jne     program_leave
     fxrstor64 (%rsp)
     mov     %rbx, %rsp
     pop     %rbx
@@ -320,8 +366,18 @@ program_call:
     pop     %rdi
     pop     %r11
     pop     %rcx
+    cmpb    $0, program_is_to_leave(%rip)
+    jne     1f
     pop     %rsp
     sysretq
+
+    # What an interrupt would have left on the stack.
+1:  push    $PROGRAM_DATA | 3
+    push    8(%rsp)
+    push    %r11
+    push    $PROGRAM_CODE | 3
+    push    %rcx
+    jmp     program_left
 
 # word timestamp()
 .globl timestamp
@@ -380,7 +436,9 @@ kernel_stack:
     .skip   8
 program_stack:
     .skip   8
-program_is_ended:
+program_state:
+    .skip   8
+program_is_to_leave:
     .skip   1
 .balign 16
 handlers:

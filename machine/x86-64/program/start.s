@@ -1,4 +1,5 @@
-# Where a program starts, on the stack the kernel gave it, and its kernel calls.
+# Where a program starts, on the stack the kernel gave it, with the word it was started with in
+# rdi, and its kernel calls.
 
 .section .text
 .globl _start

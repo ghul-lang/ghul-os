@@ -26,7 +26,7 @@ mapfile -t sources < <(ls "$here"/{src,common}/*.ghul "$machine"/{,common/}*.ghu
 # what calls the last doesn't expect a collection. What reports a fault mustn't allocate
 # either, but it can't be checked, because LLVM can't tell that reading its text won't throw.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Kernel.write" \
-NO_ALLOCATE_EXTERNS="port_in port_out machine_clear model_register model_register_set" \
+NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear model_register model_register_set" \
     compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/src/hello.ghul"}
 
 objects=("$out/program.o")

@@ -6,10 +6,11 @@ and runs ordinary ghūl with ghūl's own garbage collector. It has an unwinder o
 its own for exceptions. When something goes wrong it says what and where on the first serial
 port, and stops.
 
-It runs a program in an address space of its own, without the kernel's privileges. The program
+It runs programs, each in an address space of its own and without the kernel's privileges. A program
 is ordinary ghūl, with its own heap, collector, exceptions and futures, and asks the kernel to write and
-to end. If it does something it can't, the kernel stops it, says why, and carries on. One
-program runs at a time, and it is held in the kernel's image, since there is no disk yet.
+to end. If it does something it can't, or runs for longer than it is allowed to, the kernel stops it, says
+why, and carries on. Programs take turns of 10 ms. For now they are all copies of one, held in the
+kernel's image, since there is no disk yet.
 
 ```sh
 ./test.sh          # build and boot the kernel once for each test
@@ -34,6 +35,7 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
   and `common/` for both: its `runtime.s` stands in for libghul.
 - `tests/works/`: features of ghūl that work in the kernel.
 - `tests/stops/`: faults, and what the kernel says about each.
+- `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
 

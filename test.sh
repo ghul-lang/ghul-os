@@ -9,6 +9,7 @@
 # - tests/programs/: a program, with any assembly beside it, does what each `// expect:`
 #   line says when the kernel runs it, and the kernel carries on
 # - program-: a feature of ghūl from tests/works/ works in a program
+# - several: programs that run at once, each with registers and memory of its own
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,6 +27,13 @@ check() {
                  [[ ${#expected[@]} != 0 ]] && expected+=('kernel: has all its memory' 'kernel: works') ;;
         damaged) file="$here/tests/run-damaged.ghul"; run="$here/tests/programs/hello.ghul"
                  expected=('loaded *' 'kernel: has all its memory' 'kernel: works') ;;
+        several) file="$here/tests/run-several.ghul"; run="$here/tests/several/program.ghul $here/tests/several/registers.s"
+                 expected=('1: 0 registers changed' '2: 0 registers changed' '3: 0 registers changed'
+                     '1: kept 399800' '2: kept 399800' '1: had 1? MB' '1: slept 4' '  writing 0x100000'
+                     'program stopped: it ran for longer than it is allowed to'
+                     "ended: 1, 2, 3, 1, 2, stopped, 1, stopped, 1, refused: there isn't enough memory"
+                     'took turns: true' 'stopped in time: true' 'ran for a while'
+                     'kernel: has all its memory' 'kernel: works') ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
@@ -64,7 +72,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(hello damaged)
+    names=(hello damaged several)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")
