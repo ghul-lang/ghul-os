@@ -5,7 +5,7 @@ newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1; }
 
 GHUL_COMPILER="${GHUL_COMPILER:-$(newest "$HOME"/.cache/ghul-cli/compilers/llvm/*/ghul-compiler)}"
 export GHUL_LLVM="${GHUL_LLVM:-$(newest "$HOME"/.cache/ghul-native-gate/ghul-llvm/*/*/bin/ghul-llvm)}"
-GHUL_LINK="${GHUL_LINK:-$root/../ghul-link/out/native/ghul-link}"
+GHUL_LINK="${GHUL_LINK:-$root/../ghul-link/command/out/native/ghul-link}"
 GHUL_RUNTIME="${GHUL_RUNTIME:-$root/../ghul-runtime}"
 
 # compile_object <directory> <source>...: writes program.ll and program.o there, with
