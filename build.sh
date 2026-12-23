@@ -7,7 +7,7 @@
 #   PROGRAM         the file that declares Kernel.run (default: src/hello.ghul)
 #   RUN             a ghūl program for the kernel to run, and any assembly for it (default:
 #                   none). It is linked as out/program/program.elf and held in the kernel
-#   GHUL_LINK       ghul-link (default: ../ghul-link/out/ghul-link)
+#   GHUL_LINK       ghul-link (default: ../ghul-link/out/native/ghul-link)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, or 0
