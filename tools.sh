@@ -13,6 +13,8 @@ GHUL_RUNTIME="${GHUL_RUNTIME:-$root/../ghul-runtime}"
 # NO_ALLOCATE names ghūl functions that must not allocate or throw, nor reach anything that
 # does, and NO_ALLOCATE_EXTERNS the assembly functions they can call. The build fails if
 # they do.
+# LIBRARIES names directories of the sources that are compiled as libraries, which a finalizer
+# has to be in.
 # The processor is plain x86-64, because the firmware doesn't turn AVX on.
 compile_object() {
     local directory="$1"; shift
@@ -20,6 +22,11 @@ compile_object() {
     runtime="$(cd "$GHUL_RUNTIME" && pwd)"
     version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$runtime/ghul-project.json" | head -1)"
     mapfile -t library < <(find "$runtime/ghul-core/src" "$runtime/ghul-runtime/src" -name '*.ghul' | sort)
+
+    local name
+    for name in ${LIBRARIES:-}; do
+        library+=(--library-source "${name//\//-}@0.0.0=$root/$name")
+    done
 
     "$GHUL_COMPILER" --target native --no-line-tables --llvm-no-link --llvm-collector ghul \
         --llvm-output "$directory/program.ll" -o "$directory/unused" \
@@ -32,7 +39,6 @@ compile_object() {
 
     # ghul-llvm checks what has this attribute, which is meant for the collector's code.
     # Without optimization there are tests left in that can't fail, so it isn't checked.
-    local name
     [[ "${OPTIMISE:-2}" == 0 ]] && local NO_ALLOCATE=
     for name in ${NO_ALLOCATE:-}; do
         grep -q "^define .*@$name(" "$directory/program.ll" || { echo "there is no function $name to check" >&2; return 1; }
@@ -64,7 +70,7 @@ build_program() {
     done
 
     NO_ALLOCATE="Memory.take Memory.give_back Console.write_text Events._milliseconds" \
-    NO_ALLOCATE_EXTERNS="program_kernel_call" \
+    NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="common program machine/x86-64/common" \
         compile_object "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}"
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do

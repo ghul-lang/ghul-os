@@ -2,7 +2,6 @@
 namespace Messages is
     use Collections.QUEUE
     use Concurrency.Future
-    use Ghul.Interop.read
     use Ghul.Interop.write
     use Ghul.Result
 
@@ -34,35 +33,73 @@ namespace Messages is
         else Error.CLOSED
         esac
 
-    // Where what the kernel is given goes, and after it the bytes. The kernel copies them, so
-    // it can be used again at once.
+    // Where what the kernel is given goes: the words that describe a message, its handles, and
+    // its bytes. The kernel copies them, so it can be used again at once.
     _outgoing: word
-    BYTES: word => 32w
+    HANDLES: word => 64w
+    BYTES: word => 256w
+    MOST_HANDLES: int => 16
 
     open() is _outgoing = Calls.take_memory(BYTES + word(LONGEST)) si
 
-    _put(bytes: ubyte[]) is
-        for i in 0..bytes.count do
-            write(_outgoing + BYTES, i, bytes[i])
-        od
+    /// The program's right to something the kernel has. It ends when this is closed or collected,
+    /// or the program does.
+    class HANDLE is
+        value: word
+
+        init(value: word) is self.value = value si
+
+        close() is
+            Calls.close(value)
+            value = 0w
+        si
+
+        @finalizer()
+        _finalize() is close() si
     si
 
-    /// The right to call a service.
-    class SERVICE(handle: word) is
+    /// What a call or its answer carries. A receiver of a handle has to know what it is for.
+    class MESSAGE(bytes: ubyte[], handles: HANDLE[]) is
+        /// Puts it where the kernel can be told of it. Gives whether it isn't too much.
+        put(tag: word) -> bool is
+            if bytes.count > LONGEST \/ handles.count > MOST_HANDLES then
+                return false
+            fi
+
+            write(_outgoing, 0, tag)
+            write(_outgoing, 8, _outgoing + BYTES)
+            write(_outgoing, 16, word(bytes.count))
+            write(_outgoing, 24, _outgoing + HANDLES)
+            write(_outgoing, 32, word(handles.count))
+
+            for i in 0..bytes.count do
+                write(_outgoing + BYTES, i, bytes[i])
+            od
+
+            for i in 0..handles.count do
+                write(_outgoing + HANDLES, i * 8, handles[i].value)
+            od
+
+            true
+        si
+    si
+
+    /// The right to call a service. It can be passed on, and the program still has it.
+    class SERVICE(handle: HANDLE) is
         /// Calls it, and gives the answer.
-        call(bytes: ubyte[]) -> Future[Result[ubyte[], Error]] is
+        call(message: MESSAGE) -> Future[Result[MESSAGE, Error]] is
             let (tag, answer) = Events.expect()
 
-            _send(tag, bytes)
+            _send(tag, message)
 
             return _result(await answer)
         si
 
         /// Calls it, and gives the answer, or `Error.LATE` after a number of milliseconds.
-        call(bytes: ubyte[], limit: int) -> Future[Result[ubyte[], Error]] is
+        call(message: MESSAGE, limit: int) -> Future[Result[MESSAGE, Error]] is
             let (tag, answer) = Events.expect(limit)
 
-            _send(tag, bytes)
+            _send(tag, message)
 
             if let event = await answer then
                 return _result(event)
@@ -71,49 +108,60 @@ namespace Messages is
             return Result.ERROR(Error.LATE)
         si
 
-        _send(tag: word, bytes: ubyte[]) is
-            let why mut = 2w
+        call(bytes: ubyte[]) -> Future[Result[MESSAGE, Error]] => call(MESSAGE(bytes, []))
+        call(bytes: ubyte[], limit: int) -> Future[Result[MESSAGE, Error]] => call(MESSAGE(bytes, []), limit)
 
-            if bytes.count <= LONGEST then
-                _put(bytes)
-                write(_outgoing, 0, tag)
-                write(_outgoing, 8, _outgoing + BYTES)
-                write(_outgoing, 16, word(bytes.count))
-                why = Calls.call(handle, _outgoing)
-            fi
+        _send(tag: word, message: MESSAGE) is
+            let why = if message.put(tag) then Calls.call(handle.value, _outgoing) else 2w fi
 
             if why != 0w then
-                Events.finish(tag, Events.EVENT(Events.FAILED, tag, why, []))
+                Events.finish(tag, Events.EVENT(Events.FAILED, tag, why, MESSAGE([], [])))
             fi
         si
 
-        _result(event: Events.EVENT) -> Result[ubyte[], Error] =>
+        _result(event: Events.EVENT) -> Result[MESSAGE, Error] =>
             if event.kind == Events.ANSWERED then
-                Result.OK(event.bytes)
+                Result.OK(event.message)
             else
                 Result.ERROR(_error(event.number))
             fi
 
-        close() is Calls.close(handle) si
+        close() is handle.close() si
     si
 
-    /// A call the program received. It has to be answered or closed.
-    class CALL(bytes: ubyte[], number: word, handle: word) is
+    /// A call the program received. It has to be answered or closed, or its handle passed on: then
+    /// only the receiver can answer.
+    ///
+    /// - number: the number of the service that was called
+    class CALL(message: MESSAGE, number: word, reply_handle: word) is
+        // There is a finalizer only for one that is passed on. The collector's list of them can't
+        // grow once the program has no memory left, which is when a small one first collects.
+        _handle: HANDLE?
+
+        /// The right to answer it, to pass on.
+        handle: HANDLE is
+            let result = _handle ?? HANDLE(reply_handle)
+
+            _handle = result
+
+            return result
+        si
+
         /// Answers it. Gives why it couldn't, or null.
-        reply(bytes: ubyte[]) -> Error? is
-            if bytes.count > LONGEST then
+        reply(message: MESSAGE) -> Error? is
+            if !message.put(0w) then
                 return Error.TOO_LONG
             fi
 
-            _put(bytes)
-
-            let why = Calls.reply(handle, _outgoing + BYTES, word(bytes.count))
+            let why = Calls.reply(reply_handle, _outgoing)
 
             return if why == 0w then null else _error(why) fi
         si
 
+        reply(bytes: ubyte[]) -> Error? => reply(MESSAGE(bytes, []))
+
         /// Lets the caller know that there won't be an answer.
-        close() is Calls.close(handle) si
+        close() is Calls.close(reply_handle) si
     si
 
     /// Where calls to a service of this program arrive.
@@ -123,6 +171,10 @@ namespace Messages is
         // The tags of those awaiting a call.
         _receivers: QUEUE[word]
         _is_closed: bool
+
+        /// Called with a service's number when nobody can call it any more: the last handle for
+        /// it was closed.
+        on_unreachable: ((word) -> void)? public
 
         init(..) is
             _calls = QUEUE[CALL]()
@@ -134,7 +186,7 @@ namespace Messages is
         open() -> PORT static => PORT(Calls.open_port())
 
         /// The right to call it. The calls arrive with `number`.
-        service(number: word) -> SERVICE => SERVICE(Calls.make_service(handle, number))
+        service(number: word) -> SERVICE => SERVICE(HANDLE(Calls.make_service(handle, number)))
 
         /// Gives the next call, or null once the port is closed.
         receive() -> Future[CALL?] is
@@ -148,10 +200,14 @@ namespace Messages is
             return if _calls.count > 0 then _calls.dequeue() else null fi
         si
 
-        /// Called when a call arrives.
+        /// Called when the kernel says something about it.
         arrived(event: Events.EVENT) is
-            _calls.enqueue(CALL(event.bytes, event.number, event.tag))
-            _wake(event)
+            if event.kind == Events.CALLED then
+                _calls.enqueue(CALL(event.message, event.number, event.tag))
+                _wake(event)
+            elif let tell = on_unreachable then
+                tell(event.number)
+            fi
         si
 
         _wake(event: Events.EVENT) is
@@ -171,7 +227,7 @@ namespace Messages is
             od
 
             while _receivers.count > 0 do
-                _wake(Events.EVENT(Events.FAILED, 0w, 5w, []))
+                _wake(Events.EVENT(Events.FAILED, 0w, 5w, MESSAGE([], [])))
             od
         si
     si

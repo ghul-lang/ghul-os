@@ -18,21 +18,21 @@ echo() -> Future is
     for i in 0..3 do
         let call = waiting[2 - i]
 
-        call.reply(bytes("{text(call.bytes)} by {call.number}"))
+        call.reply(bytes("{text(call.message.bytes)} by {call.number}"))
     od
 
     while let call = await port.receive() do
-        if call.bytes.count == 3 /\ text(call.bytes) =~ "end" then
+        if call.message.bytes.count == 3 /\ text(call.message.bytes) =~ "end" then
             call.reply([])
             return
         fi
 
-        call.reply(call.bytes)
+        call.reply(call.message.bytes)
     od
 si
 
 show(name: string, service: Messages.SERVICE) -> Future is
-    write_line("{name} answered: {text((await service.call(bytes(name)))!)}")
+    write_line("{name} answered: {text((await service.call(bytes(name)))!.bytes)}")
 si
 
 client() -> Future is
@@ -48,7 +48,7 @@ client() -> Future is
     // From one byte to as many as there can be.
     for length in [0, 1, 4095, 4096, 4097, 65535, 65536] do
         let sent = [ubyte(i * 7 % 251) for i in 0..length]
-        let back = (await service.call(sent))!
+        let back = (await service.call(sent))!.bytes
         let differ = (0..length) |> filter(i => sent[i] != back[i]) |> count()
 
         write_line("{length} bytes: {back.count} back, {differ} differ")
@@ -56,8 +56,8 @@ client() -> Future is
 
     write_line("too long: {await service.call([0ub for i in 0..65537])}")
     write_line("no such name: {await Program.service("nothing").call([])}")
-    write_line("not a service: {await Messages.SERVICE(0x7_0001w).call([])}")
-    write_line("end: {await service.call(bytes("end"))}")
+    write_line("not a service: {await Messages.SERVICE(Messages.HANDLE(0x7_0001w)).call([])}")
+    write_line("end: {(await service.call(bytes("end")))!.bytes}")
 
     // It has ended, or is about to.
     await Concurrency.sleep(20)
@@ -114,12 +114,12 @@ si
 
 /// Uses the kernel's calls directly, with numbers that aren't its handles.
 wrong() is
-    let service = Program.service("echo").handle
+    let service = Program.service("echo").handle.value
     let page = Calls.take_memory(4096w)
 
     Ghul.Interop.write(page, 8, page)
     write_line("{[Calls.call(h, page) for h in [0w, -1w, 0x1_0000w, 99w, service + 0x1_0000w, service - 0x1_0000w]]}")
-    write_line("{Calls.reply(service, page, 0w)} {Calls.make_service(service, 1w)} {Calls.close(service)} {Calls.close(service)} {Calls.call(service, page)}")
+    write_line("{Calls.reply(service, page)} {Calls.make_service(service, 1w)} {Calls.close(service)} {Calls.close(service)} {Calls.call(service, page)}")
 
     let port = Calls.open_port()
     let used = [Calls.open_port() for i in 0..1100] |> filter(h => h != 0w) |> count()
@@ -129,6 +129,125 @@ wrong() is
     Ghul.Interop.write(page, 16, 8w)
     Calls.call(port, page)
     write_line("not reached")
+si
+
+/// Hands out services of its own, and has another program answer some calls.
+front() -> Future is
+    let port = Program.port("port")
+    let back = Program.service("back")
+    let gone = LIST[word]()
+    let last mut = 10w
+
+    port.on_unreachable = number => gone.add(number)
+
+    while let call = await port.receive() do
+        let what = text(call.message.bytes)
+
+        if what =~ "open" then
+            let made = port.service(last)
+
+            // Two of it, and one more to say which.
+            call.reply(Messages.MESSAGE(bytes("{last}"), [made.handle, made.handle]))
+            made.close()
+            last = last + 1w
+        elif what =~ "who" then
+            call.reply(bytes("{call.number}"))
+        elif what =~ "gone" then
+            call.reply(bytes("{gone}"))
+        elif what =~ "last" then
+            call.reply(bytes("{last}"))
+        elif what =~ "count" then
+            call.reply(bytes("{gone.count}"))
+        elif what =~ "forward" then
+            let passed = back.call(Messages.MESSAGE(bytes("from {call.number}"), [call.handle]))
+
+            // It isn't this program's to answer any more.
+            let late = call.reply([])
+
+            write_line("passed: {text((await passed)!.bytes)}, then {late}")
+        elif what =~ "wrong" then
+            let other = Messages.PORT.open()
+            let mine = port.service(1w)
+
+            write_line("a port: {await back.call(Messages.MESSAGE([], [Messages.HANDLE(other.handle)]))}")
+            write_line("an answer twice: {await back.call(Messages.MESSAGE([], [call.handle, call.handle]))}")
+            write_line("in its own answer: {call.reply(Messages.MESSAGE([], [call.handle]))}")
+            write_line("too many: {await back.call(Messages.MESSAGE([], [mine.handle for i in 0..17]))}")
+            mine.close()
+            write_line("closed: {await back.call(Messages.MESSAGE([], [mine.handle]))}")
+            call.reply(bytes("still answered"))
+        fi
+    od
+si
+
+/// Answers the calls it is passed.
+back() -> Future is
+    let port = Program.port("port")
+
+    while let call = await port.receive() do
+        let passed = Messages.CALL(call.message, 0w, call.message.handles[0].value)
+
+        passed.reply(bytes("back, {text(call.message.bytes)}"))
+        call.reply(bytes("done"))
+    od
+si
+
+ask(service: Messages.SERVICE, what: string) -> Future[string] is
+    return text((await service.call(bytes(what)))!.bytes)
+si
+
+/// Uses what front hands out.
+asker() -> Future is
+    let front = Program.service("front")
+    let first = (await front.call(bytes("open")))!
+    let second = (await front.call(bytes("open")))!
+    let a = Messages.SERVICE(first.handles[0])
+    let b = Messages.SERVICE(first.handles[1])
+    let c = Messages.SERVICE(second.handles[0])
+
+    write_line("opened {text(first.bytes)} {text(second.bytes)}: {await ask(a, "who")} {await ask(b, "who")} {await ask(c, "who")}")
+    write_line("answered by {await ask(front, "forward")}, and by {await ask(a, "forward")}")
+
+    a.close()
+    write_line("one closed: {await ask(b, "who")}, gone {await ask(front, "gone")}")
+    write_line("closed: {await a.call([])}")
+    b.close()
+    write_line("both closed: gone {await ask(front, "gone")}")
+
+    // Nothing here closes these, but the collector does.
+    for i in 0..20 do
+        (await front.call(bytes("open")))!
+    od
+
+    for i in 0..200 do
+        let _ = [0L for i in 0..10_000]
+    od
+
+    // More than there can be at once, but front is told of each.
+    for i in 0..1100 do
+        for handle in (await front.call(bytes("open")))!.handles do
+            handle.close()
+        od
+    od
+
+    write_line("then {await ask(front, "last")}")
+    write_line("many are gone: {(await ask(front, "gone")).length > 30}, not {await ask(c, "who")}")
+    write_line("front {await ask(front, "wrong")}")
+si
+
+/// Passes what it has to a program that never receives it, and ends.
+careless() -> Future is
+    let front = Program.service("front")
+    let deaf = Program.service("deaf")
+    let opened = (await front.call(bytes("open")))!
+
+    write_line("opened {text(opened.bytes)}")
+    write_line("nobody receives it: {await deaf.call(Messages.MESSAGE([], opened.handles), 20)}")
+si
+
+/// Asks how many are gone, once the others have ended.
+after() -> Future is
+    write_line("gone at the end: {await ask(Program.service("front"), "count")}")
 si
 
 /// How long calls take.
@@ -166,5 +285,10 @@ entry() -> Future is
     when 6w then wrong()
     when 7w then await Concurrency.sleep(1_000_000)
     when 8w then await timed()
+    when 9w then await front()
+    when 10w then await back()
+    when 11w then await asker()
+    when 12w then await careless()
+    when 13w then await after()
     esac
 si

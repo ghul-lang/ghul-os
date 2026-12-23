@@ -17,6 +17,9 @@ namespace Messages is
 
     MOST_HANDLES: int => 1024
 
+    /// The most handles in a call or a reply.
+    MOST_PASSED: int => 16
+
     // Why a call couldn't be made or wasn't answered.
     NONE: word => 0w
     BAD_HANDLE: word => 1w
@@ -27,10 +30,13 @@ namespace Messages is
 
     // What a program is told, in words at the start of the buffer it waits with: the kind, the
     // port's handle, the reply's handle or the call's tag, the service's number or why it
-    // failed, and how many bytes there are. The bytes are at BYTES.
+    // failed, how many bytes there are, and how many handles. The handles are at HANDLES_AT and
+    // the bytes at BYTES.
     CALLED: word => 1w
     ANSWERED: word => 2w
     FAILED: word => 3w
+    UNREACHABLE: word => 4w
+    HANDLES_AT: word => 64w
     BYTES: word => 256w
     BUFFER: word => BYTES + LONGEST
 
@@ -38,7 +44,16 @@ namespace Messages is
     class Thing abstract is
         init() is si
 
-        /// Called when the handle that named it is closed.
+        /// Whether it can be passed to another program.
+        can_pass: bool => true
+
+        /// Whether passing it leaves its program without it.
+        is_moved: bool => false
+
+        /// Called when one more handle or message has it.
+        share() is si
+
+        /// Called when one that had it no longer does.
         close() is si
     si
 
@@ -50,6 +65,12 @@ namespace Messages is
         /// The owner's handle.
         handle: word public
 
+        /// How many different services there are for it, with those that the owner hasn't been
+        /// told are gone.
+        services: int public
+
+        can_pass: bool => false
+
         init() is super.init() si
 
         close() is
@@ -60,14 +81,31 @@ namespace Messages is
         si
     si
 
-    /// The right to call whoever holds a port.
+    /// The right to call whoever holds a port. Its owner is told when the last handle for it is
+    /// closed.
     class SERVICE(port: PORT, number: word): Thing is
         super()
+
+        _copies: int
+
+        share() is _copies = _copies + 1 si
+
+        close() is
+            _copies = _copies - 1
+
+            if _copies == 0 then
+                if let program = port.owner then
+                    program.tell(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
+                fi
+            fi
+        si
     si
 
     /// The right to answer a call, once.
     class REPLY(call: CALL): Thing is
         super()
+
+        is_moved: bool => true
 
         close() is call.fail(CLOSED) si
     si
@@ -108,27 +146,42 @@ namespace Messages is
 
     class CALL(caller: PROGRAM, tag: word) is
         /// Gives the caller its answer.
-        answer(body: BODY) is
+        answer(body: BODY, things: Collections.LIST[Thing]) is
+            let event = EVENT(ANSWERED, self, null, 0w, body, things)
+
             if caller.ending? then
-                body.release()
+                event.drop()
             elif caller.held + body.size > MOST_BYTES then
-                body.release()
+                event.drop()
                 fail(TOO_MANY)
             else
-                caller.tell(EVENT(ANSWERED, self, null, 0w, body))
+                caller.tell(event)
             fi
         si
 
         /// Tells the caller that there won't be one.
         fail(why: word) is
             if !caller.ending? then
-                caller.tell(EVENT(FAILED, self, null, why, BODY(0w, 0w)))
+                caller.tell(EVENT(FAILED, self, null, why, BODY(0w, 0w), []))
             fi
         si
     si
 
-    /// Something a program has to be told. `value` is the service's number or why it failed.
-    class EVENT(kind: word, call: CALL, port: PORT?, value: word, body: BODY)
+    /// Something a program has to be told. `value` is the service's number or why it failed, and
+    /// `things` what the message passes.
+    class EVENT(
+        kind: word, call: CALL?, port: PORT?, value: word, body: BODY,
+        things: Collections.List[Thing]
+    ) is
+        /// Gives up what it has, when nobody will receive it.
+        drop() is
+            body.release()
+
+            for thing in things do
+                thing.close()
+            od
+        si
+    si
 
     /// The handles of one program.
     class HANDLES is
@@ -140,6 +193,9 @@ namespace Messages is
 
         // No place before this one is free.
         _free: int
+
+        /// How many handles there are.
+        count: int
 
         init() is
             _things = Collections.LIST[Thing?]()
@@ -162,6 +218,7 @@ namespace Messages is
             fi
 
             _things[_free] = thing
+            count = count + 1
 
             _uses[_free] * 0x1_0000w + word(_free) + 1w
         si
@@ -194,6 +251,7 @@ namespace Messages is
             let thing = _things[place]
 
             _things[place] = null
+            count = count - 1
             _uses[place] = _uses[place] + 1w
 
             if place < _free then
@@ -213,11 +271,52 @@ namespace Messages is
         si
     si
 
+    /// Gives what a program's handles name, or null if it can't pass one of them.
+    ///
+    /// - except: a handle that isn't among them
+    _named(program: PROGRAM, handles: word, count: int, except: word) -> Collections.LIST[Thing]? is
+        let things = Collections.LIST[Thing]()
+
+        for i in 0..count do
+            let handle = read[word](handles, i * 8)
+            let thing = program.handles.find(handle)
+
+            if !thing? \/ !thing.can_pass \/ handle == except then
+                return null
+            fi
+
+            // One that is moved can't be there twice.
+            if thing.is_moved then
+                for j in 0..i do
+                    if read[word](handles, j * 8) == handle then
+                        return null
+                    fi
+                od
+            fi
+
+            things.add(thing)
+        od
+
+        things
+    si
+
+    // Takes what a program passes from it.
+    _pass(program: PROGRAM, handles: word, things: Collections.LIST[Thing]) is
+        for i in 0..things.count do
+            if things[i].is_moved then
+                program.handles.remove(read[word](handles, i * 8))
+            else
+                things[i].share()
+            fi
+        od
+    si
+
     /// Sends a call from the running program, which can use the bytes. Gives why it couldn't,
     /// or NONE.
     ///
     /// - tag: what the program will know the answer by
-    send(program: PROGRAM, handle: word, tag: word, address: word, length: word) -> word is
+    /// - handles: where the handles it passes are
+    send(program: PROGRAM, handle: word, tag: word, address: word, length: word, handles: word, count: int) -> word is
         let service = cast SERVICE?(program.handles.find(handle))
 
         if !service? then
@@ -226,6 +325,12 @@ namespace Messages is
 
         if length > LONGEST then
             return TOO_LONG
+        fi
+
+        let things = _named(program, handles, count, 0w)
+
+        if !things? then
+            return BAD_HANDLE
         fi
 
         let owner = service.port.owner
@@ -248,13 +353,14 @@ namespace Messages is
 
         program.unanswered = program.unanswered + 1
         program.held = program.held + size
-        owner.tell(EVENT(CALLED, CALL(program, tag), service.port, service.number, body))
+        _pass(program, handles, things)
+        owner.tell(EVENT(CALLED, CALL(program, tag), service.port, service.number, body, things))
 
         NONE
     si
 
     /// Answers a call the running program received. The handle can't be used again.
-    reply(program: PROGRAM, handle: word, address: word, length: word) -> word is
+    reply(program: PROGRAM, handle: word, address: word, length: word, handles: word, count: int) -> word is
         let found = cast REPLY?(program.handles.find(handle))
 
         if !found? then
@@ -265,10 +371,17 @@ namespace Messages is
             return TOO_LONG
         fi
 
+        let things = _named(program, handles, count, handle)
+
+        if !things? then
+            return BAD_HANDLE
+        fi
+
         program.handles.remove(handle)
 
         if let body = hold(address, length) then
-            found.call.answer(body)
+            _pass(program, handles, things)
+            found.call.answer(body, things)
         else
             found.call.fail(NO_MEMORY)
         fi
@@ -281,32 +394,57 @@ namespace Messages is
     receive(program: PROGRAM, buffer: word) -> bool is
         while program.events.count > 0 do
             let event = program.events.dequeue()
-            let name mut = event.call.tag
+            let count = event.things.count
+            let has_room = program.handles.count + count < MOST_HANDLES
+            let kind = event.kind
+            let name mut = 0w
 
-            if event.kind == CALLED then
-                let caller = event.call.caller
+            if let call = event.call then
+                if kind == CALLED then
+                    if !call.caller.ending? then
+                        call.caller.held = call.caller.held - event.body.size
+                    fi
 
-                if !caller.ending? then
-                    caller.held = caller.held - event.body.size
+                    if !has_room then
+                        event.drop()
+                        call.fail(TOO_MANY)
+                        continue
+                    fi
+
+                    name = program.handles.add(REPLY(call))
+                else
+                    name = call.tag
+                    program.unanswered = program.unanswered - 1
+                    program.held = program.held - event.body.size
+
+                    if !has_room /\ count > 0 then
+                        event.drop()
+                        write(buffer, 0, FAILED)
+                        write(buffer, 16, name)
+                        write(buffer, 24, TOO_MANY)
+                        write(buffer, 32, 0w)
+                        write(buffer, 40, 0w)
+
+                        return true
+                    fi
                 fi
-
-                name = program.handles.add(REPLY(event.call))
-
-                if name == 0w then
-                    event.body.release()
-                    event.call.fail(TOO_MANY)
-                    continue
-                fi
-            else
-                program.unanswered = program.unanswered - 1
-                program.held = program.held - event.body.size
+            elif let port = event.port then
+                port.services = port.services - 1
             fi
+
+            let at mut = HANDLES_AT
+
+            for thing in event.things do
+                write(buffer + at, 0, program.handles.add(thing))
+                at = at + 8w
+            od
 
             write(buffer, 0, event.kind)
             write(buffer, 8, if let port = event.port then port.handle else 0w fi)
             write(buffer, 16, name)
             write(buffer, 24, event.value)
             write(buffer, 32, event.body.length)
+            write(buffer, 40, word(count))
             Machine.copy(event.body.address, buffer + BYTES, event.body.length)
             event.body.release()
 

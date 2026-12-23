@@ -13,11 +13,14 @@ namespace Events is
     CALLED: word => 1w
     ANSWERED: word => 2w
     FAILED: word => 3w
+    UNREACHABLE: word => 4w
+    HANDLES_AT: word => 64w
     BYTES: word => 256w
 
     /// Something that happened. `tag` is what was awaited, or for a call that arrived, its
-    /// handle. `number` is the service that was called, or why a call failed.
-    class EVENT(kind: word, tag: word, number: word, bytes: ubyte[])
+    /// handle. `number` is the service that was called or can't be any more, or why a call
+    /// failed.
+    class EVENT(kind: word, tag: word, number: word, message: Messages.MESSAGE)
 
     // What is awaited, by tag. Each is given its event, or null if its time ran out.
     _awaited: MAP[word, (EVENT?) -> void]
@@ -97,16 +100,17 @@ namespace Events is
             let kind = read[word](_incoming, 0)
             let length = int(read[word](_incoming, 32))
             let bytes = [read[ubyte](_incoming + BYTES, i) for i in 0..length]
-            let event = EVENT(kind, read[word](_incoming, 16), read[word](_incoming, 24), bytes)
+            let handles = [Messages.HANDLE(read[word](_incoming + HANDLES_AT, i * 8)) for i in 0..int(read[word](_incoming, 40))]
+            let event = EVENT(kind, read[word](_incoming, 16), read[word](_incoming, 24), Messages.MESSAGE(bytes, handles))
 
-            if kind != CALLED then
+            if kind == ANSWERED \/ kind == FAILED then
                 finish(event.tag, event)
             else
                 let port = read[word](_incoming, 8)
 
                 if _ports.contains_key(port) then
                     _ports[port].arrived(event)
-                else
+                elif kind == CALLED then
                     Calls.close(event.tag)
                 fi
             fi

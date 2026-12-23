@@ -88,20 +88,21 @@ namespace Calls is
                 Programs.pause(b)
             fi
         elif number == CALL then
-            // Calls a service, with the words at `b`: a tag, and where the bytes are and how
-            // many. Gives why it couldn't, or 0.
-            if !_allows(b, 24w, false, place) \/ !_allows(read[word](b, 8), read[word](b, 16), false, place) then
-                return 0w
+            // Calls a service, with the words at `b`: a tag, and then where the bytes are, how
+            // many, where the handles are, and how many. Gives why it couldn't, or 0.
+            return if _allows_message(b, place) then
+                Messages.send(program, a, read[word](b, 0), read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
+            else
+                0w
             fi
-
-            return Messages.send(program, a, read[word](b, 0), read[word](b, 8), read[word](b, 16))
         elif number == REPLY then
-            // Answers the call whose handle is `a` with the `c` bytes at `b`.
-            if !_allows(b, c, false, place) then
-                return 0w
+            // Answers the call whose handle is `a`, with the same words at `b`. The tag isn't
+            // used.
+            return if _allows_message(b, place) then
+                Messages.reply(program, a, read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
+            else
+                0w
             fi
-
-            return Messages.reply(program, a, b, c)
         elif number == OPEN_PORT then
             // Gives a handle, or 0 if there are too many.
             let port = Messages.PORT()
@@ -117,7 +118,17 @@ namespace Calls is
             // Gives a handle for calling the port `a`, or 0. Its calls arrive with the number
             // `b`.
             if let port: Messages.PORT = program.handles.find(a) then
-                return program.handles.add(Messages.SERVICE(port, b))
+                if port.services < Messages.MOST_HANDLES then
+                    let service = Messages.SERVICE(port, b)
+                    let handle = program.handles.add(service)
+
+                    if handle != 0w then
+                        service.share()
+                        port.services = port.services + 1
+                    fi
+
+                    return handle
+                fi
             fi
         elif number == CLOSE then
             // Gives 1 if there was such a handle, or 0.
@@ -155,9 +166,25 @@ namespace Calls is
         return 0w
     si
 
+    // The same for the words that describe a message, and what they name.
+    _allows_message(what: word, place: word) -> bool is
+        if !_allows(what, 40w, false, place) \/ !_allows(read[word](what, 8), read[word](what, 16), false, place) then
+            return false
+        fi
+
+        let count = read[word](what, 32)
+
+        if count < 0w \/ count > word(Messages.MOST_PASSED) then
+            Programs.stop_for("a kernel call was given too many handles", place)
+            return false
+        fi
+
+        _allows(read[word](what, 24), count * 8w, false, place)
+    si
+
     // Whether the running program can use memory it named. If it can't, it is stopped.
     _allows(address: word, length: word, is_writing: bool, place: word) -> bool is
-        if Programs.current.tables.allows_program(address, length, is_writing) then
+        if length == 0w \/ Programs.current.tables.allows_program(address, length, is_writing) then
             return true
         fi
 
