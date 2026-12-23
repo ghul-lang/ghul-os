@@ -4,10 +4,8 @@
 #   GHUL_COMPILER   the native compiler (default: the newest ghul-cli has installed)
 #   GHUL_LLVM       ghul-llvm (default: the newest in ghul's native gate cache)
 #   GHUL_RUNTIME    a ghul-runtime checkout (default: ../ghul-runtime)
-#   SOURCES         the program's files (default: src/*.ghul)
+#   PROGRAM         the file that declares Kernel.run (default: src/hello.ghul)
 #   OUT             where to build (default: out)
-#   NO_HEAP         stop: a kernel that allocates builds, and stops when it does
-#                   (default: error, so that it doesn't build)
 #   OPTIMISE        0 to 3 (default: 2)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,17 +15,16 @@ out="${OUT:-$here/out}"
 machine="$here/machine/x86-64"
 mkdir -p "$out/esp/EFI/BOOT"
 
-compile_object "$out" ${SOURCES:-"$here"/src/*.ghul}
+mapfile -t sources < <(ls "$here"/src/*.ghul "$machine"/*.ghul | grep -v '/hello\.ghul$')
+compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/src/hello.ghul"}
 
-as "$machine/start.s" -o "$out/start.o"
-as "$machine/runtime.s" -o "$out/runtime.o"
+objects=("$out/program.o")
 
-objects=("$out/start.o" "$out/runtime.o" "$out/program.o")
-
-if [[ "${NO_HEAP:-error}" == stop ]]; then
-    as "$machine/no_heap.s" -o "$out/no_heap.o"
-    objects+=("$out/no_heap.o")
-fi
+for file in "$machine"/*.s; do
+    object="$out/$(basename "$file" .s).o"
+    as "$file" -o "$object"
+    objects+=("$object")
+done
 
 # -pie leaves only relative relocations, which start.s applies. -z defs makes
 # anything the kernel lacks an error here.

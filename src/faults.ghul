@@ -1,0 +1,101 @@
+// Says what stopped the kernel and where, on the console. Nothing here allocates,
+// since a fault can happen anywhere.
+//
+// A place is written as an offset in the kernel's image, `image+0x1234`. where.sh
+// replaces it with the name of the function there.
+namespace Faults is
+    use Ghul.Interop.read
+
+    // Whether something is already being reported, so that a fault while doing it
+    // doesn't start again.
+    _is_reporting: bool
+
+    /// How many places on the stack a report shows.
+    DEPTH: int => 24
+
+    /// Starts a report.
+    begin(what: string) is
+        _begin()
+        Console.write_line(what)
+    si
+
+    _begin() is
+        if _is_reporting then
+            Console.write_line("")
+            Console.write_line("another fault happened while that was being reported")
+            Machine.stop(2)
+        fi
+
+        _is_reporting = true
+
+        Console.write_line("")
+        Console.write("kernel stopped: ")
+    si
+
+    /// Ends the report with the calls that led to this one, and stops the machine.
+    stop_here() is
+        write_callers(Machine.stack_pointer())
+        Machine.stop(2)
+    si
+
+    /// Writes one place in the kernel's code.
+    write_place(label: string, place: word) is
+        Console.write("  ")
+        Console.write(label)
+
+        if is_code(place) then
+            Console.write(" image+")
+            Console.write_address(place - Machine.image_start())
+        else
+            Console.write(" ")
+            Console.write_address(place)
+        fi
+
+        Console.write_line("")
+    si
+
+    is_code(place: word) -> bool => place >= Machine.code_start() /\ place < Machine.code_end()
+
+    /// Writes each address on the stack, from `stack` up, that a call would have left
+    /// there, less one, which is in the call itself: the next instruction can belong to
+    /// another function. Compiled code keeps no list of its frames, so a call that has already
+    /// returned can show up too.
+    write_callers(stack: word) is
+        let lowest = Machine.stack_guard() + Memory.PAGE
+
+        if stack < Machine.stack_guard() \/ stack >= Machine.stack_end() then
+            return
+        fi
+
+        // A full stack has its pointer in the page that isn't mapped.
+        let at mut = if stack < lowest then lowest else stack & \7w fi
+        let left mut = DEPTH
+
+        while left > 0 /\ at < Machine.stack_end() do
+            let value = read[word](at, 0)
+
+            if is_code(value) /\ Machine.is_after_call(value) then
+                write_place("called from", value - 1w)
+                left = left - 1
+            fi
+
+            at = at + 8w
+        od
+    si
+
+    /// Reports that compiled code asked for something the kernel doesn't have. The
+    /// machine's runtime calls this.
+    ///
+    /// - what: the address of the text, which ends with a zero byte
+    /// - place: where the call that asked would have returned to
+    /// - stack: the stack pointer there
+    @export("kernel_refused")
+    refused(what: word, place: word, stack: word) is
+        _begin()
+        Console.write_zero_terminated(what)
+        Console.write_line("")
+        write_place("at", place - 1w)
+        write_callers(stack)
+        Machine.stop(2)
+    si
+si

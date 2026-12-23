@@ -18,8 +18,8 @@ timeout --kill-after=5 "${TIMEOUT:-20}" qemu-system-x86_64 \
     -drive if=pflash,format=raw,file="$out/vars.fd" \
     -drive format=raw,file=fat:rw:"$out/esp" \
     -device isa-debug-exit,iobase=0x501,iosize=4 \
-    -serial stdio < /dev/null
-status=$?
+    -serial stdio < /dev/null | OUT="$out" "$here/where.sh"
+status=${PIPESTATUS[0]}
 
 case $status in
     1)   exit 0 ;;

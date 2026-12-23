@@ -56,6 +56,33 @@ machine_workspace:
     lea     workspace(%rip), %rax
     ret
 
+# The addresses machine.ghul asks for.
+.macro address name, symbol
+.globl \name
+\name:
+    lea     \symbol(%rip), %rax
+    ret
+.endm
+
+address machine_image_start, image_base
+address machine_code_start, code_start
+address machine_code_end, code_end
+address machine_stack_guard, stack_guard
+address machine_stack_end, stack_top
+
+.globl machine_stack_pointer
+machine_stack_pointer:
+    lea     8(%rsp), %rax
+    ret
+
+# machine_clear(address, length)
+.globl machine_clear
+machine_clear:
+    mov     %rsi, %rcx
+    xor     %eax, %eax
+    rep stosb
+    ret
+
 .globl interrupts_off
 interrupts_off:
     cli
@@ -114,8 +141,10 @@ bad_relocation:
 .balign 16
 workspace:
     .skip   16384
-.balign 16
-    .skip   65536
+.balign 4096
+stack_guard:
+    .skip   4096
+    .skip   262144
 stack_top:
 
 # The firmware refuses an image that has no base relocations and isn't marked as

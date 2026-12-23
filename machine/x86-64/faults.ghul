@@ -1,0 +1,99 @@
+namespace Machine is
+    use Ghul.Interop.read
+
+    // Offsets in what the fault handlers in faults.s save.
+    VECTOR: int => 120
+    ERROR: int => 128
+    PLACE: int => 136
+    STACK: int => 160
+
+    PAGE_FAULT: int => 14
+
+    /// The address whose use caused the last page fault.
+    @extern("", "machine_fault_address")
+    _fault_address() -> word
+
+    /// Reports a fault the processor raised, and stops. faults.s calls this, on a
+    /// stack of its own.
+    ///
+    /// - saved: the address of the registers it saved
+    @export("machine_fault")
+    _fault(saved: word) is
+        let vector = int(read[word](saved, VECTOR))
+        let error = read[word](saved, ERROR)
+
+        if vector == PAGE_FAULT then
+            _page_fault(_fault_address(), error)
+        else
+            Faults.begin(_name(vector))
+            Console.write("  fault ")
+            Console.write_number(word(vector))
+            Console.write(", error ")
+            Console.write_address(error)
+            Console.write_line("")
+        fi
+
+        Faults.write_place("at", read[word](saved, PLACE))
+        Faults.write_callers(read[word](saved, STACK))
+        stop(2)
+    si
+
+    _page_fault(address: word, error: word) is
+        let guard = stack_guard()
+
+        if address < Memory.PAGE then
+            Faults.begin("a null reference was used")
+        elif address >= guard /\ address < guard + Memory.PAGE then
+            Faults.begin("the stack is full")
+        else
+            Faults.begin("memory was used that can't be")
+        fi
+
+        // The processor sets bit 1 for a write and bit 4 for an instruction.
+        Console.write(
+            if error & 16w != 0w then
+                "  executing "
+            elif error & 2w != 0w then
+                "  writing "
+            else
+                "  reading "
+            fi)
+
+        Console.write_address(address)
+        Console.write_line("")
+    si
+
+    _name(vector: int) -> string =>
+        if vector == 0 then
+            "a number was divided by zero"
+        elif vector == 6 then
+            "an invalid instruction was executed"
+        elif vector == 8 then
+            "a fault happened while another was being handled"
+        elif vector == 13 then
+            "the processor refused an instruction"
+        else
+            "the processor raised a fault"
+        fi
+
+    /// Whether one of the encodings of a call ends at `place`: a relative call is 5
+    /// bytes from 0xE8, and an indirect one is 2 to 7 bytes from 0xFF.
+    is_after_call(place: word) -> bool is
+        if place < code_start() + 7w then
+            return false
+        fi
+
+        if read[ubyte](place - 5w, 0) == 0xE8`ub then
+            return true
+        fi
+
+        for length in 2::7 do
+            // The next byte's middle three bits are 2 in an indirect call.
+            if read[ubyte](place - word(length), 0) == 0xFF`ub /\ int(read[ubyte](place - word(length), 1)) / 8 % 8 == 2 then
+                return true
+            fi
+        od
+
+        false
+    si
+si

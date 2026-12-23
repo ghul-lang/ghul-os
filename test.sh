@@ -1,19 +1,66 @@
 #!/usr/bin/env bash
-# Builds the kernel, boots it in QEMU and checks that it prints its line and stops.
+# Builds and boots the kernel once for each test, four at a time (JOBS), and checks
+# what it writes to the serial port. With names, runs only those tests.
+#
+# - hello: the kernel itself writes its line and stops normally
+# - tests/works/: a feature of ghūl gives the right answer in the kernel
+# - tests/stops/: a fault stops the kernel, and the report has each `// expect:` line,
+#   where * is anything
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-expected='hello from ghūl'
+export here
 
-"$here/build.sh" || exit 1
+check() {
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line
 
-serial="$("$here/run.sh")"
-status=$?
+    case "$name" in
+        hello)   file="$here/src/hello.ghul"; expected=('hello from ghūl') ;;
+        works/*) file="$here/tests/probe.ghul $here/tests/$name.ghul"; expected=('probe: works') ;;
+        stops/*) file="$here/tests/$name.ghul"; want=1
+                 mapfile -t expected < <(sed -n 's|^// expect: ||p' "$file") ;;
+    esac
 
-# The firmware writes to the same port first, and lines there end with a return.
-if [[ $status != 0 ]] || ! tr -d '\r' <<< "$serial" | grep -qxF "$expected"; then
-    echo "test: failed (status $status); the serial port had:" >&2
-    cat -v <<< "$serial" >&2
-    exit 1
+    mkdir -p "$out"
+    if ! OUT="$out" PROGRAM="$file" "$here/build.sh" > "$out/build.log" 2>&1; then
+        echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
+        return 1
+    fi
+
+    # The firmware writes to the same port first.
+    serial="$(OUT="$out" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
+
+    for line in "${expected[@]}"; do
+        found=
+        while IFS= read -r had; do
+            # Unquoted, so that * matches anything.
+            [[ "$had" == $line ]] && found=1
+        done <<< "$serial"
+
+        if [[ -z "$found" || $status != "$want" ]]; then
+            echo "failed: $name (status $status, wanted $want): no line '$line' in:"
+            sed 's/^/    /' <<< "$serial"
+            return 1
+        fi
+    done
+
+    [[ ${#expected[@]} != 0 ]] || { echo "failed: $name expects nothing"; return 1; }
+    echo "passed: $name"
+}
+export -f check
+
+names=("$@")
+if [[ ${#names[@]} == 0 ]]; then
+    names=(hello)
+    for file in "$here"/tests/{works,stops}/*.ghul; do
+        file="${file#"$here/tests/"}"
+        names+=("${file%.ghul}")
+    done
 fi
 
-echo "test: passed: $expected"
+if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"' _ {}; then
+    echo "all ${#names[@]} tests passed"
+else
+    echo "some tests failed" >&2
+    exit 1
+fi

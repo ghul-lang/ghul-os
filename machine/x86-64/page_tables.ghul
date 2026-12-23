@@ -1,0 +1,103 @@
+// The x86-64's four levels of page table. Each is a page of 512 entries, and an
+// entry has the physical address of the next table, or of the memory itself, with
+// flags in its low 12 bits and its top bit. At the third level an entry can map
+// 2 MB at once.
+//
+// Tables are read and written at their physical addresses, so the memory they are
+// in has to be mapped at its own address.
+namespace Machine.X86_64 is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// Has the processor use the table at `root`, and turns on the protection its
+    /// flags ask for.
+    @extern("", "page_tables_activate")
+    _activate(root: word)
+
+    /// Has the processor forget what it holds of the mapping of one address.
+    @extern("", "page_tables_forget")
+    _forget(address: word)
+
+    class PAGE_TABLES: PageTables is
+        PRESENT: word static => 1w
+        WRITABLE: word static => 2w
+        LARGE: word static => 0x80w
+        NOT_EXECUTABLE: word static => 1w << 63
+        ADDRESS: word static => 0x000F_FFFF_FFFF_F000w
+
+        LARGE_PAGE: word static => 0x20_0000w
+
+        _root: word
+
+        init() is
+            _root = Memory.take_page()
+        si
+
+        map(address: word, physical: word, length: word, access: Access) is
+            let flags = PRESENT | (if access == Access.EXECUTE then 0w else WRITABLE | NOT_EXECUTABLE fi)
+            let done mut = 0w
+
+            while done < length do
+                let is_large = (address + done) % LARGE_PAGE == 0w /\ (physical + done) % LARGE_PAGE == 0w /\ length - done >= LARGE_PAGE
+
+                if is_large then
+                    write(_entry(address + done, 1), 0, (physical + done) | flags | LARGE)
+                    done = done + LARGE_PAGE
+                else
+                    write(_entry(address + done, 0), 0, (physical + done) | flags)
+                    done = done + Memory.PAGE
+                fi
+            od
+        si
+
+        unmap(address: word) is
+            write(_entry(address, 0), 0, 0w)
+            _forget(address)
+        si
+
+        activate() is _activate(_root) si
+
+        // Where the entry for `address` is in the tables `level` levels above the
+        // last, making the tables on the way to it.
+        _entry(address: word, level: int) -> word is
+            let table mut = _root
+            let at mut = 3
+
+            while at > level do
+                table = _table_under(_slot(table, address, at), at)
+                at = at - 1
+            od
+
+            _slot(table, address, level)
+        si
+
+        _slot(table: word, address: word, level: int) -> word =>
+            table + (address >> (12 + 9 * level)) % 512w * 8w
+
+        // The table the entry at `slot` refers to. An entry that has none is given
+        // an empty one, and an entry that maps 2 MB is given one that maps the same.
+        _table_under(slot: word, level: int) -> word is
+            let entry = read[word](slot, 0)
+
+            if entry & PRESENT != 0w /\ entry & LARGE == 0w then
+                return entry & ADDRESS
+            fi
+
+            let table = Memory.take_page()
+
+            if entry & PRESENT != 0w then
+                for i in 0..512 do
+                    write(table, i * 8, (entry & \LARGE) + word(i) * Memory.PAGE)
+                od
+            fi
+
+            write(slot, 0, table | PRESENT | WRITABLE)
+
+            table
+        si
+    si
+si
+
+namespace Machine is
+    page_tables() -> PageTables => X86_64.PAGE_TABLES()
+si

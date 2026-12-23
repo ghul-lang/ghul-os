@@ -1,0 +1,98 @@
+// The kernel's memory: the largest range the firmware left free. Objects are given
+// space from its start up, and page tables from its end down. Nothing is ever given
+// back, so the kernel stops when the two meet.
+namespace Memory is
+    PAGE: word => 4096w
+
+    // What is still free.
+    _next: word
+    _end: word
+
+    _allocated: word
+
+    /// How much memory is still free, in bytes.
+    free: word => _end - _next
+
+    /// How much has been given to objects, in bytes.
+    allocated: word => _allocated
+
+    /// Finds the memory to use. Nothing can be allocated before this.
+    start() is
+        let longest mut = 0w
+        let i mut = 0
+
+        while i < Firmware.range_count do
+            if Firmware.range_kind(i) == Firmware.FREE /\ Firmware.range_length(i) > longest then
+                longest = Firmware.range_length(i)
+                _next = Firmware.range_start(i)
+                _end = _next + longest
+            fi
+
+            i = i + 1
+        od
+    si
+
+    /// Gives `size` bytes of zeroed memory at a multiple of 16. The machine's runtime
+    /// calls this wherever a program makes an object.
+    @export("kernel_allocate")
+    allocate(size: word) -> word is
+        let rounded = (size + 15w) & \15w
+
+        if rounded < size \/ rounded > free then
+            _run_out(size)
+        fi
+
+        let result = _next
+
+        _next = _next + rounded
+        _allocated = _allocated + rounded
+
+        Machine.clear(result, rounded)
+
+        result
+    si
+
+    /// Gives a page of zeroed memory, for a page table.
+    take_page() -> word is
+        if free < PAGE then
+            _run_out(PAGE)
+        fi
+
+        _end = _end - PAGE
+
+        Machine.clear(_end, PAGE)
+
+        _end
+    si
+
+    _run_out(size: word) is
+        Faults.begin("out of memory")
+        Console.write("  ")
+        Console.write_number(size)
+        Console.write(" bytes were asked for, and ")
+        Console.write_number(free)
+        Console.write_line(" are left")
+        Faults.stop_here()
+    si
+
+    /// Maps all of the machine's memory at its own address, and has the processor use
+    /// that mapping. Only the kernel's code can be executed, and it can't be written.
+    /// The first page and the one below the stack aren't mapped, so that a null
+    /// reference and a stack that grows too long are faults.
+    ///
+    /// - tables: the machine's page tables, with nothing mapped
+    protect(tables: Machine.PageTables) is
+        for i in 0..Firmware.range_count do
+            if Firmware.is_memory(i) then
+                tables.map(Firmware.range_start(i), Firmware.range_start(i), Firmware.range_length(i), Machine.Access.READ_WRITE)
+            fi
+        od
+
+        let code = Machine.code_start()
+
+        tables.map(code, code, Machine.code_end() - code, Machine.Access.EXECUTE)
+        tables.unmap(0w)
+        tables.unmap(Machine.stack_guard())
+        tables.activate()
+    si
+si
