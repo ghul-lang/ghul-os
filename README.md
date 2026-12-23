@@ -31,6 +31,9 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
 - `src/`: the kernel, in ghūl. `machine.ghul` declares what it needs from the machine.
 - `program/`: what is linked into a program: how it starts, writes and gets memory.
 - `common/`: what both have: exceptions, reports and text.
+- `format/`: the binary format of what programs can send each other: values, and descriptions of
+  their types, so that programs built from different versions of a type can still talk. It doesn't need
+  the kernel, and `format/test.sh` tests it on Linux.
 - `machine/x86-64/`: what the kernel needs, in ghūl and assembly. `program/` there is for a program,
   and `common/` for both: its `runtime.s` stands in for libghul.
 - `tests/works/`: features of ghūl that work in the kernel.

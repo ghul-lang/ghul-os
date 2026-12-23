@@ -1,0 +1,300 @@
+// Tests of the format. It runs on Linux: see format/test.sh.
+namespace Old is
+    use Ghul.MAYBE
+    use default
+
+    union Style is
+        PLAIN;
+        COLOR(red: ubyte, green: ubyte, blue: ubyte);
+        BLINKING(rate: int);
+    si
+
+    enum Suit is HEARTS, SPADES, STARS si
+
+    union Tree is
+        NODE(left: Tree, right: Tree);
+        LEAF(value: int);
+    si
+
+    struct Line(text: string public, style: Style public, indent: int? public, extra: LIST[Tree] public);
+
+    class Scalars(
+        a: bool public, b: byte public, c: ubyte public, d: short public, e: ushort public, f: int public, g: uint public,
+        h: long public, i: ulong public, j: word public, k: uword public, l: single public, m: double public, n: char public
+    );
+
+    class Many(
+        lines: LIST[Line] public, pair: (int, string) public, suit: Suit public, note: MAYBE[string] public,
+        numbers: LIST[int?] public, bytes: LIST[ubyte] public, things: LIST[Thing] public
+    );
+
+    // Passed beside the bytes.
+    class Thing(name: string public);
+    class Named(name: string public);
+    class Empty is init() is si si
+    struct Nested(value: LIST[Nested] public);
+si
+
+namespace New is
+    use Ghul.MAYBE
+    use default
+
+    // The order is another one, and there is one the old one doesn't have.
+    union Style is
+        COLOR(blue: ubyte, green: ubyte, red: ubyte, alpha: ubyte?);
+        BOLD;
+        PLAIN;
+    si
+
+    enum Suit is SPADES, HEARTS si
+
+    struct Line(title: MAYBE[string] public, style: Style public, text: string public);
+
+    class Longer(text: long public);
+    class Needs(text: string public, more: int public);
+si
+
+namespace Tests is
+    use default
+    use Format
+    use Ghul.MAYBE
+
+    _failed: int
+    _passed: int
+
+    check(what: string, got: object?, wanted: string) is
+        if "{got}" =~ wanted then
+            _passed = _passed + 1
+        else
+            _failed = _failed + 1
+            write_line("failed: {what}: {got}, not {wanted}")
+        fi
+    si
+
+    // A Thing stands for what the kernel passes beside the bytes.
+    types() -> TYPES => TYPES(typeof Old.Thing)
+
+    /// Writes a value as one type, and reads it as another, through descriptions in bytes.
+    convert(value: object, to: Ghul.Type) -> Ghul.Result[object?, Error] => convert(value, value.get_type(), to)
+
+    convert(value: object, by: Ghul.Type, to: Ghul.Type) -> Ghul.Result[object?, Error] is
+        let from = types()
+        let number = from.add(by)!
+        let handles = LIST[object]()
+        let bytes = from.write(number, value, handles)!
+        let plan = PLAN(DESCRIPTION.from_bytes(from.description.to_bytes())!, types())
+        let ours = plan.ours.add(to)!
+
+        return plan.read(plan.match(number, ours)!, bytes, handles)
+    si
+
+    same(what: string, value: object) is check(what, convert(value, value.get_type())!, "{value}") si
+
+    failed(error: Error) -> string => "{Ghul.Result.ERROR[object?, Error](error)}"
+
+    line() -> Old.Line => Old.Line("ghūl 🙂", Old.Style.COLOR(1ub, 2ub, 3ub), 4, LIST[Old.Tree]([tree(3)]))
+
+    tree(depth: int) -> Old.Tree => if depth == 0 then Old.Tree.LEAF(7) else Old.Tree.NODE(tree(depth - 1), Old.Tree.LEAF(depth)) fi
+
+    many() -> Old.Many is
+        let numbers = LIST[int?]()
+
+        numbers.add(1)
+        numbers.add(null)
+        numbers.add(-3)
+
+        return Old.Many(
+            LIST[Old.Line]([line(), Old.Line("", Old.Style.PLAIN, null, LIST[Old.Tree]())]), (5, "five"), Old.Suit.SPADES, MAYBE[string]("note"),
+            numbers, LIST[ubyte]([1ub, 255ub]), LIST[Old.Thing]([Old.Thing("a"), Old.Thing("b")]))
+    si
+
+    unchanged() is
+        same("a line", line())
+        same("many", many())
+        same("a tree", tree(40))
+        check("a leaf as a tree", convert(tree(2), typeof Old.Tree, typeof Old.Tree)!, "{tree(2)}")
+
+        same("least", Old.Scalars(false, byte(-128), 0ub, short(-32768), 0us, (-2147483647 - 1), 0u, -9223372036854775807L - 1L, 0ul, word(-1L), uword(0ul), -1.5s, -1.0e300, char(0)))
+        same("most", Old.Scalars(true, 127b, 255ub, 32767s, 65535us, 2147483647, 4294967295u, 9223372036854775807L, 18446744073709551615ul, word(9L), uword(18446744073709551615ul), 3.4e38s, 1.0 / 3.0, 'z'))
+        same("not a number", Old.Scalars(true, 1b, 1ub, 1s, 1us, 1, 1u, 1L, 1ul, 1w, 1uw, single(0.0 / 0.0), 1.0 / 0.0, 'z'))
+
+        // Text of every length of character, and half of a pair on its own.
+        let half = Text.StringBuilder()
+
+        half.append(char(0xD800))
+        half.append('x')
+        half.append(char(0xDFFF))
+
+        for text in ["", "plain", "é߿", "ࠀ￿", "🙂🙃", half.to_string()] do
+            let got = cast string(convert(text, typeof string)!)
+
+            check("text", got =~ text, "true")
+        od
+    si
+
+    /// Bytes that aren't UTF-8: a character in more bytes than it needs, one that starts in the
+    /// middle, one that stops early, and ones that are too large.
+    not_text() is
+        for text in [
+            [0xC0ub, 0x80ub], [0xE0ub, 0x80ub, 0x80ub], [0xF0ub, 0x80ub, 0x80ub, 0x80ub], [0x80ub], [0xE2ub, 0x82ub],
+            [0xE2ub, 0x82ub, 0x41ub], [0xF4ub, 0x90ub, 0x80ub, 0x80ub], [0xF8ub, 0x80ub, 0x80ub, 0x80ub, 0x80ub]
+        ] do
+            let to = WRITER()
+
+            to.put_count(text.count)
+            to.bytes.add_range(text)
+            check("{text}", "{attempt(() => READER(to.bytes).take_text())}".contains("isn't UTF-8"), "true")
+        od
+    si
+
+    differences() is
+        // Fields in another order, one the reader doesn't know, one the writer doesn't, and
+        // variants in another order.
+        check("a line", convert(line(), typeof New.Line)!, "Line(title = null, style = Style.COLOR(blue = 3, green = 2, red = 1, alpha = null), text = ghūl 🙂)")
+        check("plain", convert(Old.Style.PLAIN, typeof Old.Style, typeof New.Style)!, "Style.PLAIN")
+        check("an unknown variant", convert(Old.Style.BLINKING(3), typeof Old.Style, typeof New.Style), failed(Error.UNKNOWN("BLINKING")))
+        check("a member", convert(Old.Suit.HEARTS, typeof New.Suit)!, "HEARTS")
+        check("an unknown member", convert(Old.Suit.STARS, typeof New.Suit), failed(Error.UNKNOWN("STARS")))
+        check("another type", convert(line(), typeof New.Longer), failed(Error.MISMATCH("text of it is string there and long here")))
+        check("a missing field", convert(line(), typeof New.Needs), failed(Error.MISMATCH("more of it isn't there, and here it isn't optional")))
+        check("another kind", convert(LIST[string](), typeof LIST[int]), failed(Error.MISMATCH("an element of it is string there and int here")))
+    si
+
+    refused() is
+        let t = types()
+
+        check("a trait", t.add(typeof int[]), "{Ghul.Result.ERROR[int, Error](Error.TYPE("Collections.List[int]: a sequence has to be a LIST, and another trait can't be sent"))}")
+        check("a map", isa Ghul.Result.ERROR[int, Error](t.add(typeof MAP[string, int])), "true")
+        check("too deep", "{convert(tree(101), typeof Old.Tree, typeof Old.Tree)}".contains("nested more than"), "true")
+
+        // Nothing says that this could be null.
+        let arguments = LIST[object?]()
+
+        arguments.add(null)
+
+        let nameless = Ghul.Reflection.Activator.create_instance(typeof Old.Named, arguments.to_array())!
+
+        check("null", "{convert(nameless, typeof Old.Named)}".contains("it is null"), "true")
+    si
+
+    /// Changes every byte in several ways, and leaves out the end. Whatever comes of it has to be a
+    /// value or an error.
+    damage(what: string, bytes: ubyte[], read: (ubyte[]) -> bool) is
+        let good mut = 0
+        let bad mut = 0
+
+        for i in 0..bytes.count do
+            for change in [1, 0x80, 0xFF, 0x7F, 0x10] do
+                let changed = LIST[ubyte](bytes)
+
+                changed[i] = ubyte(int(changed[i]) ^ change)
+                if read(changed) then good = good + 1 else bad = bad + 1 fi
+            od
+
+            let cut = LIST[ubyte](bytes |> take(i))
+
+            check("{what} cut at {i}", read(cut), "false")
+        od
+
+        let longer = LIST[ubyte](bytes)
+
+        longer.add(0ub)
+        check("{what} longer", read(longer), "false")
+        write_line("{what}: of {good + bad} damaged, {good} were still something")
+    si
+
+    damaged() is
+        let from = types()
+        let number = from.add(typeof Old.Many)!
+        let handles = LIST[object]()
+        let bytes = from.write(number, many(), handles)!
+        let plan = PLAN(from.description, types())
+        let step = plan.match(number, plan.ours.add(typeof Old.Many)!)!
+
+        damage("a value", bytes, b => plan.read(step, b, handles)?)
+        from.operation[Old.Line, int]("write")!
+
+        // What a damaged description says is used as well.
+        damage("a description", from.description.to_bytes(), b => (
+            let got = DESCRIPTION.from_bytes(b)
+
+            if got? then
+                let other = PLAN(got!, types())
+                let by = other.match(number, other.ours.add(typeof Old.Many)!)
+
+                if by? then
+                    other.read(by!, bytes, handles)
+                fi
+            fi
+
+            got?
+        ))
+    si
+
+    /// A few bytes that ask for a lot.
+    hostile() is
+        let to = WRITER()
+
+        // Four billion empty records.
+        let from = types()
+        let number = from.add(typeof LIST[Old.Empty])!
+        let plan = PLAN(from.description, types())
+        let step = plan.match(number, plan.ours.add(typeof LIST[Old.Empty])!)!
+
+        to.put(0xFFFF_FFFFul, 4)
+        check("many of nothing", "{plan.read(step, to.bytes, [])}".contains("too many values"), "true")
+
+        // A record that has itself in it twice, and takes no bytes, as something to skip.
+        let theirs = DESCRIPTION()
+        let twice = LIST[FIELD]()
+
+        twice.add(FIELD("a", 1))
+        twice.add(FIELD("b", 1))
+
+        let outer = LIST[FIELD]()
+
+        outer.add(FIELD("x", 1))
+        theirs.shapes.add(Shape.RECORD("Empty", outer))
+        theirs.shapes.add(Shape.RECORD("Twice", twice))
+
+        let other = PLAN(theirs, types())
+        let by = other.match(0, other.ours.add(typeof Old.Empty)!)!
+
+        check("itself twice", isa Ghul.Result.ERROR[object?, Error](other.read(by, [], [])), "true")
+
+        // Types inside each other, further than ours go.
+        let chain = DESCRIPTION()
+
+        for i in 0..5000 do
+            let next = LIST[FIELD]()
+
+            next.add(FIELD("value", 2 * i + 1))
+            chain.shapes.add(Shape.RECORD("R{i}", next))
+            chain.shapes.add(Shape.SEQUENCE(if i == 4999 then 0 else 2 * i + 2 fi))
+        od
+
+        let deep = PLAN(chain, types())
+
+        check("a chain", "{deep.match(0, deep.ours.add(typeof Old.Nested)!)}".contains("deep"), "true")
+    si
+
+    entry() -> int is
+        unchanged()
+        not_text()
+        differences()
+        refused()
+        damaged()
+        hostile()
+
+        let start = Time.Stopwatch.start_new()
+        let count = 2000
+
+        for i in 0..count do
+            convert(line(), typeof Old.Line)
+        od
+
+        write_line("{double(start.elapsed_milliseconds) * 1000.0 / double(count):F0} us to describe, match, write and read a line")
+        write_line("{_passed} passed, {_failed} failed")
+        return if _failed == 0 then 0 else 1 fi
+    si
+si

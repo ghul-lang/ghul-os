@@ -1,0 +1,364 @@
+// The types of this program that it sends or receives, found by reflection.
+//
+// A type can be sent if it is a scalar, a string, a LIST, an enum, a union, a tuple, or a class or
+// struct whose init takes all of its public members. A null can only be sent where the type says so:
+// `int?`, `Point?` of a struct, or `MAYBE[string]` of a class, because reflection doesn't tell
+// `string?` from `string`.
+namespace Format is
+    use Collections.LIST
+    use Collections.MAP
+    use Collections.SET
+    use Ghul.MAYBE
+    use Ghul.Result
+    use Ghul.Reflection.Activator
+    use Ghul.Reflection.BindingFlags
+    use Ghul.Reflection.ConstructorInfo
+    use Ghul.Reflection.MethodInfo
+
+    /// How to take a value apart and make another.
+    class RECORD_TYPE(
+        /// What an instance is made with, in the order its init has them.
+        members: LIST[(object) -> object?],
+        make: (ARRAY[object?]) -> object?
+    )
+
+    /// What a shape is here.
+    class LOCAL_TYPE(type: Ghul.Type) is
+        /// Of a record, or of each variant of a union.
+        records: LIST[RECORD_TYPE]
+
+        /// The type of each variant of a union.
+        variants: LIST[Ghul.Type]
+
+        /// The values of an enum, in the order of its names.
+        values: LIST[object]
+
+        init(..) is
+            records = LIST[RECORD_TYPE]()
+            variants = LIST[Ghul.Type]()
+            values = LIST[object]()
+        si
+    si
+
+    class TYPES is
+        description: DESCRIPTION
+
+        /// For each shape of the description.
+        locals: LIST[LOCAL_TYPE]
+
+        _numbers: MAP[Ghul.Type, int]
+
+        // The type that stands for something the kernel passes.
+        _handle_type: Ghul.Type?
+
+        init(handle_type: Ghul.Type?) is
+            description = DESCRIPTION()
+            locals = LIST[LOCAL_TYPE]()
+            _numbers = MAP[Ghul.Type, int]()
+            _handle_type = handle_type
+        si
+
+        /// Adds something a service does, for which the program sends or receives an `A` and
+        /// then an `R`.
+        operation[A, R](name: string) -> Result[int, Error] is
+            for operation in description.operations do
+                if operation.name =~ name then
+                    return Result.ERROR(Error.TYPE("there are two operations {name}"))
+                fi
+            od
+
+            return attempt(() => (
+                description.operations.add(OPERATION(name, _add(typeof A), _add(typeof R)))
+                description.operations.count - 1
+            ))
+        si
+
+        /// Gives the number of a type's shape.
+        add(type: Ghul.Type) -> Result[int, Error] => attempt(() => _add(type))
+
+        _fail(type: Ghul.Type, why: string) -> Ghul.Exception => FAILURE(Error.TYPE("{type}: {why}"))
+
+        _add(type: Ghul.Type) -> int is
+            if _numbers.contains_key(type) then
+                return _numbers[type]
+            fi
+
+            let number = description.shapes.count
+            let local = LOCAL_TYPE(type)
+
+            // It has its number first, since it can have itself in it.
+            _numbers[type] = number
+            description.shapes.add(Shape.TEXT)
+            locals.add(local)
+
+            try
+                description.shapes[number] = _shape(type, local)
+            catch e: Ghul.NotSupportedException
+                throw _fail(type, "it can't be reflected")
+            yrt
+
+            return number
+        si
+
+        _shape(type: Ghul.Type, local: LOCAL_TYPE) -> Shape is
+            if type =~ typeof string then
+                return Shape.TEXT
+            fi
+
+            if let scalar = _scalar(type) then
+                return Shape.SCALAR(scalar)
+            fi
+
+            if let handle_type = _handle_type /\ type =~ handle_type then
+                return Shape.HANDLE
+            fi
+
+            if let value = Ghul.Reflection.optional_underlying_type(type) then
+                return Shape.OPTIONAL(_add(value))
+            fi
+
+            if type.is_enum then
+                for value in Ghul.Enum.get_values(type) do
+                    local.values.add(value)
+                od
+
+                return Shape.ENUM(type.full_name, LIST[string](Ghul.Enum.get_names(type)))
+            fi
+
+            let arguments = type.get_generic_arguments()
+
+            if arguments.count == 1 /\ type.get_property("untyped_items")? /\ type.get_method("add")? then
+                return Shape.SEQUENCE(_add(arguments[0]))
+            fi
+
+            if let variants = _variants(type) then
+                let result = LIST[VARIANT]()
+
+                for variant in variants do
+                    local.variants.add(variant)
+                    result.add(VARIANT(variant.name, _fields(variant, local)))
+                od
+
+                return Shape.UNION(type.full_name, result)
+            fi
+
+            if type.is_interface \/ type.is_array then
+                throw _fail(type, "a sequence has to be a LIST, and another trait can't be sent")
+            fi
+
+            return Shape.RECORD(type.full_name, _fields(type, local))
+        si
+
+        // A union's variants, or null for another type.
+        _variants(type: Ghul.Type) -> LIST[Ghul.Type]? is
+            for attribute in type.get_custom_attributes(false) do
+                if let property = attribute.get_type().get_property("variants") then
+                    if let variants: Collections.Iterable[Ghul.Type] = property.get_value(attribute) then
+                        return LIST[Ghul.Type](variants)
+                    fi
+                fi
+            od
+
+            return null
+        si
+
+        _fields(type: Ghul.Type, local: LOCAL_TYPE) -> LIST[FIELD] is
+            let constructors = type.get_constructors(BindingFlags.PUBLIC | BindingFlags.INSTANCE)
+
+            if constructors.count != 1 then
+                throw _fail(type, "it needs exactly one init, and has {constructors.count}")
+            fi
+
+            let instance = BindingFlags.PUBLIC | BindingFlags.INSTANCE
+            let members = MAP[string, (type: Ghul.Type, read: (object) -> object?)]()
+            let names = LIST[string]()
+
+            for property in type.get_properties(instance) do
+                if property.can_read /\ !property.name.starts_with('$') then
+                    members[property.name] = (type = property.property_type, read = it => property.get_value(it))
+                    names.add(property.name)
+                fi
+            od
+
+            for `field in type.get_fields(instance) do
+                if !`field.name.starts_with('$') then
+                    members[`field.name] = (type = `field.field_type, read = it => `field.get_value(it))
+                    names.add(`field.name)
+                fi
+            od
+
+            let fields = LIST[FIELD]()
+            let readers = LIST[(object) -> object?]()
+            let is_tuple = type.is_generic_type /\ members.contains_key("0")
+
+            for parameter in constructors[0].get_parameters() do
+                // Reflection has numbers for the names of what a tuple has.
+                let name = if is_tuple then "{parameter.position}" else parameter.name ?? "" fi
+
+                if !members.contains_key(name) then
+                    throw _fail(type, "its init takes {name}, which isn't a public member")
+                fi
+
+                let member = members[name]
+
+                fields.add(FIELD(name, _add(member.type)))
+                readers.add(member.read)
+            od
+
+            if fields.count != names.count then
+                throw _fail(type, "its init doesn't take all its public members, which are {names}")
+            fi
+
+            local.records.add(RECORD_TYPE(readers, arguments => Activator.create_instance(type, arguments)))
+
+            return fields
+        si
+
+        _scalar(type: Ghul.Type) -> Scalar? =>
+            if type =~ typeof bool then Scalar.BOOL
+            elif type =~ typeof byte then Scalar.BYTE
+            elif type =~ typeof ubyte then Scalar.UBYTE
+            elif type =~ typeof short then Scalar.SHORT
+            elif type =~ typeof ushort then Scalar.USHORT
+            elif type =~ typeof int then Scalar.INT
+            elif type =~ typeof uint then Scalar.UINT
+            elif type =~ typeof long then Scalar.LONG
+            elif type =~ typeof ulong then Scalar.ULONG
+            elif type =~ typeof word then Scalar.WORD
+            elif type =~ typeof uword then Scalar.UWORD
+            elif type =~ typeof single then Scalar.SINGLE
+            elif type =~ typeof double then Scalar.DOUBLE
+            elif type =~ typeof char then Scalar.CHAR
+            else null
+            fi
+
+        /// Writes a value of the type with that number.
+        ///
+        /// - handles: what the kernel has to pass beside the bytes is added here
+        write(number: int, value: object?, handles: LIST[object]) -> Result[ubyte[], Error] =>
+            attempt[ubyte[]](() => (
+                let to = WRITER()
+
+                _write(to, number, value, handles, 0)
+                to.bytes
+            ))
+
+        _write(to: WRITER, number: int, value: object?, handles: LIST[object], depth: int) is
+            let shape = description.shapes[number]
+            let local = locals[number]
+
+            if depth > DEEPEST then
+                throw FAILURE(Error.VALUE("{local.type}: it is nested more than {DEEPEST} deep"))
+            fi
+
+            if let optional: Shape.OPTIONAL = shape then
+                to.put(if value? then 1ub else 0ub fi)
+
+                if value? then
+                    _write(to, optional.value, value, handles, depth + 1)
+                fi
+
+                return
+            fi
+
+            if !value? then
+                throw FAILURE(Error.VALUE("{local.type}: it is null, and only a MAYBE of it can be"))
+            fi
+
+            case shape
+            when s: Shape.SCALAR then
+                to.put(bits_of(s.scalar, value), size_of(s.scalar))
+            when s: Shape.TEXT then
+                to.put_text(cast string(value))
+            when s: Shape.HANDLE then
+                to.put_count(handles.count)
+                handles.add(value)
+            when s: Shape.SEQUENCE then
+                if let bytes: LIST[ubyte] = value then
+                    to.put_count(bytes.count)
+                    to.bytes.add_range(bytes)
+                    return
+                fi
+
+                let items = cast ARRAY[object?](local.type.get_property("untyped_items")!.get_value(value)!)
+
+                to.put_count(items.count)
+
+                for item in items do
+                    _write(to, s.element, item, handles, depth + 1)
+                od
+            when s: Shape.RECORD then
+                _write_fields(to, s.fields, local.records[0], value, handles, depth)
+            when s: Shape.UNION then
+                let type = value.get_type()
+
+                for i in 0..local.variants.count do
+                    if local.variants[i] =~ type then
+                        to.put_count(i)
+                        _write_fields(to, s.variants[i].fields, local.records[i], value, handles, depth)
+                        return
+                    fi
+                od
+
+                throw FAILURE(Error.VALUE("{type} isn't a variant of {local.type}"))
+            when s: Shape.ENUM then
+                for i in 0..local.values.count do
+                    if local.values[i] =~ value then
+                        to.put_count(i)
+                        return
+                    fi
+                od
+
+                throw FAILURE(Error.VALUE("{value} isn't a member of {local.type}"))
+            else
+            esac
+        si
+
+        _write_fields(to: WRITER, fields: LIST[FIELD], record: RECORD_TYPE, value: object, handles: LIST[object], depth: int) is
+            for i in 0..fields.count do
+                let read = record.members[i]
+
+                _write(to, fields[i].shape, read(value), handles, depth + 1)
+            od
+        si
+    si
+
+    /// How deep values can be inside each other.
+    DEEPEST: int => 100
+
+    bits_of(scalar: Scalar, value: object) -> ulong =>
+        case scalar
+        when Scalar.BOOL then if cast bool(value) then 1ul else 0ul fi
+        when Scalar.BYTE then ulong(long(cast byte(value)))
+        when Scalar.UBYTE then ulong(cast ubyte(value))
+        when Scalar.SHORT then ulong(long(cast short(value)))
+        when Scalar.USHORT then ulong(cast ushort(value))
+        when Scalar.INT then ulong(long(cast int(value)))
+        when Scalar.UINT then ulong(cast uint(value))
+        when Scalar.LONG then ulong(cast long(value))
+        when Scalar.ULONG then cast ulong(value)
+        when Scalar.WORD then ulong(cast word(value))
+        when Scalar.UWORD then ulong(cast uword(value))
+        when Scalar.SINGLE then ulong(uint(Ghul.Math.BitConverter.single_to_int32_bits(cast single(value))))
+        when Scalar.DOUBLE then ulong(Ghul.Math.BitConverter.double_to_int64_bits(cast double(value)))
+        else ulong(int(cast char(value)))
+        esac
+
+    from_bits(scalar: Scalar, bits: ulong) -> object =>
+        case scalar
+        when Scalar.BOOL then cast object(bits != 0ul)
+        when Scalar.BYTE then cast object(byte(bits))
+        when Scalar.UBYTE then cast object(ubyte(bits))
+        when Scalar.SHORT then cast object(short(bits))
+        when Scalar.USHORT then cast object(ushort(bits))
+        when Scalar.INT then cast object(int(bits))
+        when Scalar.UINT then cast object(uint(bits))
+        when Scalar.LONG then cast object(long(bits))
+        when Scalar.ULONG then cast object(bits)
+        when Scalar.WORD then cast object(word(bits))
+        when Scalar.UWORD then cast object(uword(bits))
+        when Scalar.SINGLE then cast object(Ghul.Math.BitConverter.int32_bits_to_single(int(bits)))
+        when Scalar.DOUBLE then cast object(Ghul.Math.BitConverter.int64_bits_to_double(long(bits)))
+        else cast object(char(int(bits)))
+        esac
+si

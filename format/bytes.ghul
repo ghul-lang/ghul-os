@@ -1,0 +1,221 @@
+// The binary format of what programs send each other. It doesn't need the kernel, so it is
+// tested on Linux.
+namespace Format is
+    use Collections.LIST
+    use Ghul.Result
+
+    /// The format's own version. A program says the oldest and newest it knows when it connects.
+    VERSION: ubyte => 1ub
+
+    /// Why something couldn't be described, matched, written or read.
+    union Error: Ghul.Error is
+        /// A type can't be sent.
+        TYPE(why: string);
+        /// What one side writes, the other can't read.
+        MISMATCH(why: string);
+        /// A value can't be sent.
+        VALUE(why: string);
+        /// The bytes aren't what their description says.
+        BYTES(why: string);
+        /// The value has a variant or a member of an enum that the reader's type doesn't.
+        UNKNOWN(name: string);
+    si
+
+    /// Thrown inside the format, and given as a result by everything public.
+    class FAILURE: Ghul.Exception is
+        error: Error
+
+        init(error: Error) is
+            super.init("{error}")
+            self.error = error
+        si
+    si
+
+    /// Gives what `make` does, or the error it fails with.
+    attempt[T](make: () -> T) -> Result[T, Error] is
+        try
+            return Result.OK(make())
+        catch e: FAILURE
+            return Result.ERROR(e.error)
+        yrt
+    si
+
+    /// Puts numbers and text in bytes. Numbers are little-endian.
+    class WRITER is
+        bytes: LIST[ubyte]
+
+        init() is bytes = LIST[ubyte]() si
+
+        put(value: ubyte) is bytes.add(value) si
+
+        /// Puts the lowest `size` bytes of a number.
+        put(value: ulong, size: int) is
+            let rest mut = value
+
+            for i in 0..size do
+                bytes.add(ubyte(rest & 0xFFul))
+                rest = rest >> 8
+            od
+        si
+
+        put_count(count: int) is put(ulong(count), 4) si
+
+        /// Puts text as UTF-8, after its length in bytes. Half of a UTF-16 pair becomes three
+        /// bytes as any other character would, so that nothing is lost.
+        put_text(text: string) is
+            let start = bytes.count
+
+            put_count(0)
+
+            let i mut = 0
+
+            while i < text.length do
+                let code mut = int(text[i])
+
+                i = i + 1
+
+                if code >= 0xD800 /\ code < 0xDC00 /\ i < text.length then
+                    let low = int(text[i])
+
+                    if low >= 0xDC00 /\ low < 0xE000 then
+                        code = 0x1_0000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                        i = i + 1
+                    fi
+                fi
+
+                if code < 0x80 then
+                    bytes.add(ubyte(code))
+                elif code < 0x800 then
+                    bytes.add(ubyte(0xC0 | (code >> 6)))
+                    _continue(code)
+                elif code < 0x1_0000 then
+                    bytes.add(ubyte(0xE0 | (code >> 12)))
+                    _continue(code >> 6)
+                    _continue(code)
+                else
+                    bytes.add(ubyte(0xF0 | (code >> 18)))
+                    _continue(code >> 12)
+                    _continue(code >> 6)
+                    _continue(code)
+                fi
+            od
+
+            let length mut = bytes.count - start - 4
+
+            for j in 0..4 do
+                bytes[start + j] = ubyte(length & 0xFF)
+                length = length >> 8
+            od
+        si
+
+        _continue(code: int) is bytes.add(ubyte(0x80 | (code & 0x3F))) si
+    si
+
+    /// Takes them out again. It doesn't trust the bytes.
+    class READER(bytes: ubyte[]) is
+        position: int
+
+        // How many more values can be read. Some take no bytes, and without this a few bytes
+        // could ask for any number of those.
+        _values: long
+
+        init(..) is _values = 4096L + 64L * long(bytes.count) si
+
+        left: int => bytes.count - position
+
+        fail(why: string) -> Ghul.Exception => FAILURE(Error.BYTES("{why} at {position}"))
+
+        count_value() is
+            _values = _values - 1L
+
+            if _values < 0L then
+                throw fail("too many values")
+            fi
+        si
+
+        take() -> ubyte is
+            if left < 1 then
+                throw fail("the end is missing")
+            fi
+
+            position = position + 1
+            bytes[position - 1]
+        si
+
+        take(size: int) -> ulong is
+            if left < size then
+                throw fail("the end is missing")
+            fi
+
+            let result mut = 0ul
+
+            for i in 0..size do
+                result = result | (ulong(bytes[position + i]) << (i * 8))
+            od
+
+            position = position + size
+            result
+        si
+
+        /// Takes a count of things that `size` bytes at least are needed for.
+        take_count(size: int) -> int is
+            let count = take(4)
+
+            if long(count) * long(size) > long(left) then
+                throw fail("the count {count} is more than there is room for")
+            fi
+
+            int(count)
+        si
+
+        take_text() -> string is
+            let end = take_count(1) + position
+            let result = Text.StringBuilder()
+
+            while position < end do
+                let first = int(bytes[position])
+                let more = if first < 0x80 then 0 elif first < 0xC0 then -1 elif first < 0xE0 then 1 elif first < 0xF0 then 2 elif first < 0xF8 then 3 else -1 fi
+
+                if more < 0 \/ position + more >= end then
+                    throw fail("text that isn't UTF-8")
+                fi
+
+                let code mut = if more == 0 then first else first & (0x3F >> more) fi
+
+                for i in 1::more do
+                    let next = int(bytes[position + i])
+
+                    if next & 0xC0 != 0x80 then
+                        throw fail("text that isn't UTF-8")
+                    fi
+
+                    code = (code << 6) | (next & 0x3F)
+                od
+
+                let least = case more when 0 then 0 when 1 then 0x80 when 2 then 0x800 else 0x1_0000 esac
+
+                if code < least \/ code > 0x10_FFFF then
+                    throw fail("text that isn't UTF-8")
+                fi
+
+                if code < 0x1_0000 then
+                    result.append(char(code))
+                else
+                    result.append(char(0xD800 + ((code - 0x1_0000) >> 10)))
+                    result.append(char(0xDC00 + ((code - 0x1_0000) & 0x3FF)))
+                fi
+
+                position = position + more + 1
+            od
+
+            result.to_string()
+        si
+
+        /// Fails unless everything was taken.
+        finish() is
+            if left != 0 then
+                throw fail("{left} bytes too many")
+            fi
+        si
+    si
+si

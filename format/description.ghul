@@ -1,0 +1,226 @@
+// What a program says of the types it sends, so that another, built from other source, can
+// read them.
+namespace Format is
+    use Collections.LIST
+    use Collections.SET
+    use Ghul.Result
+
+    enum Scalar is
+        BOOL,
+        BYTE,
+        UBYTE,
+        SHORT,
+        USHORT,
+        INT,
+        UINT,
+        LONG,
+        ULONG,
+        WORD,
+        UWORD,
+        SINGLE,
+        DOUBLE,
+        CHAR
+    si
+
+    /// How many bytes one takes.
+    size_of(scalar: Scalar) -> int =>
+        case scalar
+        when Scalar.BOOL, Scalar.BYTE, Scalar.UBYTE then 1
+        when Scalar.SHORT, Scalar.USHORT, Scalar.CHAR then 2
+        when Scalar.INT, Scalar.UINT, Scalar.SINGLE then 4
+        else 8
+        esac
+
+    class FIELD(name: string, shape: int)
+
+    class VARIANT(name: string, fields: LIST[FIELD])
+
+    /// What a type is made of. The numbers are of other shapes in the same description, so a type
+    /// can have itself in it.
+    union Shape is
+        SCALAR(scalar: Scalar);
+        TEXT;
+        /// Something the kernel passes beside the bytes.
+        HANDLE;
+        SEQUENCE(element: int);
+        OPTIONAL(value: int);
+        RECORD(name: string, fields: LIST[FIELD]);
+        UNION(name: string, variants: LIST[VARIANT]);
+        ENUM(name: string, members: LIST[string]);
+    si
+
+    /// Something a service does. It takes one value and gives one.
+    class OPERATION(name: string, argument: int, result: int)
+
+    class DESCRIPTION is
+        shapes: LIST[Shape]
+        operations: LIST[OPERATION]
+
+        init() is
+            shapes = LIST[Shape]()
+            operations = LIST[OPERATION]()
+        si
+
+        write(to: WRITER) is
+            to.put_count(shapes.count)
+
+            for shape in shapes do
+                case shape
+                when s: Shape.SCALAR then
+                    to.put(0ub)
+                    to.put(ubyte(cast int(s.scalar)))
+                when s: Shape.TEXT then
+                    to.put(1ub)
+                when s: Shape.HANDLE then
+                    to.put(2ub)
+                when s: Shape.SEQUENCE then
+                    to.put(3ub)
+                    to.put_count(s.element)
+                when s: Shape.OPTIONAL then
+                    to.put(4ub)
+                    to.put_count(s.value)
+                when s: Shape.RECORD then
+                    to.put(5ub)
+                    to.put_text(s.name)
+                    _write_fields(to, s.fields)
+                when s: Shape.UNION then
+                    to.put(6ub)
+                    to.put_text(s.name)
+                    to.put_count(s.variants.count)
+
+                    for variant in s.variants do
+                        to.put_text(variant.name)
+                        _write_fields(to, variant.fields)
+                    od
+                when s: Shape.ENUM then
+                    to.put(7ub)
+                    to.put_text(s.name)
+                    to.put_count(s.members.count)
+
+                    for member in s.members do
+                        to.put_text(member)
+                    od
+                esac
+            od
+
+            to.put_count(operations.count)
+
+            for operation in operations do
+                to.put_text(operation.name)
+                to.put_count(operation.argument)
+                to.put_count(operation.result)
+            od
+        si
+
+        _write_fields(to: WRITER, fields: LIST[FIELD]) is
+            to.put_count(fields.count)
+
+            for `field in fields do
+                to.put_text(`field.name)
+                to.put_count(`field.shape)
+            od
+        si
+
+        to_bytes() -> ubyte[] is
+            let to = WRITER()
+
+            write(to)
+            return to.bytes
+        si
+
+        read(from: READER) -> DESCRIPTION static is
+            let result = DESCRIPTION()
+            let count = from.take_count(1)
+
+            for i in 0..count do
+                result.shapes.add(
+                    case from.take()
+                    when 0ub then
+                        let scalar = from.take()
+
+                        if int(scalar) > cast int(Scalar.CHAR) then
+                            throw from.fail("no scalar {scalar}")
+                        fi
+
+                        Shape.SCALAR(cast Scalar(int(scalar)))
+                    when 1ub then Shape.TEXT
+                    when 2ub then Shape.HANDLE
+                    when 3ub then Shape.SEQUENCE(_read_shape(from, count))
+                    when 4ub then Shape.OPTIONAL(_read_shape(from, count))
+                    when 5ub then Shape.RECORD(from.take_text(), _read_fields(from, count))
+                    when 6ub then
+                        let name = from.take_text()
+                        let names = SET[string]()
+                        let variants = LIST[VARIANT]()
+
+                        for j in 0..from.take_count(8) do
+                            variants.add(VARIANT(_read_name(from, names), _read_fields(from, count)))
+                        od
+
+                        Shape.UNION(name, variants)
+                    when 7ub then
+                        let name = from.take_text()
+                        let names = SET[string]()
+                        let members = LIST[string]()
+
+                        for j in 0..from.take_count(4) do
+                            members.add(_read_name(from, names))
+                        od
+
+                        Shape.ENUM(name, members)
+                    else
+                        throw from.fail("no such shape")
+                    esac)
+            od
+
+            let names = SET[string]()
+
+            for i in 0..from.take_count(12) do
+                result.operations.add(OPERATION(_read_name(from, names), _read_shape(from, count), _read_shape(from, count)))
+            od
+
+            return result
+        si
+
+        _read_shape(from: READER, count: int) -> int static is
+            let shape = from.take(4)
+
+            if shape >= ulong(count) then
+                throw from.fail("no shape {shape}")
+            fi
+
+            return int(shape)
+        si
+
+        _read_name(from: READER, names: SET[string]) -> string static is
+            let name = from.take_text()
+
+            if !names.add(name) then
+                throw from.fail("{name} is there twice")
+            fi
+
+            return name
+        si
+
+        _read_fields(from: READER, count: int) -> LIST[FIELD] static is
+            let names = SET[string]()
+            let result = LIST[FIELD]()
+
+            for i in 0..from.take_count(8) do
+                result.add(FIELD(_read_name(from, names), _read_shape(from, count)))
+            od
+
+            return result
+        si
+
+        /// Reads what `to_bytes` gives.
+        from_bytes(bytes: ubyte[]) -> Result[DESCRIPTION, Error] static =>
+            attempt(() => (
+                let from = READER(bytes)
+                let result = read(from)
+
+                from.finish()
+                result
+            ))
+    si
+si

@@ -1,0 +1,350 @@
+// Reading what a program wrote from other source than this one's.
+namespace Format is
+    use Collections.LIST
+    use Collections.MAP
+    use Ghul.Result
+
+    /// How to read a type of another program's as one of this program's.
+    union Step is
+        SCALAR(scalar: Scalar);
+        TEXT;
+        HANDLE;
+        SEQUENCE(element: int, type: Ghul.Type);
+        OPTIONAL(value: int);
+        RECORD(record: RECORD_STEP);
+        /// For each of the writer's variants, how to read it, or its name if there is none here.
+        UNION(variants: LIST[(name: string, record: RECORD_STEP?)]);
+        /// For each of the writer's members.
+        ENUM(members: LIST[(name: string, value: object?)]);
+        /// Being worked out.
+        PENDING;
+    si
+
+    /// Where each of the writer's fields goes: the step that reads it and its place in the init,
+    /// or -1 and the writer's shape if nothing here wants it.
+    class RECORD_STEP(fields: LIST[(place: int, by: int)], type: RECORD_TYPE)
+
+    class PLAN(theirs: DESCRIPTION, ours: TYPES) is
+        _steps: LIST[Step]
+        _numbers: MAP[(int, int), int]
+
+        // How many types it is inside.
+        _depth: int
+
+        init(..) is
+            _steps = LIST[Step]()
+            _numbers = MAP[(int, int), int]()
+        si
+
+        /// Works out how to read their shape as ours. Gives the number to read it by.
+        match(their: int, our: int) -> Result[int, Error] is
+            _depth = 0
+            return attempt(() => _match(their, our, "it"))
+        si
+
+        _match(their: int, our: int, where: string) -> int is
+            let key = (their, our)
+
+            if _numbers.contains_key(key) then
+                return _numbers[key]
+            fi
+
+            let number = _steps.count
+
+            _numbers[key] = number
+            _steps.add(Step.PENDING)
+            _depth = _depth + 1
+
+            if _depth > DEEPEST then
+                throw FAILURE(Error.MISMATCH("types more than {DEEPEST} deep"))
+            fi
+
+            _steps[number] = _step(theirs.shapes[their], our, where)
+            _depth = _depth - 1
+
+            return number
+        si
+
+        _step(their: Shape, our: int, where: string) -> Step is
+            let local = ours.locals[our]
+            let shape = ours.description.shapes[our]
+
+            if let t: Shape.SCALAR = their, o: Shape.SCALAR = shape then
+                if t.scalar == o.scalar then
+                    return Step.SCALAR(t.scalar)
+                fi
+            elif isa Shape.TEXT(their) /\ isa Shape.TEXT(shape) then
+                return Step.TEXT
+            elif isa Shape.HANDLE(their) /\ isa Shape.HANDLE(shape) then
+                return Step.HANDLE
+            elif let t: Shape.SEQUENCE = their, o: Shape.SEQUENCE = shape then
+                return Step.SEQUENCE(_match(t.element, o.element, "an element of {where}"), local.type)
+            elif let t: Shape.OPTIONAL = their, o: Shape.OPTIONAL = shape then
+                return Step.OPTIONAL(_match(t.value, o.value, where))
+            elif let t: Shape.RECORD = their, o: Shape.RECORD = shape then
+                return Step.RECORD(_record(t.fields, o.fields, local.records[0], where))
+            elif let t: Shape.UNION = their, o: Shape.UNION = shape then
+                let variants = LIST[(name: string, record: RECORD_STEP?)]()
+
+                for variant in t.variants do
+                    let record: RECORD_STEP? mut = null
+
+                    for i in 0..o.variants.count do
+                        if o.variants[i].name =~ variant.name then
+                            record = _record(variant.fields, o.variants[i].fields, local.records[i], "{where}, as {variant.name},")
+                        fi
+                    od
+
+                    variants.add((name = variant.name, record = record))
+                od
+
+                return Step.UNION(variants)
+            elif let t: Shape.ENUM = their, o: Shape.ENUM = shape then
+                let members = LIST[(name: string, value: object?)]()
+
+                for name in t.members do
+                    let value: object? mut = null
+
+                    for i in 0..o.members.count do
+                        if o.members[i] =~ name then
+                            value = local.values[i]
+                        fi
+                    od
+
+                    members.add((name = name, value = value))
+                od
+
+                return Step.ENUM(members)
+            fi
+
+            throw FAILURE(Error.MISMATCH("{where} is {_name(their)} there and {_name(shape)} here"))
+        si
+
+        _name(shape: Shape) -> string =>
+            case shape
+            when s: Shape.SCALAR then "{s.scalar}".to_lower()
+            when s: Shape.TEXT then "string"
+            when s: Shape.HANDLE then "a handle"
+            when s: Shape.SEQUENCE then "a sequence"
+            when s: Shape.OPTIONAL then "optional"
+            when s: Shape.RECORD then "the record {s.name}"
+            when s: Shape.UNION then "the union {s.name}"
+            when s: Shape.ENUM then "the enum {s.name}"
+            esac
+
+        _record(their: LIST[FIELD], our: LIST[FIELD], type: RECORD_TYPE, where: string) -> RECORD_STEP is
+            let fields = LIST[(place: int, by: int)]()
+            let found = Collections.SET[int]()
+
+            for `field in their do
+                let place mut = -1
+
+                for i in 0..our.count do
+                    if our[i].name =~ `field.name then
+                        place = i
+                    fi
+                od
+
+                if place < 0 then
+                    fields.add((place = -1, by = `field.shape))
+                else
+                    found.add(place)
+                    fields.add((place = place, by = _match(`field.shape, our[place].shape, "{`field.name} of {where}")))
+                fi
+            od
+
+            for i in 0..our.count do
+                if !found.contains(i) /\ !(isa Shape.OPTIONAL(ours.description.shapes[our[i].shape])) then
+                    throw FAILURE(Error.MISMATCH("{our[i].name} of {where} isn't there, and here it isn't optional"))
+                fi
+            od
+
+            return RECORD_STEP(fields, type)
+        si
+
+        /// Reads a value.
+        ///
+        /// - number: what `match` gave
+        /// - handles: what the kernel passed beside the bytes
+        read(number: int, bytes: ubyte[], handles: Collections.List[object]) -> Result[object?, Error] =>
+            attempt[object?](() => (
+                let from = READER(bytes)
+                let result = _read(from, number, handles, 0)
+
+                from.finish()
+                result
+            ))
+
+        _enter(from: READER, depth: int) is
+            from.count_value()
+
+            if depth > DEEPEST then
+                throw from.fail("values more than {DEEPEST} deep")
+            fi
+        si
+
+        _take_handle(from: READER, count: int) -> int is
+            let place = from.take(4)
+
+            if place >= ulong(count) then
+                throw from.fail("no handle {place}")
+            fi
+
+            return int(place)
+        si
+
+        _take_scalar(from: READER, scalar: Scalar) -> ulong is
+            let bits = from.take(size_of(scalar))
+
+            if scalar == Scalar.BOOL /\ bits > 1ul then
+                throw from.fail("a bool that is {bits}")
+            fi
+
+            return bits
+        si
+
+        _take_presence(from: READER) -> bool is
+            let is_there = from.take()
+
+            if is_there > 1ub then
+                throw from.fail("an optional that is {is_there}")
+            fi
+
+            return is_there == 1ub
+        si
+
+        _read(from: READER, number: int, handles: Collections.List[object], depth: int) -> object? is
+            _enter(from, depth)
+
+            case _steps[number]
+            when s: Step.SCALAR then
+                return from_bits(s.scalar, _take_scalar(from, s.scalar))
+            when s: Step.TEXT then
+                return from.take_text()
+            when s: Step.HANDLE then
+                return handles[_take_handle(from, handles.count)]
+            when s: Step.OPTIONAL then
+                return if _take_presence(from) then _read(from, s.value, handles, depth + 1) else null fi
+            when s: Step.SEQUENCE then
+                let result = Ghul.Reflection.Activator.create_instance(s.type)!
+
+                if let bytes: LIST[ubyte] = result then
+                    for i in 0..from.take_count(1) do
+                        bytes.add(from.take())
+                    od
+
+                    return result
+                fi
+
+                let add = s.type.get_method("add")!
+
+                for i in 0u..uint(from.take(4)) do
+                    add.invoke(result, _one(_read(from, s.element, handles, depth + 1)))
+                od
+
+                return result
+            when s: Step.RECORD then
+                return _read_record(from, s.record, handles, depth)
+            when s: Step.UNION then
+                let variant = from.take(4)
+
+                if variant >= ulong(s.variants.count) then
+                    throw from.fail("no variant {variant}")
+                fi
+
+                let (name, record) = s.variants[int(variant)]
+
+                if !record? then
+                    throw FAILURE(Error.UNKNOWN(name))
+                fi
+
+                return _read_record(from, record, handles, depth)
+            when s: Step.ENUM then
+                let member = from.take(4)
+
+                if member >= ulong(s.members.count) then
+                    throw from.fail("no member {member}")
+                fi
+
+                let (name, value) = s.members[int(member)]
+
+                if !value? then
+                    throw FAILURE(Error.UNKNOWN(name))
+                fi
+
+                return value
+            else
+                throw from.fail("a type that isn't worked out")
+            esac
+        si
+
+        _one(value: object?) -> ARRAY[object?] is
+            let result = LIST[object?]()
+
+            result.add(value)
+            return result.to_array()
+        si
+
+        _read_record(from: READER, record: RECORD_STEP, handles: Collections.List[object], depth: int) -> object? is
+            let arguments = LIST[object?]()
+
+            for i in 0..record.type.members.count do
+                arguments.add(null)
+            od
+
+            for (place, by) in record.fields do
+                if place < 0 then
+                    _skip(from, by, handles.count, depth + 1)
+                else
+                    arguments[place] = _read(from, by, handles, depth + 1)
+                fi
+            od
+
+            let make = record.type.make
+
+            return make(arguments.to_array())
+        si
+
+        // Reads past a value of a shape of theirs that nothing here wants.
+        _skip(from: READER, shape: int, handles: int, depth: int) is
+            _enter(from, depth)
+
+            case theirs.shapes[shape]
+            when s: Shape.SCALAR then
+                _take_scalar(from, s.scalar)
+            when s: Shape.TEXT then
+                from.take_text()
+            when s: Shape.HANDLE then
+                _take_handle(from, handles)
+            when s: Shape.SEQUENCE then
+                for i in 0u..uint(from.take(4)) do
+                    _skip(from, s.element, handles, depth + 1)
+                od
+            when s: Shape.OPTIONAL then
+                if _take_presence(from) then
+                    _skip(from, s.value, handles, depth + 1)
+                fi
+            when s: Shape.RECORD then
+                for `field in s.fields do
+                    _skip(from, `field.shape, handles, depth + 1)
+                od
+            when s: Shape.UNION then
+                let variant = from.take(4)
+
+                if variant >= ulong(s.variants.count) then
+                    throw from.fail("no variant {variant}")
+                fi
+
+                for `field in s.variants[int(variant)].fields do
+                    _skip(from, `field.shape, handles, depth + 1)
+                od
+            when s: Shape.ENUM then
+                let member = from.take(4)
+
+                if member >= ulong(s.members.count) then
+                    throw from.fail("no member {member}")
+                fi
+            esac
+        si
+    si
+si

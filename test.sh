@@ -19,6 +19,17 @@ export here
 check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run=
 
+    # The one kind that runs on Linux.
+    if [[ "$name" == format ]]; then
+        mkdir -p "$out"
+        if ! OUT="$out" "$here/format/test.sh" > "$out/log" 2>&1; then
+            echo "failed: format:"; tail -20 "$out/log"
+            return 1
+        fi
+        echo "passed: format"
+        return
+    fi
+
     case "$name" in
         hello)   file="$here/src/hello.ghul"; expected=('hello from ghūl') ;;
         works/*) file="$here/tests/probe.ghul $here/tests/$name.ghul"; expected=('probe: works') ;;
@@ -75,7 +86,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(hello damaged several messages)
+    names=(format hello damaged several messages)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")
