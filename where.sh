@@ -1,17 +1,28 @@
 #!/usr/bin/env bash
-# Copies its input, adding to each place in the kernel's image, `image+0x1234`, the
-# name of the function there, from the symbols in the kernel that was built.
+# Copies its input, adding to each place in the kernel's image, `image+0x1234`, or in the
+# program it runs, `program+0x1234`, the name of the function there.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-kernel="${OUT:-$here/out}/kernel.elf"
+out="${OUT:-$here/out}"
 names=()
+program_names=()
+PROGRAMS_START=0x8000000000
 
 while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ image\+(0x[0-9a-f]+) ]]; then
+    if [[ "$line" =~ (image|program)\+(0x[0-9a-f]+) ]]; then
+        place=$((BASH_REMATCH[2])); name=
+
         # Sorted by address, on the first place only.
-        [[ ${#names[@]} != 0 ]] || mapfile -t names < <(nm -n --defined-only "$kernel" | grep -i ' t ')
-        place=$((BASH_REMATCH[1])); name=
-        for entry in "${names[@]}"; do
+        if [[ "${BASH_REMATCH[1]}" == image ]]; then
+            [[ ${#names[@]} != 0 ]] || mapfile -t names < <(nm -n --defined-only "$out/kernel.elf" | grep -i ' t ')
+            entries=("${names[@]}")
+        else
+            [[ ${#program_names[@]} != 0 ]] || mapfile -t program_names < <(nm -n --defined-only "$out/program/program.elf" | grep -i ' t ')
+            entries=("${program_names[@]}")
+            place=$((place + PROGRAMS_START))
+        fi
+
+        for entry in "${entries[@]}"; do
             (( 16#${entry%% *} <= place )) || break
             name="${entry#* ? }"
         done

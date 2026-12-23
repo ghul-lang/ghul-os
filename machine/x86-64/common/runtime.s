@@ -1,7 +1,8 @@
-# The entry points of libghul that compiled ghūl code refers to, for a kernel with
-# one thread. Those that can't work stop the kernel, and name what was asked for and
+# The entry points of libghul that compiled ghūl code refers to, for the
+# kernel or a program, with one thread. Those that can't work stop it, and name what was asked for and
 # where. The collector in ghūl's core library defines the ones that
-# allocate, and asks for its memory in src/memory.ghul.
+# allocate. What this is linked with has the functions named host_, to write and to give
+# the collector memory. PROGRAM is defined for a program, which can't stop interrupts.
 
 .macro stub name
 .globl "\name"
@@ -27,7 +28,9 @@
 .set BLOCK, 152
 .macro capture
     pushfq
+    .ifndef PROGRAM
     cli
+    .endif
     sub     $BLOCK - 8, %rsp
     mov     %rbx, 24(%rsp)
     mov     %rbp, 48(%rsp)
@@ -46,14 +49,14 @@
 refused:
     capture
     mov     %rsp, %rsi
-    call    kernel_refused
+    call    host_refused
     ud2
 
 .globl machine_write_calls
 machine_write_calls:
     capture
     mov     %rsp, %rdi
-    call    kernel_write_calls
+    call    host_write_calls
     add     $BLOCK - 8, %rsp
     popfq
     ret
@@ -61,7 +64,7 @@ machine_write_calls:
 stub $ghul_throw
     capture
     mov     %rsp, %rdi
-    call    kernel_throw
+    call    host_throw
     ud2
 
 # What the code that handles an exception is given is the exception.
@@ -94,6 +97,16 @@ null_reference_used:
     .cfi_endproc
 .globl null_reference_used
 
+# machine_copy(from, to, length)
+.globl machine_copy
+machine_copy:
+    .cfi_startproc
+    xchg    %rdi, %rsi
+    mov     %rdx, %rcx
+    rep movsb
+    ret
+    .cfi_endproc
+
 # machine_enter(registers, place, exception, flags)
 .globl machine_enter
 machine_enter:
@@ -124,17 +137,17 @@ collect_every:
 
 .globl mmap
 mmap:
-    jmp     kernel_take
+    jmp     host_take
 
 .globl munmap
 munmap:
-    jmp     kernel_give_back
+    jmp     host_give_back
 
 stub $libghul_out_of_memory
-    jmp     kernel_out_of_memory
+    jmp     host_out_of_memory
 
 # The collector refuses a call into ghūl from a thread other than the one that started
-# it. The kernel is called before it is started, when it takes that thread to be 0.
+# it. The kernel and a program are called before it is started, when it takes that thread to be 0.
 .globl pthread_self
 pthread_self:
     xor     %eax, %eax
@@ -228,7 +241,7 @@ stub $ghul_host_math_sqrt
 
 # $ghul_host_write(units, count, stream)
 stub $ghul_host_write
-    jmp     kernel_write
+    jmp     host_write
 
 # A call from ghūl to foreign code. The collector needs to know nothing about it.
 stub $ghul_foreign_call_begin
@@ -236,14 +249,14 @@ stub $ghul_foreign_call_end
     xor     %eax, %eax
     ret
 
-# The tables of calls name this, but the kernel's own unwinder doesn't use it.
+# The tables of calls name this, but common/unwinder.ghul doesn't use it.
 refuse $ghul_personality, "the C library's unwinder was used"
 
 # Called only when an exception reaches a function that was called from outside ghūl.
 refuse $ghul_host_exit, "an exception left ghūl"
 refuse $libghul_refuse_foreign_thread, "another thread called ghūl"
 
-# The text that goes with that. The kernel writes its own.
+# The text that goes with that. common/exceptions.ghul writes its own.
 stub write
     mov     %rdx, %rax
     ret

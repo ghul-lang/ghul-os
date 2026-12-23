@@ -1,0 +1,50 @@
+# Where a program starts, on the stack the kernel gave it, and its kernel calls.
+
+.section .text
+.globl _start
+_start:
+    and     $-16, %rsp
+    call    program_start
+    call    "$ghul_entry"
+    mov     %eax, %ebx
+    call    "$ghul_exit_sweep"
+    mov     %ebx, %edi
+
+# machine_stop(status): ends the program.
+.globl machine_stop
+machine_stop:
+    mov     $0x102, %eax
+    syscall
+    ud2
+
+# word program_kernel_call(number, a, b, c). The instruction overwrites rcx and r11.
+.globl program_kernel_call
+program_kernel_call:
+    mov     %rdi, %rax
+    mov     %rsi, %rdi
+    mov     %rdx, %rsi
+    mov     %rcx, %rdx
+    syscall
+    ret
+
+.macro address name, symbol
+.globl \name
+\name:
+    lea     \symbol(%rip), %rax
+    ret
+.endm
+
+# ghul-link defines these. The headers come first and the code after what is only read.
+address machine_image_start, __ehdr_start
+address machine_code_start, __ehdr_start
+address machine_code_end, etext
+address machine_call_table, __eh_frame_hdr_start
+address machine_throw_null_reference, null_reference_used
+
+# There are no arguments, and there is no environment.
+.irp name, argument_count, argument, environment_count, environment_name, environment_lookup
+.globl "$ghul_host_\name"
+"$ghul_host_\name":
+.endr
+    xor     %eax, %eax
+    ret

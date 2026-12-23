@@ -7,7 +7,10 @@
 # - 255, which the interrupt controller raises when an interrupt went away: nothing.
 
 .set CODE, 8
-.set TASK, 24
+.set DATA, 16
+.set PROGRAM_DATA, 24
+.set PROGRAM_CODE, 32
+.set TASK, 40
 .set FAULTS, 32
 .set HANDLERS, 49
 .set SPURIOUS, 255
@@ -65,7 +68,7 @@ faults_on:
     push    $CODE
     push    %rax
     lretq
-2:  mov     $16, %eax
+2:  mov     $DATA, %eax
     mov     %eax, %ds
     mov     %eax, %es
     mov     %eax, %ss
@@ -129,6 +132,8 @@ save:
     and     $-16, %rsp
     cld
     call    machine_fault
+    cmpb    $0, program_is_ended(%rip)
+    jne     program_leave
     mov     %rbx, %rsp
     mov     (%rsp), %rax
     mov     8(%rsp), %rdx
@@ -161,6 +166,7 @@ interrupt:
     sub     $512, %rsp
     and     $-16, %rsp
     fxsave64 (%rsp)
+    ldmxcsr default_mode(%rip)
     cld
     call    machine_interrupt
     fxrstor64 (%rsp)
@@ -195,6 +201,127 @@ interrupts_wait:
     sti
     hlt
     ret
+
+# calls_on(): has the processor's syscall instruction run program_call.
+.globl calls_on
+calls_on:
+    mov     $0xC0000080, %ecx               # EFER: turn the instruction on
+    rdmsr
+    or      $1, %eax
+    wrmsr
+    mov     $0xC0000081, %ecx               # STAR: the segments either way
+    xor     %eax, %eax
+    mov     $((PROGRAM_DATA - 8) | 3) << 16 | CODE, %edx
+    wrmsr
+    lea     program_call(%rip), %rax        # LSTAR: where it goes
+    mov     %rax, %rdx
+    shr     $32, %rdx
+    mov     $0xC0000082, %ecx
+    wrmsr
+    mov     $0x44700, %eax                  # FMASK: flags it clears, interrupts among them
+    xor     %edx, %edx
+    mov     $0xC0000084, %ecx
+    wrmsr
+    ret
+
+# program_run(start, stack): runs a program until it ends. Interrupts and kernel calls use
+# this stack from here down while it runs, and program_leave returns from here.
+.globl program_run
+program_run:
+    pushfq
+    push    %rbx
+    push    %rbp
+    push    %r12
+    push    %r13
+    push    %r14
+    push    %r15
+    cli
+    mov     %rsp, kernel_stack(%rip)
+    mov     %rsp, task + 4(%rip)
+    movb    $0, program_is_ended(%rip)
+    push    $PROGRAM_DATA | 3
+    push    %rsi
+    push    $0x202                          # interrupts on
+    push    $PROGRAM_CODE | 3
+    push    %rdi
+
+    # Nothing of the kernel's is left in the registers.
+    fninit
+    ldmxcsr default_mode(%rip)
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    pxor    %xmm\n, %xmm\n
+    .endr
+    .irp r, eax, ebx, ecx, edx, esi, edi, ebp, r8d, r9d, r10d, r11d, r12d, r13d, r14d, r15d
+    xor     %\r, %\r
+    .endr
+    iretq
+
+# program_end(): has the running program not carry on, once the kernel is done with what
+# it asked for or did.
+.globl program_end
+program_end:
+    movb    $1, program_is_ended(%rip)
+    ret
+
+program_leave:
+    cli
+    cld
+    movb    $0, program_is_ended(%rip)
+    ldmxcsr default_mode(%rip)
+    mov     kernel_stack(%rip), %rsp
+    pop     %r15
+    pop     %r14
+    pop     %r13
+    pop     %r12
+    pop     %rbp
+    pop     %rbx
+    popfq
+    ret
+
+# A kernel call: the number in rax, up to three arguments in rdi, rsi and rdx, and the
+# result in rax. Every other register but rcx and r11, which the instruction itself uses,
+# is as it was afterwards.
+program_call:
+    mov     %rsp, program_stack(%rip)
+    mov     kernel_stack(%rip), %rsp
+    push    program_stack(%rip)
+    push    %rcx
+    push    %r11
+    push    %rdi
+    push    %rsi
+    push    %rdx
+    push    %r8
+    push    %r9
+    push    %r10
+    push    %rbx
+    mov     %rsp, %rbx
+    sub     $512, %rsp
+    and     $-16, %rsp
+    fxsave64 (%rsp)
+    ldmxcsr default_mode(%rip)
+    sti
+    mov     %rcx, %r8
+    mov     %rdx, %rcx
+    mov     %rsi, %rdx
+    mov     %rdi, %rsi
+    mov     %rax, %rdi
+    call    kernel_call
+    cli
+    cmpb    $0, program_is_ended(%rip)
+    jne     program_leave
+    fxrstor64 (%rsp)
+    mov     %rbx, %rsp
+    pop     %rbx
+    pop     %r10
+    pop     %r9
+    pop     %r8
+    pop     %rdx
+    pop     %rsi
+    pop     %rdi
+    pop     %r11
+    pop     %rcx
+    pop     %rsp
+    sysretq
 
 # word timestamp()
 .globl timestamp
@@ -233,6 +360,8 @@ segments:
     .quad   0
     .quad   0x00AF9A000000FFFF              # code
     .quad   0x00CF92000000FFFF              # data
+    .quad   0x00CFF2000000FFFF              # a program's data
+    .quad   0x00AFFA000000FFFF              # a program's code
     .quad   0x0000890000000067              # the task segment, 104 bytes long
     .quad   0
 segments_end:
@@ -242,7 +371,17 @@ task:
     .skip   102
     .word   104                             # no table of ports
 
+default_mode:
+    .long   0x1F80                          # no floating point operation is a fault
+
 .section .bss
+.balign 8
+kernel_stack:
+    .skip   8
+program_stack:
+    .skip   8
+program_is_ended:
+    .skip   1
 .balign 16
 handlers:
     .skip   256 * 16

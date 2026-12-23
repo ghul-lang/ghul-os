@@ -3,19 +3,22 @@
 // There it also declares, in this namespace:
 //
 // - page_tables() -> PageTables: page tables with nothing mapped
+// - PROGRAMS_START, PROGRAMS_END: word: the addresses a program can use, which the kernel
+//   doesn't
 // - start_timer(tables: PageTables) -> Timer: the machine's timer, running
-// - REGISTERS: int: how many registers the tables of calls number, with the place in the
-//   code, numbered PLACE. The stack pointer is numbered STACK
 namespace Machine is
-    /// How the kernel can use a page of memory.
+    /// How a page of memory can be used. Only the kernel can use the first three kinds.
     enum Access is
         READ_WRITE,
         EXECUTE,
         /// The page isn't memory but a device's registers.
         DEVICE,
+        PROGRAM_READ,
+        PROGRAM_READ_WRITE,
+        PROGRAM_EXECUTE,
     si
 
-    /// The mapping from the addresses the kernel uses to physical memory.
+    /// The mapping from the addresses the kernel and one program use to physical memory.
     trait PageTables is
         /// Maps `length` bytes of addresses from `address` to the physical memory
         /// from `physical`. All three are multiples of `Memory.PAGE`. An address
@@ -27,6 +30,17 @@ namespace Machine is
 
         /// Has the processor use this mapping.
         activate()
+
+        /// Gives page tables with the kernel's memory mapped as it is here, and no
+        /// program's.
+        for_program() -> PageTables
+
+        /// Whether a program can use every one of `length` bytes from `address`.
+        allows_program(address: word, length: word, is_writing: bool) -> bool
+
+        /// Gives back the memory of tables that `for_program` gave. The processor must not
+        /// be using them.
+        release()
     si
 
     /// What keeps the time. It interrupts the processor `Clock.RATE` times a second,
@@ -49,32 +63,25 @@ namespace Machine is
     @extern("", "interrupts_off")
     interrupts_off()
 
-    /// Writes the calls that led to this one, by `Faults.write_calls`.
-    @extern("", "machine_write_calls")
-    write_calls()
-
-    /// The table of functions the linker made for the unwinder.
-    @extern("", "machine_call_table")
-    call_table() -> word
-
-    /// Carries on at `place` with an exception, as the code that handles it expects.
-    ///
-    /// - registers: the registers to have there, in the order the unwinder has them
-    /// - flags: what throwing saved, which says whether interrupts were on
-    @extern("", "machine_enter")
-    enter(registers: word, place: word, exception: word, flags: word)
-
-    /// Copies `length` bytes, a multiple of 8, between two places that don't overlap.
-    @extern("", "machine_copy")
-    copy(from: word, to: word, length: word)
-
-    /// Prepares the collector, which allocates every object.
-    @extern("", "machine_start_collector")
-    start_collector()
-
     /// Sets `length` bytes to zero.
     @extern("", "machine_clear")
     clear(address: word, length: word)
+
+    /// Has the processor accept kernel calls, and hand them to `Programs.call`.
+    @extern("", "calls_on")
+    calls_on()
+
+    /// The executable held in the kernel's image, and its length, or 0.
+    @extern("", "machine_program_file")
+    program_file() -> word
+
+    @extern("", "machine_program_length")
+    program_length() -> word
+
+    /// Runs a program from `start`, without the kernel's privileges, until
+    /// `Programs.is_ended`.
+    @extern("", "program_run")
+    run_program(start: word, stack: word)
 
     /// Has every fault reported, from now on, by `Faults`.
     @extern("", "faults_on")
@@ -87,21 +94,6 @@ namespace Machine is
     /// Calls a firmware function with up to five arguments, and gives its status.
     @extern("", "firmware_call")
     firmware_call(function: word, a: word, b: word, c: word, d: word, e: word) -> word
-
-    /// Stops the machine. Under QEMU the status decides its exit status.
-    @extern("", "machine_stop")
-    stop(status: int)
-
-    /// Where the kernel's image starts. Every address below is in it.
-    @extern("", "machine_image_start")
-    image_start() -> word
-
-    /// Where the kernel's code starts and ends.
-    @extern("", "machine_code_start")
-    code_start() -> word
-
-    @extern("", "machine_code_end")
-    code_end() -> word
 
     /// The page below the kernel's stack, which is left unmapped.
     @extern("", "machine_stack_guard")

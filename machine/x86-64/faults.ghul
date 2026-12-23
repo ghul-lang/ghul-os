@@ -2,14 +2,11 @@ namespace Machine is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    REGISTERS: int => 17
-    STACK: int => 7
-    PLACE: int => 16
-
     // Offsets in what the fault handlers in interrupts.s save.
     SAVED_VECTOR: int => 136
     SAVED_ERROR: int => 144
     SAVED_PLACE: int => 152
+    SAVED_CODE_SEGMENT: int => 160
     SAVED_STACK: int => 176
 
     PAGE_FAULT: int => 14
@@ -36,8 +33,14 @@ namespace Machine is
         let place = read[word](saved, SAVED_PLACE)
         let stack = read[word](saved, SAVED_STACK)
 
+        // The segment's low two bits are 3 in a program, and 0 in the kernel.
+        if read[word](saved, SAVED_CODE_SEGMENT) & 3w != 0w then
+            _program_fault(saved, vector, error, place, stack)
+            return
+        fi
+
         if
-            vector == PAGE_FAULT /\ _fault_address() < Memory.PAGE /\ Faults.is_code(place) /\ !Faults.is_reporting /\
+            vector == PAGE_FAULT /\ _is_null(_fault_address()) /\ Faults.is_code(place) /\ !Faults.is_reporting /\
             stack > stack_guard() + Memory.PAGE * 2w /\ stack <= stack_end()
         then
             // Called from just after where the instruction starts, since what called is
@@ -81,10 +84,40 @@ namespace Machine is
         stop(2)
     si
 
+    // The highest addresses are negative.
+    _is_null(address: word) -> bool => address >= 0w /\ address < Memory.PAGE
+
+    // Has the program throw for a null reference, if it asked to. Any other fault ends it.
+    _program_fault(saved: word, vector: int, error: word, place: word, stack: word) is
+        let is_page_fault = vector == PAGE_FAULT
+        let address = if is_page_fault then _fault_address() else 0w fi
+
+        if is_page_fault /\ _is_null(address) /\ Programs.can_throw(stack - 8w) then
+            write(stack - 8w, 0, place + 1w)
+            write(saved, SAVED_STACK, stack - 8w)
+            write(saved, SAVED_PLACE, Programs.null_handler)
+            return
+        fi
+
+        if !is_page_fault then
+            Programs.stop_for(_name(vector), place)
+        elif _is_null(address) then
+            Programs.stop_for("a null reference was used", place)
+        elif Programs.is_below_stack(address) then
+            Programs.stop_for("the stack is full", place)
+        else
+            Programs.stop_for("memory was used that can't be", place)
+        fi
+
+        if is_page_fault then
+            _write_use(address, error)
+        fi
+    si
+
     _page_fault(address: word, error: word) is
         let guard = stack_guard()
 
-        if address < Memory.PAGE then
+        if _is_null(address) then
             Faults.begin("a null reference was used")
         elif address >= guard /\ address < guard + Memory.PAGE then
             Faults.begin("the stack is full")
@@ -92,6 +125,10 @@ namespace Machine is
             Faults.begin("memory was used that can't be")
         fi
 
+        _write_use(address, error)
+    si
+
+    _write_use(address: word, error: word) is
         // The processor sets bit 1 for a write and bit 4 for an instruction.
         Console.write(
             if error & 16w != 0w then

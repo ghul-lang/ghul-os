@@ -1,0 +1,51 @@
+// Damages each byte of a program's headers in several ways, and loads it. The kernel must
+// refuse it or load it, and have all its memory afterwards.
+namespace Kernel is
+    run() is
+        let file = Machine.program_file()
+        let length = Machine.program_length()
+        let copy = Memory.take_run(length)
+
+        Machine.copy(file, copy, length)
+
+        load(copy, length)
+
+        let held = Memory.free + Memory.used
+        let loaded mut = 0
+
+        for at in 0..64 + 7 * 56 do
+            let was = Ghul.Interop.read[ubyte](copy, at)
+
+            for value in [0ub, 1ub, 0x7Fub, 0x80ub, 0xFFub, was + 1ub, was - 1ub] do
+                Ghul.Interop.write(copy, at, value)
+
+                if load(copy, length) then
+                    loaded = loaded + 1
+                fi
+            od
+
+            Ghul.Interop.write(copy, at, was)
+        od
+
+        for short in [0w, 1w, 63w, 64w, 100w, 455w, 456w, 5000w, length - 1w] do
+            load(copy, short)
+        od
+
+        IO.Std.write_line("loaded {loaded}")
+        Console.write_line(if Memory.free + Memory.used == held then "kernel: has all its memory" else "kernel: lost memory" fi)
+        Console.write_line("kernel: works")
+    si
+
+    load(file: word, length: word) -> bool is
+        let program = Programs.PROGRAM(Programs.kernel_tables.for_program())
+
+        try
+            Executable.load(program, file, length)
+            return true
+        catch e: Executable.EXCEPTION
+            return false
+        finally
+            program.release()
+        yrt
+    si
+si

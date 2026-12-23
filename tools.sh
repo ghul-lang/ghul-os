@@ -5,10 +5,14 @@ newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1; }
 
 GHUL_COMPILER="${GHUL_COMPILER:-$(newest "$HOME"/.cache/ghul-cli/compilers/llvm/*/ghul-compiler)}"
 export GHUL_LLVM="${GHUL_LLVM:-$(newest "$HOME"/.cache/ghul-native-gate/ghul-llvm/*/*/bin/ghul-llvm)}"
+GHUL_LINK="${GHUL_LINK:-$root/../ghul-link/out/ghul-link}"
 GHUL_RUNTIME="${GHUL_RUNTIME:-$root/../ghul-runtime}"
 
 # compile_object <directory> <source>...: writes program.ll and program.o there, with
 # ghūl's own collector.
+# NO_ALLOCATE names ghūl functions that must not allocate or throw, nor reach anything that
+# does, and NO_ALLOCATE_EXTERNS the assembly functions they can call. The build fails if
+# they do.
 # The processor is plain x86-64, because the firmware doesn't turn AVX on.
 compile_object() {
     local directory="$1"; shift
@@ -26,6 +30,18 @@ compile_object() {
     # otherwise lets a function use.
     sed -i -E 's/^(define .*\))/\1 noredzone/' "$directory/program.ll"
 
+    # ghul-llvm checks what has this attribute, which is meant for the collector's code.
+    # Without optimization there are tests left in that can't fail, so it isn't checked.
+    local name
+    [[ "${OPTIMISE:-2}" == 0 ]] && local NO_ALLOCATE=
+    for name in ${NO_ALLOCATE:-}; do
+        grep -q "^define .*@$name(" "$directory/program.ll" || { echo "there is no function $name to check" >&2; return 1; }
+        sed -i -E "/^define .*@$name\(/s/ noredzone/ noredzone noinline \"ghul-no-allocate\"/" "$directory/program.ll"
+    done
+    for name in ${NO_ALLOCATE_EXTERNS:-}; do
+        sed -i -E "/^declare .*@$name\(/s/\)([^)]*)$/)\1 \"ghul-no-allocate\"/" "$directory/program.ll"
+    done
+
     # The first run optimizes, and adds the list of references the collector reads.
     # Only whole-obj compiles position-independent code, and it can't be asked for with
     # that collector, so the second run only compiles. whole-obj also links in the C
@@ -34,4 +50,28 @@ compile_object() {
     "$GHUL_LLVM" --emit=whole-obj --keep --cpu=x86-64 "-O${OPTIMISE:-2}" --passes=verify -o "$directory/whole.o" "$directory/rooted.ll"
     mv "$directory/whole.o.o" "$directory/program.o"
     rm -f "$directory/whole.o" "$directory/whole.o.bc" "$directory/rooted.ll"
+}
+
+# build_program <directory> <source or assembly>...: builds program.elf there, which the
+# kernel can run. It is linked where src/programs.ghul has a program's addresses start.
+build_program() {
+    local directory="$1" file object sources=() assembly=() objects=(); shift
+    local machine="$root/machine/x86-64"
+    mkdir -p "$directory"
+
+    for file in "$@"; do
+        if [[ "$file" == *.s ]]; then assembly+=("$file"); else sources+=("$file"); fi
+    done
+
+    NO_ALLOCATE="Memory.take Memory.give_back Console.write_text" \
+    NO_ALLOCATE_EXTERNS="program_kernel_call" \
+        compile_object "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}"
+
+    for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
+        object="$directory/$(basename "$file" .s).o"
+        as --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" "$file" -o "$object"
+        objects+=("$object")
+    done
+
+    "$GHUL_LINK" --base 0x8000000000 -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
 }

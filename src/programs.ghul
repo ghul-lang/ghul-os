@@ -1,0 +1,236 @@
+// Runs a program in an address space of its own, without the kernel's privileges. It gets
+// everything else it needs through kernel calls.
+//
+// One program runs at a time, and what started it waits for it to end.
+namespace Programs is
+    use Ghul.Interop.read
+
+    /// How a program ended.
+    union Ending is
+        /// It asked to, with this status.
+        EXITED(status: int);
+        /// The kernel stopped it, and has said why.
+        STOPPED;
+        /// The kernel couldn't run it.
+        REFUSED(why: string);
+    si
+
+    // Where things are in a program's addresses. It is linked to be loaded at the start.
+    STACK_SIZE: word => 0x4_0000w
+    STACK_END: word => Machine.PROGRAMS_END - Memory.PAGE
+    STACK_START: word => STACK_END - STACK_SIZE
+    HEAP_START: word => Machine.PROGRAMS_START + 0x40_0000_0000w
+
+    // What a program can't have, so that the kernel doesn't run out.
+    RESERVE: word => 0x80_0000w
+
+    /// Memory a program has: `length` bytes at `address`, held from `physical`.
+    struct PIECE(address: word, physical: word, length: word)
+
+    class PROGRAM(tables: Machine.PageTables) is
+        pieces: Collections.LIST[PIECE]
+
+        /// Where the next memory it asks for goes. Addresses aren't used twice.
+        next: word public
+
+        ending: Ending? public
+
+        init(..) is
+            pieces = Collections.LIST[PIECE]()
+            next = HEAP_START
+        si
+
+        /// Gives it zeroed memory at `address`, and says where the kernel can reach that, or
+        /// 0 if there isn't enough.
+        add(address: word, length: word, access: Machine.Access) -> word is
+            let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+            if size < length \/ Memory.free < RESERVE \/ size > Memory.free - RESERVE then
+                return 0w
+            fi
+
+            let physical = Memory.take_run(size)
+
+            if physical != 0w then
+                pieces.add(PIECE(address, physical, size))
+                tables.map(address, physical, size, access)
+            fi
+
+            physical
+        si
+
+        /// Gives back the memory that starts at `address`, all of which it has to be.
+        remove(address: word, length: word) -> bool is
+            for i in 0..pieces.count do
+                let piece = pieces[i]
+
+                if piece.address == address /\ length > 0w /\ length <= piece.length /\ length + Memory.PAGE > piece.length then
+                    let at mut = 0w
+
+                    while at < piece.length do
+                        tables.unmap(address + at)
+                        at = at + Memory.PAGE
+                    od
+
+                    Memory.give_back_run(piece.physical, piece.length)
+                    pieces.remove_at(i)
+
+                    return true
+                fi
+            od
+
+            false
+        si
+
+        release() is
+            for piece in pieces do
+                Memory.give_back_run(piece.physical, piece.length)
+            od
+
+            tables.release()
+        si
+    si
+
+    /// The mapping used when no program runs.
+    kernel_tables: Machine.PageTables public
+    _current: PROGRAM?
+
+    /// Prepares to run programs.
+    open(tables: Machine.PageTables) is
+        kernel_tables = tables
+        Machine.calls_on()
+    si
+
+    /// Loads the executable held at `file`, runs it, and waits for it to end.
+    run(file: word, length: word) -> Ending is
+        let program = PROGRAM(kernel_tables.for_program())
+        let ending = _run(program, file, length)
+
+        program.release()
+
+        ending
+    si
+
+    _run(program: PROGRAM, file: word, length: word) -> Ending is
+        let start: word mut
+
+        try
+            start = Executable.load(program, file, length)
+        catch e: Executable.EXCEPTION
+            return Ending.REFUSED(e.message)
+        yrt
+
+        if program.add(STACK_START, STACK_SIZE, Machine.Access.PROGRAM_READ_WRITE) == 0w then
+            return Ending.REFUSED("there isn't enough memory")
+        fi
+
+        _current = program
+        null_handler = 0w
+        program.tables.activate()
+
+        // As if it had been called, 8 bytes below a multiple of 16.
+        Machine.run_program(start, STACK_END - 8w)
+
+        kernel_tables.activate()
+        _current = null
+
+        program.ending ?? Ending.STOPPED
+    si
+
+    /// Whether the running program has asked to throw for a null reference, and can be
+    /// given the address `slot` on its stack.
+    can_throw(slot: word) -> bool =>
+        null_handler != 0w /\ slot % 8w == 0w /\ slot >= STACK_START /\ slot < STACK_END
+
+    /// Where the running program throws for a null reference, or 0. It isn't in PROGRAM,
+    /// because what deals with a fault mustn't use an object, which could be null.
+    null_handler: word
+
+    is_below_stack(address: word) -> bool => address < STACK_START /\ address >= STACK_START - 0x1_0000w
+
+    @extern("", "program_end")
+    _end()
+
+    /// Ends the running program, once the kernel is done with what it did, and says why.
+    ///
+    /// - place: where in the program that was
+    stop_for(why: string, place: word) is
+        Console.write_line("")
+        Console.write("program stopped: ")
+        Console.write_line(why)
+        Console.write("  at ")
+
+        if place >= Machine.PROGRAMS_START /\ place < HEAP_START then
+            Console.write("program+")
+            Console.write_address(place - Machine.PROGRAMS_START)
+        else
+            Console.write_address(place)
+        fi
+
+        Console.write_line("")
+        _end()
+    si
+
+    // The kernel calls. A number is the version of the calls, 256 times, and which it is.
+    // A change that a program built before it would notice needs a new version.
+    WRITE: word => 0x101w
+    EXIT: word => 0x102w
+    TAKE_MEMORY: word => 0x103w
+    GIVE_BACK_MEMORY: word => 0x104w
+    THROW_FOR_NULL: word => 0x105w
+
+    /// Does what the running program asks. Nothing it passes is trusted. A word has a sign,
+    /// so a check that a number isn't too large has to check that it isn't negative too.
+    /// interrupts.s calls this, with interrupts on.
+    ///
+    /// - place: where in the program the call returns to
+    @export("kernel_call")
+    call(number: word, a: word, b: word, c: word, place: word) -> word is
+        let program = _current!
+
+        if number == WRITE then
+            // The address of `b` bytes of UTF-8 to write to the console.
+            if !program.tables.allows_program(a, b, false) then
+                stop_for("a kernel call was given memory that isn't the program's", place)
+                return 0w
+            fi
+
+            let i mut = 0w
+
+            while i < b do
+                Console.write_byte(int(read[ubyte](a + i, 0)))
+                i = i + 1w
+            od
+        elif number == EXIT then
+            program.ending = Ending.EXITED(int(a))
+            _end()
+        elif number == TAKE_MEMORY then
+            // At least `a` bytes, zeroed. Gives their address, or 0 if there aren't enough.
+            let address = program.next
+
+            if a <= 0w \/ a > STACK_START - 0x1_0000w - address \/ program.add(address, a, Machine.Access.PROGRAM_READ_WRITE) == 0w then
+                return 0w
+            fi
+
+            program.next = address + (a + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+            return address
+        elif number == GIVE_BACK_MEMORY then
+            // All of what one TAKE_MEMORY gave. Gives 1 if it was that, or 0.
+            return if a >= HEAP_START /\ a < program.next /\ program.remove(a, b) then 1w else 0w fi
+        elif number == THROW_FOR_NULL then
+            // Where to carry on when a null reference is used, as if the code that used it
+            // had called there.
+            if !program.tables.allows_program(a, 1w, false) then
+                stop_for("a kernel call was given memory that isn't the program's", place)
+                return 0w
+            fi
+
+            null_handler = a
+        else
+            stop_for("it made a kernel call that this kernel doesn't have", place)
+        fi
+
+        return 0w
+    si
+si

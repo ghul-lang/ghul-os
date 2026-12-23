@@ -1,18 +1,15 @@
-// The kernel's memory: the largest range the firmware left free, in pages. The collector
-// is given runs of pages from its start up, and page tables come from its end down. The
-// collector keeps the pages it puts objects in and uses them again, so what is given
-// back here is only its own tables, as they grow.
+// The machine's memory: the largest range the firmware left free, in runs of pages. The
+// kernel's collector, page tables and programs are given runs from it, and give them back.
+// The kernel's collector keeps the pages it puts objects in and uses them again, so all it
+// gives back is its own tables, as they grow.
 namespace Memory is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
     PAGE: word => 4096w
 
-    // What was never given out.
-    _next: word
-    _end: word
-
-    // What was given back: each run starts with the address of the next and its length.
+    // The free runs, in the order of their addresses: each starts with the address of the
+    // next and its own length. No two touch.
     _runs: word
 
     _used: word
@@ -20,23 +17,35 @@ namespace Memory is
     // What was asked for the last time there wasn't enough.
     _refused: word
 
-    /// How much memory was never given out, in bytes.
-    free: word => _end - _next
+    /// How much memory is free, in bytes.
+    free: word is
+        let total mut = 0w
+        let run mut = _runs
+
+        while run != 0w do
+            total = total + read[word](run, 8)
+            run = read[word](run, 0)
+        od
+
+        return total
+    si
 
     /// How much the collector has, in bytes.
     used: word => _used
 
     /// Finds the memory to use. Nothing can be allocated before this.
     start() is
+        let start mut = 0w
         let longest mut = 0w
 
         for i in 0..Firmware.range_count do
             if Firmware.range_kind(i) == Firmware.FREE /\ Firmware.range_length(i) > longest then
                 longest = Firmware.range_length(i)
-                _next = Firmware.range_start(i)
-                _end = _next + longest
+                start = Firmware.range_start(i)
             fi
         od
+
+        _give_back(start, longest)
     si
 
     _rounded(length: word) -> word => (length + PAGE - 1w) & \(PAGE - 1w)
@@ -46,7 +55,7 @@ namespace Memory is
     ///
     /// - address, protection, flags, descriptor, offset: what mmap has. The collector
     ///   asks for private memory it can read and write, which is all this gives.
-    @export("kernel_take")
+    @export("host_take")
     take(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word is
         let size = _rounded(length)
         let result = _take(size)
@@ -89,46 +98,82 @@ namespace Memory is
             run = next
         od
 
-        if size > free then
-            return 0w
+        0w
+    si
+
+    /// Gives a run of zeroed pages at least `length` bytes long, for a program or a page
+    /// table, or 0 if there isn't one. `give_back_run` takes it back.
+    take_run(length: word) -> word is
+        let result = _take(_rounded(length))
+
+        if result != 0w then
+            Machine.clear(result, _rounded(length))
         fi
-
-        let result = _next
-
-        _next = _next + size
 
         result
     si
 
-    /// Takes a run of pages back. The collector calls this as munmap.
-    @export("kernel_give_back")
-    give_back(address: word, length: word) -> int is
-        write(address, 0, _runs)
-        write(address, 8, _rounded(length))
+    /// Takes back what `take_run` gave.
+    give_back_run(address: word, length: word) is
+        _give_back(address, _rounded(length))
+    si
 
-        _runs = address
+    /// Takes a run of pages back. The collector calls this as munmap.
+    @export("host_give_back")
+    give_back(address: word, length: word) -> int is
+        _give_back(address, _rounded(length))
         _used = _used - _rounded(length)
 
         0
     si
 
-    /// Gives a page of zeroed memory, for a page table.
+    // Puts a run among the free ones, and joins it to one that it touches.
+    _give_back(address: word, length: word) is
+        let before mut = 0w
+        let after mut = _runs
+
+        while after != 0w /\ after < address do
+            before = after
+            after = read[word](after, 0)
+        od
+
+        write(address, 0, after)
+        write(address, 8, length)
+        _join(address)
+
+        if before == 0w then
+            _runs = address
+        else
+            write(before, 0, address)
+            _join(before)
+        fi
+    si
+
+    // Joins a run to the next, if they touch.
+    _join(run: word) is
+        let next = read[word](run, 0)
+
+        if run + read[word](run, 8) == next then
+            write(run, 8, read[word](run, 8) + read[word](next, 8))
+            write(run, 0, read[word](next, 0))
+        fi
+    si
+
+    /// Gives a page of zeroed memory.
     take_page() -> word is
-        if free < PAGE then
+        let result = take_run(PAGE)
+
+        if result == 0w then
             _refused = PAGE
             run_out()
         fi
 
-        _end = _end - PAGE
-
-        Machine.clear(_end, PAGE)
-
-        _end
+        result
     si
 
     /// Reports that there is no more memory, and stops. The collector calls this when a
     /// collection didn't free enough.
-    @export("kernel_out_of_memory")
+    @export("host_out_of_memory")
     run_out() is
         Faults.begin("out of memory")
         Console.write("  ")

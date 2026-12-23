@@ -89,16 +89,6 @@ machine_clear:
     ret
     .cfi_endproc
 
-# machine_copy(from, to, length)
-.globl machine_copy
-machine_copy:
-    .cfi_startproc
-    xchg    %rdi, %rsi
-    mov     %rdx, %rcx
-    rep movsb
-    ret
-    .cfi_endproc
-
 .globl port_out
 port_out:
     mov     %edi, %edx

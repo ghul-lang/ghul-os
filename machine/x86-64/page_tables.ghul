@@ -23,10 +23,14 @@ namespace Machine.X86_64 is
         WRITABLE: word static => 2w
         NOT_CACHED: word static => 0x10w
         LARGE: word static => 0x80w
+        PROGRAMS: word static => 4w
         NOT_EXECUTABLE: word static => 1w << 63
         ADDRESS: word static => 0x000F_FFFF_FFFF_F000w
 
         LARGE_PAGE: word static => 0x20_0000w
+
+        // How much one entry of the last table maps, and one of the root.
+        ROOT_ENTRY: word static => 0x80_0000_0000w
 
         _root: word
 
@@ -41,6 +45,9 @@ namespace Machine.X86_64 is
                 when Access.READ_WRITE then WRITABLE | NOT_EXECUTABLE
                 when Access.EXECUTE then 0w
                 when Access.DEVICE then WRITABLE | NOT_EXECUTABLE | NOT_CACHED
+                when Access.PROGRAM_READ then PROGRAMS | NOT_EXECUTABLE
+                when Access.PROGRAM_READ_WRITE then PROGRAMS | WRITABLE | NOT_EXECUTABLE
+                when Access.PROGRAM_EXECUTE then PROGRAMS
                 esac)
             let done mut = 0w
 
@@ -63,6 +70,80 @@ namespace Machine.X86_64 is
         si
 
         activate() is _activate(_root) si
+
+        // A program has one entry of the root to itself. The rest refer to the kernel's
+        // own tables, so what the kernel maps later is mapped here too.
+        for_program() -> PageTables is
+            let result = PAGE_TABLES()
+
+            for i in 0..512 do
+                if i != PROGRAM_SLOT then
+                    write(result._root, i * 8, read[word](_root, i * 8))
+                fi
+            od
+
+            result
+        si
+
+        PROGRAM_SLOT: int static => int(PROGRAMS_START / ROOT_ENTRY)
+
+        allows_program(address: word, length: word, is_writing: bool) -> bool is
+            if address < PROGRAMS_START \/ address > PROGRAMS_END \/ length < 0w \/ length > PROGRAMS_END - address then
+                return false
+            fi
+
+            let needed = PRESENT | PROGRAMS | (if is_writing then WRITABLE else 0w fi)
+            let page mut = address / Memory.PAGE * Memory.PAGE
+
+            while page < address + length do
+                if _flags(page) & needed != needed then
+                    return false
+                fi
+
+                page = page + Memory.PAGE
+            od
+
+            true
+        si
+
+        // The flags of the entry that maps `address`, or 0. The tables above it allow
+        // everything, so it decides.
+        _flags(address: word) -> word is
+            let table mut = _root
+            let level mut = 3
+
+            do
+                let entry = read[word](_slot(table, address, level), 0)
+
+                if entry & PRESENT == 0w \/ level == 0 \/ entry & LARGE != 0w then
+                    return entry
+                fi
+
+                table = entry & ADDRESS
+                level = level - 1
+            od
+
+            0w
+        si
+
+        release() is
+            _release_under(read[word](_root, PROGRAM_SLOT * 8), 3)
+            Memory.give_back_run(_root, Memory.PAGE)
+        si
+
+        // Gives back the table an entry refers to, and the ones under it. The memory they
+        // map isn't theirs to give back.
+        _release_under(entry: word, level: int) is
+            if level == 0 \/ entry & PRESENT == 0w \/ entry & LARGE != 0w then
+                return
+            fi
+
+            for i in 0..512 do
+                _release_under(read[word](entry & ADDRESS, i * 8), level - 1)
+            od
+
+            Memory.give_back_run(entry & ADDRESS, Memory.PAGE)
+        si
 
         // Where the entry for `address` is in the tables `level` levels above the
         // last, making the tables on the way to it.
@@ -98,7 +179,9 @@ namespace Machine.X86_64 is
                 od
             fi
 
-            write(slot, 0, table | PRESENT | WRITABLE)
+            // The last entry decides what is allowed. A program's flag here gives it
+            // nothing of the kernel's, whose last entries don't have it.
+            write(slot, 0, table | PRESENT | WRITABLE | PROGRAMS)
 
             table
         si
@@ -107,4 +190,7 @@ si
 
 namespace Machine is
     page_tables() -> PageTables => X86_64.PAGE_TABLES()
+
+    PROGRAMS_START: word => 0x80_0000_0000w
+    PROGRAMS_END: word => 0x100_0000_0000w
 si

@@ -6,23 +6,35 @@ and runs ordinary ghūl with ghūl's own garbage collector. It has an unwinder o
 its own for exceptions. When something goes wrong it says what and where on the first serial
 port, and stops.
 
+It runs a program in an address space of its own, without the kernel's privileges. The program
+is ordinary ghūl, with its own heap, collector and exceptions, and asks the kernel to write and
+to end. If it does something it can't, the kernel stops it, says why, and carries on. One
+program runs at a time, and it is held in the kernel's image, since there is no disk yet.
+
 ```sh
 ./test.sh          # build and boot the kernel once for each test
 ./build.sh         # build out/esp/EFI/BOOT/BOOTX64.EFI
 ./run.sh           # boot what was built; KVM=1 uses the processor directly
+
+# a kernel that runs a program, and any assembly for it
+RUN=tests/programs/hello.ghul PROGRAM=tests/run-program.ghul ./build.sh
 COLLECT_EVERY=1 ./test.sh   # the same tests, collecting at every allocation, which is slow
 ./probes.sh        # try the features the kernel doesn't have yet
 ```
 
-It needs a native ghūl compiler, ghul-llvm, a ghul-runtime checkout, GNU binutils, QEMU and OVMF.
-`tools.sh` finds the first three, and has the variables that name them.
+It needs a native ghūl compiler, ghul-llvm, ghul-link, a ghul-runtime checkout, GNU binutils, QEMU
+and OVMF. `tools.sh` finds the first four, and has the variables that name them.
 
 ## layout
 
 - `src/`: the kernel, in ghūl. `machine.ghul` declares what it needs from the machine.
-- `machine/x86-64/`: what it needs, in ghūl and assembly. `runtime.s` stands in for libghul.
+- `program/`: what is linked into a program: how it starts, writes and gets memory.
+- `common/`: what both have: exceptions, reports and text.
+- `machine/x86-64/`: what the kernel needs, in ghūl and assembly. `program/` there is for a program,
+  and `common/` for both: its `runtime.s` stands in for libghul.
 - `tests/works/`: features of ghūl that work in the kernel.
 - `tests/stops/`: faults, and what the kernel says about each.
+- `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
 
 With `COLLECT_EVERY=1` the collector also overwrites what it frees, so a reference it missed
@@ -30,6 +42,13 @@ shows up as a wrong answer. `works/collected` allocates 1 GB, and then takes lon
 test is given.
 
 There is no C.
+
+## a kernel call
+
+A program puts a number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and executes
+`syscall`. The result is in `rax`. The number is the version of the calls, 1, times 256, and which
+call it is. `src/programs.ghul` has the five there are: write, end, take memory, give it back, and say
+where to carry on when a null reference is used.
 
 ## an uncaught exception
 

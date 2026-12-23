@@ -6,22 +6,35 @@
 # - tests/works/: a feature of ghūl gives the right answer in the kernel
 # - tests/stops/: a fault stops the kernel, and the report has each `// expect:` line,
 #   where * is anything
+# - tests/programs/: a program, with any assembly beside it, does what each `// expect:`
+#   line says when the kernel runs it, and the kernel carries on
+# - program-: a feature of ghūl from tests/works/ works in a program
+# - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export here
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run=
 
     case "$name" in
         hello)   file="$here/src/hello.ghul"; expected=('hello from ghūl') ;;
         works/*) file="$here/tests/probe.ghul $here/tests/$name.ghul"; expected=('probe: works') ;;
+        programs/*) file="$here/tests/run-program.ghul"; run="$here/tests/$name.ghul"
+                 [[ -e "$here/tests/$name.s" ]] && run="$run $here/tests/$name.s"
+                 mapfile -t expected < <(sed -n 's|^// expect: ||p' "$here/tests/$name.ghul")
+                 [[ ${#expected[@]} != 0 ]] && expected+=('kernel: has all its memory' 'kernel: works') ;;
+        damaged) file="$here/tests/run-damaged.ghul"; run="$here/tests/programs/hello.ghul"
+                 expected=('loaded *' 'kernel: has all its memory' 'kernel: works') ;;
+        program-*) file="$here/tests/run-program.ghul"
+                 run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
+                 expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
         stops/*) file="$here/tests/$name.ghul"; want=1
                  mapfile -t expected < <(sed -n 's|^// expect: ||p' "$file") ;;
     esac
 
     mkdir -p "$out"
-    if ! OUT="$out" PROGRAM="$file" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
@@ -51,10 +64,15 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(hello)
-    for file in "$here"/tests/{works,stops}/*.ghul; do
+    names=(hello damaged)
+    for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")
+    done
+
+    # Those that don't use the kernel itself.
+    for file in $(grep -LE 'Clock|Memory|Machine' "$here"/tests/works/*.ghul); do
+        names+=("program-$(basename "$file" .ghul)")
     done
 fi
 

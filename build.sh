@@ -5,6 +5,9 @@
 #   GHUL_LLVM       ghul-llvm (default: the newest in ghul's native gate cache)
 #   GHUL_RUNTIME    a ghul-runtime checkout (default: ../ghul-runtime)
 #   PROGRAM         the file that declares Kernel.run (default: src/hello.ghul)
+#   RUN             a ghūl program for the kernel to run, and any assembly for it (default:
+#                   none). It is linked as out/program/program.elf and held in the kernel
+#   GHUL_LINK       ghul-link (default: ../ghul-link/out/ghul-link)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, or 0
@@ -17,14 +20,26 @@ out="${OUT:-$here/out}"
 machine="$here/machine/x86-64"
 mkdir -p "$out/esp/EFI/BOOT"
 
-mapfile -t sources < <(ls "$here"/src/*.ghul "$machine"/*.ghul | grep -v '/hello\.ghul$')
-compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/src/hello.ghul"}
+mapfile -t sources < <(ls "$here"/{src,common}/*.ghul "$machine"/{,common/}*.ghul | grep -v '/hello\.ghul$')
+
+# An interrupt can arrive while the kernel allocates, the collector calls the next two, and
+# what calls the last doesn't expect a collection. What reports a fault mustn't allocate
+# either, but it can't be checked, because LLVM can't tell that reading its text won't throw.
+NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Kernel.write" \
+NO_ALLOCATE_EXTERNS="port_in port_out machine_clear model_register model_register_set" \
+    compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/src/hello.ghul"}
 
 objects=("$out/program.o")
+held=()
 
-for file in "$machine"/*.s; do
+if [[ -n "${RUN:-}" ]]; then
+    build_program "$out/program" $RUN
+    held=(--defsym WITH_PROGRAM=1 -I "$out/program")
+fi
+
+for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" "${held[@]}" "$file" -o "$object"
     objects+=("$object")
 done
 

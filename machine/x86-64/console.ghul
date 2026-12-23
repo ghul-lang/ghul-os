@@ -1,4 +1,4 @@
-// Text on the first serial port of a PC, as UTF-8. Nothing here allocates.
+// The first serial port of a PC.
 namespace Console is
     PORT: int => 0x3F8
     LINE_STATUS: int => PORT + 5
@@ -14,111 +14,18 @@ namespace Console is
         Ports.out(PORT + 2, 7)
     si
 
-    /// Writes the text and ends the line.
-    write_line(text: string) is
-        write(text)
-        write("\r\n")
-    si
-
-    write(text: string) is
-        let i mut = 0
-
-        while i < text.length do
-            let unit = int(text[i])
-
-            i = i + 1
-
-            write_unit(unit)
-        od
-    si
-
-    /// Writes UTF-16 code units from memory, with a return before each new line.
-    write_units(address: word, count: int) is
-        for i in 0..count do
-            let unit = int(Ghul.Interop.read[ushort](address, i * 2))
-
-            if unit == 10 then
-                write_byte(13)
-            fi
-
-            write_unit(unit)
-        od
-    si
-
-    // The first half of a character that takes two code units, or 0.
-    _first_half: int
-
-    /// Writes one UTF-16 code unit. The first half of a character is kept until the
-    /// second is written.
-    write_unit(unit: int) is
-        if unit >= 0xD800 /\ unit < 0xDC00 then
-            _first_half = unit
-        elif _first_half != 0 then
-            write_character(0x10000 + (_first_half - 0xD800) * 0x400 + unit - 0xDC00)
-            _first_half = 0
-        else
-            write_character(unit)
-        fi
-    si
-
-    /// Writes the bytes from `address` up to the first zero.
-    write_zero_terminated(address: word) is
-        let at mut = address
-
-        while Ghul.Interop.read[ubyte](at, 0) != 0ub do
-            write_byte(int(Ghul.Interop.read[ubyte](at, 0)))
-            at = at + 1w
-        od
-    si
-
-    /// Writes a whole number in decimal, without allocating.
-    write_number(value: word) is
-        if value >= 10w then
-            write_number(value / 10w)
-        fi
-
-        write_byte(int('0') + int(value % 10w))
-    si
-
-    /// Writes an address in hexadecimal, without allocating.
-    write_address(value: word) is
-        write("0x")
-        _write_hexadecimal(value)
-    si
-
-    _write_hexadecimal(value: word) is
-        if value >= 16w then
-            _write_hexadecimal(value / 16w)
-        fi
-
-        let digit = int(value % 16w)
-
-        write_byte(if digit < 10 then int('0') + digit else int('a') + digit - 10 fi)
-    si
-
-    write_character(code: int) is
-        if code < 0x80 then
-            write_byte(code)
-        elif code < 0x800 then
-            write_byte(0xC0 + code / 0x40)
-            write_continuation(code)
-        elif code < 0x10000 then
-            write_byte(0xE0 + code / 0x1000)
-            write_continuation(code / 0x40)
-            write_continuation(code)
-        else
-            write_byte(0xF0 + code / 0x40000)
-            write_continuation(code / 0x1000)
-            write_continuation(code / 0x40)
-            write_continuation(code)
-        fi
-    si
-
-    write_continuation(code: int) is
-        write_byte(0x80 + code % 0x40)
-    si
-
+    /// Writes a byte, with a return before a new line.
     write_byte(value: int) is
+        if value == 10 then
+            _send(13)
+        fi
+
+        _send(value)
+    si
+
+    flush() is si
+
+    _send(value: int) is
         while Ports.`in(LINE_STATUS) & READY_TO_SEND == 0 do
         od
 

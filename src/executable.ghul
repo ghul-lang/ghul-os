@@ -1,0 +1,101 @@
+// Loads an ELF executable for x86-64 that isn't linked with any library, as ghul-link
+// writes. It isn't trusted: every number in it is checked before it is used. A word has a
+// sign, so that includes that it isn't negative.
+namespace Executable is
+    use Ghul.Interop.read
+
+    class EXCEPTION(message: string): Ghul.Exception is
+        super(message)
+    si
+
+    HEADER: word => 64w
+    ENTRY: word => 56w
+
+    /// Gives `program` what the executable says to load, and says where it starts.
+    ///
+    /// - file: the address of the executable, `length` bytes long
+    load(program: Programs.PROGRAM, file: word, length: word) -> word is
+        // 64 bits, lowest byte first; an executable; for x86-64.
+        if
+            length < HEADER \/ read[uint](file, 0) != 0x464C_457Fu \/ read[ushort](file, 4) != 0x0102us \/
+            read[ushort](file, 16) != 2us \/ read[ushort](file, 18) != 62us \/ word(read[ushort](file, 54)) != ENTRY
+        then
+            throw EXCEPTION("it isn't an executable for this machine")
+        fi
+
+        let table = read[word](file, 32)
+        let count = word(read[ushort](file, 56))
+
+        if table < 0w \/ table % 8w != 0w \/ table > length \/ count * ENTRY > length - table then
+            throw EXCEPTION("it is damaged")
+        fi
+
+        for i in 0..int(count) do
+            let entry = file + table + word(i) * ENTRY
+
+            if read[uint](entry, 0) == 1u then
+                _load_part(program, entry, file, length)
+            fi
+        od
+
+        let start = read[word](file, 24)
+
+        if !program.tables.allows_program(start, 1w, false) then
+            throw EXCEPTION("it starts at an address it doesn't have")
+        fi
+
+        start
+    si
+
+    _load_part(program: Programs.PROGRAM, entry: word, file: word, length: word) is
+        let flags = read[uint](entry, 4)
+        let offset = read[word](entry, 8)
+        let address = read[word](entry, 16)
+        let held = read[word](entry, 32)
+        let size = read[word](entry, 40)
+
+        if size == 0w then
+            return
+        fi
+
+        // Below where the program's heap goes, and so its stack.
+        if
+            offset < 0w \/ held < 0w \/ size < 0w \/ offset > length \/ held > length - offset \/ held > size \/ address < Machine.PROGRAMS_START \/
+            address >= Programs.HEAP_START \/ size > Programs.HEAP_START - address
+        then
+            throw EXCEPTION("it is damaged")
+        fi
+
+        if size > Memory.free then
+            throw EXCEPTION("there isn't enough memory")
+        fi
+
+        let access =
+            if flags & 1u == 0u then
+                if flags & 2u == 0u then Machine.Access.PROGRAM_READ else Machine.Access.PROGRAM_READ_WRITE fi
+            elif flags & 2u == 0u then
+                Machine.Access.PROGRAM_EXECUTE
+            else
+                throw EXCEPTION("it has code that it can change")
+            fi
+
+        let first = address / Memory.PAGE * Memory.PAGE
+        let page mut = first
+
+        while page < address + size do
+            if program.tables.allows_program(page, 1w, false) then
+                throw EXCEPTION("two of its parts are in the same place")
+            fi
+
+            page = page + Memory.PAGE
+        od
+
+        let memory = program.add(first, address + size - first, access)
+
+        if memory == 0w then
+            throw EXCEPTION("there isn't enough memory")
+        fi
+
+        Machine.copy(file + offset, memory + (address - first), held)
+    si
+si
