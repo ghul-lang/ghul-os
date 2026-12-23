@@ -63,7 +63,7 @@ build_program() {
         if [[ "$file" == *.s ]]; then assembly+=("$file"); else sources+=("$file"); fi
     done
 
-    NO_ALLOCATE="Memory.take Memory.give_back Console.write_text" \
+    NO_ALLOCATE="Memory.take Memory.give_back Console.write_text Events._milliseconds" \
     NO_ALLOCATE_EXTERNS="program_kernel_call" \
         compile_object "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}"
 

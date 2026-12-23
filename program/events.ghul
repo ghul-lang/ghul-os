@@ -1,0 +1,94 @@
+// What the program waits for outside itself. It has one thread, and when nothing in it can
+// carry on, that thread waits here for whichever comes first.
+//
+// The library's scheduler does the rest. It was written for a program with several threads,
+// where another thread finishes what this one awaits. Here the kernel does.
+namespace Events is
+    use Collections.MAP
+    use Concurrency.Future
+    use Concurrency.SCHEDULER
+
+    /// Something that happened: what was awaited under `tag` has finished.
+    struct EVENT(tag: word, value: word)
+
+    // What is awaited, by tag. Each is given its value, or null if its time ran out.
+    _awaited: MAP[word, (word?) -> void]
+    _last_tag: word
+
+    /// Gives the next event, or null if none comes within a number of milliseconds. A
+    /// negative number is no limit.
+    source: ((long) -> EVENT?)? public
+
+    open() is _awaited = MAP[word, (word?) -> void]() si
+
+    // Has the scheduler wait if there is an event to come. Otherwise it only does so if there
+    // are other threads, and throws if nothing can finish what is waited for.
+    _tell_scheduler() is
+        Ghul.Internal.THREAD_LOCALS.current.is_started_thread = _awaited.count > 0
+    si
+
+    /// Begins to await something, and gives the tag its event has to have.
+    expect() -> (tag: word, value: Future[word]) is
+        let future = Future[word]()
+        let tag = _expect(value => future.set_result(value!))
+
+        (tag, future)
+    si
+
+    /// Begins to await something for at most a number of milliseconds. After that the value is
+    /// null, and an event that comes later is ignored.
+    expect(limit: int) -> (tag: word, value: Future[word?]) is
+        let future = Future[word?]()
+        let delay = Future.delay(limit)
+
+        let tag = _expect(value => (SCHEDULER.cancel_delay(delay.state); future.set_result(value)))
+
+        delay.state.on_completed(() is _finish(tag, null) si)
+
+        (tag, future)
+    si
+
+    _expect(complete: (word?) -> void) -> word is
+        let tag = _last_tag + 1w
+        let result: word? mut = null
+        let finish = SCHEDULER.route_here(() is complete(result) si)
+
+        _last_tag = tag
+        _awaited[tag] = value => (result = value; finish())
+        _tell_scheduler()
+
+        tag
+    si
+
+    _finish(tag: word, value: word?) is
+        if _awaited.contains_key(tag) then
+            let finish = _awaited[tag]
+
+            _awaited.remove(tag)
+            _tell_scheduler()
+            finish(value)
+        fi
+    si
+
+    // Waits for the next event, or for the time to pass, and passes the event on. The
+    // scheduler looks again afterwards, so it doesn't matter which it was.
+    @export("host_condition_wait")
+    _wait(condition: word, mutex: word, milliseconds: long) -> int is
+        if let next = source then
+            if let event = next(milliseconds) then
+                _finish(event.tag, event.value)
+            fi
+        else
+            Calls.sleep(word(milliseconds))
+        fi
+
+        0
+    si
+
+    @export("host_sleep")
+    _sleep(milliseconds: int) is Calls.sleep(word(milliseconds)) si
+
+    // The collector doesn't expect a collection in this one.
+    @export("host_milliseconds")
+    _milliseconds() -> double => double(Calls.milliseconds())
+si

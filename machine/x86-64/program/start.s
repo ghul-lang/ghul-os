@@ -48,3 +48,13 @@ address machine_throw_null_reference, null_reference_used
 .endr
     xor     %eax, %eax
     ret
+
+# program/events.ghul has these. A name with a $ can't be written there.
+.irp name, condition_wait, sleep
+.globl "$ghul_host_\name"
+"$ghul_host_\name":
+    jmp     host_\name
+.endr
+.globl "$ghul_host_monotonic_milliseconds"
+"$ghul_host_monotonic_milliseconds":
+    jmp     host_milliseconds

@@ -204,12 +204,14 @@ static_init_pads:
 2:
 .section .text
 
-# There is one thread, so a lock is always free.
+# There is one thread, so a lock is always free, and nothing is told that a condition holds.
 stub $ghul_host_mutex_new
+stub $ghul_host_condition_new
     lea     mutex(%rip), %rax
     ret
 stub $ghul_host_mutex_lock
 stub $ghul_host_mutex_unlock
+stub $ghul_host_condition_signal
 stub $ghul_host_thread_id
     mov     $1, %eax
     ret

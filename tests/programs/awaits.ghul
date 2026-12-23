@@ -1,0 +1,124 @@
+// expect: asked for 1 2 3
+// expect: slept 20
+// expect: 3 answered 30
+// expect: 2 answered 20
+// expect: 1 answered 10
+// expect: failed: 4 isn't wanted
+// expect: in time: 5
+// expect: too late: null
+// expect: 1000 answered: 500500
+// expect: nothing can finish it
+// expect: the program ended with 0
+use default
+use Concurrency.Future
+
+// Answers what is asked for at a time of its own, as another program would.
+class Later is
+    _due: LIST[(at: word, event: Events.EVENT)]
+
+    init() is _due = LIST[(at: word, event: Events.EVENT)]() si
+
+    ask(value: word, delay: word) -> Future[word] is
+        let (tag, answer) = Events.expect()
+
+        _due.add((Calls.milliseconds() + delay, Events.EVENT(tag, value)))
+        answer
+    si
+
+    ask(value: word, delay: word, limit: int) -> Future[word?] is
+        let (tag, answer) = Events.expect(limit)
+
+        _due.add((Calls.milliseconds() + delay, Events.EVENT(tag, value)))
+        answer
+    si
+
+    next(milliseconds: long) -> Events.EVENT? is
+        let end = Calls.milliseconds() + word(milliseconds)
+
+        do
+            let now = Calls.milliseconds()
+
+            for i in 0.._due.count do
+                let (at, event) = _due[i]
+
+                if at <= now then
+                    _due.remove_at(i)
+                    return event
+                fi
+            od
+
+            if milliseconds >= 0L /\ now >= end then
+                return null
+            fi
+
+            Calls.sleep(1w)
+        od
+
+        null
+    si
+si
+
+show(later: Later, name: word, delay: word) -> Future is
+    let value = await later.ask(name * 10w, delay)
+
+    write_line("{name} answered {value}")
+si
+
+refuse(later: Later) -> Future[int] is
+    let value = await later.ask(4w, 5w)
+
+    if value == 4w then
+        throw Ghul.Exception("{value} isn't wanted")
+    fi
+
+    return 0
+si
+
+slow() -> Future is
+    await Concurrency.sleep(20)
+    write_line("slept 20")
+si
+
+entry() -> Future is
+    let later = Later()
+
+    Events.source = ms => later.next(ms)
+
+    // They are answered in the other order, and a sleep ends before any.
+    let first = show(later, 1w, 300w)
+    let second = show(later, 2w, 200w)
+    let third = show(later, 3w, 100w)
+    let sleeping = slow()
+
+    write_line("asked for 1 2 3")
+    await first
+    await second
+    await third
+    await sleeping
+
+    try
+        await refuse(later)
+    catch e: Ghul.Exception
+        write_line("failed: {e.message}")
+    yrt
+
+    // The second is answered after its limit, while the next ones are awaited.
+    write_line("in time: {await later.ask(5w, 10w, 10_000)}")
+    write_line("too late: {await later.ask(6w, 60w, 30)}")
+
+    // Enough to collect while they are awaited, with COLLECT_EVERY.
+    let many = [later.ask(word(i), word(i % 50)) for i in 1::1000]
+    let total mut = 0w
+
+    for answer in many do
+        total = total + await answer
+    od
+
+    write_line("1000 answered: {total}")
+
+    try
+        Concurrency.run(Future[int]())
+    catch e: Ghul.InvalidOperationException
+        write_line("nothing can finish it")
+    yrt
+si

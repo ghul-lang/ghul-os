@@ -7,7 +7,7 @@ its own for exceptions. When something goes wrong it says what and where on the 
 port, and stops.
 
 It runs a program in an address space of its own, without the kernel's privileges. The program
-is ordinary ghūl, with its own heap, collector and exceptions, and asks the kernel to write and
+is ordinary ghūl, with its own heap, collector, exceptions and futures, and asks the kernel to write and
 to end. If it does something it can't, the kernel stops it, says why, and carries on. One
 program runs at a time, and it is held in the kernel's image, since there is no disk yet.
 
@@ -47,8 +47,8 @@ There is no C.
 
 A program puts a number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and executes
 `syscall`. The result is in `rax`. The number is the version of the calls, 1, times 256, and which
-call it is. `src/programs.ghul` has the five there are: write, end, take memory, give it back, and say
-where to carry on when a null reference is used.
+call it is. `src/programs.ghul` has them all: write, end, take memory, give it back, say where to carry
+on when a null reference is used, sleep, and tell the time since the kernel started.
 
 ## an uncaught exception
 
