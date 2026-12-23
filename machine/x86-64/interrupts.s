@@ -1,8 +1,7 @@
 # Segments, and the handlers for faults and interrupts.
 #
 # - 0 to 31, the processor's faults: machine_fault(saved) in faults.ghul, on a stack
-#   kept for it, so that a fault caused by a full stack can be reported. It doesn't
-#   return.
+#   kept for it, so that a fault caused by a full stack can be reported.
 # - 32 to 47, the old interrupt controllers, and 48, the timer: machine_interrupt(vector)
 #   in timer.ghul, on the stack of whatever was interrupted, which then carries on.
 # - 255, which the interrupt controller raises when an interrupt went away: nothing.
@@ -107,27 +106,42 @@ stubs:
 .endr
 .balign 16
 
+# In the order the unwinder has them, with room for the stack pointer and the place.
 save:
-    push    %rax
-    push    %rcx
-    push    %rdx
-    push    %rbx
-    push    %rbp
-    push    %rsi
-    push    %rdi
-    push    %r8
-    push    %r9
-    push    %r10
-    push    %r11
-    push    %r12
-    push    %r13
-    push    %r14
-    push    %r15
+    sub     $136, %rsp
+    mov     %rax, (%rsp)
+    mov     %rdx, 8(%rsp)
+    mov     %rcx, 16(%rsp)
+    mov     %rbx, 24(%rsp)
+    mov     %rsi, 32(%rsp)
+    mov     %rdi, 40(%rsp)
+    mov     %rbp, 48(%rsp)
+    mov     %r8, 64(%rsp)
+    mov     %r9, 72(%rsp)
+    mov     %r10, 80(%rsp)
+    mov     %r11, 88(%rsp)
+    mov     %r12, 96(%rsp)
+    mov     %r13, 104(%rsp)
+    mov     %r14, 112(%rsp)
+    mov     %r15, 120(%rsp)
     mov     %rsp, %rdi
+    mov     %rsp, %rbx
     and     $-16, %rsp
     cld
     call    machine_fault
-    ud2
+    mov     %rbx, %rsp
+    mov     (%rsp), %rax
+    mov     8(%rsp), %rdx
+    mov     16(%rsp), %rcx
+    mov     24(%rsp), %rbx
+    mov     32(%rsp), %rsi
+    mov     40(%rsp), %rdi
+    mov     64(%rsp), %r8
+    mov     72(%rsp), %r9
+    mov     80(%rsp), %r10
+    mov     88(%rsp), %r11
+    add     $152, %rsp
+    iretq
 
 # The interrupted code expects every register back. rbx keeps the stack pointer,
 # because the floating point registers are saved at a multiple of 16.

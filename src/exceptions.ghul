@@ -1,0 +1,87 @@
+// Throwing. An exception goes to the nearest caller with code to handle it, which can be
+// a `finally` that throws it again. The object itself is all that is passed along.
+namespace Exceptions is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // What the machine's code saves after the registers.
+    EXCEPTION: int => Machine.REGISTERS * 8
+    FLAGS: int => EXCEPTION + 8
+
+    // The last exception thrown, and the calls it has been through, in a page of its own.
+    _thrown: object?
+    _trace: word
+    _length: int
+
+    /// Prepares for exceptions, once there is memory.
+    open() is
+        Unwinder.open()
+        _trace = Memory.take_page()
+    si
+
+    /// Finds the code that handles an exception and goes there. The machine's runtime
+    /// calls this, with interrupts off.
+    ///
+    /// - registers: the registers where it was thrown, in the order the unwinder expects,
+    ///   then the exception, and what the machine needs to turn interrupts back on
+    @export("kernel_throw")
+    throw_from(registers: word) is
+        let exception = read[object](registers, EXCEPTION)
+
+        // One that is thrown again is thrown by the last function in its trace.
+        let skip_first = exception == _thrown
+
+        if !skip_first then
+            _thrown = exception
+            _length = 0
+        fi
+
+        Unwinder.start(registers, true)
+
+        let is_first mut = true
+
+        do
+            if !(is_first /\ skip_first) then
+                _record(Unwinder.place)
+            fi
+
+            is_first = false
+
+            let pad = Unwinder.landing_pad()
+
+            if pad != 0w then
+                Machine.enter(Unwinder.registers, pad, read[word](registers, EXCEPTION), read[word](registers, FLAGS))
+            fi
+
+            if !Unwinder.up() then
+                break
+            fi
+        od
+
+        report(read[Ghul.Exception](registers, EXCEPTION))
+    si
+
+    _record(place: word) is
+        if _length < Faults.DEPTH then
+            write(_trace, _length * 8, place)
+            _length = _length + 1
+        fi
+    si
+
+    /// Stops the kernel because of an exception nothing handled.
+    report(exception: Ghul.Exception) is
+        let text = "  {exception}"
+
+        Faults.begin("an exception wasn't caught")
+        Console.write_line(text)
+        write_trace()
+        Machine.stop(2)
+    si
+
+    /// Writes where the last exception was thrown, and the calls that led there.
+    write_trace() is
+        for i in 0.._length do
+            Faults.write_place(if i == 0 then "thrown at" else "called from" fi, read[word](_trace, i * 8))
+        od
+    si
+si

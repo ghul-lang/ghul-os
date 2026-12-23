@@ -1,6 +1,6 @@
 # The entry points of libghul that compiled ghūl code refers to, for a kernel with
-# one thread and no exceptions. Those that can't work stop the kernel, and name what was
-# asked for and where. The collector in ghūl's core library defines the ones that
+# one thread. Those that can't work stop the kernel, and name what was asked for and
+# where. The collector in ghūl's core library defines the ones that
 # allocate, and asks for its memory in src/memory.ghul.
 
 .macro stub name
@@ -20,13 +20,96 @@
 
 .section .text
 
+# At a function's entry, makes a block on the stack of the registers its caller will
+# have when it returns, in the order the unwinder has them. The ones a call can change
+# are left out. Two more words follow: the first argument, and the flags. Interrupts are
+# off afterwards. BLOCK is its size, with a word to keep the stack aligned.
+.set BLOCK, 152
+.macro capture
+    pushfq
+    cli
+    sub     $BLOCK - 8, %rsp
+    mov     %rbx, 24(%rsp)
+    mov     %rbp, 48(%rsp)
+    mov     %r12, 96(%rsp)
+    mov     %r13, 104(%rsp)
+    mov     %r14, 112(%rsp)
+    mov     %r15, 120(%rsp)
+    lea     BLOCK + 8(%rsp), %rax
+    mov     %rax, 56(%rsp)
+    mov     BLOCK(%rsp), %rax
+    mov     %rax, 128(%rsp)
+    mov     %rdi, 136(%rsp)
+.endm
+
 # At the entry of a function that can't work, with its text in rdi.
 refused:
-    mov     (%rsp), %rsi
-    lea     8(%rsp), %rdx
-    and     $-16, %rsp
+    capture
+    mov     %rsp, %rsi
     call    kernel_refused
     ud2
+
+.globl machine_write_calls
+machine_write_calls:
+    capture
+    mov     %rsp, %rdi
+    call    kernel_write_calls
+    add     $BLOCK - 8, %rsp
+    popfq
+    ret
+
+stub $ghul_throw
+    capture
+    mov     %rsp, %rdi
+    call    kernel_throw
+    ud2
+
+# What the code that handles an exception is given is the exception.
+stub $ghul_caught
+    mov     %rdi, %rax
+    ret
+
+stub $ghul_throw_null_reference
+    .cfi_startproc
+    push    %rax
+    .cfi_def_cfa_offset 16
+    call    "$ghul_make_null_reference"
+    mov     %rax, %rdi
+    call    "$ghul_throw"
+    ud2
+    .cfi_endproc
+
+# Where a function that used a null reference is made to call. The stack can be at any
+# multiple of 8.
+null_reference_used:
+    .cfi_startproc
+    push    %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    mov     %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+    and     $-16, %rsp
+    call    "$ghul_throw_null_reference"
+    ud2
+    .cfi_endproc
+.globl null_reference_used
+
+# machine_enter(registers, place, exception, flags)
+.globl machine_enter
+machine_enter:
+    mov     24(%rdi), %rbx
+    mov     48(%rdi), %rbp
+    mov     96(%rdi), %r12
+    mov     104(%rdi), %r13
+    mov     112(%rdi), %r14
+    mov     120(%rdi), %r15
+    mov     56(%rdi), %rsp
+    push    %rsi
+    push    %rcx
+    mov     %rdx, %rax
+    mov     $1, %edx
+    popfq
+    ret
 
 # What the collector asks of the C library. COLLECT_EVERY, which build.sh sets, is the
 # only thing it looks for in the environment.
@@ -66,17 +149,47 @@ stub $ghul_own_main
 stub $libghul_start
     ret
 # $ghul_static_init(state, initializer): the state is 0 before the initializer runs, 1
-# while it does and 2 after.
+# while it does and 2 after. If it throws, the state is 0 again, so that the next use of
+# the field runs it again.
 stub $ghul_static_init
+    .cfi_startproc
+    .cfi_personality 0x1B, "$ghul_personality"
+    .cfi_lsda 0x1B, static_init_pads
     cmpl    $0, (%rdi)
     jne     1f
     push    %rbx
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbx, -16
     mov     %rdi, %rbx
     movl    $1, (%rbx)
+static_init_call:
     call    *%rsi
+static_init_called:
     movl    $2, (%rbx)
     pop     %rbx
+    .cfi_def_cfa_offset 8
+    .cfi_restore %rbx
 1:  ret
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbx, -16
+static_init_pad:
+    movl    $0, (%rbx)
+    mov     %rax, %rdi
+    call    "$ghul_throw"
+    ud2
+    .cfi_endproc
+
+# One call, and where to go if it throws, as LLVM writes it for its own functions.
+.section .gcc_except_table, "a"
+static_init_pads:
+    .byte   0xFF, 0xFF, 1
+    .uleb128 2f - 1f
+1:  .uleb128 static_init_call - "$ghul_static_init"
+    .uleb128 static_init_called - static_init_call
+    .uleb128 static_init_pad - "$ghul_static_init"
+    .uleb128 0
+2:
+.section .text
 
 # There is one thread, so a lock is always free.
 stub $ghul_host_mutex_new
@@ -88,12 +201,25 @@ stub $ghul_host_thread_id
     mov     $1, %eax
     ret
 
-# What the program keeps for the thread it is on.
+# What the program keeps for the thread it is on: an object, so it is held in a block the
+# collector looks in.
 stub $ghul_host_thread_state
     mov     thread_state(%rip), %rax
+    mov     (%rax), %rax
     ret
 stub $ghul_host_thread_set_state
-    mov     %rdi, thread_state(%rip)
+    mov     thread_state(%rip), %rax
+    mov     %rdi, (%rax)
+    ret
+
+.globl machine_start_collector
+machine_start_collector:
+    push    %rax
+    call    "$libghul_collector_start"
+    mov     $8, %edi
+    call    "$libghul_collector_alloc_root"
+    mov     %rax, thread_state(%rip)
+    pop     %rax
     ret
 
 stub $ghul_host_math_sqrt
@@ -110,13 +236,18 @@ stub $ghul_foreign_call_end
     xor     %eax, %eax
     ret
 
-refuse $ghul_throw_null_reference, "a null reference was used"
-refuse $ghul_throw, "an exception was thrown"
-refuse $ghul_caught, "an exception was caught"
-refuse $ghul_personality, "the stack was unwound"
-refuse $ghul_host_exit, "the program ended"
+# The tables of calls name this, but the kernel's own unwinder doesn't use it.
+refuse $ghul_personality, "the C library's unwinder was used"
+
+# Called only when an exception reaches a function that was called from outside ghūl.
+refuse $ghul_host_exit, "an exception left ghūl"
 refuse $libghul_refuse_foreign_thread, "another thread called ghūl"
-refuse write, "the C library's write was called"
+
+# The text that goes with that. The kernel writes its own.
+stub write
+    mov     %rdx, %rax
+    ret
+
 
 .section .bss
 .globl "$ghul_threads_started"

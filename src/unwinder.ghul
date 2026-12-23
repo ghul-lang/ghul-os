@@ -1,0 +1,347 @@
+// Finds the calls that led to a place in the kernel, and the code there that handles an
+// exception, from the tables the compiler and the assembler write for each function:
+// DWARF's call frame information, and the lists of landing pads LLVM adds to it.
+//
+// There is one walk at a time, with its state in a page of its own, so that nothing here
+// allocates. Whoever starts one keeps interrupts off until it is done.
+namespace Unwinder is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // The state. Each register has a word with its value, then one with the distance from
+    // the frame's start to where the function saved it, or 0.
+    REGISTERS: int => 0
+    SAVED: int => 256
+    BASE_REGISTER: int => 512
+    BASE_OFFSET: int => 520
+    REMEMBERED: int => 1024
+    RULES_SIZE: int => 272
+    DEEPEST: int => 8
+
+    _state: word
+
+    // Where the function being looked at starts, and its landing pads, or 0.
+    _function: word
+    _pads: word
+
+    // Whether the place is that of a call, rather than of an instruction that faulted.
+    _is_call: bool
+
+    // Where the last value read ended.
+    _at: word
+
+    /// Prepares the unwinder, once there is memory.
+    open() is _state = Memory.take_page() si
+
+    /// Starts a walk.
+    ///
+    /// - registers: the address of the registers' values, in the order DWARF numbers them,
+    ///   with the place in the code last
+    /// - is_call: whether that place is where a call returns to
+    start(registers: word, is_call: bool) is
+        for i in 0..Machine.REGISTERS do
+            write(_state, REGISTERS + i * 8, read[word](registers, i * 8))
+        od
+
+        _is_call = is_call
+    si
+
+    /// The place in the code the walk has reached: in the call itself, since the next
+    /// instruction can belong to another function.
+    place: word => if _is_call then _register(Machine.PLACE) - 1w else _register(Machine.PLACE) fi
+
+    /// The address of the registers' values where the walk has reached.
+    registers: word => _state + word(REGISTERS)
+
+    _register(i: int) -> word => read[word](_state, REGISTERS + i * 8)
+
+    /// Moves to the caller. False if there is no telling where that is.
+    up() -> bool is
+        let entry = _find(place)
+
+        if entry == 0w then
+            return false
+        fi
+
+        let base = _register(int(read[word](_state, BASE_REGISTER))) + read[word](_state, BASE_OFFSET)
+
+        for i in 0..Machine.REGISTERS do
+            let saved = read[word](_state, SAVED + i * 8)
+
+            if saved != 0w then
+                write(_state, REGISTERS + i * 8, read[word](base + saved, 0))
+            fi
+        od
+
+        write(_state, REGISTERS + Machine.STACK * 8, base)
+        _is_call = true
+
+        return Faults.is_code(_register(Machine.PLACE))
+    si
+
+    /// Where the function the walk has reached handles an exception from this place, or 0
+    /// if it doesn't.
+    landing_pad() -> word is
+        if _find(place) == 0w \/ _pads == 0w then
+            return 0w
+        fi
+
+        _at = _pads
+
+        // Where pads are counted from. LLVM always leaves it out, for the function's start.
+        if _byte() != 0xFF then
+            _unknown("list of landing pads")
+        fi
+
+        if _byte() != 0xFF then
+            _number()
+        fi
+
+        if _byte() != 1 then
+            _unknown("list of landing pads")
+        fi
+
+        let length = _number()
+        let end = _at + length
+        let offset = place - _function
+
+        while _at < end do
+            let start = _number()
+            let size = _number()
+            let pad = _number()
+
+            _number()
+
+            if offset >= start /\ offset < start + size then
+                return if pad == 0w then 0w else _function + pad fi
+            fi
+        od
+
+        0w
+    si
+
+    // Finds the function `address` is in, and how it has saved its caller's registers
+    // there. Gives the address of its entry in the table, or 0.
+    _find(address: word) -> word is
+        let entry = _entry(address)
+
+        if entry == 0w then
+            return 0w
+        fi
+
+        // The entry says how far back the part it shares with others is.
+        let shared = entry + 4w - word(read[uint](entry, 4))
+        let end = entry + 4w + word(read[uint](entry, 0))
+
+        let common = _open_common(shared)
+
+        _at = entry + 8w
+        _function = _relative()
+
+        let size = word(read[uint](_at, 0))
+
+        if address >= _function + size then
+            return 0w
+        fi
+
+        _at = _at + 4w
+
+        let extra = _number()
+        let program = _at + extra
+
+        _pads = if common then _relative() else 0w fi
+
+        _run(shared + 4w + word(read[uint](shared, 0)), _common_program, _function, address)
+        _run(end, program, _function, address)
+
+        entry
+    si
+
+    _common_program: word
+
+    // Reads the shared part of an entry. True if the entry has a list of landing pads.
+    // The compiler and the assembler write only the encodings expected here.
+    _open_common(shared: word) -> bool is
+        _at = shared + 9w
+
+        let has_pads mut = false
+        let letters = _at
+
+        while _byte() != 0 do od
+
+        // Its units: code in bytes, and saved registers in words that grow down.
+        if _number() != 1w \/ _signed_number() != -8w \/ _byte() != Machine.PLACE then
+            _unknown("table of calls")
+        fi
+
+        let extra = _number()
+
+        _common_program = _at + extra
+
+        let i mut = 1
+
+        do
+            let letter = int(read[ubyte](letters, i))
+
+            if letter == 0 then
+                break
+            elif letter == 0x50 then            // P, the personality: encoded in 4 bytes
+                _at = _at + 5w
+            elif letter == 0x4C then            // L, the landing pads
+                has_pads = true
+
+                if _byte() != 0x1B then
+                    _unknown("table of calls")
+                fi
+            elif letter == 0x52 then            // R, addresses
+                if _byte() != 0x1B then
+                    _unknown("table of calls")
+                fi
+            else
+                _unknown("table of calls")
+            fi
+
+            i = i + 1
+        od
+
+        for register in 0..Machine.REGISTERS do
+            write(_state, SAVED + register * 8, 0w)
+        od
+
+        has_pads
+    si
+
+    // Runs the program that says how registers are saved, up to `address`.
+    _run(end: word, start: word, function: word, address: word) is
+        let place mut = function
+        let depth mut = 0
+
+        _at = start
+
+        while _at < end do
+            let code = _byte()
+            let low = code % 64
+
+            if code >= 0xC0 then
+                write(_state, SAVED + low * 8, 0w)
+            elif code >= 0x80 then
+                write(_state, SAVED + low * 8, -8w * _number())
+            elif code >= 0x40 then
+                place = place + word(low)
+            else
+                case code
+                when 0x00 then
+                    // Nothing.
+                when 0x02 then
+                    place = place + word(_byte())
+                when 0x03 then
+                    place = place + word(read[ushort](_at, 0))
+                    _at = _at + 2w
+                when 0x04 then
+                    place = place + word(read[uint](_at, 0))
+                    _at = _at + 4w
+                when 0x0A then
+                    if depth == DEEPEST then
+                        _unknown("table of calls")
+                    fi
+
+                    Machine.copy(_state + word(SAVED), _state + word(REMEMBERED + depth * RULES_SIZE), word(RULES_SIZE))
+                    depth = depth + 1
+                when 0x0B then
+                    depth = depth - 1
+                    Machine.copy(_state + word(REMEMBERED + depth * RULES_SIZE), _state + word(SAVED), word(RULES_SIZE))
+                when 0x0C then
+                    write(_state, BASE_REGISTER, _number())
+                    write(_state, BASE_OFFSET, _number())
+                when 0x0D then
+                    write(_state, BASE_REGISTER, _number())
+                when 0x0E then
+                    write(_state, BASE_OFFSET, _number())
+                when 0x2E then
+                    _number()
+                else
+                    _unknown("table of calls")
+                esac
+            fi
+
+            // What follows is about later places.
+            if place > address then
+                return
+            fi
+        od
+    si
+
+    // Finds the entry for the last function that starts at or before `address`, by the
+    // table of them the linker sorts. Its addresses are relative to its own.
+    _entry(address: word) -> word is
+        if !Faults.is_code(address) then
+            return 0w
+        fi
+
+        let table = Machine.call_table()
+        let first mut = 0
+        let last mut = read[int](table, 8)
+
+        while last - first > 1 do
+            let middle = (first + last) / 2
+
+            if table + word(read[int](table, 12 + middle * 8)) <= address then
+                first = middle
+            else
+                last = middle
+            fi
+        od
+
+        table + word(read[int](table, 16 + first * 8))
+    si
+
+    _byte() -> int is
+        _at = _at + 1w
+
+        return int(read[ubyte](_at - 1w, 0))
+    si
+
+    // Numbers are in groups of 7 bits, the lowest first.
+    _number() -> word is
+        let result mut = 0w
+        let shift mut = 0
+
+        do
+            let next = _byte()
+
+            result = result + (word(next % 128) << shift)
+            shift = shift + 7
+
+            if next < 128 then
+                return result
+            fi
+        od
+
+        0w
+    si
+
+    _signed_number() -> word is
+        let start = _at
+        let result = _number()
+        let bits = int(_at - start) * 7
+
+        return if read[ubyte](_at - 1w, 0) & 0x40ub != 0ub then result - (1w << bits) else result fi
+    si
+
+    // An address, as its distance from where it is written, or 0 for none.
+    _relative() -> word is
+        let from = _at
+
+        _at = _at + 4w
+
+        let distance = read[int](from, 0)
+
+        return if distance == 0 then 0w else from + word(distance) fi
+    si
+
+    _unknown(what: string) is
+        Faults.begin("the unwinder can't read this ")
+        Console.write_line(what)
+        Machine.stop(2)
+    si
+si

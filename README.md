@@ -2,8 +2,9 @@
 
 A small operating system in ghūl, for interest. So far it boots on x86-64 under UEFI, takes the
 machine over from the firmware, maps memory with page tables of its own, takes timer interrupts,
-and runs ordinary ghūl with ghūl's own garbage collector. It can't throw an exception yet. When
-something goes wrong it says what and where on the first serial port, and stops.
+and runs ordinary ghūl with ghūl's own garbage collector. It has an unwinder of
+its own for exceptions. When something goes wrong it says what and where on the first serial
+port, and stops.
 
 ```sh
 ./test.sh          # build and boot the kernel once for each test
@@ -25,19 +26,21 @@ It needs a native ghūl compiler, ghul-llvm, a ghul-runtime checkout, GNU binuti
 - `probes/`: features that don't work yet.
 
 With `COLLECT_EVERY=1` the collector also overwrites what it frees, so a reference it missed
-shows up as a wrong answer. `works/collected` allocates 1 GB, and then takes longer than the
-minute a test has.
+shows up as a wrong answer. `works/collected` allocates 1 GB, and then takes longer than a
+test is given.
 
 There is no C.
 
-## a fault
+## an uncaught exception
 
 ```text
-kernel stopped: a null reference was used
-  reading 0x18
-  at image+0x2a18  Probe.read_field
-  called from image+0x1cb7  kernel_main
+kernel stopped: an exception wasn't caught
+  Exception(message = no, inner_exception = null)
+  thrown at image+0x69ee  Probe.risky
+  called from image+0x5e60  Probe.tidy
+  called from image+0x2f73  kernel_main
 ```
 
-`run.sh` adds the names. The kernel finds the calls by looking on the stack for addresses that
-follow a call instruction, so a call that has already returned can show up too.
+`run.sh` adds the names. The kernel finds the calls, and the code that handles an exception,
+from the tables the compiler writes for each function (`src/unwinder.ghul`). A fault the
+processor raises is reported in the same way.

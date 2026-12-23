@@ -8,6 +8,7 @@ SECTIONS
     . = ALIGN(4096);
     .data : {
         *(.rodata .rodata.*)
+        *(.gcc_except_table .gcc_except_table.*)
         *(.data.rel.ro .data.rel.ro.*)
         *(.data .data.*)
         *(.got .got.*)
@@ -15,6 +16,9 @@ SECTIONS
         . = ALIGN(16);
         BYTE(0)
     }
+    . = ALIGN(4096);
+    .eh_frame : { KEEP(*(.eh_frame)) }
+    .eh_frame_hdr : { call_table = .; *(.eh_frame_hdr) }
     . = ALIGN(4096);
     .rela : {
         relocations = .;
@@ -28,5 +32,5 @@ SECTIONS
     .hash : { *(.hash .gnu.hash) }
     .dynsym : { *(.dynsym) }
     .dynstr : { *(.dynstr) }
-    /DISCARD/ : { *(.eh_frame .eh_frame_hdr .gcc_except_table .gcc_except_table.* .note.* .comment) }
+    /DISCARD/ : { *(.note.* .comment) }
 }

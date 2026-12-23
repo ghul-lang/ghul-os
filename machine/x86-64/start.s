@@ -38,8 +38,12 @@ start:
 # arguments as Windows does. It preserves every register System V code expects kept.
 .globl firmware_call
 firmware_call:
+    .cfi_startproc
     push    %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
     mov     %rsp, %rbp
+    .cfi_def_cfa_register %rbp
     sub     $48, %rsp
     mov     %rdi, %rax
     mov     %r9, 32(%rsp)
@@ -48,7 +52,9 @@ firmware_call:
     mov     %rsi, %rcx
     call    *%rax
     leave
+    .cfi_def_cfa %rsp, 8
     ret
+    .cfi_endproc
 
 # word machine_workspace(): 16 KB of zeroed memory, aligned to 16 bytes.
 .globl machine_workspace
@@ -70,18 +76,28 @@ address machine_code_end, code_end
 address machine_stack_guard, stack_guard
 address machine_stack_end, stack_top
 
-.globl machine_stack_pointer
-machine_stack_pointer:
-    lea     8(%rsp), %rax
-    ret
+address machine_call_table, call_table
+address machine_throw_null_reference, null_reference_used
 
 # machine_clear(address, length)
 .globl machine_clear
 machine_clear:
+    .cfi_startproc
     mov     %rsi, %rcx
     xor     %eax, %eax
     rep stosb
     ret
+    .cfi_endproc
+
+# machine_copy(from, to, length)
+.globl machine_copy
+machine_copy:
+    .cfi_startproc
+    xchg    %rdi, %rsi
+    mov     %rdx, %rcx
+    rep movsb
+    ret
+    .cfi_endproc
 
 .globl port_out
 port_out:

@@ -1,11 +1,16 @@
 namespace Machine is
     use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    REGISTERS: int => 17
+    STACK: int => 7
+    PLACE: int => 16
 
     // Offsets in what the fault handlers in interrupts.s save.
-    VECTOR: int => 120
-    ERROR: int => 128
-    PLACE: int => 136
-    STACK: int => 160
+    SAVED_VECTOR: int => 136
+    SAVED_ERROR: int => 144
+    SAVED_PLACE: int => 152
+    SAVED_STACK: int => 176
 
     PAGE_FAULT: int => 14
 
@@ -13,14 +18,35 @@ namespace Machine is
     @extern("", "machine_fault_address")
     _fault_address() -> word
 
-    /// Reports a fault the processor raised, and stops. interrupts.s calls this, on a
-    /// stack of its own.
+    /// Where the code is that throws for a fault.
+    @extern("", "machine_throw_null_reference")
+    _throw_null_reference() -> word
+
+    /// Deals with a fault the processor raised. interrupts.s calls this, on a stack of
+    /// its own. Using a null reference throws, if this returns: the code that faulted then
+    /// carries on as if it had called `throw_null_reference`. Any other fault is reported,
+    /// and stops the kernel.
     ///
-    /// - saved: the address of the registers it saved
+    /// - saved: the address of the registers it saved, which start in the order the
+    ///   unwinder expects
     @export("machine_fault")
     _fault(saved: word) is
-        let vector = int(read[word](saved, VECTOR))
-        let error = read[word](saved, ERROR)
+        let vector = int(read[word](saved, SAVED_VECTOR))
+        let error = read[word](saved, SAVED_ERROR)
+        let place = read[word](saved, SAVED_PLACE)
+        let stack = read[word](saved, SAVED_STACK)
+
+        if
+            vector == PAGE_FAULT /\ _fault_address() < Memory.PAGE /\ Faults.is_code(place) /\ !Faults.is_reporting /\
+            stack > stack_guard() + Memory.PAGE * 2w /\ stack <= stack_end()
+        then
+            // Called from just after where the instruction starts, since what called is
+            // looked for just before the place it returns to.
+            write(stack - 8w, 0, place + 1w)
+            write(saved, SAVED_STACK, stack - 8w)
+            write(saved, SAVED_PLACE, _throw_null_reference())
+            return
+        fi
 
         if vector == PAGE_FAULT then
             _page_fault(_fault_address(), error)
@@ -33,8 +59,25 @@ namespace Machine is
             Console.write_line("")
         fi
 
-        Faults.write_place("at", read[word](saved, PLACE))
-        Faults.write_callers(read[word](saved, STACK))
+        // The registers' own places for these two are where the handler's are.
+        write(saved, STACK * 8, stack)
+        write(saved, PLACE * 8, place)
+
+        // Code that isn't the kernel's has no table, but had just been called.
+        if !Faults.is_code(place) /\ stack > stack_guard() + Memory.PAGE /\ stack < stack_end() then
+            Faults.write_place("at", place)
+            write(saved, PLACE * 8, read[word](stack, 0) - 1w)
+            write(saved, STACK * 8, stack + 8w)
+            Unwinder.start(saved, false)
+            Faults.write_place("called from", Unwinder.place)
+
+            while Unwinder.up() do
+                Faults.write_place("called from", Unwinder.place)
+            od
+        else
+            Faults.write_fault(saved)
+        fi
+
         stop(2)
     si
 
@@ -75,25 +118,4 @@ namespace Machine is
         else
             "the processor raised a fault"
         fi
-
-    /// Whether one of the encodings of a call ends at `place`: a relative call is 5
-    /// bytes from 0xE8, and an indirect one is 2 to 7 bytes from 0xFF.
-    is_after_call(place: word) -> bool is
-        if place < code_start() + 7w then
-            return false
-        fi
-
-        if read[ubyte](place - 5w, 0) == 0xE8`ub then
-            return true
-        fi
-
-        for length in 2::7 do
-            // The next byte's middle three bits are 2 in an indirect call.
-            if read[ubyte](place - word(length), 0) == 0xFF`ub /\ int(read[ubyte](place - word(length), 1)) / 8 % 8 == 2 then
-                return true
-            fi
-        od
-
-        false
-    si
 si

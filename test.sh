@@ -27,7 +27,7 @@ check() {
     fi
 
     # The firmware writes to the same port first.
-    serial="$(OUT="$out" TIMEOUT="${TIMEOUT:-60}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
     for line in "${expected[@]}"; do

@@ -1,0 +1,127 @@
+// Exceptions of each kind, through functions that keep values in registers and have
+// their own clean-up to do.
+namespace Probe is
+    _log: Collections.LIST[string]
+
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+    log(what: string) is _log.add(what) si
+
+    // Six values that are used after the call, which is what the registers a call
+    // keeps are for.
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+    through(n: int, a: int, b: int, c: int, d: int, e: int) -> int is
+        try
+            let result = if n == 0 then throw_at(a) else through(n - 1, b, c, d, e, a) fi
+
+            return result + a + b + c + d + e
+        finally
+            log("{n}:{a}{b}{c}{d}{e}")
+        yrt
+    si
+
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+    throw_at(n: int) -> int => if n > 0 then throw Ghul.ArgumentException("deep") else n fi
+
+    caught(n: int, a: int, b: int, c: int) -> int is
+        try
+            return through(n, 1, 2, 3, 4, 5)
+        catch e: Ghul.FormatException
+            return -1
+        catch e: Ghul.ArgumentException
+            log("caught {e.message}")
+        yrt
+
+        return a * 100 + b * 10 + c
+    si
+
+    again() is
+        try
+            try
+                throw_at(1)
+            catch e: Ghul.Exception
+                log("again")
+                throw e
+            yrt
+        catch e: Ghul.ArgumentException
+            log("twice")
+        yrt
+    si
+
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+    read_null(address: word) -> int => Ghul.Interop.read[int](address, 8)
+
+    name_of(action: () -> int) -> string is
+        try
+            return "{action()}"
+        catch e: Ghul.NullReferenceException
+            return "null"
+        catch e: Ghul.DivideByZeroException
+            return "division"
+        catch e: Ghul.Exception
+            return "other"
+        yrt
+    si
+
+    class FAILS is
+        tries: int static public
+        value: int static public
+
+        init() static is value = make() si
+
+        make() -> int static is
+            tries = tries + 1
+
+            if tries < 3 then
+                throw Ghul.InvalidOperationException("not yet")
+            fi
+
+            return 7
+        si
+
+        init() is si
+    si
+
+    items(limit: int) -> int{} is
+        for i in 0..limit do
+            if i == 3 then throw Ghul.Exception("three") fi
+            yield i
+        od
+    si
+
+    run() -> int is
+        _log = Collections.LIST[string]()
+
+        let zero mut = 0
+        let short = [1, 2, 3]
+
+        log("{caught(2, 4, 5, 6)}")
+        again()
+        log(name_of(() => read_null(0w)))
+        log(name_of(() => 1 / zero))
+        log(name_of(() => short[3 + zero]))
+        log(name_of(() => FAILS.value))
+        log(name_of(() => FAILS.value))
+        log(name_of(() => FAILS.value))
+        log(name_of(() => items(9) |> Ghul.Pipes.sum()))
+
+        let text = _log |> Ghul.Pipes.join(",")
+
+        IO.Std.write_line(text)
+
+        // Many, with interrupts arriving all the while.
+        let ticks = Clock.ticks
+
+        let i mut = 0
+
+        while i < 200 \/ Clock.ticks < ticks + 20w do
+            if caught(3, i, 0, 0) != i * 100 then
+                return 1
+            fi
+
+            _log.clear()
+            i = i + 1
+        od
+
+        if text =~ "0:34512,1:23451,2:12345,caught deep,456,again,twice,null,division,other,other,other,7,other" then 42 else 3 fi
+    si
+si
