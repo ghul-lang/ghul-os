@@ -1,6 +1,7 @@
 # The entry points of libghul that compiled ghūl code refers to, for a kernel with
-# one thread, no collector and no exceptions. Those that can't work stop the kernel,
-# and name what was asked for and where.
+# one thread and no exceptions. Those that can't work stop the kernel, and name what was
+# asked for and where. The collector in ghūl's core library defines the ones that
+# allocate, and asks for its memory in src/memory.ghul.
 
 .macro stub name
 .globl "\name"
@@ -27,11 +28,43 @@ refused:
     call    kernel_refused
     ud2
 
-# Memory that is never given back needs nothing said about what is in it.
-stub $ghul_alloc
-stub $ghul_alloc_atomic
-    jmp     kernel_allocate
+# What the collector asks of the C library. COLLECT_EVERY, which build.sh sets, is the
+# only thing it looks for in the environment.
+.globl getenv
+getenv:
+    lea     collect_every(%rip), %rax
+    ret
+.section .rodata
+collect_every:
+    .byte   '0' + COLLECT_EVERY, 0
+.section .text
 
+.globl mmap
+mmap:
+    jmp     kernel_take
+
+.globl munmap
+munmap:
+    jmp     kernel_give_back
+
+stub $libghul_out_of_memory
+    jmp     kernel_out_of_memory
+
+# The collector refuses a call into ghūl from a thread other than the one that started
+# it. The kernel is called before it is started, when it takes that thread to be 0.
+.globl pthread_self
+pthread_self:
+    xor     %eax, %eax
+    ret
+
+# The compiler and ghul-llvm agree on what these mean, and nothing calls them.
+stub $ghul_abi_4
+stub $ghul_own_main
+
+# The runtime is started before any ghūl code runs, and nothing calls in from another
+# thread.
+stub $libghul_start
+    ret
 # $ghul_static_init(state, initializer): the state is 0 before the initializer runs, 1
 # while it does and 2 after.
 stub $ghul_static_init
@@ -71,9 +104,7 @@ stub $ghul_host_math_sqrt
 stub $ghul_host_write
     jmp     kernel_write
 
-# A call between ghūl and foreign code tells the collector about it. There is none.
-stub $ghul_foreign_enter
-stub $ghul_foreign_leave
+# A call from ghūl to foreign code. The collector needs to know nothing about it.
 stub $ghul_foreign_call_begin
 stub $ghul_foreign_call_end
     xor     %eax, %eax
@@ -84,6 +115,7 @@ refuse $ghul_throw, "an exception was thrown"
 refuse $ghul_caught, "an exception was caught"
 refuse $ghul_personality, "the stack was unwound"
 refuse $ghul_host_exit, "the program ended"
+refuse $libghul_refuse_foreign_thread, "another thread called ghūl"
 refuse write, "the C library's write was called"
 
 .section .bss

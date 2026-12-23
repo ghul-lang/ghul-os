@@ -1,61 +1,122 @@
-// The kernel's memory: the largest range the firmware left free. Objects are given
-// space from its start up, and page tables from its end down. Nothing is ever given
-// back, so the kernel stops when the two meet.
+// The kernel's memory: the largest range the firmware left free, in pages. The collector
+// is given runs of pages from its start up, and page tables come from its end down. The
+// collector keeps the pages it puts objects in and uses them again, so what is given
+// back here is only its own tables, as they grow.
 namespace Memory is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
     PAGE: word => 4096w
 
-    // What is still free.
+    // What was never given out.
     _next: word
     _end: word
 
-    _allocated: word
+    // What was given back: each run starts with the address of the next and its length.
+    _runs: word
 
-    /// How much memory is still free, in bytes.
+    _used: word
+
+    // What was asked for the last time there wasn't enough.
+    _refused: word
+
+    /// How much memory was never given out, in bytes.
     free: word => _end - _next
 
-    /// How much has been given to objects, in bytes.
-    allocated: word => _allocated
+    /// How much the collector has, in bytes.
+    used: word => _used
 
     /// Finds the memory to use. Nothing can be allocated before this.
     start() is
         let longest mut = 0w
-        let i mut = 0
 
-        while i < Firmware.range_count do
+        for i in 0..Firmware.range_count do
             if Firmware.range_kind(i) == Firmware.FREE /\ Firmware.range_length(i) > longest then
                 longest = Firmware.range_length(i)
                 _next = Firmware.range_start(i)
                 _end = _next + longest
             fi
-
-            i = i + 1
         od
     si
 
-    /// Gives `size` bytes of zeroed memory at a multiple of 16. The machine's runtime
-    /// calls this wherever a program makes an object.
-    @export("kernel_allocate")
-    allocate(size: word) -> word is
-        let rounded = (size + 15w) & \15w
+    _rounded(length: word) -> word => (length + PAGE - 1w) & \(PAGE - 1w)
 
-        if rounded < size \/ rounded > free then
-            _run_out(size)
+    /// Gives a run of zeroed pages at least `length` bytes long, or -1 if there isn't
+    /// one. The collector calls this as mmap.
+    ///
+    /// - address, protection, flags, descriptor, offset: what mmap has. The collector
+    ///   asks for private memory it can read and write, which is all this gives.
+    @export("kernel_take")
+    take(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word is
+        let size = _rounded(length)
+        let result = _take(size)
+
+        if result == 0w then
+            _refused = length
+            return -1w
+        fi
+
+        _used = _used + size
+        Machine.clear(result, size)
+
+        result
+    si
+
+    _take(size: word) -> word is
+        let before mut = 0w
+        let run mut = _runs
+
+        while run != 0w do
+            let next = read[word](run, 0)
+            let length = read[word](run, 8)
+
+            if length == size then
+                if before == 0w then
+                    _runs = next
+                else
+                    write(before, 0, next)
+                fi
+
+                return run
+            elif length > size then
+                // Its end, so that the run stays where it is.
+                write(run, 8, length - size)
+
+                return run + length - size
+            fi
+
+            before = run
+            run = next
+        od
+
+        if size > free then
+            return 0w
         fi
 
         let result = _next
 
-        _next = _next + rounded
-        _allocated = _allocated + rounded
-
-        Machine.clear(result, rounded)
+        _next = _next + size
 
         result
+    si
+
+    /// Takes a run of pages back. The collector calls this as munmap.
+    @export("kernel_give_back")
+    give_back(address: word, length: word) -> int is
+        write(address, 0, _runs)
+        write(address, 8, _rounded(length))
+
+        _runs = address
+        _used = _used - _rounded(length)
+
+        0
     si
 
     /// Gives a page of zeroed memory, for a page table.
     take_page() -> word is
         if free < PAGE then
-            _run_out(PAGE)
+            _refused = PAGE
+            run_out()
         fi
 
         _end = _end - PAGE
@@ -65,10 +126,13 @@ namespace Memory is
         _end
     si
 
-    _run_out(size: word) is
+    /// Reports that there is no more memory, and stops. The collector calls this when a
+    /// collection didn't free enough.
+    @export("kernel_out_of_memory")
+    run_out() is
         Faults.begin("out of memory")
         Console.write("  ")
-        Console.write_number(size)
+        Console.write_number(_refused)
         Console.write(" bytes were asked for, and ")
         Console.write_number(free)
         Console.write_line(" are left")

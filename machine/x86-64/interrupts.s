@@ -182,10 +182,6 @@ interrupts_wait:
     hlt
     ret
 
-.globl interrupts_seen
-interrupts_seen:
-    ret
-
 # word timestamp()
 .globl timestamp
 timestamp:

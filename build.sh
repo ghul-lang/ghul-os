@@ -7,6 +7,8 @@
 #   PROGRAM         the file that declares Kernel.run (default: src/hello.ghul)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
+#   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, or 0
+#                   (the default)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/tools.sh"
@@ -22,7 +24,7 @@ objects=("$out/program.o")
 
 for file in "$machine"/*.s; do
     object="$out/$(basename "$file" .s).o"
-    as "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" "$file" -o "$object"
     objects+=("$object")
 done
 
