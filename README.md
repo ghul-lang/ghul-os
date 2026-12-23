@@ -1,8 +1,8 @@
 # ghul-os
 
 A small operating system in ghūl, for interest. So far it boots on x86-64 under UEFI, takes the
-machine over from the firmware, maps memory with page tables of its own, and runs ordinary ghūl
-with an allocator. It can't give memory back, throw an exception or take an interrupt yet. When
+machine over from the firmware, maps memory with page tables of its own, takes timer interrupts,
+and runs ordinary ghūl with an allocator. It can't give memory back or throw an exception yet. When
 something goes wrong it says what and where on the first serial port, and stops.
 
 ```sh

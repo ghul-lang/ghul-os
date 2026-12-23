@@ -83,11 +83,6 @@ machine_clear:
     rep stosb
     ret
 
-.globl interrupts_off
-interrupts_off:
-    cli
-    ret
-
 .globl port_out
 port_out:
     mov     %edi, %edx

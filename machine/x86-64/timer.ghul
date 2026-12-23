@@ -1,0 +1,178 @@
+// The processor's own interrupt controller and its timer. The time comes from the
+// processor's count of cycles, since a timer interrupt can be late.
+namespace Machine.X86_64 is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    @extern("", "timestamp")
+    _timestamp() -> word
+
+    @extern("", "model_register")
+    _model_register(number: int) -> word
+
+    @extern("", "model_register_set")
+    _set_model_register(number: int, value: word)
+
+    class INTERRUPT_CONTROLLER is
+        // The register with the controller's address, and the bits in it that say
+        // whether the controller is on, and used through model registers instead.
+        BASE: int static => 0x1B
+        IS_ON: word static => 0x800w
+        USES_MODEL_REGISTERS: word static => 0x400w
+
+        FINISHED: int static => 0xB0
+        SPURIOUS: int static => 0xF0
+        TIMER: int static => 0x320
+        TIMER_START: int static => 0x380
+        TIMER_LEFT: int static => 0x390
+        TIMER_DIVIDER: int static => 0x3E0
+
+        _address: word
+        _uses_model_registers: bool
+
+        init(tables: PageTables) is
+            let base = _model_register(BASE) | IS_ON
+
+            _set_model_register(BASE, base)
+            _address = base & 0x000F_FFFF_FFFF_F000w
+            _uses_model_registers = base & USES_MODEL_REGISTERS != 0w
+
+            if !_uses_model_registers then
+                tables.map(_address, _address, Memory.PAGE, Access.DEVICE)
+            fi
+
+            // On, with 255 as the interrupt that means nothing.
+            set(SPURIOUS, 0x1FFw)
+        si
+
+        get(register: int) -> word =>
+            if _uses_model_registers then
+                _model_register(0x800 + register / 16)
+            else
+                word(read[uint](_address, register))
+            fi
+
+        set(register: int, value: word) is
+            if _uses_model_registers then
+                _set_model_register(0x800 + register / 16, value)
+            else
+                write(_address, register, uint(value))
+            fi
+        si
+
+        /// Lets the next interrupt in, once this one has been dealt with.
+        finish() is set(FINISHED, 0w) si
+    si
+
+    // The controller, for the interrupt handler.
+    _controller: INTERRUPT_CONTROLLER
+
+    class TIMER: Timer is
+        VECTOR: int static => 48
+        PERIODIC: word static => 0x2_0000w
+        MASKED: word static => 0x1_0000w
+
+        // How long the timer and the count of cycles are measured for, and how many
+        // times. A measurement can only come out long, if something else had the
+        // processor when it should have ended, so the shortest is used.
+        MEASURED_MILLISECONDS: int static => 10
+        MEASUREMENTS: int static => 5
+
+        _started: word
+        _cycles_per_millisecond: word
+
+        init(controller: INTERRUPT_CONTROLLER) is
+            controller.set(INTERRUPT_CONTROLLER.TIMER_DIVIDER, 3w)              // by 16
+            controller.set(INTERRUPT_CONTROLLER.TIMER, MASKED)
+
+            _started = _timestamp()
+
+            let cycles mut = 0xFFFF_FFFF_FFFFw
+            let counted mut = 0w
+
+            for i in 0..MEASUREMENTS do
+                controller.set(INTERRUPT_CONTROLLER.TIMER_START, 0xFFFF_FFFFw)
+
+                let start = _timestamp()
+
+                OLD_TIMER.wait(MEASURED_MILLISECONDS)
+
+                let end = _timestamp()
+
+                if end - start < cycles then
+                    cycles = end - start
+                    counted = 0xFFFF_FFFFw - controller.get(INTERRUPT_CONTROLLER.TIMER_LEFT)
+                fi
+            od
+
+            _cycles_per_millisecond = cycles / word(MEASURED_MILLISECONDS)
+
+            controller.set(INTERRUPT_CONTROLLER.TIMER, PERIODIC | word(VECTOR))
+            controller.set(INTERRUPT_CONTROLLER.TIMER_START, counted * 1000w / word(MEASURED_MILLISECONDS * Clock.RATE))
+        si
+
+        microseconds: word is
+            let cycles = _timestamp() - _started
+
+            // In two parts, so that the multiplication can't overflow.
+            return
+                cycles / _cycles_per_millisecond * 1000w +
+                cycles % _cycles_per_millisecond * 1000w / _cycles_per_millisecond
+        si
+    si
+
+    /// The PC's original timer, which counts at a known rate.
+    class OLD_TIMER is
+        RATE: int static => 1_193_182
+        SPEAKER: int static => 0x61
+
+        init() is si
+
+        /// Waits up to 54 ms, by the timer's third channel. It drives the speaker, so
+        /// it can be read without an interrupt.
+        wait(milliseconds: int) static is
+            let count = RATE * milliseconds / 1000
+
+            // The channel counting, and the speaker off.
+            Ports.out(SPEAKER, Ports.`in(SPEAKER) / 4 * 4 + 1)
+            Ports.out(0x43, 0xB0)
+            Ports.out(0x42, count % 256)
+            Ports.out(0x42, count / 256)
+
+            while Ports.`in(SPEAKER) / 32 % 2 == 0 do od
+        si
+    si
+
+    /// The PC's original interrupt controllers. Nothing uses them, but they start on,
+    /// and with interrupts that have the numbers of faults.
+    _silence_old_controllers() is
+        for (port, first) in [(0x20, 32), (0xA0, 40)] do
+            Ports.out(port, 0x11)
+            Ports.out(port + 1, first)
+            Ports.out(port + 1, if port == 0x20 then 4 else 2 fi)
+            Ports.out(port + 1, 1)
+            Ports.out(port + 1, 0xFF)
+        od
+    si
+
+    /// Called by interrupts.s, with interrupts off. An old controller can still raise
+    /// an interrupt that went away, and doesn't expect an answer.
+    @export("machine_interrupt")
+    _interrupt(vector: int) is
+        if vector == TIMER.VECTOR then
+            Clock.tick()
+            _controller.finish()
+        fi
+    si
+
+    start_timer(tables: PageTables) -> Timer is
+        _silence_old_controllers()
+        _controller = INTERRUPT_CONTROLLER(tables)
+
+        TIMER(_controller)
+    si
+si
+
+namespace Machine is
+    start_timer(tables: PageTables) -> Timer => X86_64.start_timer(tables)
+si
