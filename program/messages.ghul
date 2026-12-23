@@ -1,0 +1,178 @@
+// Calls to other programs, and from them. What the bytes mean is up to the two.
+namespace Messages is
+    use Collections.QUEUE
+    use Concurrency.Future
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Ghul.Result
+
+    /// The most bytes in a call or a reply.
+    LONGEST: int => 0x1_0000
+
+    /// Why there is no answer.
+    union Error: Ghul.Error is
+        /// The program has no such handle, or it doesn't allow this.
+        BAD_HANDLE;
+        TOO_LONG;
+        /// The program has too much unanswered or unread, or whoever it called has too many
+        /// handles.
+        TOO_MANY;
+        /// The kernel doesn't have enough.
+        NO_MEMORY;
+        /// Whoever it called ended, closed the port, or didn't answer.
+        CLOSED;
+        /// The time given for it ran out.
+        LATE;
+    si
+
+    _error(why: word) -> Error =>
+        case why
+        when 1w then Error.BAD_HANDLE
+        when 2w then Error.TOO_LONG
+        when 3w then Error.TOO_MANY
+        when 4w then Error.NO_MEMORY
+        else Error.CLOSED
+        esac
+
+    // Where what the kernel is given goes, and after it the bytes. The kernel copies them, so
+    // it can be used again at once.
+    _outgoing: word
+    BYTES: word => 32w
+
+    open() is _outgoing = Calls.take_memory(BYTES + word(LONGEST)) si
+
+    _put(bytes: ubyte[]) is
+        for i in 0..bytes.count do
+            write(_outgoing + BYTES, i, bytes[i])
+        od
+    si
+
+    /// The right to call a service.
+    class SERVICE(handle: word) is
+        /// Calls it, and gives the answer.
+        call(bytes: ubyte[]) -> Future[Result[ubyte[], Error]] is
+            let (tag, answer) = Events.expect()
+
+            _send(tag, bytes)
+
+            return _result(await answer)
+        si
+
+        /// Calls it, and gives the answer, or `Error.LATE` after a number of milliseconds.
+        call(bytes: ubyte[], limit: int) -> Future[Result[ubyte[], Error]] is
+            let (tag, answer) = Events.expect(limit)
+
+            _send(tag, bytes)
+
+            if let event = await answer then
+                return _result(event)
+            fi
+
+            return Result.ERROR(Error.LATE)
+        si
+
+        _send(tag: word, bytes: ubyte[]) is
+            let why mut = 2w
+
+            if bytes.count <= LONGEST then
+                _put(bytes)
+                write(_outgoing, 0, tag)
+                write(_outgoing, 8, _outgoing + BYTES)
+                write(_outgoing, 16, word(bytes.count))
+                why = Calls.call(handle, _outgoing)
+            fi
+
+            if why != 0w then
+                Events.finish(tag, Events.EVENT(Events.FAILED, tag, why, []))
+            fi
+        si
+
+        _result(event: Events.EVENT) -> Result[ubyte[], Error] =>
+            if event.kind == Events.ANSWERED then
+                Result.OK(event.bytes)
+            else
+                Result.ERROR(_error(event.number))
+            fi
+
+        close() is Calls.close(handle) si
+    si
+
+    /// A call the program received. It has to be answered or closed.
+    class CALL(bytes: ubyte[], number: word, handle: word) is
+        /// Answers it. Gives why it couldn't, or null.
+        reply(bytes: ubyte[]) -> Error? is
+            if bytes.count > LONGEST then
+                return Error.TOO_LONG
+            fi
+
+            _put(bytes)
+
+            let why = Calls.reply(handle, _outgoing + BYTES, word(bytes.count))
+
+            return if why == 0w then null else _error(why) fi
+        si
+
+        /// Lets the caller know that there won't be an answer.
+        close() is Calls.close(handle) si
+    si
+
+    /// Where calls to a service of this program arrive.
+    class PORT(handle: word) is
+        _calls: QUEUE[CALL]
+
+        // The tags of those awaiting a call.
+        _receivers: QUEUE[word]
+        _is_closed: bool
+
+        init(..) is
+            _calls = QUEUE[CALL]()
+            _receivers = QUEUE[word]()
+            Events.add_port(self)
+        si
+
+        /// A new port.
+        open() -> PORT static => PORT(Calls.open_port())
+
+        /// The right to call it. The calls arrive with `number`.
+        service(number: word) -> SERVICE => SERVICE(Calls.make_service(handle, number))
+
+        /// Gives the next call, or null once the port is closed.
+        receive() -> Future[CALL?] is
+            if _calls.count == 0 /\ !_is_closed then
+                let (tag, arrival) = Events.expect()
+
+                _receivers.enqueue(tag)
+                await arrival
+            fi
+
+            return if _calls.count > 0 then _calls.dequeue() else null fi
+        si
+
+        /// Called when a call arrives.
+        arrived(event: Events.EVENT) is
+            _calls.enqueue(CALL(event.bytes, event.number, event.tag))
+            _wake(event)
+        si
+
+        _wake(event: Events.EVENT) is
+            if _receivers.count > 0 then
+                Events.finish(_receivers.dequeue(), event)
+            fi
+        si
+
+        /// Receives no more calls. Those that weren't received fail.
+        close() is
+            _is_closed = true
+            Events.remove_port(self)
+            Calls.close(handle)
+
+            while _calls.count > 0 do
+                _calls.dequeue().close()
+            od
+
+            while _receivers.count > 0 do
+                _wake(Events.EVENT(Events.FAILED, 0w, 5w, []))
+            od
+        si
+    si
+si

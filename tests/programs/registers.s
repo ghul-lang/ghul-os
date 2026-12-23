@@ -56,7 +56,7 @@
 check_calls:
     keep
 2:  set
-    mov     $0x104, %eax                    # to give back memory it doesn't have
+    mov     $0x204, %eax                    # to give back memory it doesn't have
     syscall
     count
     test    %eax, %eax

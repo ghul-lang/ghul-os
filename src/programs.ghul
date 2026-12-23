@@ -72,9 +72,79 @@ namespace Programs is
         /// How many times it has been given a turn.
         turns: word public
 
+        handles: Messages.HANDLES
+
+        /// What it hasn't been told yet, in order.
+        events: Collections.QUEUE[Messages.EVENT]
+
+        /// The names of the handles it was started with.
+        given: Collections.LIST[(name: string, handle: word)]
+
+        /// Where the event it waits for goes, or 0 if it isn't waiting for one.
+        buffer: word public
+
+        /// How many of its calls it doesn't know the result of.
+        unanswered: int public
+
+        /// How much of the kernel's memory it is answerable for: calls it has made and answers
+        /// it has been given, until they are received.
+        held: word public
+
         init(..) is
             pieces = Collections.LIST[PIECE]()
             next = HEAP_START
+            handles = Messages.HANDLES()
+            events = Collections.QUEUE[Messages.EVENT]()
+            given = Collections.LIST[(name: string, handle: word)]()
+        si
+
+        /// Gives it a handle, before it runs.
+        give(name: string, thing: Messages.Thing) is
+            let handle = handles.add(thing)
+
+            if let port: Messages.PORT = thing then
+                port.owner = self
+                port.handle = handle
+            fi
+
+            given.add((name, handle))
+        si
+
+        /// Tells it of something, as soon as it waits.
+        tell(event: Messages.EVENT) is
+            if event.kind == Messages.ANSWERED then
+                held = held + event.body.size
+            fi
+
+            events.enqueue(event)
+
+            if buffer != 0w then
+                ready_at = 0w
+            fi
+        si
+
+        /// Fails the calls to a port that it hasn't been told of.
+        refuse_calls(port: Messages.PORT) is
+            for i in 0..events.count do
+                let event = events.dequeue()
+
+                if event.port == port then
+                    _refuse(event)
+                else
+                    events.enqueue(event)
+                fi
+            od
+        si
+
+        _refuse(event: Messages.EVENT) is
+            let caller = event.call.caller
+
+            if !caller.ending? then
+                caller.held = caller.held - event.body.size
+            fi
+
+            event.body.release()
+            event.call.fail(Messages.CLOSED)
         si
 
         /// Gives it zeroed memory at `address`, and says where the kernel can reach that, or
@@ -121,8 +191,15 @@ namespace Programs is
             false
         si
 
-        /// Gives back all its memory. The processor must not be using its tables.
+        /// Closes all its handles and gives back all its memory, once it has ended. The
+        /// processor must not be using its tables.
         release() is
+            handles.close_all()
+
+            while events.count > 0 do
+                events.dequeue().body.release()
+            od
+
             for piece in pieces do
                 Memory.give_back_run(piece.physical, piece.length)
             od
@@ -153,13 +230,17 @@ namespace Programs is
     si
 
     /// Loads the executable held at `file`, runs it, and waits for it to end.
-    run(file: word, length: word) -> Ending => wait_for(start(file, length, 0w, LIMITS()))
+    run(file: word, length: word) -> Ending => wait_for(start(file, length, 0w, LIMITS(), []))
 
     /// Loads the executable held at `file`, to run while the kernel waits. If it can't be run,
     /// it has ended already.
     ///
     /// - argument: what the program can read as `Program.argument`
-    start(file: word, length: word, argument: word, limits: LIMITS) -> PROGRAM is
+    /// - handles: what it can reach, with the names it knows them by
+    start(
+        file: word, length: word, argument: word, limits: LIMITS,
+        handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
+    ) -> PROGRAM is
         let program = PROGRAM(kernel_tables.for_program(), limits)
 
         try
@@ -173,6 +254,11 @@ namespace Programs is
 
             // As if it had been called, 8 bytes below a multiple of 16.
             Machine.new_program_state(program.state, start, STACK_END - 8w, argument)
+
+            for (name, thing) in handles do
+                program.give(name, thing)
+            od
+
             _started.add(program)
         catch e: Executable.EXCEPTION
             program.ending = Ending.REFUSED(e.message)
@@ -240,6 +326,14 @@ namespace Programs is
         null_handler = program.null_handler
         _turn = TURN
         program.tables.activate()
+
+        if program.buffer != 0w then
+            let is_told = Messages.receive(program, program.buffer)
+
+            program.buffer = 0w
+            Machine.set_program_result(program.state, if is_told then 1w else 0w fi)
+        fi
+
         Machine.enter_program(program.state)
         kernel_tables.activate()
         _turn = 0w
@@ -301,78 +395,19 @@ namespace Programs is
         Machine.leave_program()
     si
 
-    // The kernel calls. A number is the version of the calls, 256 times, and which it is.
-    // A change that a program built before it would notice needs a new version.
-    WRITE: word => 0x101w
-    EXIT: word => 0x102w
-    TAKE_MEMORY: word => 0x103w
-    GIVE_BACK_MEMORY: word => 0x104w
-    THROW_FOR_NULL: word => 0x105w
-    SLEEP: word => 0x106w
-    MILLISECONDS: word => 0x107w
+    /// Has the running program not run again for at least `milliseconds`, or until something
+    /// makes it ready.
+    pause(milliseconds: word) is
+        let now = Clock.milliseconds
+        let until = now + milliseconds
 
-    /// Does what the running program asks. Nothing it passes is trusted. A word has a sign,
-    /// so a check that a number isn't too large has to check that it isn't negative too.
-    /// interrupts.s calls this, with interrupts on.
-    ///
-    /// - place: where in the program the call returns to
-    @export("kernel_call")
-    call(number: word, a: word, b: word, c: word, place: word) -> word is
-        let program = _current!
-
-        if number == WRITE then
-            // The address of `b` bytes of UTF-8 to write to the console.
-            if !program.tables.allows_program(a, b, false) then
-                stop_for("a kernel call was given memory that isn't the program's", place)
-                return 0w
-            fi
-
-            let i mut = 0w
-
-            while i < b do
-                Console.write_byte(int(read[ubyte](a + i, 0)))
-                i = i + 1w
-            od
-        elif number == EXIT then
-            _end(Ending.EXITED(int(a)))
-        elif number == TAKE_MEMORY then
-            // At least `a` bytes, zeroed. Gives their address, or 0 if there aren't enough.
-            let address = program.next
-
-            if a <= 0w \/ a > STACK_START - 0x1_0000w - address \/ program.add(address, a, Machine.Access.PROGRAM_READ_WRITE) == 0w then
-                return 0w
-            fi
-
-            program.next = address + (a + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
-
-            return address
-        elif number == GIVE_BACK_MEMORY then
-            // All of what one TAKE_MEMORY gave. Gives 1 if it was that, or 0.
-            return if a >= HEAP_START /\ a < program.next /\ program.remove(a, b) then 1w else 0w fi
-        elif number == THROW_FOR_NULL then
-            // Where to carry on when a null reference is used, as if the code that used it
-            // had called there.
-            if !program.tables.allows_program(a, 1w, false) then
-                stop_for("a kernel call was given memory that isn't the program's", place)
-                return 0w
-            fi
-
-            null_handler = a
-        elif number == SLEEP then
-            // At least `a` milliseconds. Other programs run meanwhile.
-            if a > 0w then
-                let now = Clock.milliseconds
-                let until = now + a
-
-                program.ready_at = if until > now then until else 0x7FFF_FFFF_FFFF_FFFFw fi
-                Machine.leave_program()
-            fi
-        elif number == MILLISECONDS then
-            return Clock.milliseconds
-        else
-            stop_for("it made a kernel call that this kernel doesn't have", place)
-        fi
-
-        return 0w
+        _current!.ready_at = if milliseconds >= 0w /\ until >= now then until else 0x7FFF_FFFF_FFFF_FFFFw fi
+        Machine.leave_program()
     si
+
+    /// The program that is running.
+    current: PROGRAM => _current!
+
+    /// Ends the running program, which asked to.
+    end(status: int) is _end(Ending.EXITED(status)) si
 si

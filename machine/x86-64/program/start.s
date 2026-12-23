@@ -14,7 +14,7 @@ _start:
 # machine_stop(status): ends the program.
 .globl machine_stop
 machine_stop:
-    mov     $0x102, %eax
+    mov     $0x202, %eax
     syscall
     ud2
 

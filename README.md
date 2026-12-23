@@ -35,6 +35,7 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
   and `common/` for both: its `runtime.s` stands in for libghul.
 - `tests/works/`: features of ghūl that work in the kernel.
 - `tests/stops/`: faults, and what the kernel says about each.
+- `tests/messages/`: programs that call each other.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
@@ -48,9 +49,14 @@ There is no C.
 ## a kernel call
 
 A program puts a number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and executes
-`syscall`. The result is in `rax`. The number is the version of the calls, 1, times 256, and which
-call it is. `src/programs.ghul` has them all: write, end, take memory, give it back, say where to carry
-on when a null reference is used, sleep, and tell the time since the kernel started.
+`syscall`. The result is in `rax`. The number is the version of the calls, 2, times 256, and which
+call it is. `src/calls.ghul` has them all.
+
+## calls between programs
+
+A program can call another through a handle it was given when it was started. The kernel copies the
+bytes of the call and of the answer, and knows nothing about what they mean. `src/messages.ghul` is the
+kernel's side of it and `program/messages.ghul` a program's, where an answer is a future.
 
 ## an uncaught exception
 

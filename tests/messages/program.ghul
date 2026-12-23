@@ -1,0 +1,162 @@
+// The programs of run-messages.ghul: what the kernel started one for says which it is.
+use default
+use Concurrency.Future
+
+bytes(text: string) -> ubyte[] => Text.Encoding.utf8.get_bytes(text)
+text(bytes: ubyte[]) -> string => Text.Encoding.utf8.get_string(bytes |> ARRAY())
+
+/// Answers three calls in the other order, and then each with its own bytes until its port or
+/// it is closed.
+echo() -> Future is
+    let port = Program.port("port")
+    let waiting = LIST[Messages.CALL]()
+
+    for i in 0..3 do
+        waiting.add((await port.receive())!)
+    od
+
+    for i in 0..3 do
+        let call = waiting[2 - i]
+
+        call.reply(bytes("{text(call.bytes)} by {call.number}"))
+    od
+
+    while let call = await port.receive() do
+        if call.bytes.count == 3 /\ text(call.bytes) =~ "end" then
+            call.reply([])
+            return
+        fi
+
+        call.reply(call.bytes)
+    od
+si
+
+show(name: string, service: Messages.SERVICE) -> Future is
+    write_line("{name} answered: {text((await service.call(bytes(name)))!)}")
+si
+
+client() -> Future is
+    let service = Program.service("echo")
+    let a = show("a", service)
+    let b = show("b", service)
+    let c = show("c", service)
+
+    await a
+    await b
+    await c
+
+    // From one byte to as many as there can be.
+    for length in [0, 1, 4095, 4096, 4097, 65535, 65536] do
+        let sent = [ubyte(i * 7 % 251) for i in 0..length]
+        let back = (await service.call(sent))!
+        let differ = (0..length) |> filter(i => sent[i] != back[i]) |> count()
+
+        write_line("{length} bytes: {back.count} back, {differ} differ")
+    od
+
+    write_line("too long: {await service.call([0ub for i in 0..65537])}")
+    write_line("no such name: {await Program.service("nothing").call([])}")
+    write_line("not a service: {await Messages.SERVICE(0x7_0001w).call([])}")
+    write_line("end: {await service.call(bytes("end"))}")
+
+    // It has ended, or is about to.
+    await Concurrency.sleep(20)
+    write_line("ended: {await service.call([])}")
+si
+
+/// Receives two calls and ends without answering any.
+silent() -> Future is
+    let port = Program.port("port")
+
+    await port.receive()
+    await port.receive()
+si
+
+/// Calls a service that never answers more than it can.
+hopeful() -> Future is
+    let service = Program.service("silent")
+    let answers = [service.call([1ub]) for i in 0..70]
+    let counts = MAP[string, int]()
+
+    for answer in answers do
+        let why = "{await answer}"
+
+        counts[why] = (if counts.contains_key(why) then counts[why] else 0 fi) + 1
+    od
+
+    for count in counts do
+        write_line("{count.value} times {count.key}")
+    od
+si
+
+/// Sends as much as it can to a service that doesn't receive.
+heavy() -> Future is
+    let service = Program.service("deaf")
+    let answers = [service.call([0ub for i in 0..65536], 50) for i in 0..20]
+    let refused mut = 0
+
+    for answer in answers do
+        if "{await answer}".contains("TOO_MANY") then
+            refused = refused + 1
+        fi
+    od
+
+    write_line("too much {refused} times of 20")
+si
+
+/// Uses the kernel's calls directly, with numbers that aren't its handles.
+wrong() is
+    let service = Program.service("echo").handle
+    let page = Calls.take_memory(4096w)
+
+    Ghul.Interop.write(page, 8, page)
+    write_line("{[Calls.call(h, page) for h in [0w, -1w, 0x1_0000w, 99w, service + 0x1_0000w, service - 0x1_0000w]]}")
+    write_line("{Calls.reply(service, page, 0w)} {Calls.make_service(service, 1w)} {Calls.close(service)} {Calls.close(service)} {Calls.call(service, page)}")
+
+    let port = Calls.open_port()
+    let used = [Calls.open_port() for i in 0..1100] |> filter(h => h != 0w) |> count()
+
+    write_line("{port == service} ports: {used}")
+    Ghul.Interop.write(page, 8, 0x1000w)
+    Ghul.Interop.write(page, 16, 8w)
+    Calls.call(port, page)
+    write_line("not reached")
+si
+
+/// How long calls take.
+timed() -> Future is
+    let service = Program.service("echo")
+    let warm = [service.call([1ub]) for i in 0..3]
+
+    for w in warm do
+        await w
+    od
+
+    for (length, count) in [(8, 20_000), (4096, 5_000), (65536, 500)] do
+        let sent = [1ub for i in 0..length]
+        let start = Calls.milliseconds()
+
+        for i in 0..count do
+            let _ = (await service.call(sent))!
+        od
+
+        let taken = int(Calls.milliseconds() - start)
+
+        write_line("{length} bytes: {double(taken) * 1000.0 / double(count):F1} us a call")
+    od
+
+    await service.call(bytes("end"))
+si
+
+entry() -> Future is
+    case Program.argument
+    when 1w then await echo()
+    when 2w then await client()
+    when 3w then await silent()
+    when 4w then await hopeful()
+    when 5w then await heavy()
+    when 6w then wrong()
+    when 7w then await Concurrency.sleep(300)
+    when 8w then await timed()
+    esac
+si

@@ -5,69 +5,58 @@
 // expect: 1 answered 10
 // expect: failed: 4 isn't wanted
 // expect: in time: 5
-// expect: too late: null
-// expect: 1000 answered: 500500
+// expect: too late: *LATE*
+// expect: 1260 answered: 40320
 // expect: nothing can finish it
 // expect: the program ended with 0
 use default
 use Concurrency.Future
 
-// Answers what is asked for at a time of its own, as another program would.
+// Answers what is asked for after a delay, through a port of its own as another program would.
 class Later is
-    _due: LIST[(at: word, event: Events.EVENT)]
+    _port: Messages.PORT
+    _service: Messages.SERVICE
 
-    init() is _due = LIST[(at: word, event: Events.EVENT)]() si
-
-    ask(value: word, delay: word) -> Future[word] is
-        let (tag, answer) = Events.expect()
-
-        _due.add((Calls.milliseconds() + delay, Events.EVENT(tag, value)))
-        answer
+    init() is
+        _port = Messages.PORT.open()
+        _service = _port.service(7w)
+        Concurrency.detach(_serve())
     si
 
-    ask(value: word, delay: word, limit: int) -> Future[word?] is
-        let (tag, answer) = Events.expect(limit)
-
-        _due.add((Calls.milliseconds() + delay, Events.EVENT(tag, value)))
-        answer
-    si
-
-    next(milliseconds: long) -> Events.EVENT? is
-        let end = Calls.milliseconds() + word(milliseconds)
-
-        do
-            let now = Calls.milliseconds()
-
-            for i in 0.._due.count do
-                let (at, event) = _due[i]
-
-                if at <= now then
-                    _due.remove_at(i)
-                    return event
-                fi
-            od
-
-            if milliseconds >= 0L /\ now >= end then
-                return null
-            fi
-
-            Calls.sleep(1w)
+    _serve() -> Future is
+        while let call = await _port.receive() do
+            Concurrency.detach(_answer(call))
         od
-
-        null
     si
+
+    _answer(call: Messages.CALL) -> Future is
+        await Concurrency.sleep(int(call.bytes[1]) * 2)
+        call.reply([call.bytes[0], ubyte(call.number)])
+    si
+
+    ask(value: int, delay: int) -> Future[int] is
+        let answer = await _service.call([ubyte(value), ubyte(delay / 2)])!
+
+        assert answer[1] == 7ub
+        return int(answer[0])
+    si
+
+    ask(value: int, delay: int, limit: int) -> Future[Ghul.Result[ubyte[], Messages.Error]] =>
+        _service.call([ubyte(value), ubyte(delay / 2)], limit)
+
+    close() is _port.close() si
 si
 
-show(later: Later, name: word, delay: word) -> Future is
-    let value = await later.ask(name * 10w, delay)
+show(later: Later, name: int, delay: int) -> Future is
+    let value = await later.ask(name * 10, delay)
 
     write_line("{name} answered {value}")
 si
 
 refuse(later: Later) -> Future[int] is
-    let value = await later.ask(4w, 5w)
+    let value = await later.ask(4, 5)
 
-    if value == 4w then
+    if value == 4 then
         throw Ghul.Exception("{value} isn't wanted")
     fi
 
@@ -82,12 +71,10 @@ si
 entry() -> Future is
     let later = Later()
 
-    Events.source = ms => later.next(ms)
-
     // They are answered in the other order, and a sleep ends before any.
-    let first = show(later, 1w, 300w)
-    let second = show(later, 2w, 200w)
-    let third = show(later, 3w, 100w)
+    let first = show(later, 1, 300)
+    let second = show(later, 2, 200)
+    let third = show(later, 3, 100)
     let sleeping = slow()
 
     write_line("asked for 1 2 3")
@@ -103,18 +90,22 @@ entry() -> Future is
     yrt
 
     // The second is answered after its limit, while the next ones are awaited.
-    write_line("in time: {await later.ask(5w, 10w, 10_000)}")
-    write_line("too late: {await later.ask(6w, 60w, 30)}")
+    write_line("in time: {(await later.ask(5, 10, 10_000))![0]}")
+    write_line("too late: {await later.ask(6, 60, 30)}")
 
-    // Enough to collect while they are awaited, with COLLECT_EVERY.
-    let many = [later.ask(word(i), word(i % 50)) for i in 1::1000]
-    let total mut = 0w
+    let total mut = 0
 
-    for answer in many do
-        total = total + await answer
+    for round in 0..20 do
+        // As many as can be unanswered at once, with the late one.
+        for answer in [later.ask(i, i % 30) for i in 1::63] do
+            total = total + await answer
+        od
     od
 
-    write_line("1000 answered: {total}")
+    write_line("1260 answered: {total}")
+
+    // While the port is open, a call could still come.
+    later.close()
 
     try
         Concurrency.run(Future[int]())

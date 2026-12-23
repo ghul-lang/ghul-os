@@ -7,19 +7,37 @@ namespace Events is
     use Collections.MAP
     use Concurrency.Future
     use Concurrency.SCHEDULER
+    use Ghul.Interop.read
 
-    /// Something that happened: what was awaited under `tag` has finished.
-    struct EVENT(tag: word, value: word)
+    // The kinds of event, and where its bytes are after it, as the kernel has them.
+    CALLED: word => 1w
+    ANSWERED: word => 2w
+    FAILED: word => 3w
+    BYTES: word => 256w
 
-    // What is awaited, by tag. Each is given its value, or null if its time ran out.
-    _awaited: MAP[word, (word?) -> void]
+    /// Something that happened. `tag` is what was awaited, or for a call that arrived, its
+    /// handle. `number` is the service that was called, or why a call failed.
+    class EVENT(kind: word, tag: word, number: word, bytes: ubyte[])
+
+    // What is awaited, by tag. Each is given its event, or null if its time ran out.
+    _awaited: MAP[word, (EVENT?) -> void]
     _last_tag: word
 
-    /// Gives the next event, or null if none comes within a number of milliseconds. A
-    /// negative number is no limit.
-    source: ((long) -> EVENT?)? public
+    _ports: MAP[word, Messages.PORT]
 
-    open() is _awaited = MAP[word, (word?) -> void]() si
+    // Where the kernel writes events.
+    _incoming: word
+
+    open() is
+        _awaited = MAP[word, (EVENT?) -> void]()
+        _ports = MAP[word, Messages.PORT]()
+        _incoming = Calls.take_memory(BYTES + word(Messages.LONGEST))
+    si
+
+    /// Has calls to a port given to it.
+    add_port(port: Messages.PORT) is _ports[port.handle] = port si
+
+    remove_port(port: Messages.PORT) is _ports.remove(port.handle) si
 
     // Has the scheduler wait if there is an event to come. Otherwise it only does so if there
     // are other threads, and throws if nothing can finish what is waited for.
@@ -28,29 +46,29 @@ namespace Events is
     si
 
     /// Begins to await something, and gives the tag its event has to have.
-    expect() -> (tag: word, value: Future[word]) is
-        let future = Future[word]()
+    expect() -> (tag: word, value: Future[EVENT]) is
+        let future = Future[EVENT]()
         let tag = _expect(value => future.set_result(value!))
 
         (tag, future)
     si
 
-    /// Begins to await something for at most a number of milliseconds. After that the value is
+    /// Begins to await something for at most a number of milliseconds. After that it is given
     /// null, and an event that comes later is ignored.
-    expect(limit: int) -> (tag: word, value: Future[word?]) is
-        let future = Future[word?]()
+    expect(limit: int) -> (tag: word, value: Future[EVENT?]) is
+        let future = Future[EVENT?]()
         let delay = Future.delay(limit)
 
         let tag = _expect(value => (SCHEDULER.cancel_delay(delay.state); future.set_result(value)))
 
-        delay.state.on_completed(() is _finish(tag, null) si)
+        delay.state.on_completed(() is finish(tag, null) si)
 
         (tag, future)
     si
 
-    _expect(complete: (word?) -> void) -> word is
+    _expect(complete: (EVENT?) -> void) -> word is
         let tag = _last_tag + 1w
-        let result: word? mut = null
+        let result: EVENT? mut = null
         let finish = SCHEDULER.route_here(() is complete(result) si)
 
         _last_tag = tag
@@ -60,13 +78,14 @@ namespace Events is
         tag
     si
 
-    _finish(tag: word, value: word?) is
+    /// Gives what is awaited under `tag` its event.
+    finish(tag: word, event: EVENT?) is
         if _awaited.contains_key(tag) then
-            let finish = _awaited[tag]
+            let complete = _awaited[tag]
 
             _awaited.remove(tag)
             _tell_scheduler()
-            finish(value)
+            complete(event)
         fi
     si
 
@@ -74,12 +93,23 @@ namespace Events is
     // scheduler looks again afterwards, so it doesn't matter which it was.
     @export("host_condition_wait")
     _wait(condition: word, mutex: word, milliseconds: long) -> int is
-        if let next = source then
-            if let event = next(milliseconds) then
-                _finish(event.tag, event.value)
+        if Calls.wait(_incoming, word(milliseconds)) then
+            let kind = read[word](_incoming, 0)
+            let length = int(read[word](_incoming, 32))
+            let bytes = [read[ubyte](_incoming + BYTES, i) for i in 0..length]
+            let event = EVENT(kind, read[word](_incoming, 16), read[word](_incoming, 24), bytes)
+
+            if kind != CALLED then
+                finish(event.tag, event)
+            else
+                let port = read[word](_incoming, 8)
+
+                if _ports.contains_key(port) then
+                    _ports[port].arrived(event)
+                else
+                    Calls.close(event.tag)
+                fi
             fi
-        else
-            Calls.sleep(word(milliseconds))
         fi
 
         0

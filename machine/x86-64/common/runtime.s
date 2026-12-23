@@ -241,6 +241,23 @@ stub $ghul_host_math_sqrt
     sqrtsd  %xmm0, %xmm0
     ret
 
+# int $ghul_identity_hash(object). An object doesn't move, so its address identifies it. The
+# addresses of objects of one size are alike in their low bits, so they are mixed as MurmurHash3
+# does it.
+stub $ghul_identity_hash
+    movabs  $0xff51afd7ed558ccd, %rcx
+    movabs  $0xc4ceb9fe1a85ec53, %rdx
+    .irp by, %rcx, %rdx
+    mov     %rdi, %rax
+    shr     $33, %rax
+    xor     %rax, %rdi
+    imul    \by, %rdi
+    .endr
+    mov     %rdi, %rax
+    shr     $33, %rax
+    xor     %rdi, %rax
+    ret
+
 # $ghul_host_write(units, count, stream)
 stub $ghul_host_write
     jmp     host_write

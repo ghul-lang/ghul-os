@@ -10,6 +10,7 @@
 #   line says when the kernel runs it, and the kernel carries on
 # - program-: a feature of ghūl from tests/works/ works in a program
 # - several: programs that run at once, each with registers and memory of its own
+# - messages: programs that call each other, and some that do it wrongly
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,6 +35,8 @@ check() {
                      "ended: 1, 2, 3, 1, 2, stopped, 1, stopped, 1, refused: there isn't enough memory"
                      'took turns: true' 'stopped in time: true' 'ran for a while'
                      'kernel: has all its memory' 'kernel: works') ;;
+        messages) file="$here/tests/run-messages.ghul"; run="$here/tests/messages/program.ghul"
+                 mapfile -t expected < "$here/tests/messages/expected" ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
@@ -72,7 +75,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(hello damaged several)
+    names=(hello damaged several messages)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

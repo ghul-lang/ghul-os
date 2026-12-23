@@ -1,0 +1,318 @@
+// Calls between programs. The kernel copies the bytes of a call to whoever holds the port, and
+// the bytes of the reply back. What they mean is up to the programs.
+//
+// A program names everything here by a handle, a number that means something only to it.
+namespace Messages is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Programs.PROGRAM
+
+    /// The most bytes in a call or a reply.
+    LONGEST: word => 0x1_0000w
+
+    /// The most calls a program can have unanswered, and the most bytes it can have sent, or
+    /// been answered with, that haven't been received. They count in whole pages.
+    MOST_CALLS: int => 64
+    MOST_BYTES: word => 0x10_0000w
+
+    MOST_HANDLES: int => 1024
+
+    // Why a call couldn't be made or wasn't answered.
+    NONE: word => 0w
+    BAD_HANDLE: word => 1w
+    TOO_LONG: word => 2w
+    TOO_MANY: word => 3w
+    NO_MEMORY: word => 4w
+    CLOSED: word => 5w
+
+    // What a program is told, in words at the start of the buffer it waits with: the kind, the
+    // port's handle, the reply's handle or the call's tag, the service's number or why it
+    // failed, and how many bytes there are. The bytes are at BYTES.
+    CALLED: word => 1w
+    ANSWERED: word => 2w
+    FAILED: word => 3w
+    BYTES: word => 256w
+    BUFFER: word => BYTES + LONGEST
+
+    /// What a handle can name.
+    class Thing abstract is
+        init() is si
+
+        /// Called when the handle that named it is closed.
+        close() is si
+    si
+
+    /// Where calls arrive. One program holds it.
+    class PORT: Thing is
+        /// Null before a program holds it, and once it is closed.
+        owner: PROGRAM? public
+
+        /// The owner's handle.
+        handle: word public
+
+        init() is super.init() si
+
+        close() is
+            if let program = owner then
+                owner = null
+                program.refuse_calls(self)
+            fi
+        si
+    si
+
+    /// The right to call whoever holds a port.
+    class SERVICE(port: PORT, number: word): Thing is
+        super()
+    si
+
+    /// The right to answer a call, once.
+    class REPLY(call: CALL): Thing is
+        super()
+
+        close() is call.fail(CLOSED) si
+    si
+
+    /// Bytes on the way from one program to another, in memory of the kernel's.
+    struct BODY(address: word, length: word) is
+        /// How much memory it takes.
+        size: word => (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+        release() is
+            if length > 0w then
+                Memory.give_back_run(address, length)
+            fi
+        si
+    si
+
+    /// Copies bytes from the program whose tables are in use, or gives null if there isn't
+    /// enough memory.
+    hold(address: word, length: word) -> BODY? is
+        if length == 0w then
+            return BODY(0w, 0w)
+        fi
+
+        if Memory.free < Programs.RESERVE then
+            return null
+        fi
+
+        let run = Memory.take_run(length)
+
+        if run == 0w then
+            return null
+        fi
+
+        Machine.copy(address, run, length)
+
+        BODY(run, length)
+    si
+
+    class CALL(caller: PROGRAM, tag: word) is
+        /// Gives the caller its answer.
+        answer(body: BODY) is
+            if caller.ending? then
+                body.release()
+            elif caller.held + body.size > MOST_BYTES then
+                body.release()
+                fail(TOO_MANY)
+            else
+                caller.tell(EVENT(ANSWERED, self, null, 0w, body))
+            fi
+        si
+
+        /// Tells the caller that there won't be one.
+        fail(why: word) is
+            if !caller.ending? then
+                caller.tell(EVENT(FAILED, self, null, why, BODY(0w, 0w)))
+            fi
+        si
+    si
+
+    /// Something a program has to be told. `value` is the service's number or why it failed.
+    class EVENT(kind: word, call: CALL, port: PORT?, value: word, body: BODY)
+
+    /// The handles of one program.
+    class HANDLES is
+        _things: Collections.LIST[Thing?]
+
+        // How often each place has been used. It is part of the handle, so that a handle that
+        // was closed doesn't come to name something else.
+        _uses: Collections.LIST[word]
+
+        // No place before this one is free.
+        _free: int
+
+        init() is
+            _things = Collections.LIST[Thing?]()
+            _uses = Collections.LIST[word]()
+        si
+
+        /// Gives a handle for `thing`, or 0 if there are too many.
+        add(thing: Thing) -> word is
+            while _free < _things.count /\ _things[_free]? do
+                _free = _free + 1
+            od
+
+            if _free == _things.count then
+                if _free == MOST_HANDLES then
+                    return 0w
+                fi
+
+                _things.add(null)
+                _uses.add(0w)
+            fi
+
+            _things[_free] = thing
+
+            _uses[_free] * 0x1_0000w + word(_free) + 1w
+        si
+
+        // Where a handle is in the lists, or -1.
+        _place(handle: word) -> int is
+            let place = handle % 0x1_0000w - 1w
+
+            if handle > 0w /\ place >= 0w /\ place < word(_things.count) /\ _uses[int(place)] == handle / 0x1_0000w /\ _things[int(place)]? then
+                return int(place)
+            fi
+
+            -1
+        si
+
+        find(handle: word) -> Thing? is
+            let place = _place(handle)
+
+            return if place < 0 then null else _things[place] fi
+        si
+
+        /// Has a handle name nothing, and gives what it named.
+        remove(handle: word) -> Thing? is
+            let place = _place(handle)
+
+            if place < 0 then
+                return null
+            fi
+
+            let thing = _things[place]
+
+            _things[place] = null
+            _uses[place] = _uses[place] + 1w
+
+            if place < _free then
+                _free = place
+            fi
+
+            thing
+        si
+
+        close_all() is
+            for i in 0.._things.count do
+                if let thing = _things[i] then
+                    _things[i] = null
+                    thing.close()
+                fi
+            od
+        si
+    si
+
+    /// Sends a call from the running program, which can use the bytes. Gives why it couldn't,
+    /// or NONE.
+    ///
+    /// - tag: what the program will know the answer by
+    send(program: PROGRAM, handle: word, tag: word, address: word, length: word) -> word is
+        let service = cast SERVICE?(program.handles.find(handle))
+
+        if !service? then
+            return BAD_HANDLE
+        fi
+
+        if length > LONGEST then
+            return TOO_LONG
+        fi
+
+        let owner = service.port.owner
+
+        if !owner? then
+            return CLOSED
+        fi
+
+        let size = BODY(0w, length).size
+
+        if program.unanswered == MOST_CALLS \/ program.held + size > MOST_BYTES then
+            return TOO_MANY
+        fi
+
+        let body = hold(address, length)
+
+        if !body? then
+            return NO_MEMORY
+        fi
+
+        program.unanswered = program.unanswered + 1
+        program.held = program.held + size
+        owner.tell(EVENT(CALLED, CALL(program, tag), service.port, service.number, body))
+
+        NONE
+    si
+
+    /// Answers a call the running program received. The handle can't be used again.
+    reply(program: PROGRAM, handle: word, address: word, length: word) -> word is
+        let found = cast REPLY?(program.handles.find(handle))
+
+        if !found? then
+            return BAD_HANDLE
+        fi
+
+        if length > LONGEST then
+            return TOO_LONG
+        fi
+
+        program.handles.remove(handle)
+
+        if let body = hold(address, length) then
+            found.call.answer(body)
+        else
+            found.call.fail(NO_MEMORY)
+        fi
+
+        NONE
+    si
+
+    /// Writes the next event for a program in its buffer, if there is one. The program's
+    /// tables are in use.
+    receive(program: PROGRAM, buffer: word) -> bool is
+        while program.events.count > 0 do
+            let event = program.events.dequeue()
+            let name mut = event.call.tag
+
+            if event.kind == CALLED then
+                let caller = event.call.caller
+
+                if !caller.ending? then
+                    caller.held = caller.held - event.body.size
+                fi
+
+                name = program.handles.add(REPLY(event.call))
+
+                if name == 0w then
+                    event.body.release()
+                    event.call.fail(TOO_MANY)
+                    continue
+                fi
+            else
+                program.unanswered = program.unanswered - 1
+                program.held = program.held - event.body.size
+            fi
+
+            write(buffer, 0, event.kind)
+            write(buffer, 8, if let port = event.port then port.handle else 0w fi)
+            write(buffer, 16, name)
+            write(buffer, 24, event.value)
+            write(buffer, 32, event.body.length)
+            Machine.copy(event.body.address, buffer + BYTES, event.body.length)
+            event.body.release()
+
+            return true
+        od
+
+        false
+    si
+si

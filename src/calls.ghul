@@ -1,0 +1,168 @@
+// What programs ask the kernel for.
+namespace Calls is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // The kernel calls. A number is the version of the calls, 256 times, and which it is.
+    // A change that a program built before it would notice needs a new version.
+    WRITE: word => 0x201w
+    EXIT: word => 0x202w
+    TAKE_MEMORY: word => 0x203w
+    GIVE_BACK_MEMORY: word => 0x204w
+    THROW_FOR_NULL: word => 0x205w
+    SLEEP: word => 0x206w
+    MILLISECONDS: word => 0x207w
+    WAIT: word => 0x208w
+    CALL: word => 0x209w
+    REPLY: word => 0x20Aw
+    OPEN_PORT: word => 0x20Bw
+    MAKE_SERVICE: word => 0x20Cw
+    CLOSE: word => 0x20Dw
+    GIVEN: word => 0x20Ew
+
+    /// Does what the running program asks. Nothing it passes is trusted. A word has a sign,
+    /// so a check that a number isn't too large has to check that it isn't negative too.
+    /// interrupts.s calls this, with interrupts on.
+    ///
+    /// - place: where in the program the call returns to
+    @export("kernel_call")
+    call(number: word, a: word, b: word, c: word, place: word) -> word is
+        let program = Programs.current
+
+        if number == WRITE then
+            // The address of `b` bytes of UTF-8 to write to the console.
+            if !_allows(a, b, false, place) then
+                return 0w
+            fi
+
+            let i mut = 0w
+
+            while i < b do
+                Console.write_byte(int(read[ubyte](a + i, 0)))
+                i = i + 1w
+            od
+        elif number == EXIT then
+            Programs.end(int(a))
+        elif number == TAKE_MEMORY then
+            // At least `a` bytes, zeroed. Gives their address, or 0 if there aren't enough.
+            let address = program.next
+
+            if a <= 0w \/ a > Programs.STACK_START - 0x1_0000w - address \/ program.add(address, a, Machine.Access.PROGRAM_READ_WRITE) == 0w then
+                return 0w
+            fi
+
+            program.next = address + (a + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+            return address
+        elif number == GIVE_BACK_MEMORY then
+            // All of what one TAKE_MEMORY gave. Gives 1 if it was that, or 0.
+            return if a >= Programs.HEAP_START /\ a < program.next /\ program.remove(a, b) then 1w else 0w fi
+        elif number == THROW_FOR_NULL then
+            // Where to carry on when a null reference is used, as if the code that used it
+            // had called there.
+            if !_allows(a, 1w, false, place) then
+                return 0w
+            fi
+
+            Programs.null_handler = a
+        elif number == SLEEP then
+            // At least `a` milliseconds. Other programs run meanwhile.
+            if a > 0w then
+                Programs.pause(a)
+            fi
+        elif number == MILLISECONDS then
+            return Clock.milliseconds
+        elif number == WAIT then
+            // Until there is an event, or for `b` milliseconds if that isn't negative. The
+            // event goes in the buffer at `a`. Gives 1 if there was one, or 0.
+            if !_allows(a, Messages.BUFFER, true, place) then
+                return 0w
+            fi
+
+            if Messages.receive(program, a) then
+                return 1w
+            fi
+
+            if b != 0w then
+                program.buffer = a
+                Programs.pause(b)
+            fi
+        elif number == CALL then
+            // Calls a service, with the words at `b`: a tag, and where the bytes are and how
+            // many. Gives why it couldn't, or 0.
+            if !_allows(b, 24w, false, place) \/ !_allows(read[word](b, 8), read[word](b, 16), false, place) then
+                return 0w
+            fi
+
+            return Messages.send(program, a, read[word](b, 0), read[word](b, 8), read[word](b, 16))
+        elif number == REPLY then
+            // Answers the call whose handle is `a` with the `c` bytes at `b`.
+            if !_allows(b, c, false, place) then
+                return 0w
+            fi
+
+            return Messages.reply(program, a, b, c)
+        elif number == OPEN_PORT then
+            // Gives a handle, or 0 if there are too many.
+            let port = Messages.PORT()
+            let handle = program.handles.add(port)
+
+            if handle != 0w then
+                port.owner = program
+                port.handle = handle
+            fi
+
+            return handle
+        elif number == MAKE_SERVICE then
+            // Gives a handle for calling the port `a`, or 0. Its calls arrive with the number
+            // `b`.
+            if let port: Messages.PORT = program.handles.find(a) then
+                return program.handles.add(Messages.SERVICE(port, b))
+            fi
+        elif number == CLOSE then
+            // Gives 1 if there was such a handle, or 0.
+            if let thing = program.handles.remove(a) then
+                thing.close()
+                return 1w
+            fi
+        elif number == GIVEN then
+            // Writes the program's handle number `a`, of those it was started with, at `b`: the
+            // handle, how many bytes its name has, and those, which are at most `c`. Gives 1,
+            // or 0 if there is no such handle or the name is longer.
+            if !_allows(b, c, true, place) \/ c < 16w \/ a < 0w \/ a >= word(program.given.count) then
+                return 0w
+            fi
+
+            let (name, handle) = program.given[int(a)]
+            let bytes = Text.Encoding.utf8.get_bytes(name)
+
+            if word(bytes.count) > c - 16w then
+                return 0w
+            fi
+
+            write(b, 0, handle)
+            write(b, 8, word(bytes.count))
+
+            for i in 0..bytes.count do
+                write(b + 16w, i, bytes[i])
+            od
+
+            return 1w
+        else
+            Programs.stop_for("it made a kernel call that this kernel doesn't have", place)
+        fi
+
+        return 0w
+    si
+
+    // Whether the running program can use memory it named. If it can't, it is stopped.
+    _allows(address: word, length: word, is_writing: bool, place: word) -> bool is
+        if Programs.current.tables.allows_program(address, length, is_writing) then
+            return true
+        fi
+
+        Programs.stop_for("a kernel call was given memory that isn't the program's", place)
+
+        false
+    si
+si
