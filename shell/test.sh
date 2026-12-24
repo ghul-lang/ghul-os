@@ -12,7 +12,7 @@ mkdir -p "$out"
 
 "$here/system.sh" "$out/disk.img" "$root/tests/shell/notes.txt" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
 
-OUT="$out" PROGRAM="$root/src/system.ghul" RTTI=1 SERVICES="first console disk files" \
+OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first console disk files" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
 # Each line with the time since the start, which is only for whoever reads it.

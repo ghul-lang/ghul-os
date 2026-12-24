@@ -6,7 +6,7 @@
 #
 # The compiler is built first if it isn't in $BUILT (default: out/compiler), which takes minutes and 8 GB of
 # memory. The machine needs 2 GB:
-#   SERVICES="first console disk files" PROGRAM=src/system.ghul RTTI=1 RUN="$(echo services/{files/files,console/terminal}.ghul shell/*.ghul)" ./build.sh
+#   SERVICES="first console disk files" PROGRAM=src RTTI=1 RUN=shell ./build.sh
 #   DISK=<image> MEMORY=2048 KEYBOARD=1 ./run.sh
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +19,7 @@ trap 'rm -rf "${work:?}"' EXIT
 mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
-RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"/*.ghul "$root"/services/{files/files,console/terminal}.ghul
+RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
 
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf" "$built/link/program.elf"
