@@ -45,6 +45,7 @@ put_linker() (
     "$1/linux/ghul-link" --base 0x8000000000 -o "$1/same" "$1"/parts/*.o
     "$here/files/image.sh" "$2" put link "$1/link/program.elf"
     "$here/files/image.sh" "$2" put parts "$1/parts"
+    "$here/files/image.sh" "$2" put steps "$here/tests/links/steps"
 )
 export -f put_linker
 
@@ -103,7 +104,7 @@ check() {
                  run="$(echo "$here"/library/*.{ghul,s}) $here/services/files/files.ghul $here/tests/library/program.ghul"
                  mapfile -t expected < "$here/tests/library/expected" ;;
         links)   file="$here/tests/run-tools.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
-                 run="$here/services/files/files.ghul $here/tests/links/program.ghul"
+                 run="$here/services/files/files.ghul $here/tests/links/steps.ghul"
                  mapfile -t expected < "$here/tests/links/expected" ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"

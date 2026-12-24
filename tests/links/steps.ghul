@@ -1,10 +1,10 @@
-// Has ghul-link, which is on the disk, link a program that is there in parts, and starts what it made.
+// Starts programs from the disk, one after another, as the file `steps` there says. Each line is how many
+// megabytes of memory one can use, its file, and its arguments.
 use default
-use Collections.Iterable
 use Concurrency.Future
 use FileSystems.Directory
 
-run(files: Directory, name: string, arguments: Iterable[string], memory: word) -> Future is
+run(files: Directory, name: string, arguments: string[], memory: word) -> Future is
     let file = (await FileSystems.load(files, name))!
     let services = [(name = "console", service = Program.service("console")), (name = "files", service = Program.service("files"))]
     let ports = LIST[(name: string, port: Messages.PORT)]()
@@ -21,10 +21,13 @@ si
 
 entry() -> Future is
     let files = (await FileSystems.connect(Program.service("files")))!
-    let parts = (await files.list("parts", ""))! |> map(e => "parts/{e.name}")
-    let options = ["--base", "0x8000000000", "-o", "made"]
+    let steps = Text.Encoding.utf8.get_string((await FileSystems.read_all(files, "steps", 0x1_0000))! |> ARRAY())
 
-    await run(files, "link", options ++ ["parts/none.o"], 0x400_0000w)
-    await run(files, "link", options ++ parts, 0x600_0000w)
-    await run(files, "made", [], 0x100_0000w)
+    for step in steps.split(['\n']) |> filter(s => s.length > 0) do
+        let words = step.split([' '])
+        let started = Time.monotonic_ms()
+
+        await run(files, words[1], words |> skip(2) |> list(), word(int.parse(words[0])) * 0x10_0000w)
+        write_line("  after {Time.monotonic_ms() - started} ms")
+    od
 si

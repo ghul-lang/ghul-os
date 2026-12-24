@@ -49,6 +49,8 @@ releases it names into `out/fetched`.
 - `program/`: what is linked into a program: how it starts, writes and gets memory.
 - `library/`: the runtime library's files, such as `IO.File`, over the file service. A program that is built
   with it and is given a service called "files" can use them as it would on Linux.
+- `compiler/`: `compiler/test.sh` builds the ghūl compiler as a program for the system. There it compiles a
+  program from the disk, which is linked with ghul-link and started. The test takes about 6 minutes and 8 GB.
 - `bigint/`: the arithmetic of whole numbers of any size, which is linked into a program. `bigint/test.sh`
   tests it on Linux, against the C library's.
 - `uncollected/`: memory for a program without the collector. With `WITHOUT_LLVM=1`, `build.sh` builds the
