@@ -1,0 +1,47 @@
+// The shell. It reads a line at a time from the console, and runs it.
+use default
+use Concurrency.Future
+
+/// Reads a line, and those after it for as long as something in it is open. An empty line ends it as it is.
+read_source(terminal: Terminals.Terminal) -> Future[string] is
+    let source mut = (await terminal.read_line("> "))!
+
+    while Shell.STATEMENTS.is_open(source) do
+        let more = (await terminal.read_line(". "))!
+
+        if more.trim().length == 0 then
+            break
+        fi
+
+        source = "{source}\n{more}"
+    od
+
+    return source
+si
+
+entry() -> Future is
+    let console = Program.service("console")
+    let terminal = (await Terminals.connect(console))!
+    let files = (await FileSystems.connect(Program.service("files")))!
+    let tools = Shell.TOOLS(files, console)
+    let runner: Shell.Runner = Shell.LINE_PROGRAMS(files, tools, Shell.OUTPUT())
+
+    do
+        let source = await read_source(terminal)
+
+        if source.trim().length == 0 then
+            continue
+        fi
+
+        if let call = Shell.call_from(source) then
+            if call.name =~ "exit" /\ call.arguments.count == 0 then
+                return
+            elif await tools.has(call.name) then
+                await tools.run(call)
+                continue
+            fi
+        fi
+
+        await runner.run(source)
+    od
+si

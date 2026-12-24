@@ -19,6 +19,8 @@
 #   then checked on Linux
 # - starts: programs that start others, from a file
 # - lends: a program that lends the serial port and a disk to those it starts
+# - shell: the shell, started by the system, runs a tool and says what went wrong with others
+# - shell-source: how the shell takes what is typed apart, on Linux
 # - image: a program with a view of the executables in the kernel's image
 # - system: the whole system, which the kernel starts one program of
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
@@ -53,6 +55,29 @@ put_linker() (
 )
 export -f put_linker
 
+# put_tools <directory> <disk>: puts the shell on the disk, for the system to start, and a tool for it to run.
+put_tools() (
+    set -e
+    source "$here/tools.sh"
+    RTTI=1 build_program "$1/tool" "$here/tests/shell/tool.ghul" "$here/services/files/files.ghul"
+    mkdir -p "$1/tools"
+    cp "$1/tool/program.elf" "$1/tools/tool"
+    "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
+    "$here/files/image.sh" "$2" put tools "$1/tools"
+    for name in start notes.txt; do "$here/files/image.sh" "$2" put "$name" "$here/tests/shell/$name"; done
+)
+export -f put_tools
+
+# take_apart <directory>: runs the tests of the shell's source that need no system.
+take_apart() (
+    set -e
+    source "$here/tools.sh"
+    build_linux "$1/calls" "$here"/shell/calls.ghul "$here"/tests/shell/calls.ghul
+    build_linux "$1/statements" "$here"/shell/{tokens,statements}.ghul "$here"/tests/shell/statements.ghul
+    "$1/calls" && "$1/statements"
+)
+export -f take_apart
+
 check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory=
 
@@ -60,6 +85,16 @@ check() {
     if [[ "$name" == format || "$name" == volume || "$name" == bigint ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/${name/volume/files}/test.sh" > "$out/log" 2>&1; then
+            echo "failed: $name:"; tail -20 "$out/log"
+            return 1
+        fi
+        echo "passed: $name"
+        return
+    fi
+
+    if [[ "$name" == shell-source ]]; then
+        mkdir -p "$out"
+        if ! take_apart "$out" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
             return 1
         fi
@@ -112,6 +147,9 @@ check() {
         library) file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$(echo "$here"/library/*.{ghul,s}) $here/services/files/files.ghul $here/tests/library/program.ghul"
                  mapfile -t expected < "$here/tests/library/expected" ;;
+        shell)   file="$here/src/system.ghul"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
+                 run="$here/services/files/files.ghul $here/services/console/terminal.ghul $(echo "$here"/shell/*.ghul)"
+                 mapfile -t expected < "$here/tests/shell/expected" ;;
         links)   file="$here/src/system.ghul"; rtti=1; services="first console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/services/files/files.ghul $here/tests/links/steps.ghul"
                  mapfile -t expected < "$here/tests/links/expected" ;;
@@ -134,6 +172,8 @@ check() {
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == system ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
+        elif [[ "$name" == shell ]]; then
+            put_tools "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == lends ]]; then
             for file in program console disk; do
                 "$here/files/image.sh" "$disk" put "$file" "$out/$file/program.elf" || return 1
@@ -188,7 +228,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format bigint volume hello damaged several messages console files starts lends image system library links)
+    names=(format bigint volume hello damaged several messages console files starts lends image system shell shell-source library links)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

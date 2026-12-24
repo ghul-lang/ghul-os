@@ -66,6 +66,7 @@ releases it names into `out/fetched`.
   program with the compiler's own code generator, which can't use the collector yet.
 - `common/`: what both have: exceptions, reports and text.
 - `services/first/`: the first program, and the only one that the kernel starts.
+- `shell/`: the program that a person types into.
 - `services/console/`: the program that has the serial port. What other programs write goes through it,
   and it reads lines for them. `terminal.ghul` there is for a program that uses it.
 - `services/disk/`: the program that drives the disk. `disk.ghul` there is for a program that uses it.
@@ -150,6 +151,16 @@ handle for it on, and keeps its own, because nobody can change what is there. Th
 
 Most tests don't start the system like this. They have the kernel start programs itself, so that it can check what happens
 to them and that it has all its memory afterwards.
+
+## the shell
+
+`shell/` reads what is typed, a line or several. A call of a tool, such as `words("notes.txt", 10)`, starts the
+executable `tools/words` on the disk, and the shell says so if it fails. The arguments have to be literal texts or
+whole numbers. A tool can read every file and change none, and has 32 MB and a minute. `exit()` ends the shell.
+
+Anything else is ghūl, which goes to a `Runner` (`runner.ghul`). Nothing else in the shell depends on how that runs
+it. `line_programs.ghul` is the one there is: it makes a program of each line, with the compiler and the linker in
+`system/` on the disk, and starts it. No line sees what an earlier one defined yet.
 
 ## starting a program
 

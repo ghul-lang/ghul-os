@@ -1,0 +1,144 @@
+// A line that only calls a tool, like `words("notes.txt", 10)`. The shell can start that tool itself, so
+// such a line isn't compiled.
+namespace Shell is
+    use Collections.LIST
+    use Text.StringBuilder
+
+    /// A call of something by name, with the texts of its arguments.
+    class CALL(name: string public, arguments: LIST[string] public);
+
+    /// Gives the call that a line is, or null if it is anything else. That includes a call with an argument
+    /// that isn't a literal text or whole number.
+    call_from(line: string) -> CALL? => CALL_READER(line).read()
+
+    class CALL_READER(line: string) is
+        _at: int
+
+        // What a backslash before each of these gives.
+        ESCAPED: string static => "nrt\\\""
+        ESCAPES: string static => "\n\r\t\\\""
+
+        // The next character, or 0 at the end.
+        _next: char => if _at < line.length then line[_at] else '\u0000' fi
+
+        // Moves past blanks, and then past a character if it is the next one.
+        _took(what: char) -> bool is
+            while _next == ' ' \/ _next == '\t' do
+                _at = _at + 1
+            od
+
+            if _at < line.length /\ _next == what then
+                _at = _at + 1
+                return true
+            fi
+
+            false
+        si
+
+        read() -> CALL? is
+            _took(' ')
+
+            let name = _name()
+
+            if name.length == 0 \/ !_took('(') then
+                return null
+            fi
+
+            let arguments = LIST[string]()
+
+            if !_took(')') then
+                do
+                    let argument = _literal()
+
+                    if !argument? then
+                        return null
+                    fi
+
+                    arguments.add(argument)
+
+                    if _took(')') then
+                        break
+                    elif !_took(',') then
+                        return null
+                    fi
+                od
+            fi
+
+            _took(';')
+            _took(' ')
+
+            if _at < line.length then null else CALL(name, arguments) fi
+        si
+
+        _name() -> string is
+            let start = _at
+
+            while is_name_character(_next) /\ (_at > start \/ !_is_digit(_next)) do
+                _at = _at + 1
+            od
+
+            line.substring(start, _at - start)
+        si
+
+        _literal() -> string? is
+            if _took('"') then
+                return _text()
+            fi
+
+            let start = _at
+
+            if _next == '-' then
+                _at = _at + 1
+            fi
+
+            let first = _at
+
+            while _is_digit(_next) do
+                _at = _at + 1
+            od
+
+            if _at == first \/ is_name_character(_next) \/ _next == '.' then null else line.substring(start, _at - start) fi
+        si
+
+        // The rest of a text, after its first quote.
+        _text() -> string? is
+            let result = StringBuilder()
+
+            while _at < line.length do
+                let c = _next
+
+                _at = _at + 1
+
+                if c == '"' then
+                    return result.to_string()
+                elif c == '\\' then
+                    let which = ESCAPED.index_of(_next)
+
+                    if _at >= line.length \/ which < 0 then
+                        return null
+                    fi
+
+                    result.append(ESCAPES[which])
+                    _at = _at + 1
+                elif c == '{' \/ c == '}' then
+                    // Two are one of them, and one is an expression inside the text.
+                    if _next != c then
+                        return null
+                    fi
+
+                    result.append(c)
+                    _at = _at + 1
+                else
+                    result.append(c)
+                fi
+            od
+
+            null
+        si
+
+        _is_digit(c: char) -> bool static => c >= '0' /\ c <= '9'
+    si
+
+    is_name_character(c: char) -> bool =>
+        c == '_' \/ (c >= 'a' /\ c <= 'z') \/ (c >= 'A' /\ c <= 'Z') \/ (c >= '0' /\ c <= '9')
+si

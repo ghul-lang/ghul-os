@@ -1,0 +1,156 @@
+// Splits source into words, literals, brackets and operators, without needing a compiler. This is a copy of
+// what `ghul repl` uses, from repl/src/declaration_spans.ghul in ghul-cli.
+namespace Shell is
+    use Collections.LIST
+
+    // A word, a number, a string or character literal, a bracket or brace,
+    // `;`, `,`, `@`, a run of operator characters or a line break, with
+    // where it is. Comments are passed over.
+    class SOURCE_TOKEN(text: string, start: int, end: int, is_word: bool, is_escaped: bool);
+
+    class SOURCE_TOKENS is
+        of(source: string) -> LIST[SOURCE_TOKEN] static is
+            let result = LIST[SOURCE_TOKEN]()
+            let i mut = 0
+
+            while i < source.length do
+                let c = source[i]
+
+                if c == '\n' then
+                    result.add(SOURCE_TOKEN("\n", i, i + 1, false, false))
+                    i = i + 1
+                elif c == '/' /\ _at(source, i + 1, '/') then
+                    while i < source.length /\ source[i] != '\n' do
+                        i = i + 1
+                    od
+                elif c == '/' /\ _at(source, i + 1, '*') then
+                    let close = source.index_of("*/", i + 2)
+
+                    i = if close < 0 then source.length else close + 2 fi
+                elif c == '"' then
+                    let end = _after_string(source, i)
+
+                    result.add(SOURCE_TOKEN(source.substring(i, end - i), i, end, false, false))
+                    i = end
+                elif c == '\'' then
+                    let end = _after_char(source, i)
+
+                    result.add(SOURCE_TOKEN(source.substring(i, end - i), i, end, false, false))
+                    i = end
+                elif c == '`' /\ i + 1 < source.length /\ _is_word_char(source[i + 1]) then
+                    let end = _word_end(source, i + 1)
+
+                    result.add(SOURCE_TOKEN(source.substring(i + 1, end - i - 1), i, end, true, true))
+                    i = end
+                elif _is_word_char(c) then
+                    let end = _word_end(source, i)
+
+                    result.add(SOURCE_TOKEN(source.substring(i, end - i), i, end, !c.is_digit, false))
+                    i = end
+                elif c == '(' \/ c == ')' \/ c == '[' \/ c == ']' \/ c == ';' \/ c == '@' \/ c == ',' then
+                    result.add(SOURCE_TOKEN("{c}", i, i + 1, false, false))
+                    i = i + 1
+                elif c == '{' then
+                    result.add(SOURCE_TOKEN("{{", i, i + 1, false, false))
+                    i = i + 1
+                elif c == '}' then
+                    result.add(SOURCE_TOKEN("}}", i, i + 1, false, false))
+                    i = i + 1
+                elif _is_operator_char(c) then
+                    let end mut = i + 1
+
+                    while end < source.length /\ _is_operator_char(source[end]) do
+                        end = end + 1
+                    od
+
+                    result.add(SOURCE_TOKEN(source.substring(i, end - i), i, end, false, false))
+                    i = end
+                else
+                    i = i + 1
+                fi
+            od
+
+            return result
+        si
+
+        // Past a string literal starting at its opening quote, including
+        // any interpolated expressions and the strings nested in them.
+        _after_string(source: string, start: int) -> int static is
+            let i mut = start + 1
+
+            while i < source.length do
+                let c = source[i]
+
+                if c == '\\' then
+                    i = i + 2
+                elif c == '"' then
+                    return i + 1
+                elif c == '{' /\ _at(source, i + 1, '{') then
+                    i = i + 2
+                elif c == '{' then
+                    i = _after_interpolation(source, i + 1)
+                else
+                    i = i + 1
+                fi
+            od
+
+            return i
+        si
+
+        _after_interpolation(source: string, start: int) -> int static is
+            let i mut = start
+            let depth mut = 0
+
+            while i < source.length do
+                let c = source[i]
+
+                if c == '"' then
+                    i = _after_string(source, i)
+                elif c == '\'' then
+                    i = _after_char(source, i)
+                elif c == '{' then
+                    depth = depth + 1
+                    i = i + 1
+                elif c == '}' then
+                    if depth == 0 then
+                        return i + 1
+                    fi
+
+                    depth = depth - 1
+                    i = i + 1
+                else
+                    i = i + 1
+                fi
+            od
+
+            return i
+        si
+
+        _after_char(source: string, start: int) -> int static is
+            let i mut = start + 1
+
+            while i < source.length /\ source[i] != '\'' /\ source[i] != '\n' do
+                i = i + if source[i] == '\\' then 2 else 1 fi
+            od
+
+            return i + 1
+        si
+
+        _word_end(source: string, start: int) -> int static is
+            let i mut = start
+
+            while i < source.length /\ _is_word_char(source[i]) do
+                i = i + 1
+            od
+
+            return i
+        si
+
+        _is_word_char(c: char) -> bool static => c.is_letter_or_digit \/ c == '_'
+
+        _is_operator_char(c: char) -> bool static =>
+            "!$%^&*-+=|:~#\\<>.?/".index_of(c) >= 0 \/ (c > '\u007F' /\ c.is_symbol)
+
+        _at(source: string, i: int, c: char) -> bool static => i < source.length /\ source[i] == c
+    si
+si
