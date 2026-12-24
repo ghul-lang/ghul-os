@@ -47,6 +47,8 @@ releases it names into `out/fetched`.
 
 - `src/`: the kernel, in ghūl. `machine.ghul` declares what it needs from the machine.
 - `program/`: what is linked into a program: how it starts, writes and gets memory.
+- `bigint/`: the arithmetic of whole numbers of any size, which is linked into a program. `bigint/test.sh`
+  tests it on Linux, against the C library's.
 - `uncollected/`: memory for a program without the collector. With `WITHOUT_LLVM=1`, `build.sh` builds the
   program with the compiler's own code generator, which can't use the collector yet.
 - `common/`: what both have: exceptions, reports and text.

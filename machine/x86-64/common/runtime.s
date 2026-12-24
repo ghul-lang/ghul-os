@@ -289,10 +289,15 @@ refuse $ghul_personality, "the C library's unwinder was used"
 refuse $ghul_host_exit, "an exception left ghūl"
 refuse $libghul_refuse_foreign_thread, "another thread called ghūl"
 
-# Comparing and writing any value reaches these. The arithmetic is in the C library that a Linux
-# program has.
+# Comparing and writing any value reaches these. A program has the arithmetic in bigint/, and the kernel
+# has none.
 .irp name, add, and, bit_length, compare, divide, equals, fits_long, from_double, from_long, from_ulong, gcd, hash, is_integer_text, mod_pow, multiply, negate, not, or, parse, pow, remainder, shift_left, shift_right, subtract, to_double, to_hex, to_long, to_string, xor
-refuse $ghul_host_bigint_\name, "the program used a bigint, which there is no arithmetic for here"
+.ifdef PROGRAM
+stub $ghul_host_bigint_\name
+    jmp     bigint_\name
+.else
+refuse $ghul_host_bigint_\name, "the kernel used a bigint, which there is no arithmetic for here"
+.endif
 .endr
 
 # The text that goes with that. common/exceptions.ghul writes its own.

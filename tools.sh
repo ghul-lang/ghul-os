@@ -152,7 +152,7 @@ build_program() {
 
     NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds" \
     NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
-        $compile "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}" "${flags[@]}"
+        $compile "$directory" "$root"/{common,program,bigint}/*.ghul "$machine"/common/*.ghul "${sources[@]}" "${flags[@]}"
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"

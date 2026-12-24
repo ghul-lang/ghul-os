@@ -14,6 +14,7 @@
 # - console: the console service, programs that write and read through it, and one built with
 #   other versions of its types
 # - volume: the format of files on a disk, on Linux
+# - bigint: the arithmetic of whole numbers, on Linux
 # - files: the disk and file services, on a machine started twice with the same disk, which is
 #   then checked on Linux
 # - starts: programs that start others, from a file
@@ -28,7 +29,7 @@ check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk=
 
     # Those that run on Linux.
-    if [[ "$name" == format || "$name" == volume ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/${name/volume/files}/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
@@ -124,7 +125,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format volume hello damaged several messages console files starts)
+    names=(format bigint volume hello damaged several messages console files starts)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

@@ -1,0 +1,554 @@
+// Whole numbers of any size: the arithmetic that a bigint has in the C library on Linux. The
+// runtime library keeps a value that fits in a long to itself, so most of these are larger.
+namespace Numbers is
+    use default
+    use Ghul.Pipes
+
+    BITS: int => 32
+    MASK: ulong => 0xFFFF_FFFFul
+
+    /// A sign and a magnitude, which has its lowest digit first and none at the top that are 0. Zero
+    /// isn't negative.
+    class NUMBER(is_negative: bool, digits: VECTOR[uint]) is
+        count: int => digits.count
+        is_zero: bool => digits.count == 0
+
+        /// How many bits the magnitude takes.
+        bits: int => if is_zero then 0 else (count - 1) * BITS + _width(digits[count - 1]) fi
+
+        /// The magnitude's digit at `i`, or 0 beyond its end.
+        digit(i: int) -> ulong => if i < digits.count then ulong(digits[i]) else 0ul fi
+
+        /// The low 64 bits in two's complement.
+        low: ulong is
+            let magnitude = digit(0) | (digit(1) << BITS)
+
+            if is_negative then 0ul - magnitude else magnitude fi
+        si
+    si
+
+    zero: NUMBER => NUMBER(false, _digits(0))
+
+    _digits(count: int) -> VECTOR[uint] => repeat(0u) |> VECTOR(count)
+
+    _width(digit: uint) -> int is
+        let rest mut = digit
+        let result mut = 0
+
+        while rest != 0u do
+            rest = rest >> 1
+            result = result + 1
+        od
+
+        result
+    si
+
+    // Leaves out digits at the top that are 0.
+    _make(is_negative: bool, digits: VECTOR[uint]) -> NUMBER is
+        let count mut = digits.count
+
+        while count > 0 /\ digits[count - 1] == 0u do
+            count = count - 1
+        od
+
+        if count == digits.count then
+            return NUMBER(is_negative /\ count > 0, digits)
+        fi
+
+        let result = _digits(count)
+
+        for i in 0..count do
+            result[i] = digits[i]
+        od
+
+        NUMBER(is_negative /\ count > 0, result)
+    si
+
+    from_ulong(value: ulong) -> NUMBER => _of(false, value)
+
+    from_long(value: long) -> NUMBER =>
+        if value < 0L then _of(true, 0ul - cast ulong(value)) else _of(false, cast ulong(value)) fi
+
+    _of(is_negative: bool, magnitude: ulong) -> NUMBER is
+        let digits = _digits(2)
+
+        digits[0] = uint(magnitude & MASK)
+        digits[1] = uint(magnitude >> BITS)
+
+        _make(is_negative, digits)
+    si
+
+    fits_long(a: NUMBER) -> bool is
+        let bits = a.bits
+
+        bits < 64 \/ (bits == 64 /\ a.is_negative /\ a.digit(0) == 0ul /\ a.digit(1) == 0x8000_0000ul)
+    si
+
+    /// A finite double, without its fraction.
+    from_double(value: double) -> NUMBER is
+        let rest mut = if value < 0.0 then -value else value fi
+        let places mut = 0
+
+        // Above this it has no fraction, and dividing by 2 loses nothing.
+        while rest >= 9007199254740992.0 do
+            rest = rest / 2.0
+            places = places + 1
+        od
+
+        shift(_of(value < 0.0, ulong(rest)), long(places))
+    si
+
+    /// The magnitude is cut to the 53 bits that a double has.
+    to_double(a: NUMBER) -> double is
+        let places = if a.bits > 53 then a.bits - 53 else 0 fi
+        let result mut = double(_shift_down(a.digits, places).low)
+
+        for i in 0..places do
+            result = result * 2.0
+        od
+
+        if a.is_negative then -result else result fi
+    si
+
+    compare(a: NUMBER, b: NUMBER) -> int is
+        if a.is_negative != b.is_negative then
+            return if a.is_negative then -1 else 1 fi
+        fi
+
+        if a.is_negative then _compare(b.digits, a.digits) else _compare(a.digits, b.digits) fi
+    si
+
+    _compare(a: VECTOR[uint], b: VECTOR[uint]) -> int is
+        if a.count != b.count then
+            return if a.count < b.count then -1 else 1 fi
+        fi
+
+        let i mut = a.count - 1
+
+        while i >= 0 do
+            if a[i] != b[i] then
+                return if a[i] < b[i] then -1 else 1 fi
+            fi
+
+            i = i - 1
+        od
+
+        0
+    si
+
+    negate(a: NUMBER) -> NUMBER => NUMBER(!a.is_negative /\ !a.is_zero, a.digits)
+
+    add(a: NUMBER, b: NUMBER) -> NUMBER is
+        if a.is_negative == b.is_negative then
+            return _make(a.is_negative, _sum(a, b))
+        fi
+
+        // The larger magnitude decides the sign.
+        if _compare(a.digits, b.digits) >= 0 then
+            _make(a.is_negative, _difference(a, b))
+        else
+            _make(b.is_negative, _difference(b, a))
+        fi
+    si
+
+    subtract(a: NUMBER, b: NUMBER) -> NUMBER => add(a, negate(b))
+
+    _sum(a: NUMBER, b: NUMBER) -> VECTOR[uint] is
+        let result = _digits((if a.count > b.count then a.count else b.count fi) + 1)
+        let carry mut = 0ul
+
+        for i in 0..result.count do
+            carry = carry + a.digit(i) + b.digit(i)
+            result[i] = uint(carry & MASK)
+            carry = carry >> BITS
+        od
+
+        result
+    si
+
+    // Of the magnitudes. That of `a` isn't the smaller.
+    _difference(a: NUMBER, b: NUMBER) -> VECTOR[uint] is
+        let result = _digits(a.count)
+        let borrow mut = 0ul
+
+        for i in 0..a.count do
+            let value = a.digit(i) - b.digit(i) - borrow
+
+            result[i] = uint(value & MASK)
+            borrow = (value >> BITS) & 1ul
+        od
+
+        result
+    si
+
+    multiply(a: NUMBER, b: NUMBER) -> NUMBER is
+        let result = _digits(a.count + b.count)
+
+        for i in 0..a.count do
+            let carry mut = 0ul
+            let by = a.digit(i)
+
+            for j in 0..b.count do
+                carry = carry + by * b.digit(j) + ulong(result[i + j])
+                result[i + j] = uint(carry & MASK)
+                carry = carry >> BITS
+            od
+
+            result[i + b.count] = uint(carry)
+        od
+
+        _make(a.is_negative != b.is_negative, result)
+    si
+
+    /// The quotient is cut towards zero, and the remainder has the sign of `a`. `b` isn't zero.
+    divide(a: NUMBER, b: NUMBER) -> (quotient: NUMBER, remainder: NUMBER) is
+        if _compare(a.digits, b.digits) < 0 then
+            return (zero, a)
+        fi
+
+        if b.count == 1 then
+            let (quotient, rest) = _divide_by_digit(a.digits, b.digit(0))
+
+            return (_make(a.is_negative != b.is_negative, quotient), _of(a.is_negative, rest))
+        fi
+
+        // Knuth's algorithm D. The divisor is moved up until its top bit is set, so that each digit
+        // guessed from the top two is at most 2 too large.
+        let places = BITS - _width(b.digits[b.count - 1])
+        let by = _shift_up(b.digits, places, b.count)
+        let rest = _shift_up(a.digits, places, a.count + 1)
+        let quotient = _digits(a.count - b.count + 1)
+        let first = ulong(by[b.count - 1])
+        let second = ulong(by[b.count - 2])
+        let at mut = quotient.count - 1
+
+        while at >= 0 do
+            let top = (ulong(rest[at + b.count]) << BITS) | ulong(rest[at + b.count - 1])
+            let guess mut = top / first
+            let left mut = top % first
+
+            while guess > MASK \/ guess * second > ((left << BITS) | ulong(rest[at + b.count - 2])) do
+                guess = guess - 1ul
+                left = left + first
+
+                if left > MASK then
+                    break
+                fi
+            od
+
+            if _take_away(rest, at, by, guess) then
+                guess = guess - 1ul
+                _put_back(rest, at, by)
+            fi
+
+            quotient[at] = uint(guess)
+            at = at - 1
+        od
+
+        let remainder = _shift_down(rest, places)
+
+        (_make(a.is_negative != b.is_negative, quotient), _make(a.is_negative, remainder.digits))
+    si
+
+    // Takes `times` the divisor from the digits at `at`. True if that was more than there was.
+    _take_away(rest: VECTOR[uint], at: int, by: VECTOR[uint], times: ulong) -> bool is
+        let carry mut = 0ul
+        let borrow mut = 0ul
+
+        for i in 0..by.count do
+            carry = carry + times * ulong(by[i])
+
+            let value = ulong(rest[at + i]) - (carry & MASK) - borrow
+
+            rest[at + i] = uint(value & MASK)
+            borrow = (value >> BITS) & 1ul
+            carry = carry >> BITS
+        od
+
+        let value = ulong(rest[at + by.count]) - carry - borrow
+
+        rest[at + by.count] = uint(value & MASK)
+
+        ((value >> BITS) & 1ul) != 0ul
+    si
+
+    _put_back(rest: VECTOR[uint], at: int, by: VECTOR[uint]) is
+        let carry mut = 0ul
+
+        for i in 0..by.count do
+            carry = carry + ulong(rest[at + i]) + ulong(by[i])
+            rest[at + i] = uint(carry & MASK)
+            carry = carry >> BITS
+        od
+
+        rest[at + by.count] = uint((ulong(rest[at + by.count]) + carry) & MASK)
+    si
+
+    _divide_by_digit(a: VECTOR[uint], by: ulong) -> (quotient: VECTOR[uint], remainder: ulong) is
+        let quotient = _digits(a.count)
+        let rest mut = 0ul
+        let i mut = a.count - 1
+
+        while i >= 0 do
+            rest = (rest << BITS) | ulong(a[i])
+            quotient[i] = uint(rest / by)
+            rest = rest % by
+            i = i - 1
+        od
+
+        (quotient, rest)
+    si
+
+    // Moves digits up by fewer than BITS places, into `count` of them.
+    _shift_up(a: VECTOR[uint], places: int, count: int) -> VECTOR[uint] is
+        let result = _digits(count)
+        let carry mut = 0ul
+
+        for i in 0..count do
+            carry = carry | ((if i < a.count then ulong(a[i]) else 0ul fi) << places)
+            result[i] = uint(carry & MASK)
+            carry = carry >> BITS
+        od
+
+        result
+    si
+
+    _shift_down(a: VECTOR[uint], places: int) -> NUMBER is
+        let skip = places / BITS
+        let within = places % BITS
+
+        if skip >= a.count then
+            return zero
+        fi
+
+        let result = _digits(a.count - skip)
+
+        for i in 0..result.count do
+            let above = if i + skip + 1 < a.count then ulong(a[i + skip + 1]) else 0ul fi
+
+            result[i] = uint((((above << BITS) | ulong(a[i + skip])) >> within) & MASK)
+        od
+
+        _make(false, result)
+    si
+
+    /// Moves it up by a number of places, or down if that is negative, towards the lower number.
+    shift(a: NUMBER, places: long) -> NUMBER is
+        if a.is_zero \/ places == 0L then
+            return a
+        fi
+
+        if places > 0L then
+            let skip = int(places / long(BITS))
+            let moved = _shift_up(a.digits, int(places % long(BITS)), a.count + 1)
+            let result = _digits(skip + moved.count)
+
+            for i in 0..moved.count do
+                result[skip + i] = moved[i]
+            od
+
+            return _make(a.is_negative, result)
+        fi
+
+        let down = if places < -0x7FFF_FFFFL then 0x7FFF_FFFF else int(-places) fi
+
+        // Minus one more than the rest of a negative number's complement, which rounds down.
+        if a.is_negative then complement(_shift_down(complement(a).digits, down)) else _shift_down(a.digits, down) fi
+    si
+
+    /// Every bit the other way: -1 - a.
+    complement(a: NUMBER) -> NUMBER => subtract(negate(a), from_long(1L))
+
+    and(a: NUMBER, b: NUMBER) -> NUMBER => _each(a, b, (x, y) => x & y)
+    or(a: NUMBER, b: NUMBER) -> NUMBER => _each(a, b, (x, y) => x | y)
+    xor(a: NUMBER, b: NUMBER) -> NUMBER => _each(a, b, (x, y) => x ^ y)
+
+    // Joins the digits of two's complements, with one more digit for the sign.
+    _each(a: NUMBER, b: NUMBER, join: (ulong, ulong) -> ulong) -> NUMBER is
+        let count = (if a.count > b.count then a.count else b.count fi) + 1
+        let x = if a.is_negative then complement(a) else a fi
+        let y = if b.is_negative then complement(b) else b fi
+        let x_flip = if a.is_negative then MASK else 0ul fi
+        let y_flip = if b.is_negative then MASK else 0ul fi
+        let is_negative = (join(x_flip, y_flip) & 1ul) != 0ul
+        let flip = if is_negative then MASK else 0ul fi
+        let result = _digits(count)
+
+        for i in 0..count do
+            result[i] = uint(join(x.digit(i) ^ x_flip, y.digit(i) ^ y_flip) ^ flip)
+        od
+
+        let magnitude = _make(false, result)
+
+        if is_negative then complement(magnitude) else magnitude fi
+    si
+
+    pow(a: NUMBER, exponent: int) -> NUMBER is
+        let result mut = from_long(1L)
+        let power mut = a
+        let rest mut = exponent
+
+        while rest > 0 do
+            if rest % 2 == 1 then
+                result = multiply(result, power)
+            fi
+
+            rest = rest / 2
+
+            if rest > 0 then
+                power = multiply(power, power)
+            fi
+        od
+
+        result
+    si
+
+    /// `exponent` isn't negative and `modulus` isn't zero.
+    mod_pow(a: NUMBER, exponent: NUMBER, modulus: NUMBER) -> NUMBER is
+        let result mut = divide(from_long(1L), modulus).remainder
+        let power mut = divide(a, modulus).remainder
+
+        for i in 0..exponent.bits do
+            if ((exponent.digit(i / BITS) >> (i % BITS)) & 1ul) != 0ul then
+                result = divide(multiply(result, power), modulus).remainder
+            fi
+
+            power = divide(multiply(power, power), modulus).remainder
+        od
+
+        result
+    si
+
+    gcd(a: NUMBER, b: NUMBER) -> NUMBER is
+        let x mut = _make(false, a.digits)
+        let y mut = _make(false, b.digits)
+
+        while !y.is_zero do
+            let rest = divide(x, y).remainder
+
+            x = y
+            y = rest
+        od
+
+        x
+    si
+
+    /// Equal numbers have the same. It is what the C library gives on Linux.
+    hash(a: NUMBER) -> int => cast int(uint((a.low ^ shift(a, -32L).low) & MASK))
+
+    /// The bits that its two's complement takes, besides the sign.
+    bit_length(a: NUMBER) -> int => if a.is_negative then complement(a).bits else a.bits fi
+
+    to_string(a: NUMBER) -> string is
+        if a.is_zero then
+            return "0"
+        fi
+
+        // Nine digits at a time, the most that fit in one of ours.
+        let parts = LIST[string]()
+        let rest mut = a.digits
+
+        do
+            let (quotient, nine) = _divide_by_digit(rest, 1_000_000_000ul)
+
+            rest = _make(false, quotient).digits
+
+            if rest.count == 0 then
+                parts.add("{nine}")
+                break
+            fi
+
+            parts.add("{nine:D9}")
+        od
+
+        if a.is_negative then
+            parts.add("-")
+        fi
+
+        parts.reverse()
+        parts |> join("")
+    si
+
+    /// Two's complement in as few digits as show the sign: the first is 8 or more for a negative number
+    /// and less for any other. Zero is one digit.
+    to_hex(a: NUMBER, is_upper: bool) -> string is
+        if a.is_zero then
+            return "0"
+        fi
+
+        let symbols = if is_upper then "0123456789ABCDEF" else "0123456789abcdef" fi
+        let shown = if a.is_negative then complement(a) else a fi
+        let flip = if a.is_negative then 15ul else 0ul fi
+        let count = bit_length(a) / 4 + 1
+        let result = Text.StringBuilder()
+        let i mut = count - 1
+
+        while i >= 0 do
+            result.append(symbols[int(((shown.digit(i / 8) >> (i % 8 * 4)) & 15ul) ^ flip)])
+            i = i - 1
+        od
+
+        result.to_string()
+    si
+
+    /// Whether it is only decimal digits, perhaps after a sign, with space allowed around them.
+    is_whole_number(text: string) -> bool => _parse(text)?
+
+    /// The number that text is, or zero if it isn't one.
+    parse(text: string) -> NUMBER is
+        if let (is_negative, digits) = _parse(text) then
+            let result mut = zero
+            let at mut = 0
+
+            while at < digits.length do
+                let end = if at + 9 < digits.length then at + 9 else digits.length fi
+                let value mut = 0ul
+                let scale mut = 1ul
+
+                for i in at..end do
+                    value = value * 10ul + ulong(int(digits[i]) - int('0'))
+                    scale = scale * 10ul
+                od
+
+                result = add(multiply(result, from_ulong(scale)), from_ulong(value))
+                at = end
+            od
+
+            return if is_negative then negate(result) else result fi
+        fi
+
+        zero
+    si
+
+    _parse(text: string) -> (is_negative: bool, digits: string)? is
+        let start mut = 0
+        let end mut = text.length
+
+        while start < end /\ _is_space(text[start]) do
+            start = start + 1
+        od
+
+        while end > start /\ _is_space(text[end - 1]) do
+            end = end - 1
+        od
+
+        let is_negative = start < end /\ text[start] == '-'
+
+        if start < end /\ (is_negative \/ text[start] == '+') then
+            start = start + 1
+        fi
+
+        if start == end \/ start..end |> any(i => text[i] < '0' \/ text[i] > '9') then
+            return null
+        fi
+
+        (is_negative, text.substring(start, end - start))
+    si
+
+    _is_space(c: char) -> bool is
+        let unit = int(c)
+
+        (unit >= 9 /\ unit <= 13) \/ unit == 0x20 \/ unit == 0xA0 \/ unit == 0x1680 \/ (unit >= 0x2000 /\ unit <= 0x200A) \/
+            unit == 0x2028 \/ unit == 0x2029 \/ unit == 0x202F \/ unit == 0x205F \/ unit == 0x3000 \/ unit == 0xFEFF
+    si
+si
