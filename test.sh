@@ -2,6 +2,7 @@
 # Builds and boots the kernel once for each test, four at a time (JOBS), and checks
 # what it writes to the serial port. With names, runs only those tests.
 #
+# - projects: every ghul-project.json compiles and names the sources in its folder
 # - hello: the kernel itself writes its line and stops normally
 # - tests/works/: a feature of ghūl gives the right answer in the kernel
 # - tests/stops/: a fault stops the kernel, and the report has each `// expect:` line,

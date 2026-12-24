@@ -79,6 +79,7 @@ releases it names into `out/fetched`.
   the kernel, and `format/test.sh` tests it on Linux.
 - `machine/x86-64/`: what the kernel needs, in ghūl and assembly. `program/` there is for a program,
   and `common/` for both: its `runtime.s` stands in for libghul.
+- `tests/kernels/`: what the kernel does in each test, in place of `src/system/`.
 - `tests/works/`: features of ghūl that work in the kernel.
 - `tests/stops/`: faults, and what the kernel says about each.
 - `tests/messages/`: programs that call each other.
@@ -93,6 +94,11 @@ releases it names into `out/fetched`.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
+
+A folder's `ghul-project.json` names the sources of what is built from it. The scripts and editors both
+read it, so a new program needs a folder with a manifest. In `tests/programs/` and the other folders that
+hold many programs, the manifest above them has what they share. `projects.sh` checks that every project
+compiles, and that no source file is left out of the manifest it belongs to. `test.sh` runs it too.
 
 With `COLLECT_EVERY=1` the collector also overwrites what it frees, so a reference it missed
 shows up as a wrong answer. `works/collected` allocates 1 GB, and then takes longer than a
