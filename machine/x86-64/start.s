@@ -103,6 +103,19 @@ port_in:
     inb     %dx, %al
     ret
 
+.globl port_out_long
+port_out_long:
+    mov     %edi, %edx
+    mov     %esi, %eax
+    outl    %eax, %dx
+    ret
+
+.globl port_in_long
+port_in_long:
+    mov     %edi, %edx
+    inl     %dx, %eax
+    ret
+
 # machine_stop(status): ends QEMU with exit status 2 * status + 1 if it has the
 # isa-debug-exit device. Otherwise the processor halts for good.
 .globl machine_stop

@@ -43,6 +43,13 @@ namespace Connections is
         // How many connections there are through each service that has any.
         _opened: MAP[word, int]
 
+        // Services that nobody can connect through any more, but that still have connections.
+        _ending: Collections.SET[word]
+
+        /// Called with the number of a service that nobody can connect through any more, once its
+        /// connections have ended.
+        on_forgotten: ((word) -> void)? public
+
         init(port: Messages.PORT, operations: OPERATIONS, on_text: (ubyte[]) -> void) is
             self.init(port, operations, on_text, MOST_CONNECTIONS)
         si
@@ -50,6 +57,7 @@ namespace Connections is
         init(..) is
             _clients = MAP[word, CLIENT]()
             _opened = MAP[word, int]()
+            _ending = Collections.SET[word]()
             _last = FIRST
 
             port.on_unreachable = number is
@@ -62,8 +70,18 @@ namespace Connections is
                     if let tell = client.on_closed then
                         tell()
                     fi
+                elif _connections(number) == 0 then
+                    _forget(number)
+                else
+                    _ending.add(number)
                 fi
             si
+        si
+
+        _forget(number: word) is
+            if let tell = on_forgotten then
+                tell(number)
+            fi
         si
 
         _connections(opener: word) -> int => if _opened.contains_key(opener) then _opened[opener] else 0 fi
@@ -73,6 +91,11 @@ namespace Connections is
 
             if count == 0 then
                 _opened.remove(opener)
+
+                if _ending.contains(opener) then
+                    _ending.remove(opener)
+                    _forget(opener)
+                fi
             else
                 _opened[opener] = count
             fi
@@ -232,9 +255,17 @@ namespace Connections is
 
                 if let failed: Result.ERROR[int, Format.Error] = operations.types.write(to, operations.types.description.operations[operation].result, ok.value, handles) then
                     _fail(call, HAS_FAILED, "{failed.error}")
-                elif let why = call.reply(_message(to, handles)) then
-                    // Too long is the one that leaves the call unanswered.
-                    _fail(call, HAS_FAILED, "{why}")
+                else
+                    let answer = _message(to, handles)
+
+                    if let why = call.reply(answer) then
+                        // Too long is the one that leaves the call unanswered.
+                        _fail(call, HAS_FAILED, "{why}")
+                    fi
+
+                    for handle in answer.handles do
+                        handle.close()
+                    od
                 fi
             esac
         si

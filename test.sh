@@ -13,22 +13,25 @@
 # - messages: programs that call each other, and some that do it wrongly
 # - console: the console service, programs that write and read through it, and one built with
 #   other versions of its types
+# - volume: the format of files on a disk, on Linux
+# - files: the disk and file services, on a machine started twice with the same disk, which is
+#   then checked on Linux
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export here
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk=
 
-    # The one kind that runs on Linux.
-    if [[ "$name" == format ]]; then
+    # Those that run on Linux.
+    if [[ "$name" == format || "$name" == volume ]]; then
         mkdir -p "$out"
-        if ! OUT="$out" "$here/format/test.sh" > "$out/log" 2>&1; then
-            echo "failed: format:"; tail -20 "$out/log"
+        if ! OUT="$out" "$here/${name/volume/files}/test.sh" > "$out/log" 2>&1; then
+            echo "failed: $name:"; tail -20 "$out/log"
             return 1
         fi
-        echo "passed: format"
+        echo "passed: $name"
         return
     fi
 
@@ -57,6 +60,9 @@ check() {
                  for ((i = 0; i < 200; i++)); do
                      expected+=("a$i aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa." "b$i bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.")
                  done ;;
+        files)   file="$here/tests/run-files.ghul"; rtti=1; services="disk files"; disk="$out/disk.img"
+                 run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/tests/files/program.ghul"
+                 mapfile -t expected < "$here/tests/files/expected" ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
@@ -70,8 +76,13 @@ check() {
         return 1
     fi
 
+    if [[ -n "$disk" ]]; then
+        "$here/files/image.sh" "$disk" make 4096 || return 1
+        OUT="$out" DISK="$disk" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/first" 2>&1
+    fi
+
     # The firmware writes to the same port first.
-    serial="$(OUT="$out" TYPE="$type" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
     for line in "${expected[@]}"; do
@@ -88,6 +99,11 @@ check() {
         fi
     done
 
+    if [[ -n "$disk" ]] && ! "$here/files/image.sh" "$disk" check > "$out/check" 2>&1; then
+        echo "failed: $name: $(cat "$out/check")"
+        return 1
+    fi
+
     [[ ${#expected[@]} != 0 ]] || { echo "failed: $name expects nothing"; return 1; }
     echo "passed: $name"
 }
@@ -95,7 +111,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format hello damaged several messages console)
+    names=(format volume hello damaged several messages console files)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

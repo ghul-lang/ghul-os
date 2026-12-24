@@ -1,0 +1,336 @@
+// A disk that follows version 1 of the virtio standard, as virtual machines have. The program and
+// the disk share a queue in memory: the program puts requests in it, and the disk says in it which
+// are done, in any order, and interrupts.
+namespace Disks is
+    use default
+    use Concurrency.Future
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Machine.Registers
+
+    class DISK_EXCEPTION(message: string): Ghul.Exception is
+        super(message)
+    si
+
+    class VIRTIO_DISK(device: word) is
+        SECTOR: int static => 512
+
+        // What a request asks for, and what the disk says of one that worked.
+        READ: uint static => 0u
+        WRITE: uint static => 1u
+        FLUSH: uint static => 4u
+        WORKED: ubyte static => 0ub
+
+        // The parts of its registers, as their capabilities number them.
+        COMMON: int static => 1
+        NOTIFY: int static => 2
+        SETTINGS: int static => 4
+
+        // Offsets in the common part.
+        FEATURES_FROM: int static => 0
+        FEATURES: int static => 4
+        CHOSEN_FROM: int static => 8
+        CHOSEN: int static => 12
+        STATUS: int static => 20
+        QUEUE_NUMBER: int static => 22
+        QUEUE_SIZE: int static => 24
+        QUEUE_INTERRUPT: int static => 26
+        QUEUE_ON: int static => 28
+        QUEUE_NOTIFY: int static => 30
+        QUEUE_REQUESTS: int static => 32
+        QUEUE_ASKED: int static => 40
+        QUEUE_DONE: int static => 48
+
+        // Steps of starting it.
+        FOUND: word static => 1w
+        HAS_DRIVER: word static => 2w
+        IS_RUNNING: word static => 4w
+        AGREED: word static => 8w
+
+        // Features: it can't be written, it has to be told to keep what was written, and it follows
+        // version 1.
+        IS_READ_ONLY: word static => 0x20w
+        HAS_FLUSH: word static => 0x200w
+        IS_VERSION_1: word static => 1w
+
+        // A request has three entries in the queue: what it is, its data, and the result. Each of
+        // the requests that can be under way has its own, and its own memory for data.
+        REQUESTS: int static => 8
+        ENTRIES: int static => 32
+        DATA_SIZE: int static => MOST_BLOCKS * Files.BLOCK
+
+        // Where things are in the memory it shares: the entries, those asked for, those done, what
+        // each request is with its result, and the data.
+        ASKED: int static => 1024
+        DONE: int static => 2048
+        HEADERS: int static => 3072
+        DATA: int static => 4096
+
+        HAS_NEXT: ushort static => 1us
+        IS_WRITTEN_TO: ushort static => 2us
+
+        blocks: long
+        is_read_only: bool
+        _has_flush: bool
+
+        _common: Registers
+        _settings: Registers
+        _bell: Registers
+
+        // The shared memory, here and as the disk has it.
+        _memory: word
+        _physical: word
+
+        _asked: ushort
+        _done: ushort
+
+        // The tag that waits for each request, or 0 if it isn't in use.
+        _waiting: LIST[word]
+
+        // Those that wait for one.
+        _queue: QUEUE[Future[int]]
+
+        init(..) is
+            _waiting = repeat(0w, REQUESTS) |> LIST()
+            _queue = QUEUE[Future[int]]()
+            _find_registers()
+            _start()
+        si
+
+        _config(offset: int) -> word => Calls.read_device(device, word(offset))
+
+        _find_registers() is
+            let at mut = int(_config(0x34) & 0xFCw)
+            let ranges = MAP[int, word]()
+            let found = MAP[int, Registers]()
+            let factor mut = 0w
+
+            for i in 0..48 do
+                if at == 0 then
+                    break
+                fi
+
+                let capability = _config(at)
+
+                // A capability of the maker's own says which part it is and where.
+                if capability & 0xFFw == 9w then
+                    let part = int(capability >> 24)
+                    let range = int(_config(at + 4) & 0xFFw)
+
+                    if (part == COMMON \/ part == NOTIFY \/ part == SETTINGS) /\ !found.contains_key(part) then
+                        if !ranges.contains_key(range) then
+                            ranges[range] = Calls.map_device(device, word(range))
+                        fi
+
+                        if ranges[range] != 0w then
+                            found[part] = Registers(ranges[range] + _config(at + 8))
+                        fi
+
+                        if part == NOTIFY then
+                            factor = _config(at + 16)
+                        fi
+                    fi
+                fi
+
+                at = int((capability >> 8) & 0xFCw)
+            od
+
+            if found.count < 3 then
+                throw DISK_EXCEPTION("it isn't a disk that this program knows")
+            fi
+
+            _common = found[COMMON]
+            _settings = found[SETTINGS]
+            _common.`set(QUEUE_NUMBER, 2, 0w)
+            _bell = Registers(found[NOTIFY].address + _common.get(QUEUE_NOTIFY, 2) * factor)
+        si
+
+        _features(part: int) -> word is
+            _common.`set(FEATURES_FROM, 4, word(part))
+
+            _common.get(FEATURES, 4)
+        si
+
+        _start() is
+            // Whatever it was doing for the firmware, or for a program before this one, ends.
+            _common.`set(STATUS, 1, 0w)
+
+            while _common.get(STATUS, 1) != 0w do
+                Calls.sleep(1w)
+            od
+
+            _common.`set(STATUS, 1, FOUND | HAS_DRIVER)
+
+            let features = _features(0)
+
+            if _features(1) & IS_VERSION_1 == 0w then
+                throw DISK_EXCEPTION("it follows an older standard")
+            fi
+
+            is_read_only = features & IS_READ_ONLY != 0w
+            _has_flush = features & HAS_FLUSH != 0w
+            _common.`set(CHOSEN_FROM, 4, 0w)
+            _common.`set(CHOSEN, 4, features & (IS_READ_ONLY | HAS_FLUSH))
+            _common.`set(CHOSEN_FROM, 4, 1w)
+            _common.`set(CHOSEN, 4, IS_VERSION_1)
+            _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED)
+
+            if _common.get(STATUS, 1) & AGREED == 0w then
+                throw DISK_EXCEPTION("it needs something that this program doesn't have")
+            fi
+
+            _common.`set(QUEUE_NUMBER, 2, 0w)
+
+            if _common.get(QUEUE_SIZE, 2) < word(ENTRIES) then
+                throw DISK_EXCEPTION("its queue is too small")
+            fi
+
+            (_memory, _physical) = Calls.take_device_memory(device, word(DATA + REQUESTS * DATA_SIZE))
+
+            if _memory == 0w then
+                throw DISK_EXCEPTION("there isn't enough memory")
+            fi
+
+            _common.`set(QUEUE_SIZE, 2, word(ENTRIES))
+            _common.`set(QUEUE_INTERRUPT, 2, 0w)
+            _common.set_long(QUEUE_REQUESTS, _physical)
+            _common.set_long(QUEUE_ASKED, _physical + word(ASKED))
+            _common.set_long(QUEUE_DONE, _physical + word(DONE))
+            _common.`set(QUEUE_ON, 2, 1w)
+            Events.on_interrupt(device, () is _finish() si)
+            _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED | IS_RUNNING)
+            blocks = long(_settings.get(0, 4) | (_settings.get(4, 4) << 32)) / long(Files.BLOCK / SECTOR)
+        si
+
+        _entry(index: int, address: int, length: int, flags: ushort) is
+            write(_memory, index * 16, _physical + word(address))
+            write(_memory, index * 16 + 8, uint(length))
+            write(_memory, index * 16 + 12, flags)
+            write(_memory, index * 16 + 14, ushort(index + 1))
+        si
+
+        // Does one request, whose data starts in `request`'s memory, and gives whether it worked.
+        _do(request: int, kind: uint, start: long, length: int) -> Future[bool] is
+            let header = HEADERS + request * 32
+            let first = request * 3
+
+            write(_memory, header, kind)
+            write(_memory, header + 4, 0u)
+            write(_memory, header + 8, start * long(Files.BLOCK / SECTOR))
+            write(_memory, header + 16, 255ub)
+            _entry(first, header, 16, HAS_NEXT)
+
+            if length > 0 then
+                _entry(first + 1, DATA + request * DATA_SIZE, length, if kind == READ then HAS_NEXT | IS_WRITTEN_TO else HAS_NEXT fi)
+            else
+                write(_memory, first * 16 + 14, ushort(first + 2))
+            fi
+
+            _entry(first + 2, header + 16, 1, IS_WRITTEN_TO)
+
+            let (tag, done) = Events.expect()
+
+            _waiting[request] = tag
+            write(_memory, ASKED + 4 + int(_asked) % ENTRIES * 2, ushort(first))
+            _asked = _next(_asked)
+
+            // The disk may look at the queue at any time, so it is told of the request last.
+            Machine.Registers(_memory).`set(ASKED + 2, 2, word(_asked))
+            _bell.`set(0, 2, 0w)
+            await done
+
+            return read[ubyte](_memory, header + 16) == WORKED
+        si
+
+        _next(count: ushort) -> ushort static => ushort((int(count) + 1) & 0xFFFF)
+
+        // Called when the disk has interrupted.
+        _finish() is
+            while word(_done) != Machine.Registers(_memory).get(DONE + 2, 2) do
+                let first = int(read[uint](_memory, DONE + 4 + int(_done) % ENTRIES * 8))
+
+                _done = _next(_done)
+
+                if first % 3 == 0 /\ first < REQUESTS * 3 /\ _waiting[first / 3] != 0w then
+                    Events.finish(_waiting[first / 3], Events.EVENT(Events.INTERRUPT, 0w, 0w, Messages.MESSAGE([], [])))
+                fi
+            od
+        si
+
+        // Gives the number of a request that isn't in use, once there is one.
+        _take() -> Future[int] is
+            for i in 0..REQUESTS do
+                if _waiting[i] == 0w then
+                    _waiting[i] = -1w
+                    return i
+                fi
+            od
+
+            let turn = Future[int]()
+
+            _queue.enqueue(turn)
+
+            return await turn
+        si
+
+        _give_back(request: int) is
+            if _queue.count > 0 then
+                _waiting[request] = -1w
+                _queue.dequeue().set_result(request)
+            else
+                _waiting[request] = 0w
+            fi
+        si
+
+        /// Gives whether blocks are ones that the disk has, and not too many.
+        allows(start: long, count: int) -> bool => count > 0 /\ count <= MOST_BLOCKS /\ start >= 0L /\ start <= blocks - long(count)
+
+        /// Gives the bytes of blocks, or null if the disk couldn't read them.
+        read_blocks(start: long, count: int) -> Future[LIST[ubyte]?] is
+            let request = await _take()
+            let length = count * Files.BLOCK
+            let has_worked = await _do(request, READ, start, length)
+            let result = LIST[ubyte](length)
+
+            if has_worked then
+                let from = _memory + word(DATA + request * DATA_SIZE)
+
+                for i in 0..length do
+                    result.add(read[ubyte](from, i))
+                od
+            fi
+
+            _give_back(request)
+
+            return if has_worked then result else null fi
+        si
+
+        write_blocks(start: long, bytes: LIST[ubyte]) -> Future[bool] is
+            let request = await _take()
+            let to = _memory + word(DATA + request * DATA_SIZE)
+
+            for i in 0..bytes.count do
+                write(to, i, bytes[i])
+            od
+
+            let has_worked = await _do(request, WRITE, start, bytes.count)
+
+            _give_back(request)
+
+            return has_worked
+        si
+
+        flush() -> Future[bool] is
+            if !_has_flush then
+                return true
+            fi
+
+            let request = await _take()
+            let has_worked = await _do(request, FLUSH, 0L, 0)
+
+            _give_back(request)
+
+            return has_worked
+        si
+    si
+si

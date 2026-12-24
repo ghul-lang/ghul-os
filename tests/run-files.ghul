@@ -1,0 +1,86 @@
+// Runs the disk service, the file service, and programs that use its files.
+namespace Kernel is
+    use default
+    use Messages.PORT
+    use Messages.SERVICE
+
+    // A virtio disk.
+    DISK: word => 0x1042_1AF4w
+
+    run() is
+        let held = Memory.free + Memory.used
+
+        together()
+
+        // The disk's memory stays its own.
+        Console.write_line("kernel: {if Memory.free + Memory.used >= held - Devices.MOST_MEMORY then "has all its memory" else "lost memory" fi}")
+        Console.write_line("kernel: works")
+    si
+
+    limits() -> Programs.LIMITS => Programs.LIMITS(0x200_0000w, 0w)
+
+    serial() -> (string, Messages.Thing) is
+        let serial: Messages.Thing = Serial.DEVICE(false)
+
+        ("serial", serial)
+    si
+
+    start_disk(port: PORT) -> Programs.PROGRAM is
+        let device: Messages.Thing = Devices.find(DISK)!
+        let port_thing: Messages.Thing = port
+
+        Programs.start(Programs.file("disk"), 0w, limits(), [serial(), ("device", device), ("port", port_thing)])
+    si
+
+    start_files(disk: PORT, port: PORT) -> Programs.PROGRAM is
+        let service: Messages.Thing = SERVICE(disk, 1w)
+        let port_thing: Messages.Thing = port
+
+        Programs.start(Programs.file("files"), 0w, limits(), [serial(), ("disk", service), ("port", port_thing)])
+    si
+
+    start(argument: word, port: PORT) -> Programs.PROGRAM is
+        let service: Messages.Thing = SERVICE(port, argument)
+
+        Programs.start(Programs.file("program"), argument, limits(), [serial(), ("files", service)])
+    si
+
+    together() is
+        let disk = PORT()
+        let files = PORT()
+        let disk_service = start_disk(disk)
+        let file_service = start_files(disk, files)
+
+        Console.write_line("a second program can have the disk: {Devices.find(DISK)?}")
+        Programs.wait_for(start(1w, files))
+
+        // Two that use files at once.
+        let first = start(2w, files)
+        let second = start(3w, files)
+
+        Programs.wait_for(first)
+        Programs.wait_for(second)
+
+        // Both services are stopped without notice, and others go on with the disk.
+        let writes = start(4w, files)
+
+        Programs.run_for(500w)
+        Programs.stop(disk_service)
+        Programs.wait_for(writes)
+        Programs.stop(file_service)
+
+        let disk_again = PORT()
+        let files_again = PORT()
+        let disk_service_again = start_disk(disk_again)
+        let file_service_again = start_files(disk_again, files_again)
+
+        Programs.wait_for(start(5w, files_again))
+
+        // One that uses the disk without the file service.
+        let raw: Messages.Thing = SERVICE(disk_again, 2w)
+
+        Programs.wait_for(Programs.start(Programs.file("program"), 6w, limits(), [serial(), ("disk", raw)]))
+        Programs.stop(file_service_again)
+        Programs.stop(disk_service_again)
+    si
+si

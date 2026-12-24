@@ -50,9 +50,14 @@ namespace Messages is
         init(value: word) is self.value = value si
 
         close() is
-            Calls.close(value)
-            value = 0w
+            if value != 0w then
+                Calls.close(value)
+                value = 0w
+            fi
         si
+
+        /// Called when the kernel has closed it.
+        was_closed() is value = 0w si
 
         @finalizer()
         _finalize() is close() si
@@ -133,35 +138,28 @@ namespace Messages is
     /// only the receiver can answer.
     ///
     /// - number: the number of the service that was called
-    class CALL(message: MESSAGE, number: word, reply_handle: word) is
-        // There is a finalizer only for one that is passed on. The collector's list of them can't
-        // grow once the program has no memory left, which is when a small one first collects.
-        _handle: HANDLE?
-
-        /// The right to answer it, to pass on.
-        handle: HANDLE is
-            let result = _handle ?? HANDLE(reply_handle)
-
-            _handle = result
-
-            return result
-        si
-
+    /// - handle: the right to answer it, to pass on
+    class CALL(message: MESSAGE, number: word, handle: HANDLE) is
         /// Answers it. Gives why it couldn't, or null.
         reply(message: MESSAGE) -> Error? is
             if !message.put(0w) then
                 return Error.TOO_LONG
             fi
 
-            let why = Calls.reply(reply_handle, _outgoing)
+            let why = Calls.reply(handle.value, _outgoing)
 
-            return if why == 0w then null else _error(why) fi
+            if why == 0w then
+                handle.was_closed()
+                return null
+            fi
+
+            return _error(why)
         si
 
         reply(bytes: ubyte[]) -> Error? => reply(MESSAGE(bytes, []))
 
         /// Lets the caller know that there won't be an answer.
-        close() is Calls.close(reply_handle) si
+        close() is handle.close() si
     si
 
     /// Where calls to a service of this program arrive.
@@ -203,7 +201,7 @@ namespace Messages is
         /// Called when the kernel says something about it.
         arrived(event: Events.EVENT) is
             if event.kind == Events.CALLED then
-                _calls.enqueue(CALL(event.message, event.number, event.tag))
+                _calls.enqueue(CALL(event.message, event.number, HANDLE(event.tag)))
                 _wake(event)
             elif let tell = on_unreachable then
                 tell(event.number)

@@ -1,0 +1,1136 @@
+// The files on a disk, in the format that FORMAT.md describes. It does one thing at a time: whoever
+// has it must not ask for another until the last has finished.
+namespace Files is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// The version of the format that this writes, and the only one it reads.
+    VERSION: int => 1
+
+    // The pairs in a block of them, and the bytes in each.
+    PAIRS: int => 256
+    PAIR: int => 16
+
+    // The most blocks read or written at once.
+    MOST_AT_ONCE: int => 8
+
+    // How much that has changed is kept in memory before it is written.
+    MOST_CHANGED: int => 64
+
+    MOST_DEEP: int => 64
+
+    // What is in one block: a part of a file, or the blocks that parts are in.
+    //
+    // - level: 0 for bytes, and for pairs one more than what they lead to
+    class NODE(level: int) is
+        block: long public
+        sum: ulong public
+
+        /// The generation that its block was taken in. If that is the one being made now, nothing
+        /// on the disk refers to it yet, so it can be written again.
+        taken_in: long public
+
+        /// What its pairs lead to, or null if they haven't been read. One that is null stands for zeros.
+        children: LIST[NODE?]? public
+
+        /// Its bytes, if they have changed since they were written.
+        bytes: LIST[ubyte]? public
+    si
+
+    /// Something in a directory.
+    class ENTRY(name: string public, is_directory: bool, parent: ENTRY? public) is
+        length: long public
+        root: NODE? public
+
+        /// What a directory has.
+        entries: MAP[string, ENTRY]
+
+        /// Whether it, or something in it, is different from what is on the disk.
+        is_changed: bool public
+
+        init(..) is entries = MAP[string, ENTRY]() si
+    si
+
+    class VOLUME(blocks: Blocks) is
+        root: ENTRY
+
+        /// Why it can't be written to, or null if it can.
+        why_read_only: string? public
+
+        // The one being made. What is on the disk is the one before.
+        _generation: long
+
+        _is_used: LIST[bool]
+        _free: long
+        _next: long
+
+        // Used by what is on the disk, and by nothing after the next save.
+        _later: LIST[long]
+
+        // Those that have bytes.
+        _changed: LIST[NODE]
+
+        // Whole blocks to write, by number.
+        _writes: LIST[(block: long, bytes: LIST[ubyte])]
+
+        init(..) is
+            root = ENTRY("", true, null)
+            _is_used = LIST[bool](int(blocks.count))
+            _later = LIST[long]()
+            _changed = LIST[NODE]()
+            _writes = LIST[(block: long, bytes: LIST[ubyte])]()
+
+            for i in 0..int(blocks.count) do
+                _is_used.add(i < 2)
+            od
+
+            _free = blocks.count - 2L
+            _next = 2L
+        si
+
+        /// Makes a disk that has no files. Whatever was on it is gone.
+        create(blocks: Blocks) -> Future[Result[VOLUME, Error]] static is
+            if blocks.count < 64L then
+                return Result.ERROR(Error.BAD_RANGE("a disk needs at least 64 blocks"))
+            fi
+
+            let volume = VOLUME(blocks)
+
+            // Both headers, so that an old one can't come back.
+            await blocks.write(0L, _zeros(2 * BLOCK))!
+            await blocks.flush()!
+            volume._generation = 1L
+            volume.root.is_changed = true
+            await volume.save()!
+
+            return Result.OK(volume)
+        si
+
+        /// Reads which files a disk has.
+        open(blocks: Blocks) -> Future[Result[VOLUME, Error]] static is
+            if blocks.count < 64L then
+                return Result.ERROR(Error.DAMAGED("the disk is too small to have files"))
+            fi
+
+            let headers = await blocks.read(0L, 2)!
+            let at mut = -1
+
+            for place in [0, BLOCK] do
+                if _is_header(headers, place) /\ (at < 0 \/ _get_long(headers, place + 32) > _get_long(headers, at + 32)) then
+                    at = place
+                fi
+            od
+
+            if at < 0 then
+                return Result.ERROR(Error.DAMAGED("the disk has no files, or neither of its headers is whole"))
+            fi
+
+            let wrote = _get(headers, at + 8, 4)
+
+            if _get(headers, at + 12, 4) > ulong(VERSION) then
+                return Result.ERROR(Error.VERSION("version {wrote} of the format wrote the disk, and version {VERSION} can't read it"))
+            fi
+
+            if _get(headers, at + 20, 4) != ulong(BLOCK) \/ _get_long(headers, at + 24) > blocks.count \/ _get_long(headers, at + 24) < 64L then
+                return Result.ERROR(Error.DAMAGED("the header is for another disk"))
+            fi
+
+            let volume = VOLUME(blocks)
+
+            if _get(headers, at + 16, 4) > ulong(VERSION) then
+                volume.why_read_only = "version {wrote} of the format wrote the disk, and version {VERSION} can only read it"
+            fi
+
+            volume._generation = _get_long(headers, at + 32) + 1L
+            await volume._find(volume.root, headers, at + 40, 0)
+
+            return Result.OK(volume)
+        si
+
+        _is_header(bytes: LIST[ubyte], at: int) -> bool static is
+            let magic = "ghulfile"
+
+            for i in 0..8 do
+                if bytes[at + i] != ubyte(int(magic[i])) then
+                    return false
+                fi
+            od
+
+            checksum(bytes, at, BLOCK - 8) == _get(bytes, at + BLOCK - 8, 8)
+        si
+
+        /// How many bytes files can still take, nearly.
+        room: long => if _free > _reserve then (_free - _reserve) * long(BLOCK) else 0L fi
+
+        // Blocks that only a save uses, so that files can still be removed when the disk is full.
+        _reserve: long => 16L + blocks.count / 64L
+
+        // Takes note of what an entry has, from its 24 bytes at `at`. If that is damaged, the disk
+        // can still be read, but not written, because it isn't known which blocks are free.
+        _find(entry: ENTRY, bytes: LIST[ubyte], at: int, depth: int) -> Future is
+            let length = _get_long(bytes, at)
+            let block = _get_long(bytes, at + 8)
+            let found = await _find_parts(entry, length, block, _get(bytes, at + 16, 8))
+
+            if let failed: Result.ERROR[int, Error] = found then
+                _damaged("{path_of(entry)}: {failed.error}")
+            fi
+
+            if !entry.is_directory then
+                return
+            fi
+
+            if depth == MOST_DEEP then
+                _damaged("{path_of(entry)} is too deep")
+                return
+            fi
+
+            case if found? then await _read(entry, 0L, length) else Result.ERROR[LIST[ubyte], Error](Error.FULL) fi
+            when failed: Result.ERROR[LIST[ubyte], Error] then
+                _damaged("{path_of(entry)} can't be read")
+            when ok: Result.OK[LIST[ubyte], Error] then
+                let records = ok.value
+                let next mut = 0
+
+                while next < records.count do
+                    let start = next
+                    let size = if records.count - start >= 30 then int(_get(records, start, 2)) else 0 fi
+                    let name_size = if size >= 30 then int(_get(records, start + 28, 2)) else 0 fi
+
+                    if size < 30 + name_size \/ size > records.count - start \/ records[start + 2] < 1ub \/ records[start + 2] > 2ub then
+                        _damaged("{path_of(entry)} has a damaged record")
+                        return
+                    fi
+
+                    let name = Text.Encoding.utf8.get_string(records.get_range(start + 30, name_size).to_array())
+
+                    next = start + size
+
+                    if !is_name(name) \/ entry.entries.contains_key(name) then
+                        _damaged("{path_of(entry)} has a bad name")
+                    else
+                        let child = ENTRY(name, records[start + 2] == 2ub, entry)
+
+                        entry.entries[name] = child
+                        await _find(child, records, start + 4, depth + 1)
+                    fi
+                od
+            esac
+        si
+
+        _damaged(why: string) is
+            if !why_read_only? then
+                why_read_only = "it is damaged: {why}"
+            fi
+        si
+
+        _find_parts(entry: ENTRY, length: long, block: long, sum: ulong) -> Future[Result[int, Error]] is
+            if length < 0L \/ (entry.is_directory /\ length > 0x4000_0000L) \/ _level_for(length) > 5 then
+                return Result.ERROR(Error.DAMAGED("its length can't be right"))
+            fi
+
+            entry.length = length
+
+            if block == 0L then
+                return Result.OK(0)
+            fi
+
+            if length == 0L \/ block < 2L \/ block >= blocks.count then
+                return Result.ERROR(Error.DAMAGED("its block can't be right"))
+            fi
+
+            let node = NODE(_level_for(length))
+
+            node.block = block
+            node.sum = sum
+            entry.root = node
+
+            return await _use(node)
+        si
+
+        // Has the blocks of a node, and those it leads to, not be free.
+        _use(node: NODE) -> Future[Result[int, Error]] is
+            if _is_used[int(node.block)] then
+                return Result.ERROR(Error.DAMAGED("a block is used twice"))
+            fi
+
+            _is_used[int(node.block)] = true
+            _free = _free - 1L
+
+            if node.level > 0 then
+                for child in await _children(node)! do
+                    if let part = child then
+                        await _use(part)!
+                    fi
+                od
+
+                // They are read again if they are needed.
+                node.children = null
+            fi
+
+            return Result.OK(0)
+        si
+
+        // The levels of pairs that a length needs.
+        _level_for(length: long) -> int static is
+            let level mut = 0
+            let most mut = long(BLOCK)
+
+            while length > most /\ level < 6 do
+                most = most * long(PAIRS)
+                level = level + 1
+            od
+
+            level
+        si
+
+        // How many bytes a node of a level leads to.
+        _span(level: int) -> long static => long(BLOCK) << (8 * level)
+
+        // Reads one block, whose checksum has to be right.
+        _load(node: NODE) -> Future[Result[LIST[ubyte], Error]] is
+            let bytes = await blocks.read(node.block, 1)!
+
+            if checksum(bytes, 0, BLOCK) != node.sum then
+                return Result.ERROR(Error.DAMAGED("block {node.block} isn't as it was written"))
+            fi
+
+            return Result.OK(bytes)
+        si
+
+        _children(node: NODE) -> Future[Result[LIST[NODE?], Error]] is
+            if let children = node.children then
+                return Result.OK(children)
+            fi
+
+            let bytes = await _load(node)!
+            let result = LIST[NODE?](PAIRS)
+
+            for i in 0..PAIRS do
+                let block = _get_long(bytes, i * PAIR)
+
+                if block == 0L then
+                    result.add(null)
+                elif block < 2L \/ block >= blocks.count then
+                    return Result.ERROR(Error.DAMAGED("block {node.block} leads nowhere"))
+                else
+                    let child = NODE(node.level - 1)
+
+                    child.block = block
+                    child.sum = _get(bytes, i * PAIR + 8, 8)
+                    result.add(child)
+                fi
+            od
+
+            node.children = result
+
+            return Result.OK(result)
+        si
+
+        // Takes a free block. Whoever calls it has made sure that there is one.
+        _take() -> long is
+            assert _free > 0L else "the disk has no free block, and that wasn't noticed in time"
+
+            while _is_used[int(_next)] do
+                _next = if _next + 1L == blocks.count then 2L else _next + 1L fi
+            od
+
+            _is_used[int(_next)] = true
+            _free = _free - 1L
+
+            _next
+        si
+
+        _give_back(block: long) is
+            _is_used[int(block)] = false
+            _free = _free + 1L
+        si
+
+        _new_node(level: int) -> NODE is
+            let result = NODE(level)
+
+            result.block = _take()
+            result.taken_in = _generation
+
+            if level > 0 then
+                let children = LIST[NODE?](PAIRS)
+
+                for i in 0..PAIRS do
+                    children.add(null)
+                od
+
+                result.children = children
+            fi
+
+            result
+        si
+
+        // Makes sure that a node's block can be written.
+        _own(node: NODE) is
+            if node.taken_in != _generation then
+                _later.add(node.block)
+                node.block = _take()
+                node.taken_in = _generation
+            fi
+        si
+
+        // Gives up a node's own block.
+        _release(node: NODE) is
+            node.bytes = null
+
+            if node.taken_in == _generation then
+                _give_back(node.block)
+            else
+                _later.add(node.block)
+            fi
+        si
+
+        // Reads all that a node leads to, so that it can be released without fail.
+        _load_all(node: NODE) -> Future[Result[int, Error]] is
+            if node.level > 0 then
+                for child in await _children(node)! do
+                    if let part = child then
+                        await _load_all(part)!
+                    fi
+                od
+            fi
+
+            return Result.OK(0)
+        si
+
+        _release_all(node: NODE) is
+            if let children = node.children then
+                for child in children do
+                    if let part = child then
+                        _release_all(part)
+                    fi
+                od
+            fi
+
+            _release(node)
+        si
+
+        // Finds the part of an entry with the block of its bytes at `index`, or null if that is zeros.
+        _part(entry: ENTRY, index: long) -> Future[Result[NODE?, Error]] is
+            let node mut = entry.root
+
+            while (let at = node; at? /\ at.level > 0) do
+                let children = await _children(node!)!
+
+                node = children[int((index >> (8 * (node!.level - 1))) & 0xFFL)]
+            od
+
+            return Result.OK(node)
+        si
+
+        // The same, for a part that will change, with blocks to write it and what leads to it in.
+        _own_part(entry: ENTRY, index: long) -> Future[Result[NODE, Error]] is
+            let node mut = entry.root ?? _new_node(_level_for(entry.length))
+
+            entry.root = node
+
+            while node.level > 0 do
+                let children = await _children(node)!
+
+                _own(node)
+
+                let place = int((index >> (8 * (node.level - 1))) & 0xFFL)
+                let child = children[place] ?? _new_node(node.level - 1)
+
+                children[place] = child
+                node = child
+            od
+
+            _own(node)
+
+            return Result.OK(node)
+        si
+
+        // Notes that an entry is different, and so what it is in.
+        _change(entry: ENTRY) is
+            let at: ENTRY? mut = entry
+
+            while let changed = at do
+                changed.is_changed = true
+                at = changed.parent
+            od
+        si
+
+        _can_change() -> Result[int, Error] =>
+            if let why = why_read_only then Result.ERROR(Error.READ_ONLY(why)) else Result.OK(0) fi
+
+        /// Whether something can have a name.
+        is_name(name: string) -> bool static =>
+            name.length > 0 /\ !(name =~ ".") /\ !(name =~ "..") /\ 0..name.length |> Ghul.Pipes.all(i => name[i] >= ' ' /\ name[i] != '/') /\
+            (let bytes = Text.Encoding.utf8.get_bytes(name); bytes.count <= 255 /\ Text.Encoding.utf8.get_string(bytes) =~ name)
+
+        /// The path of an entry from the root.
+        path_of(entry: ENTRY) -> string static =>
+            if let parent = entry.parent then
+                if parent.parent? then "{path_of(parent)}/{entry.name}" else "/{entry.name}" fi
+            else
+                "/"
+            fi
+
+        // The names in a path. A / at the start or the end makes no difference.
+        _names(path: string) -> LIST[string] static => path.split(['/']) |> Ghul.Pipes.filter(n => n.length > 0) |> LIST()
+
+        /// Finds what a path leads to.
+        find(from: ENTRY, path: string) -> Result[ENTRY, Error] static is
+            let at mut = from
+
+            for name in _names(path) do
+                if !at.is_directory then
+                    return Result.ERROR(Error.NOT_A_DIRECTORY(path))
+                fi
+
+                if !at.entries.contains_key(name) then
+                    return Result.ERROR(Error.NOT_FOUND(path))
+                fi
+
+                at = at.entries[name]
+            od
+
+            return Result.OK(at)
+        si
+
+        // Finds the directory that a new path would be in, and its name there.
+        _find_place(from: ENTRY, path: string) -> Result[(`in: ENTRY, name: string), Error] static is
+            let names = _names(path)
+
+            if names.count == 0 then
+                return Result.ERROR(Error.EXISTS(path))
+            fi
+
+            let name = names[names.count - 1]
+
+            if !is_name(name) then
+                return Result.ERROR(Error.BAD_NAME(name))
+            fi
+
+            names.remove_at(names.count - 1)
+
+            let place = find(from, names |> Ghul.Pipes.join("/"))!
+
+            if !place.is_directory then
+                return Result.ERROR(Error.NOT_A_DIRECTORY(path))
+            fi
+
+            return Result.OK((`in = place, name = name))
+        si
+
+        /// Makes an empty file, or a directory.
+        make(from: ENTRY, path: string, is_directory: bool) -> Result[ENTRY, Error] is
+            _can_change()!
+
+            let (place, name) = _find_place(from, path)!
+
+            if place.entries.contains_key(name) then
+                return Result.ERROR(Error.EXISTS(path))
+            fi
+
+            if room == 0L then
+                return Result.ERROR(Error.FULL)
+            fi
+
+            if _depth(place) + 1 >= MOST_DEEP then
+                return Result.ERROR(Error.BAD_NAME("{path} is too deep"))
+            fi
+
+            let result = ENTRY(name, is_directory, place)
+
+            place.entries[name] = result
+            _change(result)
+
+            return Result.OK(result)
+        si
+
+        _depth(entry: ENTRY) -> int static => if let parent = entry.parent then 1 + _depth(parent) else 0 fi
+
+        // How many directories there are one inside another.
+        _height(entry: ENTRY) -> int static => entry.entries.values |> Ghul.Pipes.reduce(0, (most, e) => max(most, 1 + _height(e)))
+
+        max(a: int, b: int) -> int static => if a > b then a else b fi
+
+        /// Removes a file, or a directory that has nothing in it.
+        remove(from: ENTRY, path: string) -> Future[Result[int, Error]] is
+            _can_change()!
+
+            let entry = find(from, path)!
+
+            if entry.entries.count > 0 then
+                return Result.ERROR(Error.NOT_EMPTY(path))
+            fi
+
+            if entry == from \/ !entry.parent? then
+                return Result.ERROR(Error.BAD_NAME(path))
+            fi
+
+            let parent = entry.parent!
+
+            if let node = entry.root then
+                await _load_all(node)!
+                _release_all(node)
+            fi
+
+            parent.entries.remove(entry.name)
+            _change(parent)
+
+            return Result.OK(0)
+        si
+
+        /// Gives something another path. There must be nothing there, unless both are files: then
+        /// the other is replaced, in one step as far as the disk is concerned.
+        move(from: ENTRY, path: string, to: ENTRY, new_path: string) -> Future[Result[int, Error]] is
+            _can_change()!
+
+            let entry = find(from, path)!
+            let (place, name) = _find_place(to, new_path)!
+
+            if entry == from \/ !entry.parent? then
+                return Result.ERROR(Error.BAD_NAME(path))
+            fi
+
+            let above: ENTRY? mut = place
+
+            while let directory = above do
+                if directory == entry then
+                    return Result.ERROR(Error.BAD_NAME("{new_path} is in {path}"))
+                fi
+
+                above = directory.parent
+            od
+
+            if _depth(place) + 1 + _height(entry) >= MOST_DEEP then
+                return Result.ERROR(Error.BAD_NAME("{new_path} is too deep"))
+            fi
+
+            if place.entries.contains_key(name) then
+                let old = place.entries[name]
+
+                if old == entry then
+                    return Result.OK(0)
+                fi
+
+                if old.is_directory \/ entry.is_directory then
+                    return Result.ERROR(Error.EXISTS(new_path))
+                fi
+
+                await remove(to, new_path)!
+            fi
+
+            entry.parent!.entries.remove(entry.name)
+            _change(entry.parent!)
+            entry.name = name
+            entry.parent = place
+            place.entries[name] = entry
+            _change(entry)
+
+            return Result.OK(0)
+        si
+
+        /// Gives at most `count` of a file's bytes, from `start`. There are fewer only at its end.
+        read(file: ENTRY, start: long, count: int) -> Future[Result[LIST[ubyte], Error]] is
+            if file.is_directory then
+                return Result.ERROR(Error.IS_A_DIRECTORY(file.name))
+            fi
+
+            if start < 0L \/ count < 0 then
+                return Result.ERROR(Error.BAD_RANGE("{count} bytes from {start}"))
+            fi
+
+            return await _read(file, start, long(count))
+        si
+
+        _read(entry: ENTRY, start: long, count: long) -> Future[Result[LIST[ubyte], Error]] is
+            let end = if count > entry.length - start then entry.length else start + count fi
+            let result = LIST[ubyte](if end > start then int(end - start) else 0 fi)
+            let at mut = start
+
+            while at < end do
+                // As many as are together on the disk.
+                let index = at / long(BLOCK)
+                let last = (end - 1L) / long(BLOCK)
+                let parts = LIST[NODE?]()
+
+                parts.add(await _part(entry, index)!)
+
+                if (let first = parts[0]; first? /\ !first.bytes?) then
+                    while parts.count < MOST_AT_ONCE /\ index + long(parts.count) <= last do
+                        let next = await _part(entry, index + long(parts.count))!
+
+                        if next? /\ !next.bytes? /\ next.block == parts[0]!.block + long(parts.count) then
+                            parts.add(next)
+                        else
+                            break
+                        fi
+                    od
+                fi
+
+                let from =
+                    if let first = parts[0] then
+                        if let bytes = first.bytes then bytes else await blocks.read(first.block, parts.count)! fi
+                    else
+                        _zeros(BLOCK)
+                    fi
+
+                for i in 0..parts.count do
+                    if let part = parts[i] /\ !part.bytes? /\ checksum(from, i * BLOCK, BLOCK) != part.sum then
+                        return Result.ERROR(Error.DAMAGED("block {part.block} isn't as it was written"))
+                    fi
+                od
+
+                let first = int(at - index * long(BLOCK))
+                let size = if long(from.count - first) > end - at then int(end - at) else from.count - first fi
+
+                for i in 0..size do
+                    result.add(from[first + i])
+                od
+
+                at = at + long(size)
+            od
+
+            return Result.OK(result)
+        si
+
+        /// Writes bytes from `start`, which can be after the end: then there are zeros between.
+        write(file: ENTRY, start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]] is
+            _can_change()!
+
+            if file.is_directory then
+                return Result.ERROR(Error.IS_A_DIRECTORY(file.name))
+            fi
+
+            let end = start + long(bytes.count)
+
+            if start < 0L \/ end < start \/ _level_for(end) > 5 then
+                return Result.ERROR(Error.BAD_RANGE("{bytes.count} bytes from {start}"))
+            fi
+
+            if bytes.count == 0 then
+                return Result.OK(0)
+            fi
+
+            // Those that are written, with what leads to them, and what a longer file needs.
+            let most = long(bytes.count / BLOCK + 2)
+
+            if _free - _reserve < most + most / long(PAIRS) + 12L then
+                return Result.ERROR(Error.FULL)
+            fi
+
+            _change(file)
+
+            if end > file.length then
+                _lengthen(file, end)
+            fi
+
+            let at mut = start
+
+            while at < end do
+                let index = at / long(BLOCK)
+                let first = int(at - index * long(BLOCK))
+                let size = if long(BLOCK - first) > end - at then int(end - at) else BLOCK - first fi
+                let kept: LIST[ubyte]? mut = null
+
+                if size < BLOCK then
+                    if let old = await _part(file, index)! then
+                        kept = old.bytes ?? await _load(old)!
+                    fi
+                fi
+
+                let part = await _own_part(file, index)!
+                let into = part.bytes ?? kept ?? _zeros(BLOCK)
+
+                for i in 0..size do
+                    into[first + i] = bytes[int(at - start) + i]
+                od
+
+                if !part.bytes? then
+                    part.bytes = into
+                    _changed.add(part)
+                fi
+
+                at = at + long(size)
+            od
+
+            if _changed.count >= MOST_CHANGED then
+                await _write_changed()!
+            fi
+
+            return Result.OK(bytes.count)
+        si
+
+        // Makes a file longer, with zeros that aren't stored.
+        _lengthen(file: ENTRY, length: long) is
+            let level = _level_for(length)
+
+            while (let node = file.root; node? /\ node.level < level) do
+                let above = _new_node(file.root!.level + 1)
+
+                above.children![0] = file.root
+                file.root = above
+            od
+
+            file.length = length
+        si
+
+        /// Makes a file shorter, or longer with zeros.
+        set_length(file: ENTRY, length: long) -> Future[Result[int, Error]] is
+            _can_change()!
+
+            if file.is_directory then
+                return Result.ERROR(Error.IS_A_DIRECTORY(file.name))
+            fi
+
+            if length < 0L \/ _level_for(length) > 5 then
+                return Result.ERROR(Error.BAD_RANGE("a length of {length}"))
+            fi
+
+            if _free < 16L then
+                return Result.ERROR(Error.FULL)
+            fi
+
+            if length < file.length then
+                if let node = file.root then
+                    await _load_all(node)!
+
+                    // What is after the end in the last block has to be zeros.
+                    let rest = int(length % long(BLOCK))
+
+                    if rest > 0 then
+                        if let old = await _part(file, length / long(BLOCK))! then
+                            let bytes = old.bytes ?? await _load(old)!
+                            let part = await _own_part(file, length / long(BLOCK))!
+
+                            for i in rest..BLOCK do
+                                bytes[i] = 0ub
+                            od
+
+                            if !part.bytes? then
+                                part.bytes = bytes
+                                _changed.add(part)
+                            fi
+                        fi
+                    fi
+
+                    _shorten(file, length)
+                fi
+
+                file.length = length
+            elif length > file.length then
+                _lengthen(file, length)
+            fi
+
+            _change(file)
+
+            return Result.OK(0)
+        si
+
+        // Releases what is after the new end. All that the file has in pairs has been read.
+        _shorten(file: ENTRY, length: long) is
+            if length == 0L then
+                _release_all(file.root!)
+                file.root = null
+                return
+            fi
+
+            _cut(file.root!, (length + long(BLOCK) - 1L) / long(BLOCK) * long(BLOCK))
+
+            let level = _level_for(length)
+
+            while (let node = file.root; node? /\ node.level > level) do
+                let first = file.root!.children![0]
+
+                _release(file.root!)
+                file.root = first
+            od
+        si
+
+        _cut(node: NODE, length: long) is
+            if node.level == 0 \/ length >= _span(node.level) then
+                return
+            fi
+
+            let size = _span(node.level - 1)
+            let children = node.children!
+
+            _own(node)
+
+            for i in 0..PAIRS do
+                if let child = children[i] then
+                    let start = long(i) * size
+
+                    if start >= length then
+                        _release_all(child)
+                        children[i] = null
+                    else
+                        _cut(child, length - start)
+                    fi
+                fi
+            od
+        si
+
+        // Writes the parts of files that have changed since they were written.
+        _write_changed() -> Future[Result[int, Error]] is
+            let changed = _changed
+
+            for node in changed do
+                if let bytes = node.bytes then
+                    node.sum = checksum(bytes, 0, BLOCK)
+                    _writes.add((block = node.block, bytes = bytes))
+                fi
+            od
+
+            await _write_all()!
+
+            for node in changed do
+                node.bytes = null
+            od
+
+            changed.clear()
+
+            return Result.OK(0)
+        si
+
+        // Writes what is in _writes, in the order of the blocks.
+        _write_all() -> Future[Result[int, Error]] is
+            let writes = _writes
+
+            writes.sort((a, b) => if a.block < b.block then -1 elif a.block > b.block then 1 else 0 fi)
+
+            let i mut = 0
+
+            while i < writes.count do
+                let (first, start) = writes[i]
+                let bytes = LIST[ubyte](start)
+
+                i = i + 1
+
+                while i < writes.count /\ bytes.count < MOST_AT_ONCE * BLOCK /\ writes[i].block == first + long(bytes.count / BLOCK) do
+                    bytes.add_range(writes[i].bytes)
+                    i = i + 1
+                od
+
+                if let failed: Result.ERROR[int, Error] = await blocks.write(first, bytes) then
+                    writes.clear()
+                    return Result.ERROR(failed.error)
+                fi
+            od
+
+            writes.clear()
+
+            return Result.OK(0)
+        si
+
+        /// Whether a save has anything to do.
+        is_changed: bool => root.is_changed
+
+        /// Has everything done so far stay when the machine is off. Until this has finished, what
+        /// stays is what the last one saved.
+        save() -> Future[Result[int, Error]] is
+            if !root.is_changed then
+                return Result.OK(0)
+            fi
+
+            _can_change()!
+
+            if _blocks_to_save(root) > _free then
+                return Result.ERROR(Error.FULL)
+            fi
+
+            await _write_changed()!
+            await _load_directories(root)!
+            _settle_directory(root)
+
+            let result = await _finish()
+
+            if let failed: Result.ERROR[int, Error] = result then
+                // It isn't known whether the disk has the header, so not which blocks are free.
+                why_read_only = "a save failed: {failed.error}"
+                return result
+            fi
+
+            for block in _later do
+                _give_back(block)
+            od
+
+            _later.clear()
+            _generation = _generation + 1L
+
+            return Result.OK(0)
+        si
+
+        _finish() -> Future[Result[int, Error]] is
+            await _write_all()!
+            await blocks.flush()!
+
+            return await _write_header()
+        si
+
+        // Reads the pairs of the directories that will be written again.
+        _load_directories(directory: ENTRY) -> Future[Result[int, Error]] is
+            if let node = directory.root then
+                await _load_all(node)!
+            fi
+
+            for entry in directory.entries.values do
+                if entry.is_directory /\ entry.is_changed then
+                    await _load_directories(entry)!
+                fi
+            od
+
+            return Result.OK(0)
+        si
+
+        _write_header() -> Future[Result[int, Error]] is
+            let header = _zeros(BLOCK)
+            let magic = "ghulfile"
+
+            for i in 0..8 do
+                header[i] = ubyte(int(magic[i]))
+            od
+
+            _set(header, 8, 4, ulong(VERSION))
+            _set(header, 12, 4, 1ul)
+            _set(header, 16, 4, 1ul)
+            _set(header, 20, 4, ulong(BLOCK))
+            _set(header, 24, 8, ulong(blocks.count))
+            _set(header, 32, 8, ulong(_generation))
+            _put_place(header, 40, root)
+            _set(header, BLOCK - 8, 8, checksum(header, 0, BLOCK - 8))
+            await blocks.write(_generation % 2L, header)!
+
+            return await blocks.flush()
+        si
+
+        // Writes an entry's length, block and checksum.
+        _put_place(bytes: LIST[ubyte], at: int, entry: ENTRY) is
+            _set(bytes, at, 8, ulong(entry.length))
+
+            if let node = entry.root then
+                _set(bytes, at + 8, 8, ulong(node.block))
+                _set(bytes, at + 16, 8, node.sum)
+            fi
+        si
+
+        // At most how many blocks the directories that have changed need.
+        _blocks_to_save(directory: ENTRY) -> long is
+            let size mut = 0L
+            let result mut = 0L
+
+            for entry in directory.entries.values do
+                size = size + 30L + 3L * long(entry.name.length)
+
+                if entry.is_directory /\ entry.is_changed then
+                    result = result + _blocks_to_save(entry)
+                fi
+            od
+
+            let count = size / long(BLOCK) + 1L
+
+            result + count + count / long(PAIRS) + 3L
+        si
+
+        // Works out the checksums of the pairs that are new, from the last level up, and has them
+        // written.
+        _settle(node: NODE) is
+            if node.level == 0 \/ node.taken_in != _generation then
+                return
+            fi
+
+            let bytes = _zeros(BLOCK)
+            let children = node.children!
+
+            for i in 0..PAIRS do
+                if let child = children[i] then
+                    _settle(child)
+                    _set(bytes, i * PAIR, 8, ulong(child.block))
+                    _set(bytes, i * PAIR + 8, 8, child.sum)
+                fi
+            od
+
+            node.sum = checksum(bytes, 0, BLOCK)
+            _writes.add((block = node.block, bytes = bytes))
+        si
+
+        // Has a directory written, and all that has changed in it. It gets new blocks.
+        _settle_directory(directory: ENTRY) is
+            let bytes = LIST[ubyte]()
+
+            for entry in directory.entries.values do
+                if entry.is_changed then
+                    if entry.is_directory then
+                        _settle_directory(entry)
+                    else
+                        if let node = entry.root then
+                            _settle(node)
+                            node.children = null
+                        fi
+
+                        entry.is_changed = false
+                    fi
+                fi
+
+                let name = Text.Encoding.utf8.get_bytes(entry.name)
+                let start = bytes.count
+
+                bytes.add_range(_zeros(30))
+                _set(bytes, start, 2, ulong(30 + name.count))
+                bytes[start + 2] = if entry.is_directory then 2ub else 1ub fi
+                _put_place(bytes, start + 4, entry)
+                _set(bytes, start + 28, 2, ulong(name.count))
+                bytes.add_range(name)
+            od
+
+            if let old = directory.root then
+                _release_all(old)
+            fi
+
+            directory.length = long(bytes.count)
+            directory.root = _written(bytes)
+            directory.is_changed = false
+        si
+
+        // Has bytes written to new blocks, and gives what leads to them all.
+        _written(bytes: LIST[ubyte]) -> NODE? is
+            if bytes.count == 0 then
+                return null
+            fi
+
+            let nodes mut = LIST[NODE]()
+            let at mut = 0
+
+            while at < bytes.count do
+                let size = if bytes.count - at < BLOCK then bytes.count - at else BLOCK fi
+                let part = bytes.get_range(at, size)
+                let node = _new_node(0)
+
+                part.add_range(_zeros(BLOCK - size))
+                node.sum = checksum(part, 0, BLOCK)
+                _writes.add((block = node.block, bytes = part))
+                nodes.add(node)
+                at = at + size
+            od
+
+            while nodes.count > 1 do
+                let above = LIST[NODE]()
+
+                for i in 0..nodes.count do
+                    if i % PAIRS == 0 then
+                        above.add(_new_node(nodes[0].level + 1))
+                    fi
+
+                    above[above.count - 1].children![i % PAIRS] = nodes[i]
+                od
+
+                nodes = above
+            od
+
+            _settle(nodes[0])
+
+            nodes[0]
+        si
+    si
+si

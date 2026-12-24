@@ -1,0 +1,67 @@
+// What the disk service does, for it and for the programs that use it.
+namespace Disks is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// The most blocks in one operation.
+    MOST_BLOCKS: int => 8
+
+    @reflected()
+    struct About(blocks: long public, is_read_only: bool public);
+
+    @reflected()
+    struct Range(start: long public, count: int public);
+
+    @reflected()
+    struct Bytes(bytes: LIST[ubyte] public);
+
+    /// Whole blocks, and where they go.
+    @reflected()
+    struct Piece(start: long public, bytes: LIST[ubyte] public);
+
+    /// The disk service, for a program that was given it.
+    class REMOTE(connection: Connections.CONNECTION, about: About): Files.Blocks is
+        count: long => about.blocks
+
+        read(start: long, count: int) -> Future[Result[LIST[ubyte], Files.Error]] is
+            return case await connection.call[Range, Bytes]("read", Range(start, count))
+            when ok: Result.OK[Bytes, Error] then
+                if ok.value.bytes.count == count * Files.BLOCK then
+                    Result.OK[LIST[ubyte], Files.Error](ok.value.bytes)
+                else
+                    Result.ERROR[LIST[ubyte], Files.Error](Files.Error.DISK("it gave too little"))
+                fi
+            when failed: Result.ERROR[Bytes, Error] then Result.ERROR[LIST[ubyte], Files.Error](Files.Error.DISK("{failed.error}"))
+            esac
+        si
+
+        write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Files.Error]] is
+            return _result(await connection.call[Piece, int]("write", Piece(start, bytes)))
+        si
+
+        flush() -> Future[Result[int, Files.Error]] is
+            return _result(await connection.call[int, int]("flush", 0))
+        si
+
+        _result(result: Result[int, Error]) -> Result[int, Files.Error] =>
+            case result
+            when ok: Result.OK[int, Error] then Result.OK[int, Files.Error](ok.value)
+            when failed: Result.ERROR[int, Error] then Result.ERROR[int, Files.Error](Files.Error.DISK("{failed.error}"))
+            esac
+    si
+
+    connect(service: Messages.SERVICE) -> Future[Result[REMOTE, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, About]("about")
+        operations.operation[Range, Bytes]("read")
+        operations.operation[Piece, int]("write")
+        operations.operation[int, int]("flush")
+
+        let connection = await Connections.connect(service, operations)!
+
+        return Result.OK(REMOTE(connection, await connection.call[int, About]("about", 0)!))
+    si
+si

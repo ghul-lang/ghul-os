@@ -1,0 +1,260 @@
+// The file service. It has a disk's files, in the format of files/FORMAT.md, and gives programs what
+// they were given a handle for: a directory, and all that is in it.
+namespace FileSystems is
+    use default
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+    use Files.ENTRY
+    use Files.VOLUME
+    use Ghul.Result
+
+    /// What a handle for the service gives.
+    class RIGHT(directory: ENTRY, can_write: bool)
+
+    class FILE_SYSTEM(volume: VOLUME, port: Messages.PORT) is
+        // How long a change can wait to be saved, in milliseconds.
+        DELAY: int static => 1000
+
+        // The most bytes of names in one answer.
+        MOST_LISTED: int static => 0x4000
+
+        // Shared services are numbered from here. Those that programs are started with have lower
+        // numbers, and give the whole disk.
+        FIRST_SHARED: word static => 0x1000_0000w
+
+        _rights: MAP[word, RIGHT]
+        _all: RIGHT
+        _last: word
+
+        // One operation at a time: those that wait, and whether one is under way.
+        _waiting: QUEUE[Future[int]]
+        _is_busy: bool
+        _will_save: bool
+
+        init(..) is
+            _rights = MAP[word, RIGHT]()
+            _all = RIGHT(volume.root, true)
+            _last = FIRST_SHARED
+            _waiting = QUEUE[Future[int]]()
+        si
+
+        _begin() -> Future is
+            if _is_busy then
+                let turn = Future[int]()
+
+                _waiting.enqueue(turn)
+                await turn
+            fi
+
+            _is_busy = true
+        si
+
+        _end() is
+            if _waiting.count > 0 then
+                _waiting.dequeue().set_result(0)
+            else
+                _is_busy = false
+            fi
+        si
+
+        // What a client can reach. A directory that was removed isn't any more.
+        _right(client: CLIENT) -> Result[RIGHT, Files.Error] is
+            let result = if _rights.contains_key(client.opener) then _rights[client.opener] else _all fi
+            let at mut = result.directory
+
+            if client.opener > FIRST_SHARED /\ !_rights.contains_key(client.opener) then
+                return Result.ERROR(Files.Error.NOT_FOUND("/"))
+            fi
+
+            while let above = at.parent do
+                if !above.entries.contains_key(at.name) \/ above.entries[at.name] != at then
+                    return Result.ERROR(Files.Error.NOT_FOUND("/"))
+                fi
+
+                at = above
+            od
+
+            return Result.OK(result)
+        si
+
+        // Does one thing with the files, when it is its turn.
+        _do[T](client: CLIENT, will_change: bool, work: (ENTRY) -> Future[Result[T, Files.Error]]) -> Future[Result[T, Error]] is
+            await _begin()
+
+            try
+                let right = _right(client)
+
+                if let failed: Result.ERROR[RIGHT, Files.Error] = right then
+                    return Result.ERROR(Error.FAILED("{failed.error}"))
+                fi
+
+                if will_change /\ !right!.can_write then
+                    return Result.ERROR(Error.FAILED("{Files.Error.READ_ONLY("the program was only given files to read")}"))
+                fi
+
+                let result = await work(right!.directory)
+
+                if volume.is_changed /\ !_will_save then
+                    _will_save = true
+                    Concurrency.detach(_save_later())
+                fi
+
+                return case result
+                when ok: Result.OK[T, Files.Error] then Result.OK[T, Error](ok.value)
+                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED("{failed.error}"))
+                esac
+            finally
+                _end()
+            yrt
+        si
+
+        _save_later() -> Future is
+            await Concurrency.sleep(DELAY)
+            await _begin()
+            _will_save = false
+
+            let result = await volume.save()
+
+            _end()
+
+            if let failed: Result.ERROR[int, Files.Error] = result then
+                write_line("files: what was changed can't be saved: {failed.error}")
+            fi
+        si
+
+        _entry(entry: ENTRY) -> Entry => Entry(entry.name, entry.is_directory, entry.length)
+
+        about(client: CLIENT, path: string) -> Future[Result[Entry, Error]] =>
+            _do[Entry](client, false, (from: ENTRY) -> Future[Result[Entry, Files.Error]] is
+                return Result.OK(_entry(VOLUME.find(from, path)!))
+            si)
+
+        list(client: CLIENT, what: Listing) -> Future[Result[Entries, Error]] =>
+            _do[Entries](client, false, (from: ENTRY) -> Future[Result[Entries, Files.Error]] is
+                let directory = VOLUME.find(from, what.path)!
+
+                if !directory.is_directory then
+                    return Result.ERROR(Files.Error.NOT_A_DIRECTORY(what.path))
+                fi
+
+                let names = directory.entries.keys |> filter(n => what.after.length == 0 \/ n > what.after) |> LIST()
+                let result = LIST[Entry]()
+                let size mut = 0
+
+                names.sort()
+
+                for name in names do
+                    size = size + 3 * name.length + 16
+
+                    if size > MOST_LISTED then
+                        break
+                    fi
+
+                    result.add(_entry(directory.entries[name]))
+                od
+
+                return Result.OK(Entries(result))
+            si)
+
+        read(client: CLIENT, range: Range) -> Future[Result[Bytes, Error]] =>
+            _do[Bytes](client, false, (from: ENTRY) -> Future[Result[Bytes, Files.Error]] is
+                let count = if range.count > MOST_BYTES then MOST_BYTES else range.count fi
+
+                return Result.OK(Bytes(await volume.read(VOLUME.find(from, range.path)!, range.start, count)!))
+            si)
+
+        write(client: CLIENT, piece: Piece) -> Future[Result[int, Error]] =>
+            _do[int](client, true, (from: ENTRY) -> Future[Result[int, Files.Error]] is
+                let found = VOLUME.find(from, piece.path)
+
+                if let failed: Result.ERROR[ENTRY, Files.Error] = found /\ !isa Files.Error.NOT_FOUND(failed.error) then
+                    return Result.ERROR(failed.error)
+                fi
+
+                let file = if found? then found! else volume.make(from, piece.path, false)! fi
+
+                return await volume.write(file, piece.start, piece.bytes)
+            si)
+
+        set_length(client: CLIENT, what: Length) -> Future[Result[int, Error]] =>
+            _do[int](client, true, (from: ENTRY) -> Future[Result[int, Files.Error]] is
+                return await volume.set_length(VOLUME.find(from, what.path)!, what.length)
+            si)
+
+        make_directory(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
+            _do[int](client, true, (from: ENTRY) -> Future[Result[int, Files.Error]] is
+                volume.make(from, path, true)!
+
+                return Result.OK(0)
+            si)
+
+        remove(client: CLIENT, path: string) -> Future[Result[int, Error]] => _do[int](client, true, from => volume.remove(from, path))
+
+        move(client: CLIENT, what: Move) -> Future[Result[int, Error]] => _do[int](client, true, from => volume.move(from, what.path, from, what.new_path))
+
+        save(client: CLIENT) -> Future[Result[int, Error]] => _do[int](client, false, from => volume.save())
+
+        share(client: CLIENT, what: Share) -> Future[Result[Messages.SERVICE, Error]] =>
+            _do[Messages.SERVICE](client, false, (from: ENTRY) -> Future[Result[Messages.SERVICE, Files.Error]] is
+                let directory = VOLUME.find(from, what.path)!
+
+                if !directory.is_directory then
+                    return Result.ERROR(Files.Error.NOT_A_DIRECTORY(what.path))
+                fi
+
+                if what.can_write /\ !_right(client)!.can_write then
+                    return Result.ERROR(Files.Error.READ_ONLY("the program was only given files to read"))
+                fi
+
+                _last = _last + 1w
+
+                let service = port.service(_last)
+
+                if service.handle.value == 0w then
+                    return Result.ERROR(Files.Error.FULL)
+                fi
+
+                _rights[_last] = RIGHT(directory, what.can_write)
+
+                return Result.OK(service)
+            si)
+
+        /// Called when nobody can connect through a shared service any more.
+        forget(number: word) is _rights.remove(number) si
+    si
+
+    run() -> Future is
+        let port = Program.port("port")
+        let disk = (await Disks.connect(Program.service("disk")))!
+        let opened = await VOLUME.open(disk)
+
+        if let failed: Result.ERROR[VOLUME, Files.Error] = opened then
+            write_line("files: {failed.error}")
+            return
+        fi
+
+        if let why = opened!.why_read_only then
+            write_line("files: the disk can only be read, because {why}")
+        fi
+
+        let system = FILE_SYSTEM(opened!, port)
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[string, Entry]("about", (client, path) => system.about(client, path))
+        operations.operation[Listing, Entries]("list", (client, what) => system.list(client, what))
+        operations.operation[Range, Bytes]("read", (client, range) => system.read(client, range))
+        operations.operation[Piece, int]("write", (client, piece) => system.write(client, piece))
+        operations.operation[Length, int]("set_length", (client, what) => system.set_length(client, what))
+        operations.operation[string, int]("make_directory", (client, path) => system.make_directory(client, path))
+        operations.operation[string, int]("remove", (client, path) => system.remove(client, path))
+        operations.operation[Move, int]("move", (client, what) => system.move(client, what))
+        operations.operation[int, int]("save", (client, _) => system.save(client))
+        operations.operation[Share, Messages.SERVICE]("share", (client, what) => system.share(client, what))
+
+        let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
+
+        server.on_forgotten = number is system.forget(number) si
+        await server.serve()
+    si
+si

@@ -1,0 +1,134 @@
+// What the file service does, for it and for the programs that use it.
+namespace FileSystems is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// The most bytes in one read or write.
+    MOST_BYTES: int => 0x8000
+
+    /// Something in a directory.
+    @reflected()
+    struct Entry(name: string public, is_directory: bool public, length: long public);
+
+    @reflected()
+    struct Entries(entries: LIST[Entry] public);
+
+    /// Which of a directory's entries: those after a name, in the order of their names, or all.
+    @reflected()
+    struct Listing(path: string public, after: string public);
+
+    @reflected()
+    struct Range(path: string public, start: long public, count: int public);
+
+    @reflected()
+    struct Bytes(bytes: LIST[ubyte] public);
+
+    /// Bytes, and where in a file they go.
+    @reflected()
+    struct Piece(path: string public, start: long public, bytes: LIST[ubyte] public);
+
+    @reflected()
+    struct Length(path: string public, length: long public);
+
+    @reflected()
+    struct Move(path: string public, new_path: string public);
+
+    @reflected()
+    struct Share(path: string public, can_write: bool public);
+
+    /// Files, by path. Names in a path have a / between them, and a path starts at the directory that
+    /// the program was given. An error says what was wrong as text.
+    trait Directory is
+        /// Says what is at a path.
+        about(path: string) -> Future[Result[Entry, Error]];
+
+        /// Gives what a directory has, in the order of the names, all of it or as much as fits. For
+        /// the rest, ask again with the last name.
+        list(path: string, after: string) -> Future[Result[LIST[Entry], Error]];
+
+        /// Gives a file's bytes from `start`, at most `count` of them and at most MOST_BYTES. There are
+        /// fewer only at the end of the file.
+        read(path: string, start: long, count: int) -> Future[Result[LIST[ubyte], Error]];
+
+        /// Writes at most MOST_BYTES bytes to a file from `start`, and gives how many. If there is no
+        /// file, it makes one.
+        write(path: string, start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]];
+
+        /// Makes a file shorter, or longer with zeros.
+        set_length(path: string, length: long) -> Future[Result[int, Error]];
+
+        make_directory(path: string) -> Future[Result[int, Error]];
+
+        /// Removes a file, or a directory that has nothing in it.
+        remove(path: string) -> Future[Result[int, Error]];
+
+        /// Gives something another path. A file replaces one that is there.
+        move(path: string, new_path: string) -> Future[Result[int, Error]];
+
+        /// Has everything done so far stay if the machine goes off. That happens by itself too, about
+        /// a second after a change.
+        save() -> Future[Result[int, Error]];
+
+        /// Gives a service, to pass to another program, whose paths start at a directory, and that
+        /// can't reach anything else.
+        share(path: string, can_write: bool) -> Future[Result[Messages.SERVICE, Error]];
+    si
+
+    /// The file service, for a program that was given it.
+    class REMOTE(connection: Connections.CONNECTION): Directory is
+        about(path: string) -> Future[Result[Entry, Error]] => connection.call[string, Entry]("about", path)
+
+        list(path: string, after: string) -> Future[Result[LIST[Entry], Error]] is
+            return Result.OK((await connection.call[Listing, Entries]("list", Listing(path, after))!).entries)
+        si
+
+        read(path: string, start: long, count: int) -> Future[Result[LIST[ubyte], Error]] is
+            return Result.OK((await connection.call[Range, Bytes]("read", Range(path, start, count))!).bytes)
+        si
+
+        write(path: string, start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]] => connection.call[Piece, int]("write", Piece(path, start, bytes))
+        set_length(path: string, length: long) -> Future[Result[int, Error]] => connection.call[Length, int]("set_length", Length(path, length))
+        make_directory(path: string) -> Future[Result[int, Error]] => connection.call[string, int]("make_directory", path)
+        remove(path: string) -> Future[Result[int, Error]] => connection.call[string, int]("remove", path)
+        move(path: string, new_path: string) -> Future[Result[int, Error]] => connection.call[Move, int]("move", Move(path, new_path))
+        save() -> Future[Result[int, Error]] => connection.call[int, int]("save", 0)
+        share(path: string, can_write: bool) -> Future[Result[Messages.SERVICE, Error]] => connection.call[Share, Messages.SERVICE]("share", Share(path, can_write))
+    si
+
+    connect(service: Messages.SERVICE) -> Future[Result[Directory, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[string, Entry]("about")
+        operations.operation[Listing, Entries]("list")
+        operations.operation[Range, Bytes]("read")
+        operations.operation[Piece, int]("write")
+        operations.operation[Length, int]("set_length")
+        operations.operation[string, int]("make_directory")
+        operations.operation[string, int]("remove")
+        operations.operation[Move, int]("move")
+        operations.operation[int, int]("save")
+        operations.operation[Share, Messages.SERVICE]("share")
+
+        return Result.OK(REMOTE(await Connections.connect(service, operations)!))
+    si
+
+    /// Reads all of a file, or the first `most` bytes of a longer one.
+    read_all(files: Directory, path: string, most: int) -> Future[Result[LIST[ubyte], Error]] is
+        let result = LIST[ubyte]()
+
+        do
+            let left = most - result.count
+            let piece = await files.read(path, long(result.count), if left < MOST_BYTES then left else MOST_BYTES fi)!
+
+            result.add_range(piece)
+
+            if piece.count == 0 \/ result.count >= most then
+                return Result.OK(result)
+            fi
+        od
+
+        return Result.OK(result)
+    si
+si

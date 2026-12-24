@@ -45,7 +45,10 @@
     mov     %rdi, 136(%rsp)
 .endm
 
-# At the entry of a function that can't work, with its text in rdi.
+# At the entry of a function that can't work, with its text in rdi. ghul-llvm has code that must
+# not allocate call the second name when a check in it fails, since that can't throw.
+.globl "$ghul_stop"
+"$ghul_stop":
 refused:
     capture
     mov     %rsp, %rsi
@@ -142,6 +145,17 @@ mmap:
 .globl munmap
 munmap:
     jmp     host_give_back
+
+# getrlimit(resource, limit): how many bytes the collector can expect to have, which decides how
+# many it allocates before it first collects. It is the same for each of the resources.
+.globl getrlimit
+getrlimit:
+    push    %rsi
+    call    host_memory_allowed
+    pop     %rsi
+    mov     %rax, (%rsi)
+    xor     %eax, %eax
+    ret
 
 stub $libghul_out_of_memory
     jmp     host_out_of_memory
@@ -274,6 +288,12 @@ refuse $ghul_personality, "the C library's unwinder was used"
 # Called only when an exception reaches a function that was called from outside ghūl.
 refuse $ghul_host_exit, "an exception left ghūl"
 refuse $libghul_refuse_foreign_thread, "another thread called ghūl"
+
+# Comparing and writing any value reaches these. The arithmetic is in the C library that a Linux
+# program has.
+.irp name, add, and, bit_length, compare, divide, equals, fits_long, from_double, from_long, from_ulong, gcd, hash, is_integer_text, mod_pow, multiply, negate, not, or, parse, pow, remainder, shift_left, shift_right, subtract, to_double, to_hex, to_long, to_string, xor
+refuse $ghul_host_bigint_\name, "the program used a bigint, which there is no arithmetic for here"
+.endr
 
 # The text that goes with that. common/exceptions.ghul writes its own.
 stub write

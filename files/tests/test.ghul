@@ -1,0 +1,554 @@
+// Tests of files on a disk, on Linux: what is kept, what is left when the power goes off at any
+// moment, and what is made of damage.
+use default
+use Concurrency.Future
+use Files.BLOCK
+use Files.ENTRY
+use Files.VOLUME
+use Ghul.Result
+use Ghul.inspect
+
+checks: int
+failures: int
+
+check(what: string, is_right: bool) is
+    checks = checks + 1
+
+    if !is_right then
+        failures = failures + 1
+        write_line("failed: {what}")
+    fi
+si
+
+/// Remembers what was written and when it was flushed.
+class RECORDER(under: Files.MEMORY_BLOCKS): Files.Blocks is
+    /// A flush has no bytes.
+    log: LIST[(start: long, bytes: LIST[ubyte])]
+
+    init(..) is log = LIST[(start: long, bytes: LIST[ubyte])]() si
+
+    count: long => under.count
+
+    read(start: long, count: int) -> Future[Result[LIST[ubyte], Files.Error]] => under.read(start, count)
+
+    write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Files.Error]] is
+        // One block at a time, since the power can go off between two.
+        for i in 0..bytes.count / BLOCK do
+            log.add((start + long(i), bytes.get_range(i * BLOCK, BLOCK)))
+        od
+
+        return await under.write(start, bytes)
+    si
+
+    flush() -> Future[Result[int, Files.Error]] is
+        log.add((0L, LIST[ubyte]()))
+        return Result.OK(0)
+    si
+si
+
+/// What there should be: a file's bytes, or null for a directory, by path.
+class MODEL is
+    files: MAP[string, LIST[ubyte]?]
+
+    init() is files = MAP[string, LIST[ubyte]?]() si
+
+    copy() -> MODEL is
+        let result = MODEL()
+
+        for f in files do
+            result.files[f.key] = if let bytes = f.value then LIST(bytes) else null fi
+        od
+
+        result
+    si
+
+    under(path: string) -> LIST[string] => files.keys |> filter(k => k.starts_with("{path}/")) |> LIST()
+si
+
+empty(blocks: int) -> LIST[ubyte] => repeat(0ub, blocks * BLOCK) |> LIST()
+
+/// Gives how a volume differs from what there should be, or null.
+difference(volume: VOLUME, model: MODEL) -> Future[string?] is
+    let seen mut = 0
+    let waiting = LIST[ENTRY]([volume.root])
+
+    while waiting.count > 0 do
+        let entry = waiting[waiting.count - 1]
+
+        waiting.remove_at(waiting.count - 1)
+
+        for child in entry.entries.values do
+            let path = VOLUME.path_of(child)
+
+            seen = seen + 1
+
+            if !model.files.contains_key(path) then
+                return "{path} is there"
+            fi
+
+            let wanted = model.files[path]
+
+            if child.is_directory != !wanted? then
+                return "{path} is another kind of thing"
+            fi
+
+            if let bytes = wanted then
+                if child.length != long(bytes.count) then
+                    return "{path} has {child.length} bytes, not {bytes.count}"
+                fi
+
+                let read = await volume.read(child, 0L, bytes.count + 1)
+
+                if let failed: Result.ERROR[LIST[ubyte], Files.Error] = read then
+                    return "{path}: {failed.error}"
+                fi
+
+                if !(read! =~ bytes) then
+                    return "{path} has other bytes"
+                fi
+            else
+                waiting.add(child)
+            fi
+        od
+    od
+
+    return if seen == model.files.count then null else "{model.files.count - seen} things are missing" fi
+si
+
+/// Whether something wasn't done because the disk is full.
+is_full[T](result: Result[T, Files.Error]) -> bool =>
+    if let failed: Result.ERROR[T, Files.Error] = result then isa Files.Error.FULL(failed.error) else false fi
+
+/// Does something at random to both, and gives what differs in how it went, or null.
+///
+/// - longest: how far into a file it writes
+change(volume: VOLUME, model: MODEL, random: Ghul.Random, longest: int) -> Future[string?] is
+    let some = model.files.keys |> LIST()
+    let old = if some.count == 0 then "/none" else some[random.next(some.count)] fi
+    let is_there = model.files.contains_key(old)
+    let `in = if is_there /\ !model.files[old]? then old else "" fi
+    let new = "{`in}/{["a", "b", "ghūl", "d e", "x"][random.next(5)]}{random.next(4)}"
+    let what = random.next(100)
+
+    if what < 25 \/ !is_there then
+        let is_directory = what % 4 == 0
+        let made = volume.make(volume.root, new, is_directory)
+        let can = !model.files.contains_key(new)
+
+        if is_full(made) then
+            return null
+        fi
+
+        if made? != can then
+            return "making {new}: {made}"
+        fi
+
+        if can then
+            model.files[new] = if is_directory then null else LIST[ubyte]() fi
+        fi
+
+        return null
+    fi
+
+    let entry = VOLUME.find(volume.root, old)!
+
+    if what < 40 then
+        // Move it.
+        let moved = await volume.move(volume.root, old, volume.root, new)
+        let is_file = model.files[old]?
+        let is_inside = new.starts_with("{old}/")
+        let can = new =~ old \/ (!is_inside /\ (!model.files.contains_key(new) \/ (is_file /\ model.files[new]?)))
+
+        if moved? != can then
+            return "moving {old} to {new}: {moved}"
+        fi
+
+        if can /\ !(new =~ old) then
+            for path in model.under(old) do
+                model.files["{new}{path.substring(old.length)}"] = model.files[path]
+                model.files.remove(path)
+            od
+
+            model.files[new] = model.files[old]
+            model.files.remove(old)
+        fi
+    elif what < 50 then
+        let removed = await volume.remove(volume.root, old)
+        let can = model.under(old).count == 0
+
+        if removed? != can then
+            return "removing {old}: {removed}"
+        fi
+
+        if can then
+            model.files.remove(old)
+        fi
+    elif let bytes = model.files[old] then
+        if what < 60 then
+            let length = random.next(longest)
+
+            let shortened = await volume.set_length(entry, long(length))
+
+            if is_full(shortened) then
+                return null
+            fi
+
+            shortened!
+
+            while bytes.count > length do
+                bytes.remove_at(bytes.count - 1)
+            od
+
+            while bytes.count < length do
+                bytes.add(0ub)
+            od
+        else
+            let start = random.next(longest)
+            let count = random.next([10, BLOCK, 3 * BLOCK, 20 * BLOCK][random.next(4)])
+            let written = [ubyte(random.next(256)) for i in 0..count] |> LIST()
+
+            let result = await volume.write(entry, long(start), written)
+
+            if is_full(result) then
+                return null
+            fi
+
+            result!
+
+            while count > 0 /\ bytes.count < start + count do
+                bytes.add(0ub)
+            od
+
+            for i in 0..count do
+                bytes[start + i] = written[i]
+            od
+
+            let from = random.next(longest)
+            let size = random.next(5 * BLOCK)
+            let read = (await volume.read(entry, long(from), size))!
+
+            if !(read =~ (bytes |> skip(from) |> take(size) |> LIST())) then
+                return "{old} read back otherwise from {from}"
+            fi
+        fi
+    elif (await volume.write(entry, 0L, LIST[ubyte]([1ub])))? \/ (await volume.read(entry, 0L, 1))? then
+        return "a directory was written or read as a file"
+    fi
+
+    null
+si
+
+/// Many changes, and now and then the disk is opened again.
+random_changes(seed: int, blocks: int, count: int, longest: int) -> Future is
+    let random = Ghul.Random(seed)
+    let disk = Files.MEMORY_BLOCKS(empty(blocks))
+    let volume mut = (await VOLUME.create(disk))!
+    let model mut = MODEL()
+    let saved mut = MODEL()
+
+    for i in 0..count do
+        if let why = await change(volume, model, random, longest) then
+            check("{seed}, {i}: {why}", false)
+            return
+        fi
+
+        if random.next(15) == 0 then
+            (await volume.save())!
+            saved = model.copy()
+        fi
+
+        if random.next(40) == 0 then
+            let room = volume.room
+
+            // Sometimes without a save, and then what the last one saved is there.
+            if random.next(2) == 0 then
+                (await volume.save())!
+                saved = model.copy()
+            fi
+
+            volume = (await VOLUME.open(disk))!
+            model = saved.copy()
+
+            if let why = volume.why_read_only ?? await difference(volume, model) then
+                check("{seed}, {i}, opened again: {why}", false)
+                return
+            fi
+        fi
+    od
+
+    (await volume.save())!
+
+    let why = await difference(volume, model)
+
+    check("{seed}, at the end: {why}", !why?)
+
+    // Everything can be removed, and then nearly all of the disk is free.
+    while model.files.count > 0 do
+        for path in model.files.keys |> LIST() do
+            if model.under(path).count == 0 then
+                (await volume.remove(volume.root, path))!
+                model.files.remove(path)
+            fi
+        od
+    od
+
+    (await volume.save())!
+
+    let empty = (await VOLUME.create(Files.MEMORY_BLOCKS(empty(blocks))))!
+
+    check("{seed}: {volume.room} free when empty, and {empty.room} when new", volume.room == empty.room)
+    check("{seed}: the same when opened", (await VOLUME.open(disk))!.room == empty.room)
+si
+
+/// Turns the power off after every write, with some of those that weren't flushed lost.
+power(seed: int) -> Future is
+    let random = Ghul.Random(seed)
+    // On the small ones blocks are soon used again.
+    let blocks = [256, 100, 80][seed % 3]
+    let disk = RECORDER(Files.MEMORY_BLOCKS(empty(blocks)))
+    let volume = (await VOLUME.create(disk))!
+    let model = MODEL()
+
+    // How long the log was when each was saved.
+    let saved = LIST[(at: int, model: MODEL)]([(disk.log.count, model.copy())])
+
+    for i in 0..12 do
+        for j in 0..random.next(8) + 1 do
+            if let why = await change(volume, model, random, 6 * BLOCK) then
+                check("power {seed}: {why}", false)
+                return
+            fi
+        od
+
+        (await volume.save())!
+        saved.add((disk.log.count, model.copy()))
+    od
+
+    let kept = empty(blocks)
+    let since = LIST[(start: long, bytes: LIST[ubyte])]()
+
+    for i in 0..disk.log.count do
+        let (start, bytes) = disk.log[i]
+
+        if bytes.count > 0 then
+            since.add((start, bytes))
+        else
+            for w in since do
+                put(kept, w.start, w.bytes)
+            od
+
+            since.clear()
+        fi
+
+        if i + 1 >= saved[0].at then
+            let left = LIST(kept)
+
+            for w in since do
+                if random.next(3) > 0 then
+                    // Perhaps only its beginning.
+                    put(left, w.start, if random.next(4) == 0 then w.bytes.get_range(0, 512 * random.next(8)) else w.bytes fi)
+                fi
+            od
+
+            let last = saved |> filter(s => s.at <= i + 1) |> count()
+            let opened = await VOLUME.open(Files.MEMORY_BLOCKS(left))
+
+            if let failed: Result.ERROR[VOLUME, Files.Error] = opened then
+                check("power {seed} off after {i}: {failed.error}", false)
+            else
+                let before = await difference(opened!, saved[last - 1].model)
+                let after = if last < saved.count then await difference(opened!, saved[last].model) else before fi
+
+                check("power {seed} off after {i}: {opened!.why_read_only} {before}, {after}", !opened!.why_read_only? /\ (!before? \/ !after?))
+            fi
+        fi
+    od
+si
+
+put(to: LIST[ubyte], start: long, bytes: LIST[ubyte]) is
+    for i in 0..bytes.count do
+        to[int(start) * BLOCK + i] = bytes[i]
+    od
+si
+
+/// Damages a disk in one place at a time. Whatever is read is right or an error.
+damage() -> Future is
+    let random = Ghul.Random(5)
+    let disk = Files.MEMORY_BLOCKS(empty(400))
+    let volume = (await VOLUME.create(disk))!
+    let model = MODEL()
+
+    for i in 0..60 do
+        if let why = await change(volume, model, random, 30 * BLOCK) then
+            check("before the damage: {why}", false)
+        fi
+    od
+
+    (await volume.save())!
+
+    let results = MAP[string, int]()
+
+    for i in 0..400 do
+        let bytes = LIST(disk.bytes)
+
+        for j in 0..random.next(3) + 1 do
+            bytes[i * BLOCK + random.next(BLOCK)] = ubyte(random.next(256))
+        od
+
+        let opened = await VOLUME.open(Files.MEMORY_BLOCKS(bytes))
+
+        let result =
+            if let found: Result.OK[VOLUME, Files.Error] = opened then
+                let different = await difference(found.value, model)
+
+                if let why = different then
+                    // The header before, or something that couldn't be read.
+                    if why.contains("DAMAGED") \/ found.value.why_read_only? \/ i < 2 then "noticed" else "wrong: {why}" fi
+                else
+                    "as it was"
+                fi
+            else
+                "not opened"
+            fi
+
+        results[result] = (if results.contains_key(result) then results[result] else 0 fi) + 1
+    od
+
+    write_line("damaged: {results |> map(r => "{r.key} {r.value}") |> join(", ")}")
+    check("damage gave something else", results.keys |> all(k => !k.starts_with("wrong")))
+    check("damage was noticed", results.contains_key("noticed"))
+si
+
+/// A disk that is full, and other things that can't be done.
+limits() -> Future is
+    let disk = Files.MEMORY_BLOCKS(empty(300))
+    let volume = (await VOLUME.create(disk))!
+    let file = volume.make(volume.root, "/big", false)!
+    let written mut = 0L
+    let piece = repeat(7ub, 8 * BLOCK) |> LIST()
+
+    do
+        let result = await volume.write(file, written, piece)
+
+        if let failed: Result.ERROR[int, Files.Error] = result then
+            check("the disk is full: {failed.error}", isa Files.Error.FULL(failed.error))
+            break
+        fi
+
+        written = written + long(piece.count)
+    od
+
+    check("{written} bytes fit", written > long(230 * BLOCK))
+    (await volume.save())!
+
+    // Rewriting needs free blocks, but removing always works.
+    check("removed when full", (await volume.remove(volume.root, "big"))?)
+    check("not free before a save", volume.room < 100_000L)
+    (await volume.save())!
+    check("free after it", volume.room > 900_000L)
+
+    let sparse = volume.make(volume.root, "sparse", false)!
+
+    (await volume.write(sparse, 5_000_000_000L, LIST[ubyte]([1ub, 2ub])))!
+    (await volume.save())!
+
+    let again = (await VOLUME.open(disk))!
+    let found = VOLUME.find(again.root, "sparse")!
+
+    check("a sparse file: {found.length}", found.length == 5_000_000_002L /\ (await again.read(found, 4_999_999_999L, 9))! =~ [0ub, 1ub, 2ub])
+    (await again.set_length(found, 10L))!
+    check("shortened", (await again.read(found, 0L, 99))! |> all(b => b == 0ub))
+    (await again.save())!
+    check("nothing left of it: {again.room}", again.room > 900_000L)
+
+    for name in ["", "/", "..", "a/..", "a\nb", "{repeat('é', 128) |> string()}", "none/x", "sparse/x", "sparse"] do
+        check("the name {inspect(name)}", !again.make(again.root, name, false)?)
+    od
+
+    check("a long name", again.make(again.root, "{repeat('é', 127) |> string()}x", false)?)
+    check("a bad range", !(await again.read(found, -1L, 5))? /\ !(await again.write(found, 0x7FFF_FFFF_FFFF_FFFFL, piece))?)
+
+    // Another version.
+    for (at, what) in [(12, "nothing"), (16, "read")] do
+        let bytes = LIST(disk.bytes)
+
+        for start in [0, BLOCK] do
+            Files._set(bytes, start + at, 4, 2ul)
+            Files._set(bytes, start + BLOCK - 8, 8, Files.checksum(bytes, start, BLOCK - 8))
+        od
+
+        let newer = await VOLUME.open(Files.MEMORY_BLOCKS(bytes))
+
+        if what =~ "read" then
+            check("a newer version that can be read", newer! |> cant_be_written())
+        else
+            check("a newer version", "{newer}".contains("VERSION"))
+        fi
+    od
+
+    check("no files", "{await VOLUME.open(Files.MEMORY_BLOCKS(empty(100)))}".contains("DAMAGED"))
+si
+
+/// What was saved isn't written over before the next save, however little room there is.
+overwritten() -> Future is
+    let disk = Files.MEMORY_BLOCKS(empty(400))
+    let volume = (await VOLUME.create(disk))!
+    let file = volume.make(volume.root, "a", false)!
+    let old = repeat(1ub, 150 * BLOCK) |> LIST()
+
+    (await volume.write(file, 0L, old))!
+    (await volume.save())!
+    (await volume.write(file, 0L, repeat(2ub, 150 * BLOCK) |> LIST()))!
+
+    let other = volume.make(volume.root, "b", false)!
+
+    for i in 0..400 do
+        await volume.write(other, long(i * BLOCK), repeat(3ub, BLOCK) |> LIST())
+    od
+
+    let opened = (await VOLUME.open(disk))!
+
+    check("what was saved is still there", (await opened.read(VOLUME.find(opened.root, "a")!, 0L, 150 * BLOCK))? /\ !opened.why_read_only?)
+si
+
+cant_be_written(volume: VOLUME) -> bool => !volume.make(volume.root, "new", false)? /\ VOLUME.find(volume.root, "sparse")?
+
+/// How fast it is, without a disk.
+timed() -> Future is
+    let volume = (await VOLUME.create(Files.MEMORY_BLOCKS(empty(8192))))!
+    let file = volume.make(volume.root, "file", false)!
+    let piece = repeat(7ub, 8 * BLOCK) |> LIST()
+    let clock = Time.Stopwatch.start_new()
+
+    for i in 0..512 do
+        (await volume.write(file, long(i * piece.count), piece))!
+    od
+
+    (await volume.save())!
+
+    let write = clock.elapsed_milliseconds
+
+    for i in 0..512 do
+        (await volume.read(file, long(i * piece.count), piece.count))!
+    od
+
+    write_line("16 MB written in {write} ms, read in {clock.elapsed_milliseconds - write} ms")
+si
+
+entry() -> Future[int] is
+    for seed in 0..12 do
+        await random_changes(seed, 1024, 400, if seed % 3 == 0 then 300_000 else 20_000 fi)
+    od
+
+    for seed in 0..12 do
+        await power(seed)
+    od
+
+    await damage()
+    await limits()
+    await overwritten()
+    await timed()
+    write_line("{checks} checks, {failures} failed")
+
+    return if failures == 0 then 0 else 1 fi
+si

@@ -1,0 +1,236 @@
+// The programs of run-files.ghul: what the kernel started one for says which it is.
+use default
+use Concurrency.Future
+use Connections.Error
+use FileSystems.Directory
+use Ghul.Result
+
+files() -> Future[Directory] is
+    return (await FileSystems.connect(Program.service("files")))!
+si
+
+bytes(text: string) -> LIST[ubyte] => LIST[ubyte](Text.Encoding.utf8.get_bytes(text))
+text(bytes: LIST[ubyte]) -> string => Text.Encoding.utf8.get_string(bytes.to_array())
+
+why[T](result: Result[T, Error]) -> string =>
+    case result
+    when ok: Result.OK[T, Error] then "worked"
+    when failed: Result.ERROR[T, Error] then "{failed.error}"
+    esac
+
+/// Bytes that say where they are and whose.
+pattern(owner: int, start: long, count: int) -> LIST[ubyte] =>
+    0..count |> map(i => ubyte(((long(i) + start) * 31L + ((long(i) + start) >> 12) + long(owner)) & 0xFFL)) |> LIST()
+
+is_same(a: LIST[ubyte], b: LIST[ubyte]) -> bool => a.count == b.count /\ 0..a.count |> all(i => a[i] == b[i])
+
+uses() -> Future is
+    let files = await files()
+
+    // How often the machine has been started with this disk.
+    let before = await files.read("starts", 0L, 100)
+    let starts = 1 + (if before? then int.parse(text(before!)) else 0 fi)
+
+    (await files.write("starts", 0L, bytes("{starts}")))!
+    write_line("started {starts}")
+
+    if starts > 1 then
+        write_line("kept: {text((await files.read("letters/é", 0L, 100))!)}")
+        (await files.remove("letters/é"))!
+        (await files.remove("letters"))!
+    fi
+
+    (await files.make_directory("letters"))!
+    (await files.write("letters/a", 0L, bytes("hello, disk")))!
+    (await files.write("letters/a", 7L, bytes("files")))!
+    write_line("read: {text((await files.read("letters/a", 0L, 100))!)}")
+    write_line("about: {(await files.about("letters/a"))!}")
+    (await files.move("letters/a", "letters/é"))!
+    write_line("moved: {(await files.list("letters", ""))!}")
+
+    write_line("missing: {why(await files.read("letters/a", 0L, 1))}")
+    write_line("file as directory: {why(await files.write("starts/x", 0L, bytes("x")))}")
+    write_line("directory as file: {why(await files.write("letters", 0L, bytes("x")))}")
+    write_line("in use: {why(await files.remove("letters"))}")
+    write_line("before the start: {why(await files.read("letters/é", -1L, 1))}, {why(await files.read("letters/é", 0L, -1))}")
+    write_line("above: {why(await files.read("../starts", 0L, 1))}")
+
+    // More names than fit in one answer.
+    (await files.make_directory("many"))!
+
+    for i in 0..600 do
+        (await files.write("many/a file with a fairly long name {i:D4}", 0L, bytes("{i}")))!
+    od
+
+    let names = LIST[string]()
+    let answers mut = 0
+
+    do
+        let some = (await files.list("many", if names.count == 0 then "" else names[names.count - 1] fi))!
+
+        if some.count == 0 then
+            break
+        fi
+
+        answers = answers + 1
+        names.add_range(some |> map(e => e.name))
+    od
+
+    write_line("listed {names.count}, more than once: {answers > 1}")
+
+    for name in names do
+        (await files.remove("many/{name}"))!
+    od
+
+    (await files.remove("many"))!
+    await shares(files)
+    (await files.save())!
+si
+
+shares(files: Directory) -> Future is
+    (await files.make_directory("shared"))!
+    (await files.write("shared/x", 0L, bytes("for you")))!
+
+    let service = (await files.share("shared", false))!
+    let theirs = (await FileSystems.connect(service))!
+
+    write_line("shared: {(await theirs.list("", ""))!}, {text((await theirs.read("x", 0L, 100))!)}")
+    write_line("outside: {why(await theirs.read("starts", 0L, 1))}")
+    write_line("not theirs to change: {why(await theirs.write("x", 0L, bytes("no")))}")
+    write_line("nor to pass on: {why(await theirs.share("", true))}")
+
+    // Nobody can connect through it any more, but its connection still works.
+    service.close()
+
+    // More than the service can have handles, and only one is used.
+    for i in 0..1500 do
+        (await files.share("shared", false))!.close()
+    od
+
+    write_line("still shared: {(await theirs.about("x"))!}")
+
+    let writable = (await FileSystems.connect((await files.share("shared", true))!))!
+
+    (await writable.write("x", 0L, bytes("changed")))!
+    write_line("changed: {text((await theirs.read("x", 0L, 100))!)}")
+    (await files.remove("shared/x"))!
+    (await files.remove("shared"))!
+    write_line("removed: {why(await theirs.list("", ""))}")
+si
+
+/// Writes a longer file than the messages can hold, and reads it.
+long_file(owner: int) -> Future is
+    let files = await files()
+    let path = "long {owner}"
+    let size = 0x20_0000L
+    let piece = FileSystems.MOST_BYTES
+    let from = Calls.milliseconds()
+
+    let at mut = 0L
+
+    while at < size do
+        (await files.write(path, at, pattern(owner, at, piece)))!
+        at = at + long(piece)
+    od
+
+    (await files.save())!
+
+    let written = Calls.milliseconds()
+    let good mut = true
+
+    at = 0L
+
+    while at < size do
+        let had = (await files.read(path, at, piece))!
+
+        good = good /\ is_same(had, pattern(owner, at, piece))
+        at = at + long(piece)
+    od
+
+    write_line("long {owner}: {good}")
+    write_line("time {owner}: written in {written - from} ms, read in {Calls.milliseconds() - written} ms")
+si
+
+/// Writes until something fails.
+until_stopped() -> Future is
+    let files = await files()
+    let at mut = 0L
+
+    (await files.write("saved", 0L, pattern(4, 0L, 20_000)))!
+    (await files.save())!
+
+    do
+        let result = await files.write("growing", at, pattern(4, at, 20_000))
+
+        if !result? then
+            write_line("the disk stopped: {why(result)}")
+            return
+        fi
+
+        at = at + 20_000L
+
+        if at > 1_000_000L then
+            await files.save()
+            at = 0L
+        fi
+    od
+si
+
+after() -> Future is
+    let files = await files()
+
+    write_line("after: {is_same((await files.read("saved", 0L, 30_000))!, pattern(4, 0L, 20_000))}")
+    (await files.write("saved", 0L, bytes("again")))!
+    (await files.save())!
+si
+
+/// Has more under way at once than the disk can, and asks for what it doesn't have.
+raw() -> Future is
+    let disk = (await Disks.connect(Program.service("disk")))!
+    let count = 40
+    let one_by_one = LIST[LIST[ubyte]]()
+
+    for i in 0..count do
+        one_by_one.add((await disk.read(long(i * 3), 1 + i % Disks.MOST_BLOCKS))!)
+    od
+
+    let at_once = [disk.read(long(i * 3), 1 + i % Disks.MOST_BLOCKS) for i in 0..count]
+    let same mut = 0
+
+    for i in 0..count do
+        if is_same((await at_once[i])!, one_by_one[i]) then
+            same = same + 1
+        fi
+    od
+
+    write_line("at once: {same} the same, {0..count |> filter(i => one_by_one[i] |> any(b => b != 0ub)) |> count() > 1}")
+
+    let flushed = await disk.flush()
+
+    write_line("flush: {flushed?}")
+
+    for (start, blocks) in [(-1L, 1), (disk.count, 1), (disk.count - 1L, 2), (0L, 0), (0L, -1), (0L, 9), (0x7FFF_FFFF_FFFF_FFFFL, 1)] do
+        let result = await disk.read(start, blocks)
+
+        if result? then
+            write_line("it gave {blocks} blocks from {start}")
+        fi
+    od
+
+    write_line("bad writes: {(await disk.write(0L, bytes("part")))?}, {(await disk.write(disk.count, repeat(0ub, Files.BLOCK) |> LIST()))?}")
+
+    // A service isn't a device.
+    let handle = Program.handle("disk")
+
+    write_line("devices: {[Calls.read_device(handle, 0w), Calls.map_device(handle, 0w), Calls.take_device_memory(handle, 4096w).address, Calls.map_device(99w, 0w)] |> join()}")
+si
+
+entry() -> Future is
+    case Program.argument
+    when 1w then await uses()
+    when 2w, 3w then await long_file(int(Program.argument))
+    when 4w then await until_stopped()
+    when 5w then await after()
+    else await raw()
+    esac
+si

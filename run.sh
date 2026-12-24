@@ -5,6 +5,7 @@
 #   KVM=1        run on the processor directly, which needs access to /dev/kvm
 #   KEYBOARD=1   send what is typed to the serial port, with no limit on time. Ctrl-A and then x
 #                stops the machine
+#   DISK=<file> a disk for the machine, which the file has every byte of
 #   TYPE=<file>  type what the file says. Each line is what to wait for, => and what to type then,
 #                with \n and the like as printf has them
 set -uo pipefail
@@ -16,6 +17,9 @@ cp /usr/share/OVMF/OVMF_VARS_4M.fd "$out/vars.fd"
 accelerator=tcg
 [[ "${KVM:-}" == 1 ]] && accelerator=kvm
 
+disk=()
+[[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
+
 serial=(-serial stdio -monitor none)
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
 
@@ -26,7 +30,7 @@ machine() {
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive format=raw,file=fat:rw:"$out/esp" \
         -device isa-debug-exit,iobase=0x501,iosize=4 \
-        "${serial[@]}"
+        "${disk[@]}" "${serial[@]}"
 }
 
 # Types each text once what it waits for is on the serial port, after where the last was.

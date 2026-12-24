@@ -1,0 +1,62 @@
+// The disk service. It has the disk to itself, and reads and writes its blocks for whoever is given
+// the service, which is usually only the file service.
+namespace Disks is
+    use default
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    _read(disk: VIRTIO_DISK, range: Range) -> Future[Result[Bytes, Error]] is
+        if !disk.allows(range.start, range.count) then
+            return Result.ERROR(Error.FAILED("the disk doesn't have {range.count} blocks from {range.start}, or that is too many"))
+        fi
+
+        if let bytes = await disk.read_blocks(range.start, range.count) then
+            return Result.OK(Bytes(bytes))
+        fi
+
+        return Result.ERROR(Error.FAILED("the disk couldn't read {range.count} blocks from {range.start}"))
+    si
+
+    _write(disk: VIRTIO_DISK, piece: Piece) -> Future[Result[int, Error]] is
+        let count = piece.bytes.count / Files.BLOCK
+
+        if disk.is_read_only then
+            return Result.ERROR(Error.FAILED("the disk can't be written"))
+        fi
+
+        if piece.bytes.count % Files.BLOCK != 0 \/ !disk.allows(piece.start, count) then
+            return Result.ERROR(Error.FAILED("the disk doesn't have {count} blocks from {piece.start}, or that is too many"))
+        fi
+
+        if await disk.write_blocks(piece.start, piece.bytes) then
+            return Result.OK(piece.bytes.count)
+        fi
+
+        return Result.ERROR(Error.FAILED("the disk couldn't write {count} blocks from {piece.start}"))
+    si
+
+    _flush(disk: VIRTIO_DISK) -> Future[Result[int, Error]] is
+        if await disk.flush() then
+            return Result.OK(0)
+        fi
+
+        return Result.ERROR(Error.FAILED("the disk couldn't keep what was written"))
+    si
+
+    _about(disk: VIRTIO_DISK) -> Future[Result[About, Error]] is
+        return Result.OK(About(disk.blocks, disk.is_read_only))
+    si
+
+    run() -> Future is
+        let disk = VIRTIO_DISK(Program.handle("device"))
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, About]("about", (client, _) => _about(disk))
+        operations.operation[Range, Bytes]("read", (client, range) => _read(disk, range))
+        operations.operation[Piece, int]("write", (client, piece) => _write(disk, piece))
+        operations.operation[int, int]("flush", (client, _) => _flush(disk))
+
+        await Connections.SERVER(Program.port("port"), operations, (text: ubyte[]) is si).serve()
+    si
+si

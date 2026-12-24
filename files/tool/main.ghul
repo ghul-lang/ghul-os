@@ -1,0 +1,118 @@
+// Makes and changes an image of a disk, on Linux. See files/image.sh.
+use default
+use Concurrency.Future
+use Files.ENTRY
+use Files.VOLUME
+use Ghul.Result
+
+class PROBLEM(message: string): Ghul.Exception is
+    super(message)
+si
+
+done[T](result: Result[T, Files.Error]) -> T =>
+    case result
+    when ok: Result.OK[T, Files.Error] then ok.value
+    when failed: Result.ERROR[T, Files.Error] then throw PROBLEM("{failed.error}")
+    esac
+
+show(volume: VOLUME, directory: ENTRY) -> Future is
+    let names = directory.entries.keys |> LIST()
+
+    names.sort()
+
+    for name in names do
+        let entry = directory.entries[name]
+
+        write_line("{VOLUME.path_of(entry)}{if entry.is_directory then "/" else " {entry.length}" fi}")
+
+        if entry.is_directory then
+            await show(volume, entry)
+        fi
+    od
+si
+
+/// Reads every byte, which checks each block's sum.
+check(volume: VOLUME, directory: ENTRY) -> Future[int] is
+    let count mut = 0
+
+    for entry in directory.entries.values |> LIST() do
+        if entry.is_directory then
+            count = count + await check(volume, entry)
+        else
+            let at mut = 0L
+
+            while at < entry.length do
+                at = at + long(done(await volume.read(entry, at, 0x10000)).count)
+            od
+
+            count = count + 1
+        fi
+    od
+
+    return count
+si
+
+run(args: string[]) -> Future is
+    let image = args[0]
+    let what = args[1]
+
+    if what =~ "make" then
+        let disk = Files.MEMORY_BLOCKS(repeat(0ub, int.parse(args[2]) * Files.BLOCK) |> LIST())
+
+        done(await VOLUME.create(disk))
+        IO.File.write_all_bytes(image, disk.bytes.to_array())
+        return
+    fi
+
+    let disk = Files.MEMORY_BLOCKS(LIST[ubyte](IO.File.read_all_bytes(image)))
+    let volume = done(await VOLUME.open(disk))
+
+    if let why = volume.why_read_only then
+        write_line("it can only be read, because {why}")
+    fi
+
+    if what =~ "list" then
+        await show(volume, volume.root)
+    elif what =~ "check" then
+        write_line("{await check(volume, volume.root)} files, all as they were written, and room for {volume.room} bytes")
+    elif what =~ "get" then
+        let file = done(VOLUME.find(volume.root, args[2]))
+        let bytes = LIST[ubyte]()
+
+        while long(bytes.count) < file.length do
+            bytes.add_range(done(await volume.read(file, long(bytes.count), 0x10000)))
+        od
+
+        IO.File.write_all_bytes(args[3], bytes.to_array())
+    elif what =~ "put" then
+        let bytes = LIST[ubyte](IO.File.read_all_bytes(args[3]))
+        let found = VOLUME.find(volume.root, args[2])
+        let file = if found? then found! else done(volume.make(volume.root, args[2], false)) fi
+
+        done(await volume.set_length(file, 0L))
+        done(await volume.write(file, 0L, bytes))
+        done(await volume.save())
+        IO.File.write_all_bytes(image, disk.bytes.to_array())
+    elif what =~ "directory" then
+        done(volume.make(volume.root, args[2], true))
+        done(await volume.save())
+        IO.File.write_all_bytes(image, disk.bytes.to_array())
+    else
+        throw PROBLEM("there is no {what}")
+    fi
+si
+
+entry(args: string[]) -> Future[int] is
+    if args.count < 2 then
+        write_line("image.sh says how to use this")
+        return 2
+    fi
+
+    try
+        await run(args)
+        return 0
+    catch e: Ghul.Exception
+        write_line("{args[0]}: {e.message}")
+        return 1
+    yrt
+si

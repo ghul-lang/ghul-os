@@ -2,8 +2,8 @@
 #
 # - 0 to 31, the processor's faults: machine_fault(saved) in faults.ghul, on a stack
 #   kept for it, so that a fault caused by a full stack can be reported.
-# - 32 to 47, the old interrupt controllers, and 48, the timer: machine_interrupt(vector)
-#   in timer.ghul, on the stack of whatever was interrupted, or the kernel's if that was a
+# - 32 to 47, the old interrupt controllers, 48, the timer, and 49 to 63, devices:
+#   machine_interrupt(vector) in timer.ghul, on the stack of whatever was interrupted, or the kernel's if that was a
 #   program. What was interrupted then carries on, unless a program is to be left.
 # - 255, which the interrupt controller raises when an interrupt went away: nothing.
 
@@ -13,7 +13,7 @@
 .set PROGRAM_CODE, 32
 .set TASK, 40
 .set FAULTS, 32
-.set HANDLERS, 49
+.set HANDLERS, 64
 .set SPURIOUS, 255
 
 .section .text

@@ -1,0 +1,113 @@
+// Files on a disk: what they need from the disk, and why something couldn't be done. Nothing in
+// this directory needs the kernel, so it is tested on Linux.
+namespace Files is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// The bytes in a block. Everything on the disk is in whole blocks.
+    BLOCK: int => 4096
+
+    union Error: Ghul.Error is
+        NOT_FOUND(path: string);
+        EXISTS(path: string);
+        NOT_A_DIRECTORY(path: string);
+        IS_A_DIRECTORY(path: string);
+        NOT_EMPTY(path: string);
+        BAD_NAME(name: string);
+        BAD_RANGE(why: string);
+        FULL;
+        READ_ONLY(why: string);
+        /// What is on the disk isn't what was written there, or never was files.
+        DAMAGED(why: string);
+        /// A newer version of the format wrote it, and this one can't use it.
+        VERSION(why: string);
+        /// The disk couldn't do it.
+        DISK(why: string);
+    si
+
+    /// Numbered blocks that are still there when the machine has been off.
+    trait Blocks is
+        /// How many there are.
+        count: long;
+
+        /// Gives the bytes of `count` blocks from `start`.
+        read(start: long, count: int) -> Future[Result[LIST[ubyte], Error]];
+
+        /// Writes whole blocks from `start`. They may be lost, in any order, until `flush`.
+        write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]];
+
+        /// Makes sure that everything written so far will still be there.
+        flush() -> Future[Result[int, Error]];
+    si
+
+    /// Blocks in memory.
+    class MEMORY_BLOCKS(bytes: LIST[ubyte]): Blocks is
+        count: long => long(bytes.count / BLOCK)
+
+        read(start: long, count: int) -> Future[Result[LIST[ubyte], Error]] is
+            return Result.OK(bytes.get_range(int(start) * BLOCK, count * BLOCK))
+        si
+
+        write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]] is
+            let at = int(start) * BLOCK
+
+            for i in 0..bytes.count do
+                self.bytes[at + i] = bytes[i]
+            od
+
+            return Result.OK(bytes.count)
+        si
+
+        flush() -> Future[Result[int, Error]] is
+            return Result.OK(0)
+        si
+    si
+
+    // Numbers in blocks have their lowest byte first.
+
+    _get(bytes: LIST[ubyte], at: int, size: int) -> ulong is
+        let result mut = 0ul
+
+        for i in 0..size do
+            result = result | (ulong(bytes[at + i]) << (8 * i))
+        od
+
+        result
+    si
+
+    _get_long(bytes: LIST[ubyte], at: int) -> long => long(_get(bytes, at, 8))
+
+    _set(bytes: LIST[ubyte], at: int, size: int, value: ulong) is
+        for i in 0..size do
+            bytes[at + i] = ubyte((value >> (8 * i)) & 0xFFul)
+        od
+    si
+
+    _zeros(count: int) -> LIST[ubyte] is
+        let result = LIST[ubyte](count)
+
+        for i in 0..count do
+            result.add(0ub)
+        od
+
+        result
+    si
+
+    /// A number that is almost certainly different if any of the bytes are. It finds damage, not
+    /// somebody who wants to deceive.
+    ///
+    /// - length: a multiple of 8
+    checksum(bytes: LIST[ubyte], start: int, length: int) -> ulong is
+        let result mut = 0xCBF2_9CE4_8422_2325ul
+        let at mut = start
+
+        while at < start + length do
+            result = (result ^ _get(bytes, at, 8)) * 0x0000_0100_0000_01B3ul
+            result = result ^ (result >> 29)
+            at = at + 8
+        od
+
+        result
+    si
+si

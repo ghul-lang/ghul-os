@@ -77,7 +77,7 @@ build_program() {
         sources+=("$root"/{format,connection}/*.ghul)
     fi
 
-    NO_ALLOCATE="Memory.take Memory.give_back Console.write_text Events._milliseconds" \
+    NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds" \
     NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
         compile_object "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}" "${flags[@]}"
 
@@ -88,4 +88,16 @@ build_program() {
     done
 
     "$GHUL_LINK" --base 0x8000000000 -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
+}
+
+# build_linux <file> <source>...: builds a program for this machine.
+build_linux() {
+    local file="$1" runtime library; shift
+    runtime="$(cd "$GHUL_RUNTIME" && pwd)"
+    mapfile -t library < <(find "$runtime/ghul-core/src" "$runtime/ghul-runtime/src" -name '*.ghul' | sort)
+    mkdir -p "$(dirname "$file")"
+
+    PATH="$(dirname "$GHUL_LLVM"):$PATH" "$GHUL_COMPILER" --target native --optimise "${OPTIMISE:-1}" \
+        --library-source "ghul-runtime@0.0.0=$runtime" "${library[@]}" "$@" -o "$file" > "$file.log" 2>&1 \
+        || { cat "$file.log" >&2; return 1; }
 }

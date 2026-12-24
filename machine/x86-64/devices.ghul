@@ -1,0 +1,225 @@
+// Devices on the PCI bus. The firmware has given each its addresses. A device's interrupt is a
+// write to the interrupt controller's address, which says where to write in a table of the
+// device's own, so it needs no wire.
+namespace Machine.X86_64 is
+    use Collections.LIST
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// Reads four bytes from an input port.
+    @extern("", "port_in_long")
+    _port_in(port: int) -> word
+
+    /// Writes four bytes to an output port.
+    @extern("", "port_out_long")
+    _port_out(port: int, value: word)
+
+    /// One function of a device.
+    class PCI_DEVICE(address: word, tables: PageTables): Hardware is
+        COMMAND: int static => 4
+        RANGES: int static => 0x10
+        CAPABILITIES: int static => 0x34
+
+        // In the command register: it answers at its addresses in memory, and it can read and write
+        // memory itself. The last has it not use a wire for its interrupts.
+        MEMORY: word static => 2w
+        MASTER: word static => 4w
+        NO_WIRE: word static => 0x400w
+
+        // The kind of capability that has the table of interrupts, and the bits that turn that on
+        // and off as a whole.
+        INTERRUPT_TABLE: word static => 0x11w
+        IS_ON: word static => 0x8000_0000w
+        IS_MASKED: word static => 0x4000_0000w
+
+        _ranges: LIST[(address: word, length: word)]
+
+        // Where that capability is, and the range its table is in, or -1, and where the kernel has it.
+        _interrupts: int
+        _table_range: int
+        _table: word
+
+        kind: word
+
+        init(..) is
+            _ranges = LIST[(address: word, length: word)]()
+            _table_range = -1
+            kind = config(0)
+        si
+
+        config(offset: int) -> word is
+            _port_out(0xCF8, address | word(offset & 0xFC))
+
+            _port_in(0xCFC)
+        si
+
+        _set_config(offset: int, value: word) is
+            _port_out(0xCF8, address | word(offset & 0xFC))
+            _port_out(0xCFC, value)
+        si
+
+        // The upper half of that register has bits that writing a 1 to clears.
+        _set_command(clear: word, `set: word) is _set_config(COMMAND, config(COMMAND) & 0xFFFFw & \clear | `set) si
+
+        // Finds its ranges of registers, and maps the table of its interrupts.
+        _prepare() is
+            _set_command(MEMORY | MASTER, 0w)
+
+            let i mut = 0
+
+            while i < 6 do
+                let low = config(RANGES + 4 * i)
+                let is_port = low & 1w != 0w
+                let is_long = !is_port /\ low & 6w == 4w
+
+                if is_port \/ (is_long /\ i == 5) then
+                    _ranges.add((0w, 0w))
+                else
+                    // The bits that can't be set say how long it is.
+                    let high = if is_long then config(RANGES + 4 * i + 4) else 0w fi
+
+                    _set_config(RANGES + 4 * i, 0xFFFF_FFFFw)
+
+                    let mask mut = config(RANGES + 4 * i) & 0xFFFF_FFF0w
+
+                    _set_config(RANGES + 4 * i, low)
+
+                    if is_long then
+                        _set_config(RANGES + 4 * i + 4, 0xFFFF_FFFFw)
+                        mask = mask | (config(RANGES + 4 * i + 4) << 32)
+                        _set_config(RANGES + 4 * i + 4, high)
+                    else
+                        mask = mask | 0x7FFF_FFFF_0000_0000w | (1w << 63)
+                    fi
+
+                    let start = (low & 0xFFFF_FFF0w) | (high << 32)
+
+                    // One that has a part of a page isn't given to a program, since something else could
+                    // have the rest.
+                    let length = if mask & 0xFFFF_FFF0w == 0w /\ !is_long \/ start == 0w then 0w else -mask fi
+
+                    _ranges.add((start, if length > 0w /\ length <= 0x1000_0000w then length else 0w fi))
+                fi
+
+                if is_long /\ i < 5 then
+                    _ranges.add((0w, 0w))
+                    i = i + 1
+                fi
+
+                i = i + 1
+            od
+
+            let at mut = if (config(COMMAND) >> 20) & 1w != 0w then int(config(CAPABILITIES) & 0xFCw) else 0 fi
+            let left mut = 48
+
+            while at != 0 /\ left > 0 do
+                let capability = config(at)
+
+                if capability & 0xFFw == INTERRUPT_TABLE then
+                    let place = config(at + 4)
+
+                    _interrupts = at
+                    _table_range = int(place & 7w)
+
+                    if _table_range < 6 /\ _ranges[_table_range].length > 0w then
+                        let physical = _ranges[_table_range].address + (place & 0xFFFF_FFF8w)
+
+                        _table = _map(physical)
+                    fi
+                fi
+
+                at = int((capability >> 8) & 0xFCw)
+                left = left - 1
+            od
+
+            _set_command(0w, NO_WIRE)
+        si
+
+        // Where the kernel has pages of devices' registers. Their own addresses could be ones that
+        // programs use.
+        _next_page: word static public
+
+        _map(physical: word) -> word is
+            let page = DEVICE_PAGES + _next_page
+
+            _next_page = _next_page + Memory.PAGE
+            tables.map(page, physical / Memory.PAGE * Memory.PAGE, Memory.PAGE, Access.DEVICE)
+
+            page + physical % Memory.PAGE
+        si
+
+        registers(range: int) -> (address: word, length: word) =>
+            // A program could have the device interrupt as anything with the table.
+            if range >= _ranges.count \/ range == _table_range \/ _ranges[range].address % Memory.PAGE != 0w \/ _ranges[range].length % Memory.PAGE != 0w then
+                (address = 0w, length = 0w)
+            else
+                _ranges[range]
+            fi
+
+        start(index: int) is
+            // Not before, so that a device nobody uses is left as it was.
+            if _ranges.count == 0 then
+                _prepare()
+            fi
+
+            _set_command(0w, MEMORY | MASTER)
+
+            if _table != 0w then
+                // The first entry: where to write, what, and that it can.
+                write(_table, 0, uint(0xFEE0_0000w | (_controller!.id << 12)))
+                write(_table, 4, 0u)
+                write(_table, 8, uint(FIRST_DEVICE + index))
+                write(_table, 12, 0u)
+                _set_config(_interrupts, config(_interrupts) & \IS_MASKED | IS_ON)
+            fi
+        si
+
+        stop() is
+            if _table != 0w then
+                _set_config(_interrupts, config(_interrupts) & \IS_ON)
+            fi
+
+            _set_command(MEMORY | MASTER, 0w)
+        si
+    si
+
+    // The interrupt of the first device.
+    FIRST_DEVICE: int => 49
+
+    DEVICE_PAGES: word => 0x180_0000_0000w
+
+    find_devices(tables: PageTables) -> LIST[Hardware] is
+        let result = LIST[Hardware]()
+
+        // The programs that are started have this part of the tables too, once there is one.
+        tables.unmap(DEVICE_PAGES)
+
+        for number in 0..0x2000 do
+            for function in 0..8 do
+                let device = PCI_DEVICE(0x8000_0000w | (word(number) << 11) | (word(function) << 8), tables)
+
+                if device.kind & 0xFFFFw == 0xFFFFw then
+                    // Without the first function there are no others.
+                    break
+                fi
+
+                // An ordinary device, and not a bridge. Whether there are more functions is in the same word.
+                let header = device.config(12) >> 16
+
+                if header & 0x7Fw == 0w /\ device.config(8) >> 24 != 6w then
+                    result.add(device)
+                fi
+
+                if function == 0 /\ header & 0x80w == 0w then
+                    break
+                fi
+            od
+        od
+
+        result
+    si
+si
+
+namespace Machine is
+    find_devices(tables: PageTables) -> Collections.LIST[Hardware] => X86_64.find_devices(tables)
+si

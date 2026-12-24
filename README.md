@@ -11,7 +11,10 @@ is ordinary ghūl, with its own heap, collector, exceptions and futures. It
 writes through the console, which is a program too, and calls other programs with ordinary ghūl
 values. If it does something it can't, or runs for longer than it is allowed to, the kernel stops it, says
 why, and carries on. Programs take turns of 10 ms. They are held in the
-kernel's image, since there is no disk yet.
+kernel's image.
+
+Files are on a virtio disk, which virtual machines have. The disk's driver and the file service are
+programs too.
 
 ```sh
 ./test.sh          # build and boot the kernel once for each test
@@ -25,6 +28,11 @@ RUN=tests/programs/hello.ghul PROGRAM=tests/run-program.ghul ./build.sh
 SERVICES=console RTTI=1 PROGRAM=tests/run-console.ghul \
     RUN="services/console/terminal.ghul $(echo tests/console/*.ghul)" ./build.sh
 KEYBOARD=1 ./run.sh
+
+# a disk of 16 MB for the machine, with a file on it. files/image.sh says what else it can do
+files/image.sh disk.img make 4096
+files/image.sh disk.img put readme README.md
+DISK=disk.img ./run.sh
 
 COLLECT_EVERY=1 ./test.sh   # the same tests, collecting at every allocation, which is slow
 ./probes.sh        # try the features the kernel doesn't have yet
@@ -40,6 +48,10 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
 - `common/`: what both have: exceptions, reports and text.
 - `services/console/`: the program that has the serial port. What other programs write goes through it,
   and it reads lines for them. `terminal.ghul` there is for a program that uses it.
+- `services/disk/`: the program that drives the disk. `disk.ghul` there is for a program that uses it.
+- `services/files/`: the program that has the files. `files.ghul` there is for a program that uses it.
+- `files/`: the format of files on a disk, which `files/FORMAT.md` describes. It doesn't need the kernel.
+  `files/test.sh` tests it on Linux, and `files/image.sh` makes and reads images of disks there.
 - `connection/`: connecting to a service by the types of its operations, and serving them.
 - `format/`: the binary format of what programs can send each other: values, and descriptions of
   their types, so that programs built from different versions of a type can still talk. It doesn't need
@@ -50,6 +62,7 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
 - `tests/stops/`: faults, and what the kernel says about each.
 - `tests/messages/`: programs that call each other.
 - `tests/console/`: programs that use the console, and what is typed at them.
+- `tests/files/`: programs that use files, and the disk.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
@@ -75,6 +88,24 @@ kernel's side of it and `program/messages.ghul` a program's, where an answer is 
 A program can have 32 connections to a service (`Connections.MOST_CONNECTIONS`), or as many as the service
 says, so that one program can't use up what the others need. They are counted by the handle they were made
 through. Whoever starts a program gives it one of its own, and a program that passes it on shares its 32.
+
+## devices
+
+The kernel finds what is on the PCI bus, and knows nothing about what any of it does. Whoever starts a
+program can give it a device. The program can then use the device's registers, and a piece of memory
+that the device can use too, and is told when it interrupts (`src/devices.ghul`).
+
+A device can write to any memory, so a program that has one is trusted with everything. The processor
+has a part that can limit a device, which the kernel doesn't use yet.
+
+## files
+
+A program is given a directory, as a handle for the file service, and can reach what is in it and
+nothing above it. It can pass on a directory inside that, to be changed or only read.
+
+What a program changes is on the disk after `save`, or by itself about a second later. If the machine
+goes off, the disk has everything as it was at one save, never a part of one. Every block has a checksum,
+so what the disk gives back wrongly is an error and not a wrong answer.
 
 ## an uncaught exception
 
