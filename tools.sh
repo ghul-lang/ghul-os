@@ -40,10 +40,10 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 LINK_VERSION=0.1.3
 # The oldest that can link a program without a C runtime.
 COMPILER_VERSION=97.17.0
-# The oldest that can build the runtime's collector.
-LLVM_VERSION=1.26.0
-# The one to use. From 64.4.0 the collector needs storage for each thread, which the kernel
-# doesn't have.
+# The oldest that can build the runtime's collector, and has libghul-scan.a.
+LLVM_VERSION=1.27.0
+# The one to use. From 64.4.0 the collector needs storage for each thread, which compiler 97.17.0
+# can't build in without LLVM.
 RUNTIME_VERSION=64.3.0
 
 # Where src/programs.ghul has a program's addresses start.
@@ -143,9 +143,11 @@ compile_object() {
     # The first run optimizes, and adds the list of references the collector reads.
     # Only whole-obj compiles position-independent code, and it can't be asked for with
     # that collector, so the second run only compiles. whole-obj also links in the C
-    # runtime, so --keep keeps the program's own object, which is the one used.
+    # runtime, so --keep keeps the program's own object, which is the one used. That link needs
+    # what the collector calls, which only --collector=ghul would add.
     "$GHUL_LLVM" --emit=ll --collector=ghul --cpu=x86-64 "-O${OPTIMISE:-2}" -o "$directory/rooted.ll" "$directory/program.ll"
-    "$GHUL_LLVM" --emit=whole-obj --keep --cpu=x86-64 "-O${OPTIMISE:-2}" --passes=verify -o "$directory/whole.o" "$directory/rooted.ll"
+    "$GHUL_LLVM" --emit=whole-obj --keep --cpu=x86-64 "-O${OPTIMISE:-2}" --passes=verify -o "$directory/whole.o" "$directory/rooted.ll" \
+        "$(dirname "$GHUL_LLVM")"/../lib/x86_64-unknown-linux-musl/libghul-scan.a
     mv "$directory/whole.o.o" "$directory/program.o"
     rm -f "$directory/whole.o" "$directory/whole.o.bc" "$directory/rooted.ll"
 }

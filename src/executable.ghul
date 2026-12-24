@@ -37,7 +37,7 @@ namespace Executable is
             when 1u then
                 _load_part(program, entry, file, length)
             when 7u then
-                throw EXCEPTION("it has storage for each thread, which this kernel doesn't have")
+                _load_thread_storage(program, entry, file, length)
             else
                 // The rest say nothing about what to load.
             esac
@@ -50,6 +50,49 @@ namespace Executable is
         fi
 
         start
+    si
+
+    // What each thread has a copy of ends where the processor finds the thread, with the address
+    // of that place there. A program has one thread.
+    _load_thread_storage(program: Programs.PROGRAM, entry: word, file: word, length: word) is
+        let offset = read[word](entry, 8)
+        let held = read[word](entry, 32)
+        let size = read[word](entry, 40)
+        let alignment = read[word](entry, 48)
+
+        if size == 0w then
+            return
+        fi
+
+        if
+            offset < 0w \/ held < 0w \/ size < 0w \/ offset > length \/ held > length - offset \/ held > size \/
+            alignment < 1w \/ alignment > Memory.PAGE \/ alignment & (alignment - 1w) != 0w \/ program.thread != 0w
+        then
+            throw EXCEPTION("it is damaged")
+        fi
+
+        if size > Memory.free then
+            throw EXCEPTION("there isn't enough memory")
+        fi
+
+        // The linker counts back from the first aligned address after the storage, where it
+        // laid it out, and that needn't start at an aligned one.
+        let skipped = read[word](entry, 16) & (alignment - 1w)
+        let distance = (skipped + size + alignment - 1w) / alignment * alignment - skipped
+
+        // At least 8, so that the address after it is at a multiple of 8.
+        let rounding = if alignment < 8w then 8w else alignment fi
+        let end = (distance + rounding - 1w) / rounding * rounding
+        let memory = program.add(program.next, end + 8w, Machine.Access.PROGRAM_READ_WRITE)
+
+        if memory == 0w then
+            throw EXCEPTION("there isn't enough memory")
+        fi
+
+        program.thread = program.next + end
+        program.next = program.next + (end + 8w + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+        Machine.copy(file + offset, memory + end - distance, held)
+        Ghul.Interop.write(memory + end, 0, program.thread)
     si
 
     _load_part(program: Programs.PROGRAM, entry: word, file: word, length: word) is

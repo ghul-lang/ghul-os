@@ -199,6 +199,62 @@ pthread_self:
     xor     %eax, %eax
     ret
 
+# From here to the next comment is what the collector asks of threads, from runtime 64.4.0.
+# There is one: where its lists of free cells are, and where its stack is. The collector reads the
+# first three words of a record, and the second only while that thread is stopped.
+.section .tbss, "awT", @nobits
+.balign 8
+.globl "$libghul_thread_cells"
+.type "$libghul_thread_cells", @tls_object
+"$libghul_thread_cells":
+    .skip   8
+.section .bss
+.balign 8
+thread:
+    .skip   24
+.section .text
+
+stub $libghul_threads_begin
+    mov     %rdi, %fs:"$libghul_thread_cells"@tpoff
+    mov     %rdi, thread(%rip)
+    sub     $8, %rsp
+    call    "$libghul_stack_high"
+    add     $8, %rsp
+    mov     %rax, thread + 16(%rip)
+    ret
+
+# word $libghul_threads_next(record): the first for 0, and 0 after the last.
+stub $libghul_threads_next
+    test    %rdi, %rdi
+    jnz     1f
+stub $libghul_threads_current
+    lea     thread(%rip), %rax
+    ret
+1:  xor     %eax, %eax
+    ret
+
+stub $libghul_threads_unmap
+    jmp     munmap
+
+stub $libghul_heap_lock
+stub $libghul_heap_unlock
+stub $libghul_threads_stop
+stub $libghul_threads_resume
+stub $libghul_threads_before_fork
+stub $libghul_threads_after_fork
+    ret
+
+# What is exported calls the first of these when it is entered, and gives what it gets to the
+# second when it ends. 0 is for a thread that the collector knows.
+stub $libghul_thread_enter
+    xor     %eax, %eax
+stub $libghul_thread_leave
+    ret
+
+.irp name, new, start, join, register
+refuse $libghul_thread_\name, "another thread was used"
+.endr
+
 # The compiler and ghul-llvm agree on what these mean, and nothing calls them.
 stub $ghul_abi_4
 stub $ghul_own_main

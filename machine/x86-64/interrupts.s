@@ -16,6 +16,26 @@
 .set HANDLERS, 64
 .set SPURIOUS, 255
 
+# Has the processor find a thread's own storage below the address in rax. It overwrites rax, rcx and rdx.
+.set THREAD, 0xC0000100
+.macro set_thread
+    mov     %rax, %rdx
+    shr     $32, %rdx
+    mov     $THREAD, %ecx
+    wrmsr
+.endm
+
+.macro set_kernel_thread
+    lea     kernel_thread(%rip), %rax
+    set_thread
+.endm
+
+.macro set_program_thread
+    mov     program_state(%rip), %rax
+    mov     STATE_THREAD(%rax), %rax
+    set_thread
+.endm
+
 .section .text
 
 # faults_on(): replaces the firmware's segments and handlers.
@@ -76,6 +96,9 @@ faults_on:
     xor     %eax, %eax
     mov     %eax, %fs
     mov     %eax, %gs
+    lea     kernel_thread(%rip), %rax       # after fs, since that can change it
+    mov     %rax, (%rax)
+    set_thread
     mov     $TASK, %eax
     ltr     %ax
     ret
@@ -132,8 +155,14 @@ save:
     mov     %rsp, %rbx
     and     $-16, %rsp
     cld
-    call    machine_fault
-    mov     %rbx, %rsp
+    testb   $3, 160(%rbx)                   # whether it was in a program
+    jz      1f
+    set_kernel_thread
+1:  call    machine_fault
+    testb   $3, 160(%rbx)
+    jz      1f
+    set_program_thread
+1:  mov     %rbx, %rsp
     mov     (%rsp), %rax
     mov     8(%rsp), %rdx
     mov     16(%rsp), %rcx
@@ -167,6 +196,8 @@ interrupt:
     fxsave64 (%rsp)
     ldmxcsr default_mode(%rip)
     cld
+
+    # This doesn't allocate, so it leaves the program's thread in place.
     call    machine_interrupt
     fxrstor64 (%rsp)
     mov     %rbx, %rsp
@@ -236,6 +267,7 @@ calls_on:
 .set STATE_STACK, 56
 .set STATE_PLACE, 128
 .set STATE_FLAGS, 136
+.set STATE_THREAD, 144
 .set STATE_FLOATING, 256
 
 # program_enter(state): runs a program from where it was, until it is to be left. Interrupts
@@ -255,6 +287,7 @@ program_enter:
     mov     %rsp, task + 4(%rip)
     mov     %rdi, program_state(%rip)
     movb    $0, program_is_to_leave(%rip)
+    set_program_thread
     push    $PROGRAM_DATA | 3
     push    STATE_STACK(%rdi)
     push    STATE_FLAGS(%rdi)
@@ -303,6 +336,7 @@ program_left:
 
     cld
     ldmxcsr default_mode(%rip)
+    set_kernel_thread
     mov     kernel_stack(%rip), %rsp
     pop     %r15
     pop     %r14
@@ -313,7 +347,7 @@ program_left:
     popfq
     ret
 
-# program_state_new(state, start, stack, arguments, length): prepares to enter a program for the
+# program_state_new(state, start, stack, arguments, length, thread): prepares to enter a program for the
 # first time, with the last two in rdi and rsi. The page is zeroed, so nothing of the kernel's is left
 # in its registers.
 .globl program_state_new
@@ -322,6 +356,7 @@ program_state_new:
     mov     %rdx, STATE_STACK(%rdi)
     mov     %rcx, 40(%rdi)
     mov     %r8, 32(%rdi)
+    mov     %r9, STATE_THREAD(%rdi)
     movq    $0x202, STATE_FLAGS(%rdi)       # interrupts on
     movw    $0x37F, STATE_FLOATING(%rdi)    # as fninit has it
     mov     default_mode(%rip), %eax
@@ -349,14 +384,20 @@ program_call:
     and     $-16, %rsp
     fxsave64 (%rsp)
     ldmxcsr default_mode(%rip)
-    sti
     mov     %rcx, %r8
-    mov     %rdx, %rcx
+    mov     %rdx, %r9
+    mov     %rax, %r10
+    set_kernel_thread
+    sti
+    mov     %r9, %rcx
     mov     %rsi, %rdx
     mov     %rdi, %rsi
-    mov     %rax, %rdi
+    mov     %r10, %rdi
     call    kernel_call
     cli
+    mov     %rax, %r8
+    set_program_thread
+    mov     %r8, %rax
     fxrstor64 (%rsp)
     mov     %rbx, %rsp
     pop     %rbx
@@ -433,7 +474,12 @@ default_mode:
     .long   0x1F80                          # no floating point operation is a fault
 
 .section .bss
-.balign 8
+
+# The kernel's one thread. image.ld checks that the storage fits.
+.balign 64
+    .skip   64
+kernel_thread:
+    .skip   8
 kernel_stack:
     .skip   8
 program_stack:
