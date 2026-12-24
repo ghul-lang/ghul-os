@@ -127,15 +127,47 @@ machine_enter:
     popfq
     ret
 
-# What the collector asks of the C library. COLLECT_EVERY, which build.sh sets, is the
-# only thing it looks for in the environment.
+# What the collector asks of the C library. It looks for two things in the environment.
+# COLLECT_EVERY is what build.sh sets. GHUL_HEAP_TARGET_MB is how far the heap can grow before
+# it is collected: HEAP_PERCENT of the memory that the program can have, or 0 for the
+# collector's own choice, which collects much more often.
+.ifndef HEAP_PERCENT
+.set HEAP_PERCENT, 0
+.endif
 .globl getenv
 getenv:
+    cmpb    $'G', (%rdi)
+    je      1f
     lea     collect_every(%rip), %rax
+    ret
+1:  sub     $8, %rsp
+    call    host_memory_allowed
+    add     $8, %rsp
+    shr     $20, %rax
+    imul    $HEAP_PERCENT, %rax, %rax
+    mov     $100, %ecx
+    xor     %edx, %edx
+    div     %rcx
+
+    # In decimal, from its last digit.
+    lea     heap_target_end(%rip), %rdi
+    mov     $10, %ecx
+2:  xor     %edx, %edx
+    div     %rcx
+    add     $'0', %edx
+    dec     %rdi
+    mov     %dl, (%rdi)
+    test    %rax, %rax
+    jne     2b
+    mov     %rdi, %rax
     ret
 .section .rodata
 collect_every:
     .byte   '0' + COLLECT_EVERY, 0
+.section .data
+    .fill   20, 1, 0
+heap_target_end:
+    .byte   0
 .section .text
 
 .globl mmap

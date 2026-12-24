@@ -132,7 +132,10 @@ compile_without_llvm() {
 }
 
 # build_program <directory> <source or assembly>...: builds program.elf there, which the
-# kernel can run. With WITHOUT_LLVM=1, LLVM has no part in it. It is linked where src/programs.ghul has a program's addresses start.
+# kernel can run. With WITHOUT_LLVM=1, LLVM has no part in it. HEAP_PERCENT is how much of its memory
+# the program's heap can take before it is collected. Leave it out for one that starts others, because
+# their memory comes out of its own.
+# It is linked where src/programs.ghul has a program's addresses start.
 build_program() {
     local directory="$1" file object sources=() assembly=() objects=(); shift
     local machine="$root/machine/x86-64"
@@ -163,7 +166,7 @@ build_program() {
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"
-        as --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" "$file" -o "$object"
+        as --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym HEAP_PERCENT="${HEAP_PERCENT:-0}" "$file" -o "$object"
         objects+=("$object")
     done
 
