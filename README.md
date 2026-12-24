@@ -100,6 +100,16 @@ read it, so a new program needs a folder with a manifest. In `tests/programs/` a
 hold many programs, the manifest above them has what they share. `projects.sh` checks that every project
 compiles, and that no source file is left out of the manifest it belongs to. `test.sh` runs it too.
 
+An editor, and `projects.sh`, can still accept what a build refuses:
+
+- The root project always has `format/` and `connection/`, because a library can't contain another one. The
+  scripts leave them out unless `RTTI=1` is set, so that a program that doesn't use them is smaller. A program
+  that uses them and is built without `RTTI=1` has no errors in an editor, and doesn't compile.
+- Some sources are still listed in scripts. `test.sh` and `compiler/test.sh` list those of ghul-link, which is
+  in another repository. `test.sh` also builds some of `tests/works/` a second time, as programs, and a folder has
+  only one manifest. `compiler/test.sh` lists what the compiler is given on the system, where there is no
+  `ghul` command to read a manifest.
+
 With `COLLECT_EVERY=1` the collector also overwrites what it frees, so a reference it missed
 shows up as a wrong answer. `works/collected` allocates 1 GB, and then takes longer than a
 test is given.
