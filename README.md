@@ -113,8 +113,10 @@ so what the disk gives back wrongly is an error and not a wrong answer.
 ## starting a program
 
 A program can start others with `Programs.start` (`program/programs.ghul`), from an executable that
-`FileSystems.load` reads from a file. It says which services the new one can call, which ports it receives calls at,
-and how much memory and time it can have. These come out of its own until the new one ends, so starting programs
+`FileSystems.load` reads from a file. It gives the new one texts, at most 64 KB of them together, which that reads as
+`Program.arguments`. It also says which services the new one can call, which ports it receives calls at, and how much
+memory and time it can have. A handle is given by name, so a text can say what a handle is for.
+The memory and time come out of its own until the new one ends, so starting programs
 never gets it more. It is told how each one ends, and can stop it. Those still running when it ends are stopped too.
 
 ## an uncaught exception

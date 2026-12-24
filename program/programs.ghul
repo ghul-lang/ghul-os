@@ -107,19 +107,19 @@ namespace Programs is
         si
     si
 
-    // Where the kernel is told what to start, and says why it couldn't: nine words, the handles, the names, and the
+    // Where the kernel is told what to start, and says why it couldn't: ten words, the handles, the names, and the
     // reason.
-    HANDLES: word => 72w
+    HANDLES: word => 80w
     NAMES: word => 256w
     WHY: word => 0x800w
 
     /// Starts a program.
     ///
-    /// - argument: what it can read as `Program.argument`
+    /// - arguments: what it can read as `Program.arguments`
     /// - services: what it can call, with the names it knows them by. This program still can too
     /// - ports: ports for it to receive calls at, which become its own. Make services for one first
     start(
-        file: FILE, argument: word, limits: LIMITS, services: Iterable[(name: string, service: Messages.SERVICE)],
+        file: FILE, arguments: Iterable[string], limits: LIMITS, services: Iterable[(name: string, service: Messages.SERVICE)],
         ports: Iterable[(name: string, port: Messages.PORT)]
     ) -> Result[PROGRAM, Refusal] is
         if !file.is_open then
@@ -159,18 +159,34 @@ namespace Programs is
             return Result.ERROR(Refusal("it was given too many handles"))
         fi
 
+        let texts = Arguments.encode(arguments)
+
+        let held = if texts.count == 0 then 0w else Calls.take_memory(word(texts.count)) fi
+
+        if held == 0w /\ texts.count > 0 then
+            Calls.give_back_memory(page, Memory.PAGE)
+            return Result.ERROR(Refusal("there isn't enough memory"))
+        fi
+
+        Arguments.put(texts, held)
+
         for i in 0..names.count do
             write(page + NAMES, i, names[i])
         od
 
         for (i, value) in [
-            file.address, word(file.length), argument, limits.memory, limits.time,
+            file.address, word(file.length), held, word(texts.count), limits.memory, limits.time,
             page + NAMES, word(names.count), page + HANDLES, word(count)
         ] |> Ghul.Pipes.index() do
             write(page, i * 8, value)
         od
 
         let handle = Calls.start(page, page + WHY, Memory.PAGE - WHY)
+
+        if held != 0w then
+            Calls.give_back_memory(held, word(texts.count))
+        fi
+
         let why = if handle < 0w then Text.Encoding.utf8.get_string([Ghul.Interop.read[ubyte](page + WHY, i) for i in 0..int(-handle)]) else "" fi
 
         Calls.give_back_memory(page, Memory.PAGE)

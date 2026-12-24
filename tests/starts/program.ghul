@@ -1,11 +1,13 @@
 // A program that starts others, and the others, which are all this one: what it is started with
 // says which it is. The kernel starts the first two from its image. The rest are started from the disk.
 use default
+use Collections.Iterable
 use Concurrency.Future
 use FileSystems.Directory
 use Ghul.Result
 use Messages.PORT
 use Messages.SERVICE
+use Ghul.inspect
 use Programs.LIMITS
 
 MEMORY: word => 0x40_0000w
@@ -19,8 +21,8 @@ files_too() -> (name: string, service: SERVICE) => (name = "files", service = Pr
 
 ports() -> LIST[(name: string, port: PORT)] => LIST[(name: string, port: PORT)]()
 
-start(file: Programs.FILE, argument: word) -> Result[Programs.PROGRAM, Programs.Refusal] =>
-    Programs.start(file, argument, LIMITS(MEMORY, 0w), [console()], ports())
+start(file: Programs.FILE, arguments: Iterable[string]) -> Result[Programs.PROGRAM, Programs.Refusal] =>
+    Programs.start(file, arguments, LIMITS(MEMORY, 0w), [console()], ports())
 
 why(result: Result[Programs.PROGRAM, Programs.Refusal]) -> string =>
     case result
@@ -35,14 +37,14 @@ first() -> Future is
 
     write_line("one object: {Program.service("files") == Program.service("files")}")
     write_line("missing: {(await FileSystems.load(files, "none"))?}")
-    write_line("it {await start(file, 10w)!.wait()}")
-    write_line("the one that fails {await start(file, 11w)!.wait()}")
+    write_line("it {await start(file, ["10"])!.wait()}")
+    write_line("the one that fails {await start(file, ["11"])!.wait()}")
 
-    let slow = Programs.start(file, 12w, LIMITS(MEMORY, 100w), [console()], ports())!
+    let slow = Programs.start(file, ["12"], LIMITS(MEMORY, 100w), [console()], ports())!
 
     write_line("the slow one {await slow.wait()}")
 
-    let endless = start(file, 12w)!
+    let endless = start(file, ["12"])!
 
     await Concurrency.sleep(50)
     endless.stop()
@@ -53,7 +55,7 @@ first() -> Future is
     let port = PORT.open()
     let service = port.service(5w)
     let empty = LIST[(name: string, service: SERVICE)]()
-    let answers = Programs.start(file, 13w, LIMITS(MEMORY, 0w), empty, [(name = "port", port = port)])!
+    let answers = Programs.start(file, ["13"], LIMITS(MEMORY, 0w), empty, [(name = "port", port = port)])!
 
     write_line("answer: {(await service.call([1ub, 2ub]))!.bytes}")
     write_line("the port is still this one's: {Calls.make_service(port.handle, 1w) != 0w}")
@@ -67,20 +69,21 @@ first() -> Future is
 
     let given = (await files.share("given", false))!
 
-    write_line("the one with a directory {await Programs.start(file, 14w, LIMITS(MEMORY, 0w), [console(), (name = "files", service = given)], ports())!.wait()}")
+    write_line("the one with a directory {await Programs.start(file, ["14"], LIMITS(MEMORY, 0w), [console(), (name = "files", service = given)], ports())!.wait()}")
 
+    await arguments(file)
     refusals(file)
     await short_of_memory(file)
 
     // Started many times, it leaves nothing.
     for i in 0..20 do
-        await start(file, 15w)!.wait()
+        await start(file, ["15"])!.wait()
     od
 
     write_line("memory: {Calls.any(0x214w, 0w, 0w, 0w) >= had - 0x80_0000w}")
 
     // A program that starts one that starts another and so on, stopped at the top.
-    let chain = Programs.start(file, 100w, LIMITS(0x200_0000w, 0w), [console(), files_too()], ports())!
+    let chain = Programs.start(file, ["100"], LIMITS(0x200_0000w, 0w), [console(), files_too()], ports())!
 
     // The last of them makes this.
     while !(await files.about("long chain"))? do
@@ -91,30 +94,69 @@ first() -> Future is
     write_line("the chain {await chain.wait()}")
 
     // This is still running when the program that started it ends.
-    start(file, 12w)!
+    start(file, ["12"])!
+si
+
+/// Starts `file` as `Programs.start` does, but with any arguments. Gives what the kernel says of it.
+start_with(file: Programs.FILE, address: word, length: word) -> string is
+    let page = Calls.take_memory(Memory.PAGE)
+
+    for (i, value) in [file.address, word(file.length), address, length, MEMORY, 0w, page, 0w, page, 0w] |> index() do
+        Ghul.Interop.write(page, i * 8, value)
+    od
+
+    let result = Calls.start(page, page + 1024w, 1024w)
+
+    if result < 0w then
+        Text.Encoding.utf8.get_string([Ghul.Interop.read[ubyte](page + 1024w, i) for i in 0..int(-result)])
+    else
+        Calls.close(result)
+        "started"
+    fi
+si
+
+arguments(file: Programs.FILE) -> Future is
+    await start(file, ["16", "", "two words", "ghūl 🙂", "a\nb"])!.wait()
+    await start(file, ["16"])!.wait()
+
+    // The most there can be, with 4 bytes for the length of each, and one more.
+    let most = string('x', Arguments.LONGEST - 10)
+
+    write_line("the longest {await start(file, ["17", most])!.wait()}")
+    write_line("too long: {why(start(file, ["17", most, ""]))}")
+
+    // The kernel has the same limit, and doesn't mind what the bytes are.
+    let run = Calls.take_memory(word(Arguments.LONGEST) + 1w)
+
+    write_line("from the kernel: {start_with(file, run, word(Arguments.LONGEST) + 1w)}, {start_with(file, run, word(Arguments.LONGEST))}, {start_with(file, 0w, 0w)}")
+
+    // Lengths that are wrong, and too few bytes for one.
+    Arguments.put(LIST[ubyte]([1ub, 0ub, 0ub, 0ub, 65ub, 255ub, 255ub, 255ub, 255ub, 66ub, 67ub]), run)
+    write_line("damaged: {[Arguments.decode(run, word(i)).count for i in 0..12]}, {Arguments.decode(run, 11w)}")
+    write_line("the one with memory it doesn't have {await start(file, ["18"])!.wait()}")
 si
 
 refusals(file: Programs.FILE) is
-    write_line("too much memory: {why(Programs.start(file, 10w, LIMITS(0x1000_0000w, 0w), [console()], ports()))}")
-    write_line("negative memory: {why(Programs.start(file, 10w, LIMITS(-1w, 0w), [console()], ports()))}")
-    write_line("too little memory: {why(Programs.start(file, 10w, LIMITS(0x1_0000w, 0w), [console()], ports()))}")
-    write_line("negative time: {why(Programs.start(file, 10w, LIMITS(MEMORY, -1w), [console()], ports()))}")
-    write_line("no such handle: {why(Programs.start(file, 10w, LIMITS(MEMORY, 0w), [(name = "x", service = SERVICE(Messages.HANDLE(0x99_0003w)))], ports()))}")
+    write_line("too much memory: {why(Programs.start(file, ["10"], LIMITS(0x1000_0000w, 0w), [console()], ports()))}")
+    write_line("negative memory: {why(Programs.start(file, ["10"], LIMITS(-1w, 0w), [console()], ports()))}")
+    write_line("too little memory: {why(Programs.start(file, ["10"], LIMITS(0x1_0000w, 0w), [console()], ports()))}")
+    write_line("negative time: {why(Programs.start(file, ["10"], LIMITS(MEMORY, -1w), [console()], ports()))}")
+    write_line("no such handle: {why(Programs.start(file, ["10"], LIMITS(MEMORY, 0w), [(name = "x", service = SERVICE(Messages.HANDLE(0x99_0003w)))], ports()))}")
 
     let port = PORT.open()
 
-    write_line("a port twice: {why(Programs.start(file, 10w, LIMITS(MEMORY, 0w), [console()], [(name = "a", port = port), (name = "b", port = port)]))}")
+    write_line("a port twice: {why(Programs.start(file, ["10"], LIMITS(MEMORY, 0w), [console()], [(name = "a", port = port), (name = "b", port = port)]))}")
 
     let many = [(name = "n", service = Program.service("console")) for i in 0..17]
 
-    write_line("many handles: {why(Programs.start(file, 10w, LIMITS(MEMORY, 0w), many, ports()))}")
+    write_line("many handles: {why(Programs.start(file, ["10"], LIMITS(MEMORY, 0w), many, ports()))}")
 
     let text = Programs.FILE(100L)
 
     text.put(0L, [35ub, 33ub] |> LIST())
-    write_line("not a program: {why(start(text, 10w))}")
+    write_line("not a program: {why(start(text, ["10"]))}")
     text.close()
-    write_line("closed: {why(start(text, 10w))}")
+    write_line("closed: {why(start(text, ["10"]))}")
 si
 
 /// Starts one with every amount of memory from too little to load it up to enough.
@@ -124,7 +166,7 @@ short_of_memory(file: Programs.FILE) -> Future is
     let worked mut = 0
 
     for i in 1..48 do
-        case Programs.start(file, 15w, LIMITS(word(i) * 0x2_0000w, 0w), [console()], ports())
+        case Programs.start(file, ["15"], LIMITS(word(i) * 0x2_0000w, 0w), [console()], ports())
         when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then
             refused = refused + 1
         when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then
@@ -143,18 +185,18 @@ si
 second() -> Future is
     let file = (await FileSystems.load(await files(), "program"))!
 
-    write_line("no limit: {why(start(file, 12w))}")
-    write_line("more than it has: {why(Programs.start(file, 12w, LIMITS(MEMORY, 30_000w), [console()], ports()))}")
+    write_line("no limit: {why(start(file, ["12"]))}")
+    write_line("more than it has: {why(Programs.start(file, ["12"], LIMITS(MEMORY, 30_000w), [console()], ports()))}")
 
     // Together these would have more than it has left.
-    let one = Programs.start(file, 12w, LIMITS(MEMORY, 15_000w), [console()], ports())!
+    let one = Programs.start(file, ["12"], LIMITS(MEMORY, 15_000w), [console()], ports())!
 
-    write_line("too much together: {why(Programs.start(file, 12w, LIMITS(MEMORY, 15_000w), [console()], ports()))}")
+    write_line("too much together: {why(Programs.start(file, ["12"], LIMITS(MEMORY, 15_000w), [console()], ports()))}")
     one.stop()
     await one.wait()
 
     // What that one didn't use came back.
-    write_line("later {await Programs.start(file, 10w, LIMITS(MEMORY, 15_000w), [console()], ports())!.wait()}")
+    write_line("later {await Programs.start(file, ["10"], LIMITS(MEMORY, 15_000w), [console()], ports())!.wait()}")
 si
 
 /// Starts another that does the same, until there is no more memory.
@@ -162,13 +204,13 @@ link() -> Future is
     let files = await files()
     let file = (await FileSystems.load(files, "program"))!
     let left = Calls.any(0x214w, 0w, 0w, 0w)
-    let next = Programs.start(file, Program.argument + 1w, LIMITS(left - 0x10_0000w, 0w), [console(), files_too()], ports())
+    let next = Programs.start(file, ["{int.parse(Program.arguments[0]) + 1}"], LIMITS(left - 0x10_0000w, 0w), [console(), files_too()], ports())
 
     if next? then
         await next!.wait()
     fi
 
-    if Program.argument > 101w then
+    if int.parse(Program.arguments[0]) > 101 then
         (await files.make_directory("long chain"))!
     fi
 
@@ -176,30 +218,36 @@ link() -> Future is
 si
 
 entry() -> Future[int] is
-    case Program.argument
-    when 1w then
+    case Program.arguments[0]
+    when "1" then
         await first()
-    when 2w then
+    when "2" then
         await second()
-    when 10w then
+    when "10" then
         write_line("hello from a file")
         return 7
-    when 11w then
+    when "11" then
         Ghul.Interop.write(0x1000w, 0, 1)
-    when 12w then
+    when "12" then
         do od
-    when 13w then
+    when "13" then
         let port = Program.port("port")
 
         while let call = await port.receive() do
             call.reply([ubyte(int(call.number))])
         od
-    when 14w then
+    when "14" then
         let files = await files()
 
         write_line("given: {(await files.list("", ""))!.count}, {(await files.read("program", 0L, 1))?}")
-    when 15w then
+    when "15" then
         // Nothing.
+    when "16" then
+        write_line("arguments: {inspect(Program.arguments)}")
+    when "17" then
+        return Program.arguments[1].length
+    when "18" then
+        start_with(Programs.FILE(1L), 0x1000w, 1w)
     else
         await link()
     esac

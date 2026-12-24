@@ -279,19 +279,28 @@ namespace Programs is
     si
 
     /// Loads the executable held at `file`, runs it, and waits for it to end.
-    run(file: FILE, handles: Collections.Iterable[(name: string, thing: Messages.Thing)]) -> Ending => wait_for(start(file, 0w, LIMITS(), handles))
+    run(file: FILE, handles: Collections.Iterable[(name: string, thing: Messages.Thing)]) -> Ending => wait_for(start(file, [], LIMITS(), handles))
 
     /// Loads an executable, to run while the kernel waits. If it can't be run,
     /// it has ended already.
     ///
-    /// - argument: what the program can read as `Program.argument`
+    /// - arguments: what the program can read as `Program.arguments`
     /// - handles: what it can reach, with the names it knows them by
     start(
-        file: FILE, argument: word, limits: LIMITS,
+        file: FILE, arguments: Collections.Iterable[string], limits: LIMITS,
         handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
     ) -> PROGRAM is
+        let bytes = Arguments.encode(arguments)
+        let held = if bytes.count == 0 then 0w else Memory.take_run(word(bytes.count)) fi
+
         try
-            let program = load(file, argument, limits)
+            if held == 0w /\ bytes.count > 0 then
+                throw Executable.EXCEPTION("there isn't enough memory")
+            fi
+
+            Arguments.put(bytes, held)
+
+            let program = load(file, held, word(bytes.count), limits)
 
             for (name, thing) in handles do
                 program.give(name, thing)
@@ -307,6 +316,10 @@ namespace Programs is
             program.release()
 
             return program
+        finally
+            if held != 0w then
+                Memory.give_back_run(held, word(bytes.count))
+            fi
         yrt
     si
 
@@ -315,21 +328,41 @@ namespace Programs is
 
     /// Loads an executable, and throws an `Executable.EXCEPTION` if it can't be run. The program that is running can use
     /// the memory it is in.
-    load(file: FILE, argument: word, limits: LIMITS) -> PROGRAM is
+    ///
+    /// - arguments: the address of bytes for the program, which it gets a copy of in its own memory
+    load(file: FILE, arguments: word, length: word, limits: LIMITS) -> PROGRAM is
         let program = PROGRAM(kernel_tables.for_program(), limits)
         let is_loaded mut = false
 
         try
+            if length < 0w \/ length > word(Arguments.LONGEST) then
+                throw Executable.EXCEPTION("its arguments are too long")
+            fi
+
             let start = Executable.load(program, file.address, file.length)
 
             if program.add(STACK_START, STACK_SIZE, Machine.Access.PROGRAM_READ_WRITE) == 0w then
                 throw Executable.EXCEPTION("there isn't enough memory")
             fi
 
+            // It can give this back, as it can other memory.
+            let at = if length == 0w then 0w else program.next fi
+
+            if length > 0w then
+                let held = program.add(at, length, Machine.Access.PROGRAM_READ_WRITE)
+
+                if held == 0w then
+                    throw Executable.EXCEPTION("there isn't enough memory")
+                fi
+
+                program.next = at + (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+                Machine.copy(arguments, held, length)
+            fi
+
             program.state = Memory.take_page()
 
             // As if it had been called, 8 bytes below a multiple of 16.
-            Machine.new_program_state(program.state, start, STACK_END - 8w, argument)
+            Machine.new_program_state(program.state, start, STACK_END - 8w, at, length)
             is_loaded = true
         finally
             if !is_loaded then

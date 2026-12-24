@@ -313,13 +313,15 @@ program_left:
     popfq
     ret
 
-# program_state_new(state, start, stack, argument): prepares to enter a program for the first
-# time. The page is zeroed, so nothing of the kernel's is left in its registers.
+# program_state_new(state, start, stack, arguments, length): prepares to enter a program for the
+# first time, with the last two in rdi and rsi. The page is zeroed, so nothing of the kernel's is left
+# in its registers.
 .globl program_state_new
 program_state_new:
     mov     %rsi, STATE_PLACE(%rdi)
     mov     %rdx, STATE_STACK(%rdi)
     mov     %rcx, 40(%rdi)
+    mov     %r8, 32(%rdi)
     movq    $0x202, STATE_FLAGS(%rdi)       # interrupts on
     movw    $0x37F, STATE_FLOATING(%rdi)    # as fninit has it
     mov     default_mode(%rip), %eax
