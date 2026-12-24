@@ -57,6 +57,20 @@ fi
 
 export GHUL_COMPILER GHUL_LLVM GHUL_RUNTIME GHUL_LINK
 
+# find_library: sets `library` to the arguments for the runtime library, and for those that LIBRARIES
+# names.
+find_library() {
+    local version runtime name
+    runtime="$(cd "$GHUL_RUNTIME" && pwd)"
+    version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$runtime/ghul-project.json" | head -1)"
+    mapfile -t library < <(find "$runtime/ghul-core/src" "$runtime/ghul-runtime/src" -name '*.ghul' | sort)
+    library+=(--library-source "ghul-runtime@${version:-63.0.0}=$runtime")
+
+    for name in ${LIBRARIES:-}; do
+        library+=(--library-source "${name//\//-}@0.0.0=$root/$name")
+    done
+}
+
 # compile_object <directory> <source>...: writes program.ll and program.o there, with
 # ghūl's own collector.
 # NO_ALLOCATE names ghūl functions that must not allocate or throw, nor reach anything that
@@ -67,19 +81,11 @@ export GHUL_COMPILER GHUL_LLVM GHUL_RUNTIME GHUL_LINK
 # The processor is plain x86-64, because the firmware doesn't turn AVX on.
 compile_object() {
     local directory="$1"; shift
-    local version library runtime
-    runtime="$(cd "$GHUL_RUNTIME" && pwd)"
-    version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$runtime/ghul-project.json" | head -1)"
-    mapfile -t library < <(find "$runtime/ghul-core/src" "$runtime/ghul-runtime/src" -name '*.ghul' | sort)
-
-    local name
-    for name in ${LIBRARIES:-}; do
-        library+=(--library-source "${name//\//-}@0.0.0=$root/$name")
-    done
+    local library name
+    find_library
 
     "$GHUL_COMPILER" --target native --no-line-tables --llvm-no-link --llvm-collector ghul \
-        --llvm-output "$directory/program.ll" -o "$directory/unused" \
-        --library-source "ghul-runtime@${version:-63.0.0}=$runtime" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
+        --llvm-output "$directory/program.ll" -o "$directory/unused" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
         || { cat "$directory/compile.log" >&2; return 1; }
 
     # An interrupt overwrites the 128 bytes below the stack pointer, which LLVM
@@ -107,8 +113,19 @@ compile_object() {
     rm -f "$directory/whole.o" "$directory/whole.o.bc" "$directory/rooted.ll"
 }
 
+# compile_without_llvm <directory> <source>...: writes program.o there with the compiler's own code
+# generator. That can't be used with ghūl's collector yet, or check what allocates.
+compile_without_llvm() {
+    local directory="$1" library; shift
+    find_library
+
+    "$GHUL_COMPILER" --target native --x86-object --no-line-tables --optimise "${OPTIMISE:-2}" \
+        -o "$directory/program.o" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
+        || { cat "$directory/compile.log" >&2; return 1; }
+}
+
 # build_program <directory> <source or assembly>...: builds program.elf there, which the
-# kernel can run. It is linked where src/programs.ghul has a program's addresses start.
+# kernel can run. With WITHOUT_LLVM=1, LLVM has no part in it. It is linked where src/programs.ghul has a program's addresses start.
 build_program() {
     local directory="$1" file object sources=() assembly=() objects=(); shift
     local machine="$root/machine/x86-64"
@@ -126,9 +143,16 @@ build_program() {
         sources+=("$root"/{format,connection}/*.ghul)
     fi
 
+    local compile=compile_object
+    if [[ -n "${WITHOUT_LLVM:-}" ]]; then
+        compile=compile_without_llvm
+        sources+=("$root/uncollected/memory.ghul")
+        assembly+=("$root/uncollected/memory.s")
+    fi
+
     NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds" \
     NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
-        compile_object "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}" "${flags[@]}"
+        $compile "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}" "${flags[@]}"
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"

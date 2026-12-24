@@ -47,6 +47,8 @@ releases it names into `out/fetched`.
 
 - `src/`: the kernel, in ghūl. `machine.ghul` declares what it needs from the machine.
 - `program/`: what is linked into a program: how it starts, writes and gets memory.
+- `uncollected/`: memory for a program without the collector. With `WITHOUT_LLVM=1`, `build.sh` builds the
+  program with the compiler's own code generator, which can't use the collector yet.
 - `common/`: what both have: exceptions, reports and text.
 - `services/console/`: the program that has the serial port. What other programs write goes through it,
   and it reads lines for them. `terminal.ghul` there is for a program that uses it.

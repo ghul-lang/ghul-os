@@ -17,6 +17,8 @@
 # - files: the disk and file services, on a machine started twice with the same disk, which is
 #   then checked on Linux
 # - starts: programs that start others, from a file
+# - without-llvm-: a test of a program, which the compiler's own code generator builds. It has no
+#   collector
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,6 +37,9 @@ check() {
         echo "passed: $name"
         return
     fi
+
+    local WITHOUT_LLVM=
+    [[ "$name" == without-llvm-* ]] && { export WITHOUT_LLVM=1; name="${name#without-llvm-}"; }
 
     case "$name" in
         hello)   file="$here/src/hello.ghul"; expected=('hello from ghūl') ;;
@@ -113,7 +118,7 @@ check() {
     fi
 
     [[ ${#expected[@]} != 0 ]] || { echo "failed: $name expects nothing"; return 1; }
-    echo "passed: $name"
+    echo "passed: $1"
 }
 export -f check
 
@@ -129,6 +134,8 @@ if [[ ${#names[@]} == 0 ]]; then
     for file in $(grep -LE 'Clock|Memory|Machine' "$here"/tests/works/*.ghul); do
         names+=("program-$(basename "$file" .ghul)")
     done
+
+    names+=(without-llvm-{several,console,program-exception} without-llvm-programs/{hello,awaits,exception,null-reference})
 fi
 
 if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"' _ {}; then

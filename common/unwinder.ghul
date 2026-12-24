@@ -1,6 +1,7 @@
 // Finds the calls that led to a place, and the code there that handles an
 // exception, from the tables the compiler and the assembler write for each function:
-// DWARF's call frame information, and the lists of landing pads LLVM adds to it.
+// DWARF's call frame information, and the lists of landing pads that LLVM and the compiler's own code
+// generator add to it.
 //
 // There is one walk at a time, with its state in a page of its own, so that nothing here
 // allocates. Whoever starts one keeps interrupts off until it is done.
@@ -100,18 +101,23 @@ namespace Unwinder is
             _number()
         fi
 
-        if _byte() != 1 then
+        // LLVM writes these numbers in as few bytes as each needs, and the compiler's own code
+        // generator in four.
+        let encoding = _byte()
+
+        if encoding != 1 /\ encoding != 3 then
             _unknown("list of landing pads")
         fi
 
+        let is_fixed = encoding == 3
         let length = _number()
         let end = _at + length
         let offset = place - _function
 
         while _at < end do
-            let start = _number()
-            let size = _number()
-            let pad = _number()
+            let start = _pad_number(is_fixed)
+            let size = _pad_number(is_fixed)
+            let pad = _pad_number(is_fixed)
 
             _number()
 
@@ -121,6 +127,17 @@ namespace Unwinder is
         od
 
         0w
+    si
+
+    _pad_number(is_fixed: bool) -> word is
+        if !is_fixed then
+            return _number()
+        fi
+
+        let result = word(read[uint](_at, 0))
+
+        _at = _at + 4w
+        result
     si
 
     // Finds the function `address` is in, and how it has saved its caller's registers
