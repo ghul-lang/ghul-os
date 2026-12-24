@@ -107,7 +107,7 @@ find_library() {
 # does, and NO_ALLOCATE_EXTERNS the assembly functions they can call. The build fails if
 # they do.
 # LIBRARIES names directories of the sources that are compiled as libraries, which a finalizer
-# has to be in.
+# has to be in. The program's own global names don't apply in them.
 # The processor is plain x86-64, because the firmware doesn't turn AVX on.
 compile_object() {
     local directory="$1"; shift
@@ -184,7 +184,7 @@ build_program() {
     done
 
     # The format uses reflection, on types marked @reflected() and those they reach.
-    local libraries="common program machine/x86-64/common" flags=()
+    local libraries="common program bigint machine/x86-64/common" flags=()
     if [[ -n "${RTTI:-}" ]]; then
         libraries="$libraries format connection"
         flags=(--rtti-roots)
@@ -193,6 +193,7 @@ build_program() {
     local compile=compile_object
     if [[ -n "${WITHOUT_LLVM:-}" ]]; then
         compile=compile_without_llvm
+        libraries="$libraries uncollected"
         read_manifest "$root/uncollected" || return 1
         all+=("${sources[@]}")
         assembly+=("$root/uncollected/memory.s")
