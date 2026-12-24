@@ -160,7 +160,15 @@ whole numbers. A tool can read every file and change none, and has 32 MB and a m
 
 Anything else is ghūl, which goes to a `Runner` (`runner.ghul`). Nothing else in the shell depends on how that runs
 it. `line_programs.ghul` is the one there is: it makes a program of each line, with the compiler and the linker in
-`system/` on the disk, and starts it. No line sees what an earlier one defined yet.
+`system/` on the disk, and starts it. The last expression's value is shown.
+
+Later lines can use what a line defined (`session.ghul`). Its functions and types go into their programs as source, and
+its variables as values, which each program leaves in files in the format that calls between programs use. So a variable
+is a copy, and one that can't be sent, such as a function, isn't kept, and the shell says so. A line that fails changes
+nothing. Its files are the exception: a line can write to the disk, and that isn't undone.
+
+`shell/system.sh` makes a disk with all this, and `shell/test.sh` tests it. They need the compiler as a program for the
+system, so `test.sh` doesn't run them.
 
 ## starting a program
 

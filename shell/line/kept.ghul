@@ -1,0 +1,65 @@
+// How a line's program gets the variables of earlier lines, and leaves its own to later ones. Each value is a file,
+// which has the format's description of its type and then the value.
+namespace Shell is
+    use Collections.LIST
+    use Ghul.Result
+    use IO.Std.write_line
+
+    // The compiler describes what this has, whatever that is.
+    @reflected()
+    struct KEPT[T](value: T public);
+
+    /// Gives the value that an earlier line's variable had.
+    ///
+    /// - like: gives something of the variable's type. It is never called
+    kept[T](path: string, like: () -> T) -> T is
+        let from = Format.READER(IO.File.read_all_bytes(path))
+        let their = Format.DESCRIPTION.read(from)
+        let types = Format.TYPES(null)
+        let number = types.add(typeof KEPT[T])!
+        let plan = Format.PLAN(their, types)
+        let step = plan.match(0, number)!
+        let read = plan.read(step, from, LIST[object]())!
+
+        (cast KEPT[T](read)).value
+    si
+
+    /// Keeps a variable's value for later lines, or says why it can't.
+    ///
+    /// - like: gives something of the type that later lines will take the variable to have. It is never called, and
+    ///   makes a value that is known not to be null here an optional one again
+    /// - only: the same again
+    keep[T, U](name: string, path: string, value: T, like: () -> T, only: () -> U) is
+        if typeof T !~ typeof U then
+            write_line("{name} wasn't kept: write its type, because it isn't only what it is first given")
+            return
+        fi
+
+        let types = Format.TYPES(null)
+        let to = Format.WRITER()
+
+        case types.add(typeof KEPT[T])
+        when failed: Result.ERROR[int, Format.Error] then
+            _not_kept(name, failed.error)
+        when ok: Result.OK[int, Format.Error] then
+            types.description.write(to)
+
+            case types.write(to, ok.value, KEPT[T](value), LIST[object]())
+            when failed: Result.ERROR[int, Format.Error] then
+                _not_kept(name, failed.error)
+            when written: Result.OK[int, Format.Error] then
+                IO.File.write_all_bytes(path, to.bytes |> ARRAY())
+            esac
+        esac
+    si
+
+    _not_kept(name: string, why: Format.Error) is
+        let text = case why
+        when t: Format.Error.TYPE then t.why
+        when v: Format.Error.VALUE then v.why
+        else "{why}"
+        esac
+
+        write_line("{name} wasn't kept: {text}")
+    si
+si

@@ -17,7 +17,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
             [[ ${#names[@]} != 0 ]] || mapfile -t names < <(nm -n --defined-only "$out/kernel.elf" | grep -i ' t ')
             entries=("${names[@]}")
         else
-            [[ ${#program_names[@]} != 0 ]] || mapfile -t program_names < <(nm -n --defined-only "$out/program/program.elf" | grep -i ' t ')
+            [[ ${#program_names[@]} != 0 ]] || mapfile -t program_names < <(nm -n --defined-only "$out/program/program.elf" 2>/dev/null | grep -i ' t ')
             entries=("${program_names[@]}")
             place=$((place + PROGRAMS_START))
         fi

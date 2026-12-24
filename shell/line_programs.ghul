@@ -9,49 +9,6 @@ namespace Shell is
     use Text.Encoding
     use Text.StringBuilder
 
-    /// The source of a line's program, and which line of what was typed each of its lines is.
-    class LINE_SOURCE is
-        _text: StringBuilder
-
-        // From 1, or 0 for one that the shell wrote.
-        _typed: LIST[int]
-
-        text: string => _text.to_string()
-
-        init(typed: string) is
-            _text = StringBuilder()
-            _typed = LIST[int]()
-
-            let statements = STATEMENTS.of(typed)
-
-            add("use default", 0)
-
-            for (i, statement) in statements |> Ghul.Pipes.index() do
-                let line = 1 + (typed.substring(0, statement.start) |> Ghul.Pipes.count(c => c == '\n'))
-
-                if i == statements.count - 1 /\ statement.kind == StatementKind.EXPRESSION then
-                    // The compiler decides which `show` it is: one shows the value, and one is for a call that has none.
-                    add("Shell.show(() =>", 0)
-                    add(statement.text, line)
-                    add(")", 0)
-                else
-                    add(statement.text, line)
-                fi
-            od
-        si
-
-        add(source: string, line: int) is
-            for (i, part) in source.split(['\n']) |> Ghul.Pipes.index() do
-                _text.append(part)
-                _text.append('\n')
-                _typed.add(if line == 0 then 0 else line + i fi)
-            od
-        si
-
-        /// Which line that was typed a line of the source is, or 0.
-        typed_line(line: int) -> int => if line >= 1 /\ line <= _typed.count then _typed[line - 1] else 0 fi
-    si
-
     /// - files: the shell's own files
     class LINE_PROGRAMS(files: FileSystems.Directory, tools: TOOLS, output: OUTPUT): Runner is
         // What the compiler, the linker and the libraries are in, and all that the first two can reach.
@@ -64,19 +21,56 @@ namespace Shell is
         BUILD_MEMORY: word static => 0x4800_0000w
         BUILD_MILLISECONDS: word static => 120_000w
 
-        run(source: string) -> Future is
-            let line = LINE_SOURCE(source)
+        // Where the values of variables are, for the shell and for the programs.
+        VALUES: string static => "{SYSTEM}/line/values"
 
+        _session: SESSION
+        _is_ready: bool
+
+        init(..) is _session = SESSION(VALUES) si
+
+        run(source: string) -> Future is
+            if !_is_ready then
+                await _start_empty()
+                _is_ready = true
+            fi
+
+            let line = _session.prepare(source)
+
+            if await _run(line) then
+                await _remove(_session.accept(line, await _values()))
+            else
+                await _remove(line.variables |> Ghul.Pipes.map(v => v.path))
+            fi
+        si
+
+        // Values from the last time the machine was on are of no use without what declared them.
+        _start_empty() -> Future is
+            await files.make_directory(VALUES)
+            await _remove(await _values())
+        si
+
+        _values() -> Future[LIST[string]] => _names_in(VALUES)
+
+        _remove(paths: Collections.Iterable[string]) -> Future is
+            // One that a program didn't leave isn't there, which is fine.
+            for path in paths do
+                await files.remove(path)
+            od
+        si
+
+        // Gives whether it did all that it says.
+        _run(line: LINE) -> Future[bool] is
             if let why = await _write("{SYSTEM}/{SOURCE}", line.text) then
                 write_line("the line can't be compiled: {why}")
-                return
+                return false
             fi
 
             // What was made last time mustn't be run if this isn't made.
             await files.remove("{SYSTEM}/{PROGRAM}")
 
             if !await _build("compiler", ["@line-arguments"], line) then
-                return
+                return false
             fi
 
             let arguments = LIST(["--base", "0x8000000000", "-o", PROGRAM])
@@ -84,25 +78,37 @@ namespace Shell is
             arguments.add_range(await _objects())
 
             if !await _build("link", arguments, line) then
-                return
+                return false
             fi
 
             if let problem = await tools.start("{SYSTEM}/{PROGRAM}", [], tools.uses(true)) then
                 write_line("the line {problem}")
+                return false
             fi
+
+            return true
         si
 
         // The objects that every program has, and the line's own.
         _objects() -> Future[LIST[string]] is
+            let result = await _names_in("{SYSTEM}/parts")
+
+            result.add("line/program.o")
+
+            return result |> Ghul.Pipes.map(p => if p.starts_with("{SYSTEM}/") then p.substring(SYSTEM.length + 1) else p fi) |> LIST()
+        si
+
+        // The paths of what a directory has.
+        _names_in(directory: string) -> Future[LIST[string]] is
             let result = LIST[string]()
             let after mut = ""
 
             do
-                let some = await files.list("{SYSTEM}/parts", after)
+                let some = await files.list(directory, after)
 
                 if let ok: Result.OK[LIST[FileSystems.Entry], Error] = some /\ ok.value.count > 0 then
                     for entry in ok.value do
-                        result.add("parts/{entry.name}")
+                        result.add("{directory}/{entry.name}")
                         after = entry.name
                     od
                 else
@@ -110,13 +116,11 @@ namespace Shell is
                 fi
             od
 
-            result.add("line/program.o")
-
             return result
         si
 
         // Runs one of the tools that build a program, and shows what it reported if it failed.
-        _build(name: string, arguments: Collections.Iterable[string], line: LINE_SOURCE) -> Future[bool] is
+        _build(name: string, arguments: Collections.Iterable[string], line: LINE) -> Future[bool] is
             output.clear()
 
             let problem = await tools.start("{SYSTEM}/{name}", arguments, USES(SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, output.service))
@@ -165,22 +169,30 @@ namespace Shell is
         /// Gives the errors in a report, with the places in the line's own source as places in what was typed.
         ///
         /// - path: what the compiler calls the line's source
-        errors(report: string, path: string, line: LINE_SOURCE) -> LIST[string] static is
+        errors(report: string, path: string, line: LINE) -> LIST[string] static is
             let result = LIST[string]()
+            let elsewhere = LIST[string]()
 
             for text in report.split(['\n']) do
                 if text.starts_with("{path}: ") /\ text.contains(": error: ") then
-                    result.add(_placed(text.substring(path.length + 2), line))
+                    let (error, is_placed) = _placed(text.substring(path.length + 2), line)
+
+                    if !is_placed then
+                        elsewhere.add(error)
+                    elif !result.contains(error) then
+                        result.add(error)
+                    fi
                 elif text.contains("error: ") \/ text.starts_with("ghul-link: ") \/ text.starts_with("program stopped") then
                     result.add(text)
                 fi
             od
 
-            result
+            // An error in what was typed is often one in what the shell made from it too.
+            if result.count > 0 then result else elsewhere fi
         si
 
-        // From `12,5..12,9: error: why`, or with one place, to `line 2: why`.
-        _placed(text: string, line: LINE_SOURCE) -> string static is
+        // From `12,5..12,9: error: why`, or with one place, to `line 2: why`, and whether it was in what was typed.
+        _placed(text: string, line: LINE) -> (string, bool) static is
             let end = text.index_of(": error: ")
             let comma = text.index_of(',')
             let why = text.substring(end + 9)
@@ -191,11 +203,13 @@ namespace Shell is
                 let typed = line.typed_line(number)
 
                 if typed > 0 then
-                    return "line {typed}: {why}"
+                    return ("line {typed}: {why}", true)
+                elif let variable = line.kept_at(number) then
+                    return ("{variable} can't be kept: write its type, because it isn't only what it is first given", false)
                 fi
             fi
 
-            why
+            (why, false)
         si
     si
 si
