@@ -1,0 +1,159 @@
+// Programs that programs start. One that is started is given part of what whoever started it may
+// have, so starting others never gets a program more. It runs until it ends, or whoever started
+// it does or closes the handle for it.
+namespace Children is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Programs.PROGRAM
+
+    /// The most bytes in the names of the handles a program is started with.
+    LONGEST_NAMES: word => 0x400w
+
+    // What `ending` gives.
+    IS_RUNNING: word => -1w
+    EXITED: word => 0x1_0000_0000w
+    WAS_STOPPED: word => 0x2_0000_0000w
+
+    /// The right to stop a program, and to know how it ended.
+    class CHILD(program: PROGRAM, owner: PROGRAM): Messages.Thing is
+        super()
+
+        /// Its owner's handle.
+        handle: word public
+
+        _is_closed: bool
+
+        can_pass: bool => false
+
+        /// How it ended: IS_RUNNING, WAS_STOPPED, or EXITED and its status.
+        ending: word =>
+            if let how = program.ending then
+                case how
+                when e: Programs.Ending.EXITED then EXITED | (word(e.status) & 0xFFFF_FFFFw)
+                else WAS_STOPPED
+                esac
+            else
+                IS_RUNNING
+            fi
+
+        close() is
+            _is_closed = true
+            Programs.stop_soon(program)
+        si
+
+        /// Called when it has ended, and its memory has been given back.
+        ended() is
+            if owner.ending? then
+                return
+            fi
+
+            owner.used = owner.used - program.limits.memory
+
+            // What it didn't use of its time.
+            if owner.limits.time != 0w then
+                let left = program.limits.time * 1000w - program.time
+
+                owner.time = owner.time - (if left > 0w then left else 0w fi)
+            fi
+
+            if !_is_closed then
+                owner.tell(Messages.EVENT(Messages.ENDED, null, null, handle, Messages.BODY(0w, 0w), []))
+            fi
+        si
+    si
+
+    /// Starts a program for the running one. Gives a handle for it, or says why not.
+    ///
+    /// - what: nine words. The address of the executable and its length; the word that the program is
+    ///   started with; its limits, of memory in bytes and of time in milliseconds; the address of the names of its
+    ///   handles, each with a zero byte after it, and their length; and the address of the handles, and
+    ///   how many there are
+    start(owner: PROGRAM, what: word) -> (handle: word, why: string) is
+        let limits = Programs.LIMITS(read[word](what, 24), read[word](what, 32))
+        let names = _names(read[word](what, 40), read[word](what, 48))
+        let handles = read[word](what, 56)
+        let count = int(read[word](what, 64))
+        let things = Messages.named(owner, handles, count, true)
+
+        if names.count != count then
+            return (0w, "its handles don't each have a name")
+        fi
+
+        if !things? then
+            return (0w, "it was given a handle that can't be passed to it")
+        fi
+
+        if limits.memory <= 0w \/ limits.memory > owner.limits.memory - owner.used then
+            return (0w, "there isn't enough memory")
+        fi
+
+        if limits.time < 0w \/ limits.time > 0x7FFF_FFFFw then
+            return (0w, "it can't have that much time")
+        fi
+
+        if owner.limits.time != 0w /\ (limits.time == 0w \/ limits.time * 1000w > owner.limits.time * 1000w - owner.time) then
+            return (0w, "there isn't enough time")
+        fi
+
+        if !owner.handles.has_room then
+            return (0w, "there are too many handles")
+        fi
+
+        try
+            let program = Programs.load(Programs.FILE(read[word](what, 0), read[word](what, 8)), read[word](what, 16), limits)
+            let child = CHILD(program, owner)
+
+            for i in 0..count do
+                if things[i].is_moved \/ !things[i].can_pass then
+                    owner.handles.remove(read[word](handles, i * 8))
+                fi
+
+                program.give(names[i], things[i])
+            od
+
+            owner.used = owner.used + limits.memory
+
+            if owner.limits.time != 0w then
+                owner.time = owner.time + limits.time * 1000w
+            fi
+
+            program.child = child
+            child.handle = owner.handles.add(child)
+            Programs.begin(program)
+
+            return (child.handle, "")
+        catch e: Executable.EXCEPTION
+            return (0w, e.message)
+        yrt
+    si
+
+    _names(address: word, length: word) -> Collections.LIST[string] is
+        let result = Collections.LIST[string]()
+        let bytes = Collections.LIST[ubyte]()
+
+        for i in 0..int(length) do
+            let byte = read[ubyte](address, i)
+
+            if byte == 0ub then
+                result.add(Text.Encoding.utf8.get_string(bytes.to_array()))
+                bytes.clear()
+            else
+                bytes.add(byte)
+            fi
+        od
+
+        result
+    si
+
+    /// Writes why a program wasn't started at `address`, and gives how many bytes that is.
+    explain(why: string, address: word, length: word) -> word is
+        let bytes = Text.Encoding.utf8.get_bytes(why)
+        let count = if word(bytes.count) > length then int(length) else bytes.count fi
+
+        for i in 0..count do
+            write(address, i, bytes[i])
+        od
+
+        word(count)
+    si
+si

@@ -71,7 +71,10 @@ namespace Programs is
         next: word public
 
         /// How many bytes it has.
-        used: word
+        used: word public
+
+        /// What tells the program that started it when it ends, or null if the kernel did.
+        child: Children.CHILD? public
 
         ending: Ending? public
 
@@ -146,6 +149,9 @@ namespace Programs is
                 ready_at = 0w
             fi
         si
+
+        /// Whether it hasn't been told of something that happened to a port.
+        has_events_for(port: Messages.PORT) -> bool => events |> Ghul.Pipes.any(e => e.port == port)
 
         /// Fails the calls to a port that it hasn't been told of.
         refuse_calls(port: Messages.PORT) is
@@ -244,6 +250,10 @@ namespace Programs is
             fi
 
             tables.release()
+
+            if let watched = child then
+                watched.ended()
+            fi
         si
     si
 
@@ -254,6 +264,9 @@ namespace Programs is
     // Those that haven't ended, in the order of their turns.
     _started: Collections.LIST[PROGRAM]
 
+    // Those that are to be stopped before another runs.
+    _stopping: Collections.QUEUE[PROGRAM]
+
     // How many more milliseconds the running program has, or 0.
     _turn: word
 
@@ -261,6 +274,7 @@ namespace Programs is
     open(tables: Machine.PageTables) is
         kernel_tables = tables
         _started = Collections.LIST[PROGRAM]()
+        _stopping = Collections.QUEUE[PROGRAM]()
         Machine.calls_on()
     si
 
@@ -276,7 +290,34 @@ namespace Programs is
         file: FILE, argument: word, limits: LIMITS,
         handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
     ) -> PROGRAM is
+        try
+            let program = load(file, argument, limits)
+
+            for (name, thing) in handles do
+                program.give(name, thing)
+            od
+
+            begin(program)
+
+            return program
+        catch e: Executable.EXCEPTION
+            let program = PROGRAM(kernel_tables.for_program(), limits)
+
+            program.ending = Ending.REFUSED(e.message)
+            program.release()
+
+            return program
+        yrt
+    si
+
+    /// Has a program that was loaded run when it is its turn.
+    begin(program: PROGRAM) is _started.add(program) si
+
+    /// Loads an executable, and throws an `Executable.EXCEPTION` if it can't be run. The program that is running can use
+    /// the memory it is in.
+    load(file: FILE, argument: word, limits: LIMITS) -> PROGRAM is
         let program = PROGRAM(kernel_tables.for_program(), limits)
+        let is_loaded mut = false
 
         try
             let start = Executable.load(program, file.address, file.length)
@@ -289,15 +330,11 @@ namespace Programs is
 
             // As if it had been called, 8 bytes below a multiple of 16.
             Machine.new_program_state(program.state, start, STACK_END - 8w, argument)
-
-            for (name, thing) in handles do
-                program.give(name, thing)
-            od
-
-            _started.add(program)
-        catch e: Executable.EXCEPTION
-            program.ending = Ending.REFUSED(e.message)
-            program.release()
+            is_loaded = true
+        finally
+            if !is_loaded then
+                program.release()
+            fi
         yrt
 
         program
@@ -308,6 +345,8 @@ namespace Programs is
         while !program.ending? do
             _run_next()
         od
+
+        _stop_those()
 
         program.ending!
     si
@@ -323,15 +362,33 @@ namespace Programs is
 
     /// Ends a program, if it hasn't ended. The kernel calls this only while none runs.
     stop(program: PROGRAM) is
+        stop_soon(program)
+        _stop_those()
+    si
+
+    /// Ends a program before any runs again. Stopping one closes its handles, which can stop those that it
+    /// started, so doing that at once could take any amount of stack.
+    stop_soon(program: PROGRAM) is
         if !program.ending? then
-            program.ending = Ending.STOPPED
-            _started.remove(program)
-            program.release()
+            _stopping.enqueue(program)
         fi
+    si
+
+    _stop_those() is
+        while _stopping.count > 0 do
+            let program = _stopping.dequeue()
+
+            if !program.ending? then
+                program.ending = Ending.STOPPED
+                _started.remove(program)
+                program.release()
+            fi
+        od
     si
 
     // Gives the next program that can run its turn, or waits for an interrupt if none can.
     _run_next() is
+        _stop_those()
         Serial.tell()
         Devices.tell()
 
@@ -451,6 +508,9 @@ namespace Programs is
         _current!.ready_at = if milliseconds >= 0w /\ until >= now then until else 0x7FFF_FFFF_FFFF_FFFFw fi
         Machine.leave_program()
     si
+
+    /// How many programs have been started and haven't ended.
+    count: int => _started.count
 
     /// The program that is running.
     current: PROGRAM => _current!

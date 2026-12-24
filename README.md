@@ -10,8 +10,8 @@ It runs programs, each in an address space of its own and without the kernel's p
 is ordinary ghūl, with its own heap, collector, exceptions and futures. It
 writes through the console, which is a program too, and calls other programs with ordinary ghūl
 values. If it does something it can't, or runs for longer than it is allowed to, the kernel stops it, says
-why, and carries on. Programs take turns of 10 ms. They are held in the
-kernel's image.
+why, and carries on. Programs take turns of 10 ms. The first are held in the
+kernel's image, and they can start others from files.
 
 Files are on a virtio disk, which virtual machines have. The disk's driver and the file service are
 programs too.
@@ -63,6 +63,7 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
 - `tests/messages/`: programs that call each other.
 - `tests/console/`: programs that use the console, and what is typed at them.
 - `tests/files/`: programs that use files, and the disk.
+- `tests/starts/`: a program that starts others from a file.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
@@ -106,6 +107,13 @@ nothing above it. It can pass on a directory inside that, to be changed or only 
 What a program changes is on the disk after `save`, or by itself about a second later. If the machine
 goes off, the disk has everything as it was at one save, never a part of one. Every block has a checksum,
 so what the disk gives back wrongly is an error and not a wrong answer.
+
+## starting a program
+
+A program can start others with `Programs.start` (`program/programs.ghul`), from an executable that
+`FileSystems.load` reads from a file. It says which services the new one can call, which ports it receives calls at,
+and how much memory and time it can have. These come out of its own until the new one ends, so starting programs
+never gets it more. It is told how each one ends, and can stop it. Those still running when it ends are stopped too.
 
 ## an uncaught exception
 

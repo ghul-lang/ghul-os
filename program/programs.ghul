@@ -1,0 +1,188 @@
+// Starting other programs. One that this program starts has part of the memory and time that this
+// one may have, and only the handles it is given. It is stopped if this program ends first.
+namespace Programs is
+    use Collections.Iterable
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Interop.write
+    use Ghul.Result
+
+    /// How a program ended.
+    union Ending is
+        /// It asked to, with this status.
+        EXITED(status: int);
+        /// It was stopped, by whoever started it or by the kernel.
+        STOPPED;
+    si
+
+    /// Why a program wasn't started.
+    struct Refusal(why: string public): Ghul.Error;
+
+    /// What a program can use. Its memory comes out of this program's until it ends.
+    struct LIMITS(
+        /// Bytes of memory.
+        memory: word,
+        /// Milliseconds of running, or 0 for no limit. If this program has a limit, so must the
+        /// ones it starts, and that comes out of its own.
+        time: word
+    );
+
+    /// An executable, in memory of its own until it is closed. It can be started many times.
+    class FILE is
+        address: word
+        length: long
+
+        /// Takes memory for one that is `length` bytes long. Fill it with `put`.
+        init(length: long) is
+            self.length = length
+            address = if length > 0L then Calls.take_memory(word(length)) else 0w fi
+        si
+
+        /// Whether there was enough memory, and it hasn't been closed.
+        is_open: bool => address != 0w
+
+        put(start: long, bytes: LIST[ubyte]) is
+            assert is_open /\ start >= 0L /\ start <= length - long(bytes.count) else "that isn't in the file"
+
+            for i in 0..bytes.count do
+                write(address + word(start), i, bytes[i])
+            od
+        si
+
+        close() is
+            if is_open then
+                Calls.give_back_memory(address, word(length))
+                address = 0w
+            fi
+        si
+    si
+
+    /// A program that this one started.
+    class PROGRAM(handle: word) is
+        _ending: Ending?
+
+        // The tags of those that wait for it to end.
+        _waiting: LIST[word]
+
+        init(..) is
+            _waiting = LIST[word]()
+
+            // This keeps it until it has ended, whether or not anything else does.
+            Events.on_ended(handle, () is _end() si)
+        si
+
+        _end() is
+            let how = Calls.ending(handle)
+
+            _ending = if how < 0x2_0000_0000w then Ending.EXITED(int(how & 0xFFFF_FFFFw)) else Ending.STOPPED fi
+            Events.forget(handle)
+            Calls.close(handle)
+
+            for tag in _waiting do
+                Events.finish(tag, Events.EVENT(Events.ENDED, tag, 0w, Messages.MESSAGE([], [])))
+            od
+
+            _waiting.clear()
+        si
+
+        /// Gives how it ended, once it has.
+        wait() -> Future[Ending] is
+            if let how = _ending then
+                return how
+            fi
+
+            let (tag, ended) = Events.expect()
+
+            _waiting.add(tag)
+            await ended
+
+            return _ending ?? Ending.STOPPED
+        si
+
+        /// Stops it, and those that it started. If it has ended already, this does nothing.
+        stop() is
+            if !_ending? then
+                Calls.stop(handle)
+            fi
+        si
+    si
+
+    // Where the kernel is told what to start, and says why it couldn't: nine words, the handles, the names, and the
+    // reason.
+    HANDLES: word => 72w
+    NAMES: word => 256w
+    WHY: word => 0x800w
+
+    /// Starts a program.
+    ///
+    /// - argument: what it can read as `Program.argument`
+    /// - services: what it can call, with the names it knows them by. This program still can too
+    /// - ports: ports for it to receive calls at, which become its own. Make services for one first
+    start(
+        file: FILE, argument: word, limits: LIMITS, services: Iterable[(name: string, service: Messages.SERVICE)],
+        ports: Iterable[(name: string, port: Messages.PORT)]
+    ) -> Result[PROGRAM, Refusal] is
+        if !file.is_open then
+            return Result.ERROR(Refusal("there is no file"))
+        fi
+
+        let page = Calls.take_memory(Memory.PAGE)
+
+        if page == 0w then
+            return Result.ERROR(Refusal("there isn't enough memory"))
+        fi
+
+        let count mut = 0
+        let names = LIST[ubyte]()
+
+        let add = (name: string, handle: word) is
+            names.add_range(Text.Encoding.utf8.get_bytes(name))
+            names.add(0ub)
+
+            if count < Messages.MOST_HANDLES then
+                write(page + HANDLES, count * 8, handle)
+            fi
+
+            count = count + 1
+        si
+
+        for (name, service) in services do
+            add(name, service.handle.value)
+        od
+
+        for (name, port) in ports do
+            add(name, port.handle)
+        od
+
+        if count > Messages.MOST_HANDLES \/ names.count > 0x400 then
+            Calls.give_back_memory(page, Memory.PAGE)
+            return Result.ERROR(Refusal("it was given too many handles"))
+        fi
+
+        for i in 0..names.count do
+            write(page + NAMES, i, names[i])
+        od
+
+        for (i, value) in [
+            file.address, word(file.length), argument, limits.memory, limits.time,
+            page + NAMES, word(names.count), page + HANDLES, word(count)
+        ] |> Ghul.Pipes.index() do
+            write(page, i * 8, value)
+        od
+
+        let handle = Calls.start(page, page + WHY, Memory.PAGE - WHY)
+        let why = if handle < 0w then Text.Encoding.utf8.get_string([Ghul.Interop.read[ubyte](page + WHY, i) for i in 0..int(-handle)]) else "" fi
+
+        Calls.give_back_memory(page, Memory.PAGE)
+
+        if handle <= 0w then
+            return Result.ERROR(Refusal(why))
+        fi
+
+        for (_, port) in ports do
+            port.was_given()
+        od
+
+        return Result.OK(PROGRAM(handle))
+    si
+si

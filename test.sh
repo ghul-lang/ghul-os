@@ -16,6 +16,7 @@
 # - volume: the format of files on a disk, on Linux
 # - files: the disk and file services, on a machine started twice with the same disk, which is
 #   then checked on Linux
+# - starts: programs that start others, from a file
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,6 +64,9 @@ check() {
         files)   file="$here/tests/run-files.ghul"; rtti=1; services="disk files"; disk="$out/disk.img"
                  run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/tests/files/program.ghul"
                  mapfile -t expected < "$here/tests/files/expected" ;;
+        starts)  file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
+                 run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/tests/starts/program.ghul"
+                 mapfile -t expected < "$here/tests/starts/expected" ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
@@ -78,7 +82,11 @@ check() {
 
     if [[ -n "$disk" ]]; then
         "$here/files/image.sh" "$disk" make 4096 || return 1
-        OUT="$out" DISK="$disk" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/first" 2>&1
+        if [[ "$name" == starts ]]; then
+            "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
+        else
+            OUT="$out" DISK="$disk" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/first" 2>&1
+        fi
     fi
 
     # The firmware writes to the same port first.
@@ -111,7 +119,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format volume hello damaged several messages console files)
+    names=(format volume hello damaged several messages console files starts)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

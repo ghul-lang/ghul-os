@@ -24,6 +24,9 @@ namespace Calls is
     MAP_DEVICE: word => 0x212w
     TAKE_DEVICE_MEMORY: word => 0x213w
     MEMORY_ALLOWED: word => 0x214w
+    START: word => 0x215w
+    ENDING: word => 0x216w
+    STOP: word => 0x217w
 
     /// Does what the running program asks. Nothing it passes is trusted. A word has a sign,
     /// so a check that a number isn't too large has to check that it isn't negative too.
@@ -186,6 +189,39 @@ namespace Calls is
         elif number == MEMORY_ALLOWED then
             // Gives how many more bytes the program can have.
             return program.limits.memory - program.used
+        elif number == START then
+            // Starts a program, which the words at `a` describe as `Children.start` has them. Gives a
+            // handle for it, or, if it can't, how many bytes there are at `b` of why, negated. They are at
+            // most `c`.
+            if
+                !_allows(a, 72w, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
+                !_allows(read[word](a, 40), read[word](a, 48), false, place)
+            then
+                return 0w
+            fi
+
+            let count = read[word](a, 64)
+
+            if count < 0w \/ count > word(Messages.MOST_PASSED) \/ read[word](a, 48) > Children.LONGEST_NAMES then
+                Programs.stop_for("a kernel call was given too many handles", place)
+                return 0w
+            fi
+
+            if !_allows(read[word](a, 56), count * 8w, false, place) then
+                return 0w
+            fi
+
+            let (handle, why) = Children.start(program, a)
+
+            return if handle != 0w then handle else -Children.explain(why, b, c) fi
+        elif number == ENDING then
+            // How the program that `a` is a handle for ended, as `Children` has it.
+            return if let child: Children.CHILD = program.handles.find(a) then child.ending else Children.IS_RUNNING fi
+        elif number == STOP then
+            // Stops the program that `a` is a handle for.
+            if let child: Children.CHILD = program.handles.find(a) then
+                Programs.stop_soon(child.program)
+            fi
         else
             Programs.stop_for("it made a kernel call that this kernel doesn't have", place)
         fi

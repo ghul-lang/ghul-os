@@ -1,0 +1,75 @@
+// Runs a program that starts others from a file.
+namespace Kernel is
+    use default
+    use Messages.PORT
+    use Messages.SERVICE
+
+    // A virtio disk.
+    DISK: word => 0x1042_1AF4w
+
+    run() is
+        let held = Memory.free + Memory.used
+
+        together()
+
+        // The disk's memory stays its own.
+        Console.write_line("kernel: {if Memory.free + Memory.used >= held - Devices.MOST_MEMORY then "has all its memory" else "lost memory" fi}")
+        Console.write_line("kernel: works")
+    si
+
+    limits() -> Programs.LIMITS => Programs.LIMITS(0x200_0000w, 0w)
+
+    serial() -> (string, Messages.Thing) is
+        let serial: Messages.Thing = Serial.DEVICE(false)
+
+        ("serial", serial)
+    si
+
+    start_disk(port: PORT) -> Programs.PROGRAM is
+        let device: Messages.Thing = Devices.find(DISK)!
+        let port_thing: Messages.Thing = port
+
+        Programs.start(Programs.file("disk"), 0w, limits(), [serial(), ("device", device), ("port", port_thing)])
+    si
+
+    start_files(disk: PORT, port: PORT) -> Programs.PROGRAM is
+        let service: Messages.Thing = SERVICE(disk, 1w)
+        let port_thing: Messages.Thing = port
+
+        Programs.start(Programs.file("files"), 0w, limits(), [serial(), ("disk", service), ("port", port_thing)])
+    si
+
+    start(argument: word, files: PORT, console: PORT, time: word) -> Programs.Ending is
+        let service: Messages.Thing = SERVICE(files, argument)
+        let console_service: Messages.Thing = SERVICE(console, argument)
+
+        Programs.wait_for(Programs.start(Programs.file("program"), argument, Programs.LIMITS(0x400_0000w, time), [("files", service), ("console", console_service)]))
+    si
+
+    ending(how: Programs.Ending) -> string =>
+        case how
+        when e: Programs.Ending.EXITED then "ended with {e.status}"
+        when s: Programs.Ending.STOPPED then "was stopped"
+        when r: Programs.Ending.REFUSED then "wasn't run: {r.why}"
+        esac
+
+    together() is
+        let disk = PORT()
+        let files = PORT()
+        let console = PORT()
+        let console_thing: Messages.Thing = console
+        let disk_service = start_disk(disk)
+        let file_service = start_files(disk, files)
+        let console_service = Programs.start(Programs.file("console"), 0w, limits(), [serial(), ("port", console_thing)])
+
+        Console.write_line("the first {ending(start(1w, files, console, 0w))}")
+        Programs.run_for(100w)
+        Console.write_line("left running: {Programs.count - 3}")
+
+        // One with a limit on its time.
+        Console.write_line("the second {ending(start(2w, files, console, 20_000w))}")
+        Programs.stop(file_service)
+        Programs.stop(disk_service)
+        Programs.stop(console_service)
+    si
+si

@@ -34,12 +34,14 @@ namespace Messages is
     // failed, how many bytes there are, and how many handles. The handles are at HANDLES_AT and
     // the bytes at BYTES. ARRIVED, that there is something at the serial port, has only its kind, and
     // INTERRUPT, that a device has interrupted, has the device's handle in place of the number.
+    // ENDED, that a program it started has ended, has the handle for that one there.
     CALLED: word => 1w
     ANSWERED: word => 2w
     FAILED: word => 3w
     UNREACHABLE: word => 4w
     ARRIVED: word => 5w
     INTERRUPT: word => 6w
+    ENDED: word => 7w
     HANDLES_AT: word => 64w
     BYTES: word => 256w
     BUFFER: word => BYTES + LONGEST
@@ -50,6 +52,10 @@ namespace Messages is
 
         /// Whether it can be passed to another program.
         can_pass: bool => true
+
+        /// Whether a program can give it to one that it starts, if it can't pass it otherwise. Then it
+        /// doesn't have it any more.
+        can_give: bool => false
 
         /// Whether passing it leaves its program without it.
         is_moved: bool => false
@@ -74,6 +80,9 @@ namespace Messages is
         services: int public
 
         can_pass: bool => false
+
+        // The calls in it would be lost.
+        can_give: bool => if let program = owner then !program.has_events_for(self) else false fi
 
         init() is super.init() si
 
@@ -250,6 +259,9 @@ namespace Messages is
             -1
         si
 
+        /// Whether there can be another.
+        has_room: bool => count < MOST_HANDLES
+
         find(handle: word) -> Thing? is
             let place = _place(handle)
 
@@ -289,20 +301,20 @@ namespace Messages is
 
     /// Gives what a program's handles name, or null if it can't pass one of them.
     ///
-    /// - except: a handle that isn't among them
-    _named(program: PROGRAM, handles: word, count: int, except: word) -> Collections.LIST[Thing]? is
+    /// - is_start: whether it is to a program that it starts
+    named(program: PROGRAM, handles: word, count: int, is_start: bool) -> Collections.LIST[Thing]? is
         let things = Collections.LIST[Thing]()
 
         for i in 0..count do
             let handle = read[word](handles, i * 8)
             let thing = program.handles.find(handle)
 
-            if !thing? \/ !thing.can_pass \/ handle == except then
+            if !thing? \/ !(thing.can_pass \/ (is_start /\ thing.can_give)) then
                 return null
             fi
 
             // One that is moved can't be there twice.
-            if thing.is_moved then
+            if thing.is_moved \/ !thing.can_pass then
                 for j in 0..i do
                     if read[word](handles, j * 8) == handle then
                         return null
@@ -344,7 +356,7 @@ namespace Messages is
             return TOO_LONG
         fi
 
-        let things = _named(program, handles, count, 0w)
+        let things = named(program, handles, count, false)
 
         if !things? then
             return BAD_HANDLE
@@ -391,9 +403,10 @@ namespace Messages is
             return TOO_LONG
         fi
 
-        let things = _named(program, handles, count, handle)
+        let things = named(program, handles, count, false)
 
-        if !things? then
+        // It can't carry itself.
+        if !things? \/ things |> Ghul.Pipes.any(t => t == found) then
             return BAD_HANDLE
         fi
 

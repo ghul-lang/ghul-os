@@ -16,6 +16,7 @@ namespace Events is
     UNREACHABLE: word => 4w
     ARRIVED: word => 5w
     INTERRUPT: word => 6w
+    ENDED: word => 7w
     HANDLES_AT: word => 64w
     BYTES: word => 256w
 
@@ -30,8 +31,8 @@ namespace Events is
 
     _ports: MAP[word, Messages.PORT]
 
-    // What is called when a device has interrupted, by its handle.
-    _devices: MAP[word, () -> void]
+    // What is called when a device has interrupted or a program has ended, by its handle.
+    _tells: MAP[word, () -> void]
 
     /// Called when something has arrived at the serial port, if the program was given it to read.
     on_arrived: (() -> void)? public
@@ -42,8 +43,8 @@ namespace Events is
     open() is
         _awaited = MAP[word, (EVENT?) -> void]()
         _ports = MAP[word, Messages.PORT]()
-        _devices = MAP[word, () -> void]()
-        _incoming = Calls.take_memory(BYTES + word(Messages.LONGEST))
+        _tells = MAP[word, () -> void]()
+        _incoming = Memory.take_needed(BYTES + word(Messages.LONGEST))
     si
 
     /// Has calls to a port given to it.
@@ -51,7 +52,13 @@ namespace Events is
 
     /// Has something called when a device that the program was given has interrupted, perhaps more than
     /// once since the last time.
-    on_interrupt(device: word, tell: () -> void) is _devices[device] = tell si
+    on_interrupt(device: word, tell: () -> void) is _tells[device] = tell si
+
+    /// Has something called when a program that this one started has ended.
+    on_ended(program: word, tell: () -> void) is _tells[program] = tell si
+
+    /// Has nothing more called for a device or a program.
+    forget(handle: word) is _tells.remove(handle) si
 
     remove_port(port: Messages.PORT) is _ports.remove(port.handle) si
 
@@ -120,9 +127,9 @@ namespace Events is
 
             if kind == ANSWERED \/ kind == FAILED then
                 finish(event.tag, event)
-            elif kind == INTERRUPT then
-                if _devices.contains_key(event.number) then
-                    _devices[event.number]()
+            elif kind == INTERRUPT \/ kind == ENDED then
+                if _tells.contains_key(event.number) then
+                    _tells[event.number]()
                 fi
             elif kind == ARRIVED then
                 if let tell = on_arrived then
