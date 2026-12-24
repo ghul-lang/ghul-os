@@ -4,7 +4,7 @@
 #   GHUL_COMPILER   the native compiler (default: the newest ghul-cli has installed)
 #   GHUL_LLVM       ghul-llvm (default: the newest in ghul's native gate cache)
 #   GHUL_RUNTIME    a ghul-runtime checkout (default: ../ghul-runtime)
-#   PROGRAM         the file that declares Kernel.run (default: src/hello.ghul)
+#   PROGRAM         the file that declares Kernel.run (default: tests/run-hello.ghul)
 #   RUN             a ghūl program for the kernel to run, and any assembly for it (default:
 #                   none). It is linked as out/program/program.elf and held in the kernel
 #                   as "program"
@@ -23,14 +23,14 @@ out="${OUT:-$here/out}"
 machine="$here/machine/x86-64"
 mkdir -p "$out/esp/EFI/BOOT"
 
-mapfile -t sources < <(ls "$here"/{src,common}/*.ghul "$machine"/{,common/}*.ghul | grep -v -e '/hello\.ghul$' -e '/system\.ghul$')
+mapfile -t sources < <(ls "$here"/{src,common}/*.ghul "$machine"/{,common/}*.ghul | grep -v '/system\.ghul$')
 
 # An interrupt can arrive while the kernel allocates, the collector calls the next two, and
 # what calls the last doesn't expect a collection. What reports a fault mustn't allocate
 # either, but it can't be checked, because LLVM can't tell that reading its text won't throw.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write" \
 NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear model_register model_register_set" \
-    compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/src/hello.ghul"}
+    compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/tests/run-hello.ghul"}
 
 objects=("$out/program.o")
 : > "$out/programs.inc"

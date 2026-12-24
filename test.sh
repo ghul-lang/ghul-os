@@ -108,6 +108,16 @@ check() {
         return
     fi
 
+    if [[ "$name" == projects ]]; then
+        mkdir -p "$out"
+        if ! "$here/projects.sh" > "$out/log" 2>&1; then
+            echo "failed: $name:"; tail -20 "$out/log"
+            return 1
+        fi
+        echo "passed: $name"
+        return
+    fi
+
     if [[ "$name" == shell-source ]]; then
         mkdir -p "$out"
         if ! take_apart "$out" > "$out/log" 2>&1; then
@@ -122,7 +132,7 @@ check() {
     [[ "$name" == without-llvm-* ]] && { export WITHOUT_LLVM=1; name="${name#without-llvm-}"; }
 
     case "$name" in
-        hello)   file="$here/src/hello.ghul"; expected=('hello from ghūl') ;;
+        hello)   file="$here/tests/run-hello.ghul"; expected=('hello from ghūl') ;;
         works/*) file="$here/tests/probe.ghul $here/tests/$name.ghul"; expected=('probe: works') ;;
         programs/*) file="$here/tests/run-program.ghul"; run="$here/tests/$name.ghul"
                  [[ -e "$here/tests/$name.s" ]] && run="$run $here/tests/$name.s"
@@ -244,7 +254,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format bigint volume hello damaged several messages console files starts lends image system shell shell-source library links)
+    names=(projects format bigint volume hello damaged several messages console files starts lends image system shell shell-source library links)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")
