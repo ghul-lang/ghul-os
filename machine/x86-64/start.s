@@ -76,6 +76,9 @@ address machine_code_end, code_end
 address machine_stack_guard, stack_guard
 address machine_stack_end, stack_top
 
+# The collector reads the stack up to here.
+address "$libghul_stack_high", stack_top
+
 address machine_call_table, call_table
 address machine_throw_null_reference, null_reference_used
 

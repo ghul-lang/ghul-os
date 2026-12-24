@@ -5,6 +5,7 @@
 .globl _start
 _start:
     and     $-16, %rsp
+    mov     %rsp, stack_high(%rip)
     call    program_start
     call    "$ghul_entry"
     mov     %eax, %ebx
@@ -75,3 +76,14 @@ address machine_throw_null_reference, null_reference_used
 .globl "$ghul_host_monotonic_milliseconds"
 "$ghul_host_monotonic_milliseconds":
     jmp     host_milliseconds
+
+# The collector reads the stack up to here. Nothing above it holds a reference.
+.globl "$libghul_stack_high"
+"$libghul_stack_high":
+    mov     stack_high(%rip), %rax
+    ret
+
+.section .bss
+.balign 8
+stack_high:
+    .skip   8

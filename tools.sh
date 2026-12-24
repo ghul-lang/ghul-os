@@ -10,6 +10,11 @@ newest() {
     done | sort -V | tail -1 | cut -d' ' -f2-
 }
 
+# is_at_least <file> <version>: whether the version in the path is that or a later one.
+is_at_least() {
+    [[ "$1" =~ /v?([0-9]+(\.[0-9]+)+)/ && "$(printf '%s\n' "$2" "${BASH_REMATCH[1]}" | sort -V | head -1)" == "$2" ]]
+}
+
 # fetched <repository> <version>: the directory of that release, in out/fetched, and fetches it
 # first if it isn't there. Tests build at once, so only one of them fetches.
 fetched() {
@@ -33,7 +38,9 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # What each variable names, or else what this machine has, or else what `ghul` installs and
 # the releases below.
 LINK_VERSION=0.1.3
-RUNTIME_VERSION=64.0.1
+# The oldest that can build the runtime's collector.
+LLVM_VERSION=1.26.0
+RUNTIME_VERSION=64.1.0
 
 if [[ -z "${GHUL_COMPILER:-}" ]]; then
     GHUL_COMPILER="$(find_compiler)"
@@ -42,7 +49,7 @@ fi
 
 if [[ -z "${GHUL_LLVM:-}" ]]; then
     GHUL_LLVM="$(find_llvm)"
-    [[ -n "$GHUL_LLVM" ]] || { ghul install llvm >&2; GHUL_LLVM="$(find_llvm)"; }
+    is_at_least "$GHUL_LLVM" "$LLVM_VERSION" || { ghul install llvm >&2; GHUL_LLVM="$(find_llvm)"; }
 fi
 
 if [[ -z "${GHUL_RUNTIME:-}" ]]; then
