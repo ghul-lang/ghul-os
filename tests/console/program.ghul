@@ -1,0 +1,151 @@
+// The programs of run-console.ghul: what the kernel started one for says which it is.
+use default
+use Concurrency.Future
+use Terminals.Line
+use Terminals.Style
+
+terminal() -> Future[Terminals.Terminal] is
+    return await Terminals.connect(Program.service("console"))!
+si
+
+lines(name: string) is
+    // The other program runs while these are half written.
+    for i in 0..20 do
+        IO.Std.write("{name}{i} ")
+        Calls.sleep(5w)
+        write_line("{repeat(name, 40) |> string()}.")
+    od
+
+    for i in 20..200 do
+        write_line("{name}{i} {repeat(name, 40) |> string()}.")
+    od
+si
+
+typed() -> Future is
+    let terminal = await terminal()
+
+    write_line("{await terminal.write(Line("plain", Style.PLAIN, null))}")
+    write_line("{await terminal.write(Line("ghūl 🙂", Style.COLOR(1ub, 2ub, 3ub), 4))}")
+
+    // Two at once: the first line typed is for the one that asked first.
+    let first = terminal.read_line("first? ")
+    let second = terminal.read_line("second? ")
+
+    await Concurrency.sleep(400)
+    write_line("written while a line is typed")
+    write_line("first was {await first}")
+    write_line("second was {await second}")
+si
+
+unfinished() is
+    IO.Std.write("half")
+    IO.Std.write(" a line")
+si
+
+/// Asks, and ends before there is an answer.
+ends() -> Future is
+    let terminal = await terminal()
+    let line = terminal.read_line("too late? ")
+
+    await Concurrency.sleep(600)
+si
+
+asks() -> Future is
+    let line = await (await terminal()).read_line("name? ")
+
+    write_line("hello {line!}")
+si
+
+/// Connects with other types, and without the format.
+others() -> Future is
+    let service = Program.service("console")
+    let old = Connections.OPERATIONS()
+
+    old.operation[Old.Line, long]("write")
+    write_line("other result: {await Connections.connect(service, old)}")
+
+    let other = Connections.OPERATIONS()
+
+    other.operation[string, int]("clear")
+    other.operation[Old.Line, int]("write")
+
+    let connection = (await Connections.connect(service, other))!
+
+    write_line("{await connection.call[Old.Line, int]("write", Old.Line(Old.Style.COLOR(3ub, 2ub, 1ub), Ghul.MAYBE[string]("x"), "from an old one"))}")
+    write_line("{await connection.call[Old.Line, int]("write", Old.Line(Old.Style.BOLD, Ghul.MAYBE[string](), "bold"))}")
+    write_line("{await connection.call[string, int]("clear", "all")}")
+
+    let bare = Connections.OPERATIONS()
+
+    bare.operation[Old.Bare, int]("write")
+    write_line("bare: {await Connections.connect(service, bare)}")
+
+    for bytes in [LIST[ubyte](), LIST[ubyte]([9ub, 9ub]), LIST[ubyte]([1ub, 1ub, 200ub, 1ub])] do
+        write_line("{(await service.call(bytes))!.bytes.count > 10}")
+    od
+
+    // Whatever is sent on a connection is answered.
+    for length in 0..12 do
+        let bytes = [ubyte(i * 37 % 5) for i in 0..length]
+
+        (await connection.service.call(bytes))!
+    od
+
+    // More connections than there can be.
+    let held = LIST[Connections.CONNECTION]()
+
+    do
+        let more = await Connections.connect(service, bare_reader())
+
+        if let failed: Ghul.Result.ERROR[Connections.CONNECTION, Connections.Error] = more then
+            write_line("after many: {held.count > 900} {failed.error}")
+            break
+        fi
+
+        held.add(more!)
+    od
+
+    for one in held do
+        one.close()
+    od
+
+    await Concurrency.sleep(50)
+    write_line("after closing them: {(await Connections.connect(service, bare_reader()))?}")
+si
+
+bare_reader() -> Connections.OPERATIONS is
+    let result = Connections.OPERATIONS()
+
+    result.operation[string, string]("read_line")
+    result
+si
+
+writes() is
+    // It goes on when there is no console any more.
+    for i in 0..100 do
+        write_line("still {i}")
+        Calls.sleep(5w)
+    od
+si
+
+reads() -> Future[int] is
+    let line = await (await terminal()).read_line("nobody will answer? ")
+
+    return if "{line}".contains("CLOSED") then 5 else 6 fi
+si
+
+entry() -> Future[int] is
+    case Program.argument
+    when 1w then lines("a")
+    when 2w then lines("b")
+    when 3w then await typed()
+    when 4w then await ends()
+    when 5w then await asks()
+    when 6w then await others()
+    when 7w then writes()
+    when 9w then unfinished()
+    else return await reads()
+    esac
+
+    return 0
+si

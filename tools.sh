@@ -69,9 +69,17 @@ build_program() {
         if [[ "$file" == *.s ]]; then assembly+=("$file"); else sources+=("$file"); fi
     done
 
+    # The format uses reflection, on types marked @reflected() and those they reach.
+    local libraries="common program machine/x86-64/common" flags=()
+    if [[ -n "${RTTI:-}" ]]; then
+        libraries="$libraries format connection"
+        flags=(--rtti-roots)
+        sources+=("$root"/{format,connection}/*.ghul)
+    fi
+
     NO_ALLOCATE="Memory.take Memory.give_back Console.write_text Events._milliseconds" \
-    NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="common program machine/x86-64/common" \
-        compile_object "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}"
+    NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
+        compile_object "$directory" "$root"/{common,program}/*.ghul "$machine"/common/*.ghul "${sources[@]}" "${flags[@]}"
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"

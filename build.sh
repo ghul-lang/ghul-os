@@ -7,6 +7,9 @@
 #   PROGRAM         the file that declares Kernel.run (default: src/hello.ghul)
 #   RUN             a ghūl program for the kernel to run, and any assembly for it (default:
 #                   none). It is linked as out/program/program.elf and held in the kernel
+#                   as "program"
+#   RTTI            1 if that program uses format/ and connection/
+#   SERVICES        the names of programs in services/ for the kernel to have too
 #   GHUL_LINK       ghul-link (default: ../ghul-link/command/out/native/ghul-link)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
@@ -30,16 +33,21 @@ NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear model_register
     compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/src/hello.ghul"}
 
 objects=("$out/program.o")
-held=()
+: > "$out/programs.inc"
 
 if [[ -n "${RUN:-}" ]]; then
     build_program "$out/program" $RUN
-    held=(--defsym WITH_PROGRAM=1 -I "$out/program")
+    echo "program \"program\", \"$out/program/program.elf\"" >> "$out/programs.inc"
 fi
+
+for name in ${SERVICES:-}; do
+    RTTI=1 build_program "$out/$name" "$here/services/$name"/*.ghul
+    echo "program \"$name\", \"$out/$name/program.elf\"" >> "$out/programs.inc"
+done
 
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" "${held[@]}" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" -I "$out" "$file" -o "$object"
     objects+=("$object")
 done
 

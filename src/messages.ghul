@@ -31,11 +31,12 @@ namespace Messages is
     // What a program is told, in words at the start of the buffer it waits with: the kind, the
     // port's handle, the reply's handle or the call's tag, the service's number or why it
     // failed, how many bytes there are, and how many handles. The handles are at HANDLES_AT and
-    // the bytes at BYTES.
+    // the bytes at BYTES. ARRIVED, that there is something at the serial port, has only its kind.
     CALLED: word => 1w
     ANSWERED: word => 2w
     FAILED: word => 3w
     UNREACHABLE: word => 4w
+    ARRIVED: word => 5w
     HANDLES_AT: word => 64w
     BYTES: word => 256w
     BUFFER: word => BYTES + LONGEST
@@ -144,12 +145,14 @@ namespace Messages is
         BODY(run, length)
     si
 
+    ///
+    /// - tag: what the caller knows the answer by, or 0 if it doesn't want one
     class CALL(caller: PROGRAM, tag: word) is
         /// Gives the caller its answer.
         answer(body: BODY, things: Collections.LIST[Thing]) is
             let event = EVENT(ANSWERED, self, null, 0w, body, things)
 
-            if caller.ending? then
+            if caller.ending? \/ tag == 0w then
                 event.drop()
             elif caller.held + body.size > MOST_BYTES then
                 event.drop()
@@ -161,7 +164,7 @@ namespace Messages is
 
         /// Tells the caller that there won't be one.
         fail(why: word) is
-            if !caller.ending? then
+            if !caller.ending? /\ tag != 0w then
                 caller.tell(EVENT(FAILED, self, null, why, BODY(0w, 0w), []))
             fi
         si
@@ -314,7 +317,8 @@ namespace Messages is
     /// Sends a call from the running program, which can use the bytes. Gives why it couldn't,
     /// or NONE.
     ///
-    /// - tag: what the program will know the answer by
+    /// - tag: what the program will know the answer by, or 0 if it doesn't want one. Then the call
+    ///   doesn't count towards MOST_CALLS
     /// - handles: where the handles it passes are
     send(program: PROGRAM, handle: word, tag: word, address: word, length: word, handles: word, count: int) -> word is
         let service = cast SERVICE?(program.handles.find(handle))
@@ -341,7 +345,7 @@ namespace Messages is
 
         let size = BODY(0w, length).size
 
-        if program.unanswered == MOST_CALLS \/ program.held + size > MOST_BYTES then
+        if tag != 0w /\ program.unanswered == MOST_CALLS \/ program.held + size > MOST_BYTES then
             return TOO_MANY
         fi
 
@@ -351,7 +355,10 @@ namespace Messages is
             return NO_MEMORY
         fi
 
-        program.unanswered = program.unanswered + 1
+        if tag != 0w then
+            program.unanswered = program.unanswered + 1
+        fi
+
         program.held = program.held + size
         _pass(program, handles, things)
         owner.tell(EVENT(CALLED, CALL(program, tag), service.port, service.number, body, things))

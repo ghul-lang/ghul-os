@@ -1,0 +1,244 @@
+// The console service. It has the serial port to itself, and every other program's text goes
+// through it.
+namespace Terminals is
+    use default
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+
+    /// A program that waits for a line.
+    class READING(client: CLIENT, prompt: string) is
+        line: Future[Ghul.Result[string, Error]]
+
+        init(..) is line = Future[Ghul.Result[string, Error]]() si
+    si
+
+    class SERIAL_TERMINAL(device: word) is
+        // The most bytes in a line that is typed, and of what is typed before a program asks.
+        LONGEST: int static => 4096
+
+        // Moves to the start of the line and clears it.
+        CLEAR: string static => "\r\u001b[K"
+
+        // A page for what goes to the kernel and one for what comes from it.
+        _out: word
+        _in: word
+        _count: int
+
+        // The first gets the next line.
+        _readers: LIST[READING]
+        _typed: LIST[ubyte]
+        _ahead: QUEUE[ubyte]
+
+        // The last key was a return, so a new line after it belongs to it.
+        _was_return: bool
+
+        // Where it is in the bytes that an arrow or another such key sends.
+        _escape: int
+
+        init(..) is
+            _out = Calls.take_memory(Memory.PAGE)
+            _in = Calls.take_memory(Memory.PAGE)
+            _readers = LIST[READING]()
+            _typed = LIST[ubyte]()
+            _ahead = QUEUE[ubyte]()
+        si
+
+        _put(value: ubyte) is
+            if _count == int(Memory.PAGE) then
+                _flush()
+            fi
+
+            Ghul.Interop.write(_out, _count, value)
+            _count = _count + 1
+        si
+
+        _put(bytes: ubyte[]) is
+            for value in bytes do
+                if value == 10ub then
+                    _put(13ub)
+                fi
+
+                _put(value)
+            od
+        si
+
+        _put(text: string) is _put(Text.Encoding.utf8.get_bytes(text)) si
+
+        _flush() is
+            Console.put_bytes(device, _out, word(_count))
+            _count = 0
+        si
+
+        /// Writes what a program wrote. A line that is being typed is moved below it.
+        write(bytes: ubyte[]) is
+            if _readers.count > 0 then
+                _put(CLEAR)
+                _put(bytes)
+
+                if bytes.count > 0 /\ bytes[bytes.count - 1] != 10ub then
+                    _put("\n")
+                fi
+
+                _put(_readers[0].prompt)
+                _put(_typed)
+            else
+                _put(bytes)
+            fi
+
+            _flush()
+        si
+
+        write(line: Line) -> int is
+            let indent = repeat(' ', max(0, min(line.indent ?? 0, 200))) |> string()
+
+            let text =
+                case line.style
+                when c: Style.COLOR then "{indent}\u001b[38;2;{c.red};{c.green};{c.blue}m{line.text}\u001b[0m\n"
+                when p: Style.PLAIN then "{indent}{line.text}\n"
+                esac
+
+            write(Text.Encoding.utf8.get_bytes(text))
+
+            indent.length + line.text.length
+        si
+
+        read_line(client: CLIENT, prompt: string) -> Future[Ghul.Result[string, Error]] is
+            let reading = READING(client, prompt)
+
+            client.on_closed = () is _forget(client) si
+            _readers.add(reading)
+
+            if _readers.count == 1 then
+                _begin()
+            fi
+
+            return await reading.line
+        si
+
+        // Asks for the first reader's line, some of which may be there already.
+        _begin() is
+            _put(_readers[0].prompt)
+
+            while _readers.count > 0 /\ _ahead.count > 0 do
+                _key(_ahead.dequeue())
+            od
+
+            _flush()
+        si
+
+        // Drops the readers of a program that has ended.
+        _forget(client: CLIENT) is
+            let had = _readers.count > 0 /\ _readers[0].client == client
+            let gone = _readers |> filter(r => r.client == client) |> LIST()
+
+            _readers = _readers |> filter(r => r.client != client) |> LIST()
+
+            for reading in gone do
+                reading.line.set_result(Ghul.Result.ERROR(Error.FAILED("the program has ended")))
+            od
+
+            // What was typed stays for the next.
+            if had then
+                _put(CLEAR)
+
+                if _readers.count > 0 then
+                    _put(_readers[0].prompt)
+                    _put(_typed)
+                else
+                    for value in _typed do
+                        _ahead.enqueue(value)
+                    od
+
+                    _typed.clear()
+                fi
+
+                _flush()
+            fi
+        si
+
+        /// Takes what has been typed.
+        arrived() is
+            let count mut = Memory.PAGE
+
+            while count == Memory.PAGE do
+                count = Calls.take_bytes(device, _in, Memory.PAGE)
+
+                for i in 0..int(count) do
+                    let value = Ghul.Interop.read[ubyte](_in, i)
+
+                    if _readers.count > 0 then
+                        _key(value)
+                    elif _ahead.count < LONGEST then
+                        _ahead.enqueue(value)
+                    fi
+                od
+            od
+
+            _flush()
+        si
+
+        _key(value: ubyte) is
+            let follows_return = _was_return
+
+            _was_return = value == 13ub
+
+            if _escape > 0 then
+                // ESC, then a character, or [ and characters up to a letter or ~.
+                _escape = if _escape == 1 then if value == ubyte(int('[')) then 2 else 0 fi elif value >= 0x40ub then 0 else 2 fi
+            elif value == 27ub then
+                _escape = 1
+            elif value == 13ub \/ value == 10ub then
+                if value == 13ub \/ !follows_return then
+                    _finish()
+                fi
+            elif value == 8ub \/ value == 127ub then
+                if _typed.count > 0 then
+                    let last mut = 0x80ub
+
+                    // All the bytes of the last character.
+                    while _typed.count > 0 /\ last & 0xC0ub == 0x80ub do
+                        last = _typed[_typed.count - 1]
+                        _typed.remove_at(_typed.count - 1)
+                    od
+
+                    _put("\b \b")
+                fi
+            elif value >= 32ub /\ _typed.count < LONGEST then
+                _typed.add(value)
+                _put(value)
+            fi
+        si
+
+        // Gives the line to the program that asked first.
+        _finish() is
+            let reading = _readers[0]
+            let line = Text.Encoding.utf8.get_string(_typed |> ARRAY())
+
+            _put("\n")
+            _typed.clear()
+            _readers.remove_at(0)
+
+            if _readers.count > 0 then
+                _put(_readers[0].prompt)
+            fi
+
+            reading.line.set_result(Ghul.Result.OK(line))
+        si
+    si
+
+    _done(count: int) -> Future[Ghul.Result[int, Error]] is
+        return Ghul.Result.OK(count)
+    si
+
+    run() -> Future is
+        let terminal = SERIAL_TERMINAL(Program.handle("serial"))
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[Line, int]("write", (client, line) => _done(terminal.write(line)))
+        operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt))
+        Events.on_arrived = () is terminal.arrived() si
+
+        await Connections.SERVER(Program.port("port"), operations, (text: ubyte[]) is terminal.write(text) si).serve()
+    si
+si

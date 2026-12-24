@@ -1,0 +1,110 @@
+// What a service does, by name, for both of its sides.
+namespace Connections is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// Why an operation has no result.
+    union Error: Ghul.Error is
+        /// There was no answer.
+        CALL(why: Messages.Error);
+        /// The service won't have the connection, or its types don't fit the program's.
+        REFUSED(why: string);
+        /// The service doesn't have the operation.
+        NO_OPERATION;
+        /// The operation gave an error, or threw an exception. Only its text gets here.
+        FAILED(why: string);
+        /// A value can't be sent or read.
+        FORMAT(why: string);
+    si
+
+    // The first byte of an answer.
+    DONE: ubyte => 0ub
+    WAS_REFUSED: ubyte => 1ub
+    HAS_NO_OPERATION: ubyte => 2ub
+    HAS_FAILED: ubyte => 3ub
+    NOT_READ: ubyte => 4ub
+
+    /// The operations of a service. A handle for another service in what they take or give is a
+    /// `Messages.SERVICE`.
+    class OPERATIONS is
+        types: Format.TYPES
+
+        // What each does, or null if this is the caller's side.
+        _handlers: LIST[((CLIENT, object?) -> Future[Result[object?, Error]])?]
+
+        init() is
+            types = Format.TYPES(typeof Messages.SERVICE)
+            _handlers = LIST[((CLIENT, object?) -> Future[Result[object?, Error]])?]()
+        si
+
+        /// Says that there is an operation that takes an `A` and gives an `R`. It throws if one of
+        /// them can't be sent.
+        operation[A, R](name: string) is
+            _add[A, R](name)
+            _handlers.add(null)
+        si
+
+        /// The same, with what it does.
+        operation[A, R](name: string, `do: (CLIENT, A) -> Future[Result[R, Error]]) is
+            _add[A, R](name)
+            _handlers.add((client, value) => _do[A, R](`do, client, value))
+        si
+
+        _add[A, R](name: string) is
+            if let failed: Result.ERROR[int, Format.Error] = types.operation[A, R](name) then
+                throw Ghul.ArgumentException("{failed.error}")
+            fi
+        si
+
+        _do[A, R](`do: (CLIENT, A) -> Future[Result[R, Error]], client: CLIENT, value: object?) -> Future[Result[object?, Error]] is
+            let result = await `do(client, cast A(value))
+
+            return case result
+            when ok: Result.OK[R, Error] then Result.OK[object?, Error](cast object?(ok.value))
+            when failed: Result.ERROR[R, Error] then Result.ERROR[object?, Error](failed.error)
+            esac
+        si
+
+        /// Gives the number of an operation, or -1.
+        find(name: string) -> int is
+            for i in 0..types.description.operations.count do
+                if types.description.operations[i].name =~ name then
+                    return i
+                fi
+            od
+
+            -1
+        si
+
+        run(number: int, client: CLIENT, value: object?) -> Future[Result[object?, Error]] is
+            if let handler = _handlers[number] then
+                return await handler(client, value)
+            fi
+
+            return Result.ERROR(Error.NO_OPERATION)
+        si
+    si
+
+    // Gives the handles that a message passes, as the format has them.
+    _services(message: Messages.MESSAGE) -> LIST[object] is
+        let result = LIST[object]()
+
+        for handle in message.handles do
+            result.add(Messages.SERVICE(handle))
+        od
+
+        result
+    si
+
+    // Makes a message of bytes and the services that go with them.
+    _message(bytes: Format.WRITER, services: LIST[object]) -> Messages.MESSAGE is
+        let handles = LIST[Messages.HANDLE]()
+
+        for service in services do
+            handles.add((cast Messages.SERVICE(service)).handle)
+        od
+
+        Messages.MESSAGE(bytes.bytes, handles)
+    si
+si

@@ -1,0 +1,155 @@
+// The caller's side of a connection to a service.
+namespace Connections is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// Connects to a service. Each side gets the other's description of the operations, and works out how
+    /// to read what the other writes. If they can't, the connection is refused, and the error says what
+    /// doesn't fit.
+    connect(service: Messages.SERVICE, operations: OPERATIONS) -> Future[Result[CONNECTION, Error]] is
+        let hello = Format.WRITER()
+
+        // The oldest and the newest format it knows.
+        hello.put(Format.VERSION)
+        hello.put(Format.VERSION)
+        hello.bytes.add_range(operations.types.description.to_bytes())
+
+        let answer = await service.call(hello.bytes)
+
+        return case answer
+        when failed: Result.ERROR[Messages.MESSAGE, Messages.Error] then Result.ERROR[CONNECTION, Error](Error.CALL(failed.error))
+        when ok: Result.OK[Messages.MESSAGE, Messages.Error] then _connected(operations, ok.value)
+        esac
+    si
+
+    _connected(operations: OPERATIONS, answer: Messages.MESSAGE) -> Result[CONNECTION, Error] is
+        let from = Format.READER(answer.bytes)
+
+        if let error = _error(from) then
+            return Result.ERROR(error)
+        fi
+
+        if from.left == 0 \/ from.take() != Format.VERSION \/ answer.handles.count != 1 then
+            return Result.ERROR(Error.REFUSED("the answer isn't that of a service"))
+        fi
+
+        // Nothing, if the service's description is the same.
+        let description mut = operations.types.description
+
+        if from.left > 0 then
+            let read = Format.DESCRIPTION.from_bytes(LIST[ubyte](answer.bytes |> Ghul.Pipes.skip(from.position)))
+
+            case read
+            when failed: Result.ERROR[Format.DESCRIPTION, Format.Error] then
+                return Result.ERROR(Error.REFUSED("{failed.error}"))
+            when ok: Result.OK[Format.DESCRIPTION, Format.Error] then
+                description = ok.value
+            esac
+        fi
+
+        let plan = Format.PLAN(description, operations.types)
+        let steps = LIST[int]()
+
+        for operation in operations.types.description.operations do
+            let step mut = -1
+
+            for theirs in description.operations do
+                if theirs.name =~ operation.name then
+                    case plan.match(theirs.result, operation.result)
+                    when failed: Result.ERROR[int, Format.Error] then
+                        return Result.ERROR(Error.REFUSED("the result of {operation.name}: {failed.error}"))
+                    when ok: Result.OK[int, Format.Error] then
+                        step = ok.value
+                    esac
+                fi
+            od
+
+            steps.add(step)
+        od
+
+        return Result.OK(CONNECTION(Messages.SERVICE(answer.handles[0]), operations, plan, steps))
+    si
+
+    // Takes the first byte of an answer, and gives the error if it is one.
+    _error(from: Format.READER) -> Error? is
+        let read = Format.attempt[Error?](() => (
+            let kind = from.take()
+
+            if kind == DONE then null
+            elif kind == HAS_NO_OPERATION then Error.NO_OPERATION
+            elif kind == WAS_REFUSED then Error.REFUSED(from.take_text())
+            elif kind == HAS_FAILED then Error.FAILED(from.take_text())
+            else Error.FORMAT(from.take_text())
+            fi
+        ))
+
+        return case read
+        when ok: Result.OK[Error?, Format.Error] then ok.value
+        when failed: Result.ERROR[Error?, Format.Error] then Error.FORMAT("{failed.error}")
+        esac
+    si
+
+    /// A connection to a service. It ends when it is closed or collected, or the program ends.
+    ///
+    /// - steps: for each of the program's operations, how to read its result, or -1 if the service
+    ///   doesn't have it
+    class CONNECTION(service: Messages.SERVICE, operations: OPERATIONS, plan: Format.PLAN, steps: LIST[int]) is
+        /// Has the service do an operation, one of those it was connected to with.
+        call[A, R](name: string, value: A) -> Future[Result[R, Error]] => _call[A, R](name, value, null)
+
+        /// The same, for at most a number of milliseconds.
+        call[A, R](name: string, value: A, limit: int) -> Future[Result[R, Error]] => _call[A, R](name, value, limit)
+
+        _call[A, R](name: string, value: A, limit: int?) -> Future[Result[R, Error]] is
+            let types = operations.types
+            let number = operations.find(name)
+
+            if number < 0 then
+                throw Ghul.ArgumentException("the program didn't connect with an operation {name}")
+            fi
+
+            let operation = types.description.operations[number]
+
+            if !(types.locals[operation.argument].type =~ typeof A) \/ !(types.locals[operation.result].type =~ typeof R) then
+                throw Ghul.ArgumentException("{name} has other types")
+            fi
+
+            if steps[number] < 0 then
+                return Result.ERROR(Error.NO_OPERATION)
+            fi
+
+            let to = Format.WRITER()
+            let handles = LIST[object]()
+
+            to.put_count(number)
+
+            if let failed: Result.ERROR[int, Format.Error] = types.write(to, operation.argument, cast object?(value), handles) then
+                return Result.ERROR(Error.FORMAT("{failed.error}"))
+            fi
+
+            let message = _message(to, handles)
+            let answer = if let most = limit then await service.call(message, most) else await service.call(message) fi
+
+            return case answer
+            when failed: Result.ERROR[Messages.MESSAGE, Messages.Error] then Result.ERROR[R, Error](Error.CALL(failed.error))
+            when ok: Result.OK[Messages.MESSAGE, Messages.Error] then _result[R](steps[number], ok.value)
+            esac
+        si
+
+        _result[R](step: int, answer: Messages.MESSAGE) -> Result[R, Error] is
+            let from = Format.READER(answer.bytes)
+
+            if let error = _error(from) then
+                return Result.ERROR(error)
+            fi
+
+            return case plan.read(step, from, _services(answer))
+            when ok: Result.OK[object?, Format.Error] then Result.OK[R, Error](cast R(ok.value))
+            when failed: Result.ERROR[object?, Format.Error] then Result.ERROR[R, Error](Error.FORMAT("{failed.error}"))
+            esac
+        si
+
+        close() is service.close() si
+    si
+si

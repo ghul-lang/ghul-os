@@ -11,13 +11,15 @@
 # - program-: a feature of ghūl from tests/works/ works in a program
 # - several: programs that run at once, each with registers and memory of its own
 # - messages: programs that call each other, and some that do it wrongly
+# - console: the console service, programs that write and read through it, and one built with
+#   other versions of its types
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export here
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type=
 
     # The one kind that runs on Linux.
     if [[ "$name" == format ]]; then
@@ -48,6 +50,13 @@ check() {
                      'kernel: has all its memory' 'kernel: works') ;;
         messages) file="$here/tests/run-messages.ghul"; run="$here/tests/messages/program.ghul"
                  mapfile -t expected < "$here/tests/messages/expected" ;;
+        console) file="$here/tests/run-console.ghul"; rtti=1; services=console; type="$here/tests/console/typed"
+                 run="$here/services/console/terminal.ghul $(echo "$here"/tests/console/*.ghul)"
+                 mapfile -t expected < "$here/tests/console/expected"
+                 # Every line of both programs, whole.
+                 for ((i = 0; i < 200; i++)); do
+                     expected+=("a$i aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa." "b$i bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.")
+                 done ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
@@ -56,13 +65,13 @@ check() {
     esac
 
     mkdir -p "$out"
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" RTTI="$rtti" SERVICES="$services" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
 
     # The firmware writes to the same port first.
-    serial="$(OUT="$out" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
     for line in "${expected[@]}"; do
@@ -86,7 +95,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format hello damaged several messages)
+    names=(format hello damaged several messages console)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

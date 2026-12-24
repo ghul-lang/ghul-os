@@ -1,32 +1,138 @@
-// What the program writes, kept until the end of a line or of a call, since asking the
-// kernel to write one byte costs as much as many.
+// Where the program's text goes: the service it was given as `console`, or the serial port if it
+// was given that, as `serial`. Without either it goes nowhere.
+//
+// It is kept until the end of a line, or until the program waits or ends, and sent in one piece, so
+// that what two programs write doesn't mix within a line. A line that doesn't fit in a page is sent
+// in several. Nothing here allocates, so it works for a program that
+// has no memory left.
 namespace Console is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // A page, with the words that describe a message to the kernel, and then its bytes. The first
+    // of those is PLAIN.
     _held: word
+    TEXT: word => 64w
+    ROOM: int => int(Memory.PAGE - TEXT)
+
+    /// The first byte of a call that is only text, and that nobody waits for an answer to. The first
+    /// call on a connection has a version of the format there, which is never 0.
+    PLAIN: ubyte => 0ub
+
     _count: int
 
+    _service: word
+    _serial: word
+
     /// Prepares to write.
-    open() is _held = Memory.take_page() si
+    open() is
+        _held = Memory.take_page()
+        _count = 1
+
+        let i mut = 0
+
+        while Calls.given(i, _held, Memory.PAGE) do
+            // The handle, the length of its name, and that.
+            if _is_named("console") then
+                _service = read[word](_held, 0)
+            elif _is_named("serial") then
+                _serial = read[word](_held, 0)
+            fi
+
+            i = i + 1
+        od
+
+        write(_held + TEXT, 0, PLAIN)
+    si
+
+    _is_named(name: string) -> bool is
+        if word(name.length) != read[word](_held, 8) then
+            return false
+        fi
+
+        for i in 0..name.length do
+            if ubyte(int(name[i])) != read[ubyte](_held + 16w, i) then
+                return false
+            fi
+        od
+
+        true
+    si
 
     write_byte(value: int) is
-        Ghul.Interop.write(_held, _count, ubyte(value))
-        _count = _count + 1
+        // The port wants a return too.
+        if value == 10 /\ _service == 0w then
+            _put(13)
+        fi
 
-        if _count == int(Memory.PAGE) then
+        _put(value)
+    si
+
+    _put(value: int) is
+        if _count == ROOM then
+            flush()
+        fi
+
+        write(_held + TEXT, _count, ubyte(value))
+        _count = _count + 1
+    si
+
+    /// Sends what was written. It waits while the console has more of the program's text than
+    /// the kernel keeps.
+    flush() is
+        if _count > 1 then
+            if _service != 0w then
+                _call()
+            elif _serial != 0w then
+                put_bytes(_serial, _held + TEXT + 1w, word(_count - 1))
+            fi
+
+            _count = 1
+        fi
+    si
+
+    _call() is
+        write(_held, 0, 0w)
+        write(_held, 8, _held + TEXT)
+        write(_held, 16, word(_count))
+        write(_held, 24, 0w)
+        write(_held, 32, 0w)
+
+        // 3 and 4 are that there is too much on the way, or not enough memory for it now.
+        while (let why = Calls.call(_service, _held); why == 3w \/ why == 4w) do
+            Calls.sleep(1w)
+        od
+    si
+
+    /// Writes bytes to the serial port, and waits until it has taken them.
+    put_bytes(device: word, address: word, length: word) is
+        let at mut = 0w
+
+        while at < length do
+            let count = Calls.put_bytes(device, address + at, length - at)
+
+            if count < 0w then
+                return
+            elif count == 0w then
+                Calls.sleep(1w)
+            fi
+
+            at = at + count
+        od
+    si
+
+    /// Writes what the program writes to standard output or standard error. The library writes a line
+    /// and its end separately.
+    @export("host_write")
+    write_text(units: word, count: int, stream: int) is
+        write_units(units, count)
+
+        if count > 0 /\ read[ushort](units, count * 2 - 2) == 10us then
             flush()
         fi
     si
 
-    flush() is
-        if _count > 0 then
-            Calls.write(_held, word(_count))
-            _count = 0
-        fi
-    si
-
-    /// Writes what the program writes to standard output or standard error.
-    @export("host_write")
-    write_text(units: word, count: int, stream: int) is
-        write_units(units, count)
-        flush()
-    si
+    /// Called when the program ends.
+    @export("program_end")
+    end() is flush() si
 si

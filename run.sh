@@ -2,7 +2,11 @@
 # Boots the built kernel in QEMU and prints its serial port. Ends with 0 if the kernel
 # stopped itself normally. It has 20 seconds (TIMEOUT).
 #
-#   KVM=1   run on the processor directly, which needs access to /dev/kvm
+#   KVM=1        run on the processor directly, which needs access to /dev/kvm
+#   KEYBOARD=1   send what is typed to the serial port, with no limit on time. Ctrl-A and then x
+#                stops the machine
+#   TYPE=<file>  type what the file says. Each line is what to wait for, => and what to type then,
+#                with \n and the like as printf has them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${OUT:-$here/out}"
@@ -12,14 +16,48 @@ cp /usr/share/OVMF/OVMF_VARS_4M.fd "$out/vars.fd"
 accelerator=tcg
 [[ "${KVM:-}" == 1 ]] && accelerator=kvm
 
-timeout --kill-after=5 "${TIMEOUT:-20}" qemu-system-x86_64 \
-    -machine "q35,accel=$accelerator" -m 256 -display none -monitor none -net none -no-reboot \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
-    -drive if=pflash,format=raw,file="$out/vars.fd" \
-    -drive format=raw,file=fat:rw:"$out/esp" \
-    -device isa-debug-exit,iobase=0x501,iosize=4 \
-    -serial stdio < /dev/null | OUT="$out" "$here/where.sh"
-status=${PIPESTATUS[0]}
+serial=(-serial stdio -monitor none)
+[[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
+
+machine() {
+    timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
+        -machine "q35,accel=$accelerator" -m 256 -display none -net none -no-reboot \
+        -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+        -drive if=pflash,format=raw,file="$out/vars.fd" \
+        -drive format=raw,file=fat:rw:"$out/esp" \
+        -device isa-debug-exit,iobase=0x501,iosize=4 \
+        "${serial[@]}"
+}
+
+# Types each text once what it waits for is on the serial port, after where the last was.
+type_from() {
+    local line wait text at=0 found
+    while IFS= read -r line; do
+        wait="${line%%=>*}"; text="${line#*=>}"
+        for ((i = 0; i < 1800; i++)); do
+            found="$(tail -c +$((at + 1)) "$out/serial" | LC_ALL=C grep -abo -F -m1 -- "$wait" | head -1)"
+            [[ -n "$found" ]] && break
+            sleep 0.1
+        done
+        at=$((at + ${found%%:*} + ${#wait}))
+        printf "$text"
+    done < "$1"
+
+    # Until the machine stops, since the end of its input may mean something.
+    while [[ -e "$out/typing" ]]; do sleep 0.1; done
+}
+
+if [[ "${KEYBOARD:-}" == 1 ]]; then
+    machine 0
+    status=$?
+elif [[ -n "${TYPE:-}" ]]; then
+    : > "$out/serial"; : > "$out/typing"
+    type_from "$TYPE" | { machine "${TIMEOUT:-20}"; status=$?; rm "$out/typing"; exit $status; } | tee "$out/serial" | OUT="$out" "$here/where.sh"
+    status=${PIPESTATUS[1]}
+else
+    machine "${TIMEOUT:-20}" < /dev/null | OUT="$out" "$here/where.sh"
+    status=${PIPESTATUS[0]}
+fi
 
 case $status in
     1)   exit 0 ;;

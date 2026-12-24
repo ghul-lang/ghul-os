@@ -5,7 +5,6 @@ namespace Calls is
 
     // The kernel calls. A number is the version of the calls, 256 times, and which it is.
     // A change that a program built before it would notice needs a new version.
-    WRITE: word => 0x201w
     EXIT: word => 0x202w
     TAKE_MEMORY: word => 0x203w
     GIVE_BACK_MEMORY: word => 0x204w
@@ -19,6 +18,8 @@ namespace Calls is
     MAKE_SERVICE: word => 0x20Cw
     CLOSE: word => 0x20Dw
     GIVEN: word => 0x20Ew
+    PUT_BYTES: word => 0x20Fw
+    TAKE_BYTES: word => 0x210w
 
     /// Does what the running program asks. Nothing it passes is trusted. A word has a sign,
     /// so a check that a number isn't too large has to check that it isn't negative too.
@@ -29,19 +30,7 @@ namespace Calls is
     call(number: word, a: word, b: word, c: word, place: word) -> word is
         let program = Programs.current
 
-        if number == WRITE then
-            // The address of `b` bytes of UTF-8 to write to the console.
-            if !_allows(a, b, false, place) then
-                return 0w
-            fi
-
-            let i mut = 0w
-
-            while i < b do
-                Console.write_byte(int(read[ubyte](a + i, 0)))
-                i = i + 1w
-            od
-        elif number == EXIT then
+        if number == EXIT then
             Programs.end(int(a))
         elif number == TAKE_MEMORY then
             // At least `a` bytes, zeroed. Gives their address, or 0 if there aren't enough.
@@ -159,6 +148,23 @@ namespace Calls is
             od
 
             return 1w
+        elif number == PUT_BYTES then
+            // Writes `c` bytes from `b` to the serial port, for which `a` is a handle. Gives how
+            // many it took without waiting, or -1 if there is no such handle.
+            if !_allows(b, c, false, place) then
+                return 0w
+            fi
+
+            return if isa Serial.DEVICE(program.handles.find(a)) then Serial.put(b, c) else -1w fi
+        elif number == TAKE_BYTES then
+            // Moves what has arrived at the serial port, for which `a` is a handle, to `b`: at most
+            // `c` bytes. Gives how many, or -1 if there is no such handle. If that is less than
+            // `c`, there is an event when there is more.
+            if !_allows(b, c, true, place) then
+                return 0w
+            fi
+
+            return if let device: Serial.DEVICE = program.handles.find(a) then Serial.take(device, b, c) else -1w fi
         else
             Programs.stop_for("it made a kernel call that this kernel doesn't have", place)
         fi

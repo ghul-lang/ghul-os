@@ -46,6 +46,24 @@ namespace Programs is
     /// Memory a program has: `length` bytes at `address`, held from `physical`.
     struct PIECE(address: word, physical: word, length: word)
 
+    /// An executable in memory.
+    struct FILE(address: word, length: word)
+
+    /// Gives the executable of that name from the kernel's image.
+    file(name: string) -> FILE is
+        let at mut = Machine.programs()
+
+        while read[word](at, 0) != 0w do
+            if name.length == int(read[word](at, 8)) /\ 0..name.length |> Ghul.Pipes.all(i => ubyte(int(name[i])) == read[ubyte](read[word](at, 0), i)) then
+                return FILE(read[word](at, 16), read[word](at, 24))
+            fi
+
+            at = at + 32w
+        od
+
+        throw Ghul.Exception("the kernel has no program {name}")
+    si
+
     class PROGRAM(tables: Machine.PageTables, limits: LIMITS) is
         pieces: Collections.LIST[PIECE]
 
@@ -107,6 +125,8 @@ namespace Programs is
             if let port: Messages.PORT = thing then
                 port.owner = self
                 port.handle = handle
+            elif let device: Serial.DEVICE = thing then
+                Serial.give(device, self)
             fi
 
             given.add((name, handle))
@@ -233,21 +253,21 @@ namespace Programs is
     si
 
     /// Loads the executable held at `file`, runs it, and waits for it to end.
-    run(file: word, length: word) -> Ending => wait_for(start(file, length, 0w, LIMITS(), []))
+    run(file: FILE, handles: Collections.Iterable[(name: string, thing: Messages.Thing)]) -> Ending => wait_for(start(file, 0w, LIMITS(), handles))
 
-    /// Loads the executable held at `file`, to run while the kernel waits. If it can't be run,
+    /// Loads an executable, to run while the kernel waits. If it can't be run,
     /// it has ended already.
     ///
     /// - argument: what the program can read as `Program.argument`
     /// - handles: what it can reach, with the names it knows them by
     start(
-        file: word, length: word, argument: word, limits: LIMITS,
+        file: FILE, argument: word, limits: LIMITS,
         handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
     ) -> PROGRAM is
         let program = PROGRAM(kernel_tables.for_program(), limits)
 
         try
-            let start = Executable.load(program, file, length)
+            let start = Executable.load(program, file.address, file.length)
 
             if program.add(STACK_START, STACK_SIZE, Machine.Access.PROGRAM_READ_WRITE) == 0w then
                 throw Executable.EXCEPTION("there isn't enough memory")
@@ -300,6 +320,8 @@ namespace Programs is
 
     // Gives the next program that can run its turn, or waits for an interrupt if none can.
     _run_next() is
+        Serial.tell()
+
         let now = Clock.milliseconds
 
         for i in 0.._started.count do

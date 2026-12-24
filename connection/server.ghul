@@ -1,0 +1,207 @@
+// The service's side of its connections.
+namespace Connections is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// One connection, as the service sees it.
+    class CLIENT(number: word) is
+        /// Called when the connection has ended.
+        on_closed: (() -> void)? public
+
+        plan: Format.PLAN? public
+
+        /// For each of the client's operations, which of the service's it is, or -1, and how to read
+        /// what it takes.
+        steps: LIST[(operation: int, argument: int)]
+
+        init(..) is steps = LIST[(operation: int, argument: int)]() si
+    si
+
+    /// Answers what arrives at a port.
+    ///
+    /// - on_text: called with the bytes of a call that is only text, as `write_line` makes
+    class SERVER(port: Messages.PORT, operations: OPERATIONS, on_text: (ubyte[]) -> void) is
+        // The most bytes in a client's description.
+        LONGEST_DESCRIPTION: int static => 0x4000
+
+        // Whoever starts a program numbers the services it gives it, and these come after those.
+        FIRST: word static => 0x1_0000_0000w
+
+        _clients: MAP[word, CLIENT]
+        _last: word
+
+        init(..) is
+            _clients = MAP[word, CLIENT]()
+            _last = FIRST
+
+            port.on_unreachable = number is
+                if _clients.contains_key(number) then
+                    let client = _clients[number]
+
+                    _clients.remove(number)
+
+                    if let tell = client.on_closed then
+                        tell()
+                    fi
+                fi
+            si
+        si
+
+        /// Goes on until the port is closed. A call that takes long doesn't keep the others waiting.
+        serve() -> Future is
+            while let call = await port.receive() do
+                let bytes = call.message.bytes
+
+                if _clients.contains_key(call.number) then
+                    Concurrency.detach(_operate(_clients[call.number], call))
+                elif bytes.count > 0 /\ bytes[0] == Console.PLAIN then
+                    call.close()
+                    on_text(LIST[ubyte](bytes |> Ghul.Pipes.skip(1)))
+                else
+                    _connect(call)
+                fi
+            od
+        si
+
+        _fail(call: Messages.CALL, kind: ubyte, why: string) is
+            let to = Format.WRITER()
+
+            to.put(kind)
+
+            // Text has at most three bytes for each of its characters.
+            to.put_text(if why.length > 10_000 then why.substring(0, 10_000) else why fi)
+            call.reply(to.bytes)
+        si
+
+        _connect(call: Messages.CALL) is
+            let client = CLIENT(_last + 1w)
+
+            if let why = _match(client, call.message.bytes) then
+                _fail(call, WAS_REFUSED, why)
+                return
+            fi
+
+            let service = port.service(client.number)
+
+            if service.handle.value == 0w then
+                _fail(call, WAS_REFUSED, "the service has too many connections")
+                return
+            fi
+
+            _last = client.number
+            _clients[client.number] = client
+
+            let to = Format.WRITER()
+
+            to.put(DONE)
+            to.put(Format.VERSION)
+
+            if !_is_same(call.message.bytes) then
+                to.bytes.add_range(operations.types.description.to_bytes())
+            fi
+
+            call.reply(Messages.MESSAGE(to.bytes, [service.handle]))
+
+            // Only the client has it now, so its end is noticed.
+            service.close()
+        si
+
+        _is_same(hello: ubyte[]) -> bool is
+            let bytes = operations.types.description.to_bytes()
+
+            bytes.count == hello.count - 2 /\ 0..bytes.count |> Ghul.Pipes.all(i => bytes[i] == hello[i + 2])
+        si
+
+        // Works out how to read what the client will send. Gives why it can't.
+        _match(client: CLIENT, hello: ubyte[]) -> string? is
+            if hello.count < 2 \/ hello.count > LONGEST_DESCRIPTION then
+                return "the first call on a connection has to describe the operations"
+            fi
+
+            if hello[0] > Format.VERSION \/ hello[1] < Format.VERSION then
+                return "the service only knows version {Format.VERSION} of the format"
+            fi
+
+            case Format.DESCRIPTION.from_bytes(LIST[ubyte](hello |> Ghul.Pipes.skip(2)))
+            when failed: Result.ERROR[Format.DESCRIPTION, Format.Error] then
+                return "{failed.error}"
+            when ok: Result.OK[Format.DESCRIPTION, Format.Error] then
+                let plan = Format.PLAN(ok.value, operations.types)
+
+                client.plan = plan
+
+                for theirs in ok.value.operations do
+                    let number = operations.find(theirs.name)
+                    let step mut = -1
+
+                    if number >= 0 then
+                        case plan.match(theirs.argument, operations.types.description.operations[number].argument)
+                        when failed: Result.ERROR[int, Format.Error] then
+                            return "what {theirs.name} takes: {failed.error}"
+                        when ok: Result.OK[int, Format.Error] then
+                            step = ok.value
+                        esac
+                    fi
+
+                    client.steps.add((operation = number, argument = step))
+                od
+            esac
+
+            null
+        si
+
+        // Does what a call asks for, and answers it whatever happens.
+        _operate(client: CLIENT, call: Messages.CALL) -> Future is
+            try
+                await _answer(client, call)
+            catch e: Ghul.Exception
+                _fail(call, HAS_FAILED, e.message)
+            yrt
+        si
+
+        _answer(client: CLIENT, call: Messages.CALL) -> Future is
+            let from = Format.READER(call.message.bytes)
+            let number = if from.left < 4 then 0xFFFF_FFFFul else from.take(4) fi
+
+            if number >= ulong(client.steps.count) then
+                _fail(call, NOT_READ, "there is no operation {number}")
+                return
+            fi
+
+            let (operation, argument) = client.steps[int(number)]
+
+            if operation < 0 then
+                call.reply([HAS_NO_OPERATION])
+                return
+            fi
+
+            let read = client.plan!.read(argument, from, _services(call.message))
+
+            if let failed: Result.ERROR[object?, Format.Error] = read then
+                _fail(call, NOT_READ, "{failed.error}")
+                return
+            fi
+
+            let result = await operations.run(operation, client, read!)
+
+            case result
+            when failed: Result.ERROR[object?, Error] then
+                _fail(call, HAS_FAILED, if let why: Error.FAILED = failed.error then why.why else "{failed.error}" fi)
+            when ok: Result.OK[object?, Error] then
+                let to = Format.WRITER()
+                let handles = LIST[object]()
+
+                to.put(DONE)
+
+                if let failed: Result.ERROR[int, Format.Error] = operations.types.write(to, operations.types.description.operations[operation].result, ok.value, handles) then
+                    _fail(call, HAS_FAILED, "{failed.error}")
+                elif let why = call.reply(_message(to, handles)) then
+                    // Too long is the one that leaves the call unanswered.
+                    _fail(call, HAS_FAILED, "{why}")
+                fi
+            esac
+        si
+    si
+si

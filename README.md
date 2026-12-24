@@ -7,9 +7,10 @@ its own for exceptions. When something goes wrong it says what and where on the 
 port, and stops.
 
 It runs programs, each in an address space of its own and without the kernel's privileges. A program
-is ordinary ghūl, with its own heap, collector, exceptions and futures, and asks the kernel to write and
-to end. If it does something it can't, or runs for longer than it is allowed to, the kernel stops it, says
-why, and carries on. Programs take turns of 10 ms. For now they are all copies of one, held in the
+is ordinary ghūl, with its own heap, collector, exceptions and futures. It
+writes through the console, which is a program too, and calls other programs with ordinary ghūl
+values. If it does something it can't, or runs for longer than it is allowed to, the kernel stops it, says
+why, and carries on. Programs take turns of 10 ms. They are held in the
 kernel's image, since there is no disk yet.
 
 ```sh
@@ -19,6 +20,12 @@ kernel's image, since there is no disk yet.
 
 # a kernel that runs a program, and any assembly for it
 RUN=tests/programs/hello.ghul PROGRAM=tests/run-program.ghul ./build.sh
+
+# the console, with programs that use it; type what they ask for, and Ctrl-A x to stop
+SERVICES=console RTTI=1 PROGRAM=tests/run-console.ghul \
+    RUN="services/console/terminal.ghul $(echo tests/console/*.ghul)" ./build.sh
+KEYBOARD=1 ./run.sh
+
 COLLECT_EVERY=1 ./test.sh   # the same tests, collecting at every allocation, which is slow
 ./probes.sh        # try the features the kernel doesn't have yet
 ```
@@ -31,6 +38,9 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
 - `src/`: the kernel, in ghūl. `machine.ghul` declares what it needs from the machine.
 - `program/`: what is linked into a program: how it starts, writes and gets memory.
 - `common/`: what both have: exceptions, reports and text.
+- `services/console/`: the program that has the serial port. What other programs write goes through it,
+  and it reads lines for them. `terminal.ghul` there is for a program that uses it.
+- `connection/`: connecting to a service by the types of its operations, and serving them.
 - `format/`: the binary format of what programs can send each other: values, and descriptions of
   their types, so that programs built from different versions of a type can still talk. It doesn't need
   the kernel, and `format/test.sh` tests it on Linux.
@@ -39,6 +49,7 @@ and OVMF. `tools.sh` finds the first four, and has the variables that name them.
 - `tests/works/`: features of ghūl that work in the kernel.
 - `tests/stops/`: faults, and what the kernel says about each.
 - `tests/messages/`: programs that call each other.
+- `tests/console/`: programs that use the console, and what is typed at them.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.

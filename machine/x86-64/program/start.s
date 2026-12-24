@@ -9,6 +9,7 @@ _start:
     call    "$ghul_entry"
     mov     %eax, %ebx
     call    "$ghul_exit_sweep"
+    call    program_end
     mov     %ebx, %edi
 
 # machine_stop(status): ends the program.

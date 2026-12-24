@@ -1,0 +1,41 @@
+// What the console service does, for it and for the programs that use it.
+namespace Terminals is
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    union Style is
+        PLAIN;
+        COLOR(red: ubyte, green: ubyte, blue: ubyte);
+    si
+
+    @reflected()
+    struct Line(text: string public, style: Style public, indent: int? public);
+
+    trait Terminal is
+        /// Writes a line, and gives how many characters it has.
+        write(line: Line) -> Future[Result[int, Error]];
+
+        /// Shows a prompt, and gives what is typed until the end of the line. Others can write
+        /// meanwhile. If several programs ask, they get a line each, in the order they asked.
+        read_line(prompt: string) -> Future[Result[string, Error]];
+    si
+
+    /// The console service, for a program that was given it.
+    class REMOTE(connection: Connections.CONNECTION): Terminal is
+        write(line: Line) -> Future[Result[int, Error]] => connection.call[Line, int]("write", line)
+        read_line(prompt: string) -> Future[Result[string, Error]] => connection.call[string, string]("read_line", prompt)
+    si
+
+    connect(service: Messages.SERVICE) -> Future[Result[Terminal, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[Line, int]("write")
+        operations.operation[string, string]("read_line")
+
+        return case await Connections.connect(service, operations)
+        when ok: Result.OK[Connections.CONNECTION, Error] then Result.OK[Terminal, Error](REMOTE(ok.value))
+        when failed: Result.ERROR[Connections.CONNECTION, Error] then Result.ERROR[Terminal, Error](failed.error)
+        esac
+    si
+si

@@ -1,0 +1,118 @@
+// The serial port, for the programs that are given it. The kernel only passes bytes on. What the
+// port sends arrives in the timer's interrupt, and is kept here until a program takes it.
+namespace Serial is
+    use Ghul.Internal.ATOMICS
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Programs.PROGRAM
+
+    /// The right to write to the port, and perhaps to have what arrives.
+    class DEVICE(reads: bool): Messages.Thing is
+        super()
+
+        /// The program that has it.
+        owner: PROGRAM? public
+
+        // Whether the owner has been told of what has arrived since it last took everything.
+        is_told: bool public
+
+        can_pass: bool => false
+
+        close() is
+            owner = null
+
+            if _reader == self then
+                _reader = null
+            fi
+        si
+    si
+
+    // What has arrived, in a page that is used round and round. The interrupt only moves `_end`,
+    // and what takes it only `_start`.
+    _held: word
+    _start: word
+    _end: word
+
+    // The device whose program is told of what arrives: the last one given out that reads.
+    _reader: DEVICE?
+
+    open() is _held = Memory.take_page() si
+
+    /// Has a program that was given a device told of what arrives.
+    give(device: DEVICE, program: PROGRAM) is
+        device.owner = program
+
+        if device.reads then
+            _reader = device
+        fi
+    si
+
+    /// Called in the timer's interrupt. What there is no room for is left in the port.
+    poll() is
+        while _end - ATOMICS.load(_start ref) < Memory.PAGE do
+            let value = Console.take_byte()
+
+            if value < 0 then
+                return
+            fi
+
+            write(_held + _end % Memory.PAGE, 0, ubyte(value))
+            ATOMICS.store(_end ref, _end + 1w)
+        od
+    si
+
+    /// Tells the program that reads if something has arrived.
+    tell() is
+        if let device = _reader then
+            if !device.is_told /\ ATOMICS.load(_end ref) != _start then
+                device.is_told = true
+                device.owner?.tell(Messages.EVENT(Messages.ARRIVED, null, null, 0w, Messages.BODY(0w, 0w), []))
+            fi
+        fi
+    si
+
+    /// Moves at most `length` bytes of what has arrived to memory of the running program, and gives
+    /// how many. If that is less than `length`, the program is told when there is more.
+    take(device: DEVICE, address: word, length: word) -> word is
+        let count mut = 0w
+
+        if _reader != device then
+            return 0w
+        fi
+
+        while count < length /\ ATOMICS.load(_end ref) != _start do
+            write(address + count, 0, read[ubyte](_held + _start % Memory.PAGE, 0))
+            ATOMICS.store(_start ref, _start + 1w)
+            count = count + 1w
+        od
+
+        if count < length then
+            device.is_told = false
+        fi
+
+        count
+    si
+
+    /// Writes at most `length` bytes from the running program's memory, as many as the port takes
+    /// without waiting, and gives how many.
+    put(address: word, length: word) -> word is
+        let count mut = 0w
+
+        while count < length do
+            let room = Console.room
+
+            if room == 0 then
+                return count
+            fi
+
+            for i in 0..room do
+                if count < length then
+                    Console.put_byte(int(read[ubyte](address + count, 0)))
+                    count = count + 1w
+                fi
+            od
+        od
+
+        count
+    si
+si
