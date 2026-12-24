@@ -25,12 +25,15 @@ disk=()
 serial=(-serial stdio -monitor none)
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
 
+# The kernel is loaded from a virtio disk because the firmware can wait for ever for one on the
+# machine's SATA controller, when the computer is busy. The kernel leaves it alone, since a disk
+# with disable-legacy=off has another number.
 machine() {
     timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
         -machine "q35,accel=$accelerator" -m "${MEMORY:-256}" -display none -net none -no-reboot \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
-        -drive format=raw,file=fat:rw:"$out/esp" \
+        -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \
         -device isa-debug-exit,iobase=0x501,iosize=4 \
         "${disk[@]}" "${serial[@]}"
 }

@@ -1,5 +1,4 @@
-// Runs each line as a program of its own: the compiler makes an object of it, the linker makes that a program, and it
-// is started.
+// Runs each line as a program of its own: the compiler makes the program, and it is started.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
@@ -11,7 +10,7 @@ namespace Shell is
 
     /// - files: the shell's own files
     class LINE_PROGRAMS(files: FileSystems.Directory, tools: TOOLS, output: OUTPUT): Runner is
-        // What the compiler, the linker and the libraries are in, and all that the first two can reach.
+        // What the compiler and the libraries are in, and all that the compiler can reach.
         SYSTEM: string static => "system"
 
         // Where a line's source and its program are, and what the compiler calls the source.
@@ -69,15 +68,7 @@ namespace Shell is
             // What was made last time mustn't be run if this isn't made.
             await files.remove("{SYSTEM}/{PROGRAM}")
 
-            if !await _build("compiler", ["@line-arguments"], line) then
-                return false
-            fi
-
-            let arguments = LIST(["--base", "0x8000000000", "-o", PROGRAM])
-
-            arguments.add_range(await _objects())
-
-            if !await _build("link", arguments, line) then
+            if !await _compile(line) then
                 return false
             fi
 
@@ -87,15 +78,6 @@ namespace Shell is
             fi
 
             return true
-        si
-
-        // The objects that every program has, and the line's own.
-        _objects() -> Future[LIST[string]] is
-            let result = await _names_in("{SYSTEM}/parts")
-
-            result.add("line/program.o")
-
-            return result |> Ghul.Pipes.map(p => if p.starts_with("{SYSTEM}/") then p.substring(SYSTEM.length + 1) else p fi) |> LIST()
         si
 
         // The paths of what a directory has.
@@ -119,11 +101,11 @@ namespace Shell is
             return result
         si
 
-        // Runs one of the tools that build a program, and shows what it reported if it failed.
-        _build(name: string, arguments: Collections.Iterable[string], line: LINE) -> Future[bool] is
+        // Runs the compiler, and shows what it reported if it failed.
+        _compile(line: LINE) -> Future[bool] is
             output.clear()
 
-            let problem = await tools.start("{SYSTEM}/{name}", arguments, USES(SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, output.service))
+            let problem = await tools.start("{SYSTEM}/compiler", ["@line-arguments"], USES(SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, output.service))
 
             if !problem? then
                 return true
@@ -136,7 +118,7 @@ namespace Shell is
             od
 
             if errors.count == 0 then
-                write_line("the {name} {problem}")
+                write_line("the compiler {problem}")
             fi
 
             return false
@@ -164,7 +146,7 @@ namespace Shell is
         si
     si
 
-    /// Reads what the compiler and the linker write.
+    /// Reads what the compiler writes.
     class REPORT is
         /// Gives the errors in a report, with the places in the line's own source as places in what was typed.
         ///
@@ -182,7 +164,7 @@ namespace Shell is
                     elif !result.contains(error) then
                         result.add(error)
                     fi
-                elif text.contains("error: ") \/ text.starts_with("ghul-link: ") \/ text.starts_with("program stopped") then
+                elif text.contains("error: ") \/ text.starts_with("program stopped") then
                     result.add(text)
                 fi
             od

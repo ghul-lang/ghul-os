@@ -38,13 +38,20 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # What each variable names, or else what this machine has, or else what `ghul` installs and
 # the releases below.
 LINK_VERSION=0.1.3
+# The oldest that can link a program without a C runtime.
+COMPILER_VERSION=97.17.0
 # The oldest that can build the runtime's collector.
 LLVM_VERSION=1.26.0
-RUNTIME_VERSION=64.1.0
+# The one to use. From 64.4.0 the collector needs storage for each thread, which the kernel
+# doesn't have.
+RUNTIME_VERSION=64.3.0
+
+# Where src/programs.ghul has a program's addresses start.
+PROGRAM_BASE=0x8000000000
 
 if [[ -z "${GHUL_COMPILER:-}" ]]; then
     GHUL_COMPILER="$(find_compiler)"
-    [[ -n "$GHUL_COMPILER" ]] || { ghul install compiler --compiler-host native >&2; GHUL_COMPILER="$(find_compiler)"; }
+    is_at_least "$GHUL_COMPILER" "$COMPILER_VERSION" || { ghul install compiler --compiler-host native >&2; GHUL_COMPILER="$(find_compiler)"; }
 fi
 
 if [[ -z "${GHUL_LLVM:-}" ]]; then
@@ -54,7 +61,7 @@ fi
 
 if [[ -z "${GHUL_RUNTIME:-}" ]]; then
     GHUL_RUNTIME="$root/../ghul-runtime"
-    [[ -d "$GHUL_RUNTIME" ]] || GHUL_RUNTIME="$(fetched ghul-runtime "$RUNTIME_VERSION")"
+    [[ -d "$GHUL_RUNTIME" && "$(cat "$GHUL_RUNTIME/VERSION")" == "$RUNTIME_VERSION" ]] || GHUL_RUNTIME="$(fetched ghul-runtime "$RUNTIME_VERSION")"
 fi
 
 if [[ -z "${GHUL_LINK:-}" ]]; then
@@ -143,14 +150,17 @@ compile_object() {
     rm -f "$directory/whole.o" "$directory/whole.o.bc" "$directory/rooted.ll"
 }
 
-# compile_without_llvm <directory> <source>...: writes program.o there with the compiler's own code
-# generator. That can't be used with ghūl's collector yet, or check what allocates.
+# compile_without_llvm <directory> <object>... -- <source>...: writes program.elf there, with the
+# compiler's own code generator and linker. That can't check what allocates.
 compile_without_llvm() {
-    local directory="$1" library; shift
+    local directory="$1" library inputs=(); shift
+    while [[ "$1" != -- ]]; do inputs+=(--native-input "$1"); shift; done
+    shift
     find_library
 
-    "$GHUL_COMPILER" --target native --x86-object --no-line-tables --optimise "${OPTIMISE:-2}" \
-        -o "$directory/program.o" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
+    "$GHUL_COMPILER" --target native --x86-no-llvm --x86-no-runtime --x86-base "$PROGRAM_BASE" --llvm-collector ghul \
+        --no-line-tables --optimise "${OPTIMISE:-2}" \
+        "${inputs[@]}" -o "$directory/program.elf" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
         || { cat "$directory/compile.log" >&2; return 1; }
 }
 
@@ -159,7 +169,6 @@ compile_without_llvm() {
 # them. RTTI=1 builds format/ and connection/ in. With WITHOUT_LLVM=1, LLVM has no part in it.
 # HEAP_PERCENT is how much of its memory the program's heap can take before it is collected. Leave
 # it out for one that starts others, because their memory comes out of its own.
-# It is linked where src/programs.ghul has a program's addresses start.
 build_program() {
     local directory="$1" file object given=() all=() assembly=() objects=() sources; shift
     local machine="$root/machine/x86-64"
@@ -190,26 +199,22 @@ build_program() {
         flags=(--rtti-roots)
     fi
 
-    local compile=compile_object
-    if [[ -n "${WITHOUT_LLVM:-}" ]]; then
-        compile=compile_without_llvm
-        libraries="$libraries uncollected"
-        read_manifest "$root/uncollected" || return 1
-        all+=("${sources[@]}")
-        assembly+=("$root/uncollected/memory.s")
-    fi
-
-    NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds" \
-    NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
-        $compile "$directory" "${all[@]}" "${given[@]}" "${flags[@]}"
-
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"
         as --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym HEAP_PERCENT="${HEAP_PERCENT:-0}" "$file" -o "$object"
         objects+=("$object")
     done
 
-    "$GHUL_LINK" --base 0x8000000000 -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
+    if [[ -n "${WITHOUT_LLVM:-}" ]]; then
+        LIBRARIES="$libraries" compile_without_llvm "$directory" "${objects[@]}" -- "${all[@]}" "${given[@]}" "${flags[@]}"
+        return
+    fi
+
+    NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds" \
+    NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
+        compile_object "$directory" "${all[@]}" "${given[@]}" "${flags[@]}"
+
+    "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
 }
 
 # build_linux <file> <folder or source>...: builds a program for this machine. A folder stands for the

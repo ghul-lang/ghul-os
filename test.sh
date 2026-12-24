@@ -27,8 +27,8 @@
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
 # - links: ghul-link, as a program on the system, links another, which is then started
-# - without-llvm-: a test of a program, which the compiler's own code generator builds. It has no
-#   collector
+# - without-llvm-: a test of a program, which the compiler builds without LLVM, with its own code
+#   generator
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -265,7 +265,7 @@ if [[ ${#names[@]} == 0 ]]; then
         names+=("program-$(basename "$file" .ghul)")
     done
 
-    names+=(without-llvm-{several,console,library,program-exception} without-llvm-programs/{hello,awaits,exception,null-reference})
+    names+=(without-llvm-{several,console,library,program-exception} without-llvm-programs/{hello,awaits,collected,exception,library-names,null-reference})
 fi
 
 if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"' _ {}; then

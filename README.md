@@ -59,11 +59,9 @@ releases it names into `out/fetched`.
 - `library/`: the runtime library's files, such as `IO.File`, over the file service. A program that is built
   with it and is given a service called "files" can use them as it would on Linux.
 - `compiler/`: `compiler/test.sh` builds the ghūl compiler as a program for the system. There it compiles a
-  program from the disk, which is linked with ghul-link and started. The test takes about 6 minutes and 8 GB.
+  program from the disk, which is started. The test takes about 6 minutes and 8 GB.
 - `bigint/`: the arithmetic of whole numbers of any size, which is linked into a program. `bigint/test.sh`
   tests it on Linux, against the C library's.
-- `uncollected/`: memory for a program without the collector. With `WITHOUT_LLVM=1`, `build.sh` builds the
-  program with the compiler's own code generator, which can't use the collector yet.
 - `common/`: what both have: exceptions, reports and text.
 - `services/first/`: the first program, and the only one that the kernel starts.
 - `shell/`: the program that a person types into.
@@ -105,8 +103,8 @@ An editor, and `projects.sh`, can still accept what a build refuses:
 - The root project always has `format/` and `connection/`, because a library can't contain another one. The
   scripts leave them out unless `RTTI=1` is set, so that a program that doesn't use them is smaller. A program
   that uses them and is built without `RTTI=1` has no errors in an editor, and doesn't compile.
-- Some sources are still listed in scripts. `test.sh` and `compiler/test.sh` list those of ghul-link, which is
-  in another repository. `test.sh` also builds some of `tests/works/` a second time, as programs, and a folder has
+- Some sources are still listed in scripts. `test.sh` lists those of ghul-link, which is in another
+  repository. It also builds some of `tests/works/` a second time, as programs, and a folder has
   only one manifest. `compiler/test.sh` lists what the compiler is given on the system, where there is no
   `ghul` command to read a manifest.
 
@@ -175,7 +173,7 @@ executable `tools/words` on the disk, and the shell says so if it fails. The arg
 whole numbers. A tool can read every file and change none, and has 32 MB and a minute. `exit()` ends the shell.
 
 Anything else is ghūl, which goes to a `Runner` (`runner.ghul`). Nothing else in the shell depends on how that runs
-it. `line_programs.ghul` is the one there is: it makes a program of each line, with the compiler and the linker in
+it. `line_programs.ghul` is the one there is: it makes a program of each line, with the compiler in
 `system/` on the disk, and starts it. The last expression's value is shown.
 
 Later lines can use what a line defined (`session.ghul`). Its functions and types go into their programs as source, and

@@ -22,7 +22,7 @@ mkdir -p "$built"
 RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
 
 tree="$work/system"
-"$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf" "$built/link/program.elf"
+"$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
 mkdir -p "$tree"/{line/support,os/services/files}
 cp -r "$root"/{format,connection,library} "$tree/os"
 cp "$root/services/files/files.ghul" "$tree/os/services/files"
@@ -33,12 +33,13 @@ as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
 {
     # A line mostly runs once, and optimizing takes much longer than that saves.
     sed '/^--optimise$/{n;s/.*/0/}' "$tree/arguments"
+    printf '%s\n' --native-input parts/library.o
     for name in format connection library services/files; do
         printf '%s\n' --library-source "${name//\//-}@0.0.0=os/$name"
     done
     printf '%s\n' --library-source line@0.0.0=line/support --rtti-roots
     (cd "$tree" && find os/{format,connection,library,services} -name '*.ghul' | sort)
-    printf '%s\n' -o line/program.o line/support/show.ghul line/support/kept.ghul line/line.ghul
+    printf '%s\n' -o line/program line/support/show.ghul line/support/kept.ghul line/line.ghul
 } > "$tree/line-arguments"
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
