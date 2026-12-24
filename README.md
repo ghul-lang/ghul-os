@@ -38,8 +38,10 @@ COLLECT_EVERY=1 ./test.sh   # the same tests, collecting at every allocation, wh
 ./probes.sh        # try the features the kernel doesn't have yet
 ```
 
-It needs a native ghūl compiler, ghul-llvm, ghul-link, a ghul-runtime checkout, GNU binutils, QEMU
-and OVMF. `tools.sh` finds the first four, and has the variables that name them.
+It needs the `ghul` command, GNU binutils, QEMU and OVMF, which the dev container has. `tools.sh`
+finds the native compiler, ghul-llvm, ghul-link and a ghul-runtime checkout, and has the variables that
+name them. It uses `../ghul-runtime` and `../ghul-link` if they are there. Otherwise it fetches the
+releases it names into `out/fetched`.
 
 ## layout
 

@@ -1,12 +1,61 @@
 # Finds the tools, and compiles ghūl to an object without the C runtime. Sourced.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-newest() { ls -d "$@" 2>/dev/null | sort -V | tail -1; }
+# newest <file>...: the one with the highest version, which is the directory name in its path
+# that is numbers and dots. Nothing if there isn't one.
+newest() {
+    local file
+    for file in "$@"; do
+        if [[ -e "$file" && "$file" =~ /v?([0-9]+(\.[0-9]+)+)/ ]]; then echo "${BASH_REMATCH[1]} $file"; fi
+    done | sort -V | tail -1 | cut -d' ' -f2-
+}
 
-GHUL_COMPILER="${GHUL_COMPILER:-$(newest "$HOME"/.cache/ghul-cli/compilers/llvm/*/ghul-compiler)}"
-export GHUL_LLVM="${GHUL_LLVM:-$(newest "$HOME"/.cache/ghul-native-gate/ghul-llvm/*/*/bin/ghul-llvm)}"
-GHUL_LINK="${GHUL_LINK:-$root/../ghul-link/command/out/native/ghul-link}"
-GHUL_RUNTIME="${GHUL_RUNTIME:-$root/../ghul-runtime}"
+# fetched <repository> <version>: the directory of that release, in out/fetched, and fetches it
+# first if it isn't there. Tests build at once, so only one of them fetches.
+fetched() {
+    local directory="$root/out/fetched/$1-$2"
+    mkdir -p "$root/out/fetched"
+    (
+        flock 9
+        [[ -d "$directory" ]] && exit 0
+        echo "fetching $1 $2" >&2
+        rm -rf "$directory.part"
+        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$2" "https://github.com/ghul-lang/$1" "$directory.part" >&2 &&
+            { [[ "$1" != ghul-link ]] || (cd "$directory.part/command" && ghul build --target native >&2); } &&
+            mv "$directory.part" "$directory"
+    ) 9> "$root/out/fetched/lock" || { echo "can't get $1 $2" >&2; return 1; }
+    echo "$directory"
+}
+
+find_compiler() { newest "$HOME"/.cache/ghul-cli/compilers/llvm/*/ghul-compiler; }
+find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/*/*/bin/ghul-llvm; }
+
+# What each variable names, or else what this machine has, or else what `ghul` installs and
+# the releases below.
+LINK_VERSION=0.1.3
+RUNTIME_VERSION=64.0.1
+
+if [[ -z "${GHUL_COMPILER:-}" ]]; then
+    GHUL_COMPILER="$(find_compiler)"
+    [[ -n "$GHUL_COMPILER" ]] || { ghul install compiler --compiler-host native >&2; GHUL_COMPILER="$(find_compiler)"; }
+fi
+
+if [[ -z "${GHUL_LLVM:-}" ]]; then
+    GHUL_LLVM="$(find_llvm)"
+    [[ -n "$GHUL_LLVM" ]] || { ghul install llvm >&2; GHUL_LLVM="$(find_llvm)"; }
+fi
+
+if [[ -z "${GHUL_RUNTIME:-}" ]]; then
+    GHUL_RUNTIME="$root/../ghul-runtime"
+    [[ -d "$GHUL_RUNTIME" ]] || GHUL_RUNTIME="$(fetched ghul-runtime "$RUNTIME_VERSION")"
+fi
+
+if [[ -z "${GHUL_LINK:-}" ]]; then
+    GHUL_LINK="$root/../ghul-link/command/out/native/ghul-link"
+    [[ -x "$GHUL_LINK" ]] || GHUL_LINK="$(fetched ghul-link "$LINK_VERSION")/command/out/native/ghul-link"
+fi
+
+export GHUL_COMPILER GHUL_LLVM GHUL_RUNTIME GHUL_LINK
 
 # compile_object <directory> <source>...: writes program.ll and program.o there, with
 # ghūl's own collector.
