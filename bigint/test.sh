@@ -5,5 +5,5 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
 
 out="${OUT:-$here/../out/bigint}"
-build_linux "$out/test" "$here/number.ghul" "$here/tests/test.ghul"
+build_linux "$out/test" "$here/tests"
 timeout "${TIMEOUT:-60}" "$out/test"

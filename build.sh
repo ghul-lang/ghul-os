@@ -4,10 +4,12 @@
 #   GHUL_COMPILER   the native compiler (default: the newest ghul-cli has installed)
 #   GHUL_LLVM       ghul-llvm (default: the newest in ghul's native gate cache)
 #   GHUL_RUNTIME    a ghul-runtime checkout (default: ../ghul-runtime)
-#   PROGRAM         the file that declares Kernel.run (default: tests/run-hello.ghul)
-#   RUN             a ghūl program for the kernel to run, and any assembly for it (default:
-#                   none). It is linked as out/program/program.elf and held in the kernel
-#                   as "program"
+#   PROGRAM         the folder of the kernel to build (default: tests/kernels/hello). The
+#                   manifest there names its sources, one of which declares Kernel.run.
+#                   src has the one that starts the system
+#   RUN             the folder of a ghūl program for the kernel to run, or its sources and any
+#                   assembly for it (default: none). It is linked as out/program/program.elf
+#                   and held in the kernel as "program"
 #   RTTI            1 if that program uses format/ and connection/
 #   SERVICES        the names of programs in services/ for the kernel to have too
 #   GHUL_LINK       ghul-link (default: ../ghul-link/command/out/native/ghul-link)
@@ -23,14 +25,14 @@ out="${OUT:-$here/out}"
 machine="$here/machine/x86-64"
 mkdir -p "$out/esp/EFI/BOOT"
 
-mapfile -t sources < <(ls "$here"/{src,common}/*.ghul "$machine"/{,common/}*.ghul | grep -v '/system\.ghul$')
+read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 
 # An interrupt can arrive while the kernel allocates, the collector calls the next two, and
 # what calls the last doesn't expect a collection. What reports a fault mustn't allocate
 # either, but it can't be checked, because LLVM can't tell that reading its text won't throw.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write" \
 NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear model_register model_register_set" \
-    compile_object "$out" "${sources[@]}" ${PROGRAM:-"$here/tests/run-hello.ghul"}
+    compile_object "$out" "${sources[@]}"
 
 objects=("$out/program.o")
 : > "$out/programs.inc"
@@ -40,11 +42,8 @@ if [[ -n "${RUN:-}" ]]; then
     echo "program \"program\", \"$out/program/program.elf\"" >> "$out/programs.inc"
 fi
 
-# What a service says it uses besides its own directory.
-uses() { [[ -e "$here/services/$1/uses" ]] && sed "s|[^ ]*|$here/&|g" "$here/services/$1/uses"; }
-
 for name in ${SERVICES:-}; do
-    RTTI=1 build_program "$out/$name" "$here/services/$name"/*.ghul $(uses "$name")
+    RTTI=1 build_program "$out/$name" "$here/services/$name"
     echo "program \"$name\", \"$out/$name/program.elf\"" >> "$out/programs.inc"
 done
 

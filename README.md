@@ -24,11 +24,11 @@ The kernel starts one program, which has every device and starts all the others.
 ./run.sh           # boot what was built; KVM=1 uses the processor directly
 
 # a kernel that runs a program, and any assembly for it
-RUN=tests/programs/hello.ghul PROGRAM=tests/run-program.ghul ./build.sh
+RUN=tests/programs/hello PROGRAM=tests/kernels/program ./build.sh
 
 # the console, with programs that use it; type what they ask for, and Ctrl-A x to stop
-SERVICES=console RTTI=1 PROGRAM=tests/run-console.ghul \
-    RUN="services/console/terminal.ghul $(echo tests/console/*.ghul)" ./build.sh
+SERVICES=console RTTI=1 PROGRAM=tests/kernels/console \
+    RUN=tests/console ./build.sh
 KEYBOARD=1 ./run.sh
 
 # a disk of 16 MB for the machine, with a file on it. files/image.sh says what else it can do
@@ -37,8 +37,8 @@ files/image.sh disk.img put readme README.md
 DISK=disk.img ./run.sh
 
 # the whole system, which starts what the file `start` on the disk names, here a program and its arguments
-SERVICES="first console disk files" PROGRAM=src/system.ghul RTTI=1 \
-    RUN="$(echo services/{files/files,console/terminal}.ghul) tests/system/program.ghul" ./build.sh
+SERVICES="first console disk files" PROGRAM=src RTTI=1 \
+    RUN=tests/system ./build.sh
 files/image.sh disk.img put program out/program/program.elf
 echo "program one two" > out/start && files/image.sh disk.img put start out/start
 DISK=disk.img KEYBOARD=1 ./run.sh
@@ -140,7 +140,7 @@ so what the disk gives back wrongly is an error and not a wrong answer.
 
 ## starting the system
 
-`src/system.ghul` has the kernel start one program, `services/first`, with the serial port, every device that it
+`src/system/system.ghul` has the kernel start one program, `services/first`, with the serial port, every device that it
 found, and a view of the executables in the kernel's image. That program starts the console, the disk and the files from
 there, and lends them their devices. Then it reads the file `start` on the disk. The first line is the path of an executable
 and its arguments, with spaces between them. The program has the services `console` and `files`, and the memory that is left.

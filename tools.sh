@@ -64,6 +64,29 @@ fi
 
 export GHUL_COMPILER GHUL_LLVM GHUL_RUNTIME GHUL_LINK
 
+# read_manifest <folder>: sets `sources` to the files that the sources in the folder's
+# ghul-project.json name. An editor reads the same manifests, so what it shows is about what is
+# built.
+read_manifest() {
+    local folder options globs pattern file
+    folder="$(cd "$1" && pwd)"
+    options="$(mktemp)"; globs="$(mktemp)"
+
+    (cd "$folder" && ghul project response-file --target native --output "$options" --source-globs "$globs") >&2 ||
+        { rm -f "$options" "$globs"; echo "can't read the manifest in $1" >&2; return 1; }
+
+    sources=()
+    while IFS= read -r pattern; do
+        # Unquoted, because it is a pattern.
+        for file in "$folder"/$pattern; do
+            [[ -e "$file" ]] || { rm -f "$options" "$globs"; echo "$1/ghul-project.json: no file is named $pattern" >&2; return 1; }
+            sources+=("$(realpath -s "$file")")
+        done
+    done < "$globs"
+
+    rm -f "$options" "$globs"
+}
+
 # find_library: sets `library` to the arguments for the runtime library, and for those that LIBRARIES
 # names.
 find_library() {
@@ -131,18 +154,33 @@ compile_without_llvm() {
         || { cat "$directory/compile.log" >&2; return 1; }
 }
 
-# build_program <directory> <source or assembly>...: builds program.elf there, which the
-# kernel can run. With WITHOUT_LLVM=1, LLVM has no part in it. HEAP_PERCENT is how much of its memory
-# the program's heap can take before it is collected. Leave it out for one that starts others, because
-# their memory comes out of its own.
+# build_program <directory> <folder, source or assembly>...: builds program.elf there, which the
+# kernel can run. A folder stands for the sources its manifest names, and any assembly beside
+# them. RTTI=1 builds format/ and connection/ in. With WITHOUT_LLVM=1, LLVM has no part in it.
+# HEAP_PERCENT is how much of its memory the program's heap can take before it is collected. Leave
+# it out for one that starts others, because their memory comes out of its own.
 # It is linked where src/programs.ghul has a program's addresses start.
 build_program() {
-    local directory="$1" file object sources=() assembly=() objects=(); shift
+    local directory="$1" file object given=() all=() assembly=() objects=() sources; shift
     local machine="$root/machine/x86-64"
     mkdir -p "$directory"
 
     for file in "$@"; do
-        if [[ "$file" == *.s ]]; then assembly+=("$file"); else sources+=("$file"); fi
+        if [[ -d "$file" ]]; then
+            read_manifest "$file" || return 1
+            given+=("${sources[@]}")
+            mapfile -t -O "${#assembly[@]}" assembly < <(find $(dirname "${sources[@]}" | sort -u) -maxdepth 1 -name '*.s')
+        elif [[ "$file" == *.s ]]; then
+            assembly+=("$file")
+        else
+            given+=("$file")
+        fi
+    done
+
+    # The editor has the format for every program, but one that doesn't use it is built without.
+    read_manifest "$root" || return 1
+    for file in "${sources[@]}"; do
+        [[ -z "${RTTI:-}" && "$file" == "$root"/@(format|connection)/* ]] || all+=("$file")
     done
 
     # The format uses reflection, on types marked @reflected() and those they reach.
@@ -150,19 +188,19 @@ build_program() {
     if [[ -n "${RTTI:-}" ]]; then
         libraries="$libraries format connection"
         flags=(--rtti-roots)
-        sources+=("$root"/{format,connection}/*.ghul)
     fi
 
     local compile=compile_object
     if [[ -n "${WITHOUT_LLVM:-}" ]]; then
         compile=compile_without_llvm
-        sources+=("$root/uncollected/memory.ghul")
+        read_manifest "$root/uncollected" || return 1
+        all+=("${sources[@]}")
         assembly+=("$root/uncollected/memory.s")
     fi
 
     NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds" \
     NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
-        $compile "$directory" "$root"/{common,program,bigint}/*.ghul "$machine"/common/*.ghul "${sources[@]}" "${flags[@]}"
+        $compile "$directory" "${all[@]}" "${given[@]}" "${flags[@]}"
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"
@@ -173,14 +211,23 @@ build_program() {
     "$GHUL_LINK" --base 0x8000000000 -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
 }
 
-# build_linux <file> <source>...: builds a program for this machine.
+# build_linux <file> <folder or source>...: builds a program for this machine. A folder stands for the
+# sources its manifest names.
 build_linux() {
-    local file="$1" runtime library; shift
+    local file="$1" runtime library all=() sources item; shift
+    for item in "$@"; do
+        if [[ -d "$item" ]]; then
+            read_manifest "$item" || return 1
+            all+=("${sources[@]}")
+        else
+            all+=("$item")
+        fi
+    done
     runtime="$(cd "$GHUL_RUNTIME" && pwd)"
     mapfile -t library < <(find "$runtime/ghul-core/src" "$runtime/ghul-runtime/src" -name '*.ghul' | sort)
     mkdir -p "$(dirname "$file")"
 
     PATH="$(dirname "$GHUL_LLVM"):$PATH" "$GHUL_COMPILER" --target native --optimise "${OPTIMISE:-1}" \
-        --library-source "ghul-runtime@0.0.0=$runtime" "${library[@]}" "$@" -o "$file" > "$file.log" 2>&1 \
+        --library-source "ghul-runtime@0.0.0=$runtime" "${library[@]}" "${all[@]}" -o "$file" > "$file.log" 2>&1 \
         || { cat "$file.log" >&2; return 1; }
 }

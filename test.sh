@@ -41,7 +41,7 @@ put_linker() (
     link="$(cd "$(dirname "$GHUL_LINK")/../../.." && pwd)"
 
     RTTI=1 build_program "$1/link" "$link"/{src,command}/*.ghul "$here"/library/*.{ghul,s} "$here/services/files/files.ghul"
-    build_program "$1/hello" "$here/tests/programs/hello.ghul"
+    build_program "$1/hello" "$here/tests/programs/hello"
     mkdir -p "$1/parts"
     cp "$1"/hello/*.o "$1/parts"
     # From the same source, which can be newer than $GHUL_LINK.
@@ -59,7 +59,7 @@ export -f put_linker
 put_tools() (
     set -e
     source "$here/tools.sh"
-    RTTI=1 build_program "$1/tool" "$here/tests/shell/tool.ghul" "$here/services/files/files.ghul"
+    RTTI=1 build_program "$1/tool" "$here/tests/shell/tool"
     mkdir -p "$1/tools"
     cp "$1/tool/program.elf" "$1/tools/tool"
     "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
@@ -87,9 +87,9 @@ export -f run_session
 take_apart() (
     set -e
     source "$here/tools.sh"
-    build_linux "$1/calls" "$here"/shell/calls.ghul "$here"/tests/shell/calls.ghul
-    build_linux "$1/statements" "$here"/shell/{tokens,statements}.ghul "$here"/tests/shell/statements.ghul
-    build_linux "$1/session" "$here"/shell/{tokens,statements,session}.ghul "$here"/tests/shell/session.ghul
+    build_linux "$1/calls" "$here/tests/shell/calls"
+    build_linux "$1/statements" "$here/tests/shell/statements"
+    build_linux "$1/session" "$here/tests/shell/session"
     "$1/calls" && "$1/statements" && run_session "$1/session.d" "$1/session"
 )
 export -f take_apart
@@ -132,58 +132,57 @@ check() {
     [[ "$name" == without-llvm-* ]] && { export WITHOUT_LLVM=1; name="${name#without-llvm-}"; }
 
     case "$name" in
-        hello)   file="$here/tests/run-hello.ghul"; expected=('hello from ghūl') ;;
-        works/*) file="$here/tests/probe.ghul $here/tests/$name.ghul"; expected=('probe: works') ;;
-        programs/*) file="$here/tests/run-program.ghul"; run="$here/tests/$name.ghul"
-                 [[ -e "$here/tests/$name.s" ]] && run="$run $here/tests/$name.s"
-                 mapfile -t expected < <(sed -n 's|^// expect: ||p' "$here/tests/$name.ghul")
+        hello)   file="$here/tests/kernels/hello"; expected=('hello from ghūl') ;;
+        works/*) file="$here/tests/$name"; expected=('probe: works') ;;
+        programs/*) file="$here/tests/kernels/program"; run="$here/tests/$name"
+                 mapfile -t expected < <(sed -n 's|^// expect: ||p' "$here/tests/$name"/*.ghul)
                  [[ ${#expected[@]} != 0 ]] && expected+=('kernel: has all its memory' 'kernel: works') ;;
-        damaged) file="$here/tests/run-damaged.ghul"; run="$here/tests/programs/hello.ghul"
+        damaged) file="$here/tests/kernels/damaged"; run="$here/tests/programs/hello"
                  expected=('loaded *' 'kernel: has all its memory' 'kernel: works') ;;
-        several) file="$here/tests/run-several.ghul"; run="$here/tests/several/program.ghul $here/tests/several/registers.s"
+        several) file="$here/tests/kernels/several"; run="$here/tests/several"
                  expected=('1: 0 registers changed' '2: 0 registers changed' '3: 0 registers changed'
                      '1: kept 399800' '2: kept 399800' '1: had 1? MB' '1: slept 4' '  writing 0x100000'
                      'program stopped: it ran for longer than it is allowed to'
                      "ended: 1, 2, 3, 1, 2, stopped, 1, stopped, 1, refused: there isn't enough memory"
                      'took turns: true' 'stopped in time: true' 'ran for a while'
                      'kernel: has all its memory' 'kernel: works') ;;
-        messages) file="$here/tests/run-messages.ghul"; run="$here/tests/messages/program.ghul"
+        messages) file="$here/tests/kernels/messages"; run="$here/tests/messages"
                  mapfile -t expected < "$here/tests/messages/expected" ;;
-        console) file="$here/tests/run-console.ghul"; rtti=1; services=console; type="$here/tests/console/typed"
-                 run="$here/services/console/terminal.ghul $(echo "$here"/tests/console/*.ghul)"
+        console) file="$here/tests/kernels/console"; rtti=1; services=console; type="$here/tests/console/typed"
+                 run="$here/tests/console"
                  mapfile -t expected < "$here/tests/console/expected"
                  # Every line of both programs, whole.
                  for ((i = 0; i < 200; i++)); do
                      expected+=("a$i aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa." "b$i bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.")
                  done ;;
-        files)   file="$here/tests/run-files.ghul"; rtti=1; services="disk files"; disk="$out/disk.img"
-                 run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/tests/files/program.ghul"
+        files)   file="$here/tests/kernels/files"; rtti=1; services="disk files"; disk="$out/disk.img"
+                 run="$here/tests/files"
                  mapfile -t expected < "$here/tests/files/expected" ;;
-        starts)  file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
-                 run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/tests/starts/program.ghul"
+        starts)  file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
+                 run="$here/tests/starts"
                  mapfile -t expected < "$here/tests/starts/expected" ;;
-        lends)   file="$here/tests/run-lends.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/lends/typed"
-                 run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/services/console/terminal.ghul $here/tests/lends/program.ghul"
+        lends)   file="$here/tests/kernels/lends"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/lends/typed"
+                 run="$here/tests/lends"
                  mapfile -t expected < "$here/tests/lends/expected" ;;
-        image)   file="$here/tests/run-image.ghul"; run="$here/tests/image/program.ghul"
+        image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
-        system)  file="$here/src/system.ghul"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
-                 run="$here/services/files/files.ghul $here/services/console/terminal.ghul $here/tests/system/program.ghul"
+        system)  file="$here/src"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
+                 run="$here/tests/system"
                  mapfile -t expected < "$here/tests/system/expected" ;;
-        library) file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
-                 run="$(echo "$here"/library/*.{ghul,s}) $here/services/files/files.ghul $here/tests/library/program.ghul"
+        library) file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
+                 run="$here/tests/library"
                  mapfile -t expected < "$here/tests/library/expected" ;;
-        shell)   file="$here/src/system.ghul"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
-                 run="$here/services/files/files.ghul $here/services/console/terminal.ghul $(echo "$here"/shell/*.ghul)"
+        shell)   file="$here/src"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
+                 run="$here/shell"
                  mapfile -t expected < "$here/tests/shell/expected" ;;
-        links)   file="$here/src/system.ghul"; rtti=1; services="first console disk files"; disk="$out/disk.img"; memory=512
-                 run="$here/services/files/files.ghul $here/tests/links/steps.ghul"
+        links)   file="$here/src"; rtti=1; services="first console disk files"; disk="$out/disk.img"; memory=512
+                 run="$here/tests/links"
                  mapfile -t expected < "$here/tests/links/expected" ;;
-        program-*) file="$here/tests/run-program.ghul"
-                 run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
+        program-*) file="$here/tests/kernels/program"
+                 run="$here/tests/works/run-probe.ghul $here/tests/works/${name#program-}/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
-        stops/*) file="$here/tests/$name.ghul"; want=1
-                 mapfile -t expected < <(sed -n 's|^// expect: ||p' "$file") ;;
+        stops/*) file="$here/tests/$name"; want=1
+                 mapfile -t expected < <(sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
     esac
 
     mkdir -p "$out"
@@ -255,13 +254,13 @@ export -f check
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
     names=(projects format bigint volume hello damaged several messages console files starts lends image system shell shell-source library links)
-    for file in "$here"/tests/{works,stops,programs}/*.ghul; do
+    for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
-        names+=("${file%.ghul}")
+        names+=("${file%/}")
     done
 
     # Those that don't use the kernel itself.
-    for file in $(grep -LE 'Clock|Memory|Machine' "$here"/tests/works/*.ghul); do
+    for file in $(grep -LE 'Clock|Memory|Machine' "$here"/tests/works/*/*.ghul); do
         names+=("program-$(basename "$file" .ghul)")
     done
 

@@ -19,7 +19,7 @@ exec 9> "$tool.lock"
 flock 9
 
 if [[ ! -e "$tool" || -n "$(find "$here" "$GHUL_COMPILER" -newer "$tool" -type f \( -name '*.ghul' -o -name ghul-compiler \))" ]]; then
-    build_linux "$tool" "$here"/*.ghul "$here/tool/main.ghul"
+    build_linux "$tool" "$here/tool"
 fi
 
 exec 9>&-

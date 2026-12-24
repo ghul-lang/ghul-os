@@ -19,7 +19,7 @@ mkdir -p "$out"
 
 "$here/build.sh" "$out"
 
-OUT="$out" PROGRAM="$root/src/system.ghul" RUN="$root/services/files/files.ghul $root/tests/links/steps.ghul" \
+OUT="$out" PROGRAM="$root/src" RUN="$root/tests/links" \
     RTTI=1 SERVICES="first console disk files" "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
 "$here/tree.sh" "$tree" "$out/compiler/program.elf" "$out/link/program.elf"
