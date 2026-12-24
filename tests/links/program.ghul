@@ -1,0 +1,30 @@
+// Has ghul-link, which is on the disk, link a program that is there in parts, and starts what it made.
+use default
+use Collections.Iterable
+use Concurrency.Future
+use FileSystems.Directory
+
+run(files: Directory, name: string, arguments: Iterable[string], memory: word) -> Future is
+    let file = (await FileSystems.load(files, name))!
+    let services = [(name = "console", service = Program.service("console")), (name = "files", service = Program.service("files"))]
+    let ports = LIST[(name: string, port: Messages.PORT)]()
+
+    case Programs.start(file, arguments, Programs.LIMITS(memory, 0w), services, ports)
+    when ok: Ghul.Result.OK[Programs.PROGRAM, Programs.Refusal] then
+        write_line("{name} {await ok.value.wait()}")
+    when failed: Ghul.Result.ERROR[Programs.PROGRAM, Programs.Refusal] then
+        write_line("{name} wasn't started: {failed.error.why}")
+    esac
+
+    file.close()
+si
+
+entry() -> Future is
+    let files = (await FileSystems.connect(Program.service("files")))!
+    let parts = (await files.list("parts", ""))! |> map(e => "parts/{e.name}")
+    let options = ["--base", "0x8000000000", "-o", "made"]
+
+    await run(files, "link", options ++ ["parts/none.o"], 0x400_0000w)
+    await run(files, "link", options ++ parts, 0x600_0000w)
+    await run(files, "made", [], 0x100_0000w)
+si

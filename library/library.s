@@ -57,6 +57,37 @@ library_set_error:
     xor     %eax, %eax
     ret
 
+# Files have no permissions here.
+.globl chmod
+chmod:
+    xor     %eax, %eax
+    ret
+
+# What was written is shown when the program next waits, or ends.
+.globl "$ghul_host_flush"
+"$ghul_host_flush":
+    ret
+
+# It isn't known how much memory of the program's is in use, and nothing is done while it is idle.
+.globl "$ghul_host_working_set_bytes"
+.globl "$ghul_host_gc_collect_when_idle"
+"$ghul_host_working_set_bytes":
+    xorps   %xmm0, %xmm0
+"$ghul_host_gc_collect_when_idle":
+    xor     %eax, %eax
+    ret
+
+# These stop the program, and name what it asked for.
+.irp name, fork, execv, waitpid, strdup, $ghul_host_process_begin, $ghul_host_process_add_argument, $ghul_host_process_run, $ghul_host_process_output, $ghul_host_process_error, $ghul_host_process_failure, $ghul_host_stdin_peek, $ghul_host_stdin_read, $ghul_host_stdin_read_line, $ghul_host_stdin_wait, $ghul_host_stdin_pending, $ghul_host_math_floor
+.section .rodata
+9:  .asciz  "the program used \name, which there isn't here"
+.section .text
+.globl "\name"
+"\name":
+    lea     9b(%rip), %rdi
+    jmp     "$ghul_stop"
+.endr
+
 # There are no signals to hold back while a file is written.
 .globl pthread_sigmask
 .globl sigtimedwait

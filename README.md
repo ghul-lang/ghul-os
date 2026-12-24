@@ -72,6 +72,7 @@ releases it names into `out/fetched`.
 - `tests/console/`: programs that use the console, and what is typed at them.
 - `tests/files/`: programs that use files, and the disk.
 - `tests/library/`: a program that says the same as it does on Linux.
+- `tests/links/`: ghul-link, as a program on the system, links another, which is then started.
 - `tests/starts/`: a program that starts others from a file.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.

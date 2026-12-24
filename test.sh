@@ -20,12 +20,32 @@
 # - starts: programs that start others, from a file
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
+# - links: ghul-link, as a program on the system, links another, which is then started
 # - without-llvm-: a test of a program, which the compiler's own code generator builds. It has no
 #   collector
 # - damaged: the kernel refuses executables with damaged headers, or loads them
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export here
+
+# put_linker <directory> <disk>: builds ghul-link as a program for the system, and hello as far as what
+# the linker is given, and puts them on the disk.
+put_linker() (
+    set -e
+    source "$here/tools.sh"
+    link="$(cd "$(dirname "$GHUL_LINK")/../../.." && pwd)"
+
+    RTTI=1 build_program "$1/link" "$link"/{src,command}/*.ghul "$here"/library/*.{ghul,s} "$here/services/files/files.ghul"
+    build_program "$1/hello" "$here/tests/programs/hello.ghul"
+    mkdir -p "$1/parts"
+    cp "$1"/hello/*.o "$1/parts"
+    # From the same source, which can be newer than $GHUL_LINK.
+    build_linux "$1/linux/ghul-link" "$link"/{src,command}/*.ghul
+    "$1/linux/ghul-link" --base 0x8000000000 -o "$1/same" "$1"/parts/*.o
+    "$here/files/image.sh" "$2" put link "$1/link/program.elf"
+    "$here/files/image.sh" "$2" put parts "$1/parts"
+)
+export -f put_linker
 
 check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk=
@@ -78,6 +98,9 @@ check() {
         library) file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$(echo "$here"/library/*.{ghul,s}) $here/services/files/files.ghul $here/tests/library/program.ghul"
                  mapfile -t expected < "$here/tests/library/expected" ;;
+        links)   file="$here/tests/run-tools.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
+                 run="$here/services/files/files.ghul $here/tests/links/program.ghul"
+                 mapfile -t expected < "$here/tests/links/expected" ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
@@ -95,6 +118,8 @@ check() {
         "$here/files/image.sh" "$disk" make 4096 || return 1
         if [[ "$name" == starts ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
+        elif [[ "$name" == links ]]; then
+            put_linker "$out" "$disk" > "$out/linker.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/linker.log"; return 1; }
         elif [[ "$name" == files ]]; then
             OUT="$out" DISK="$disk" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/first" 2>&1
         fi
@@ -123,6 +148,12 @@ check() {
         return 1
     fi
 
+    # The linker makes the same on both systems.
+    if [[ "$name" == links ]] && ! { "$here/files/image.sh" "$disk" get made "$out/made" && cmp "$out/made" "$out/same"; }; then
+        echo "failed: $name: it isn't what ghul-link makes on Linux"
+        return 1
+    fi
+
     [[ ${#expected[@]} != 0 ]] || { echo "failed: $name expects nothing"; return 1; }
     echo "passed: $1"
 }
@@ -130,7 +161,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format bigint volume hello damaged several messages console files starts library)
+    names=(format bigint volume hello damaged several messages console files starts library links)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

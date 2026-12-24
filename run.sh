@@ -6,6 +6,7 @@
 #   KEYBOARD=1   send what is typed to the serial port, with no limit on time. Ctrl-A and then x
 #                stops the machine
 #   DISK=<file> a disk for the machine, which the file has every byte of
+#   MEMORY=<number>  megabytes of it, 256 if this isn't given
 #   TYPE=<file>  type what the file says. Each line is what to wait for, => and what to type then,
 #                with \n and the like as printf has them
 set -uo pipefail
@@ -25,7 +26,7 @@ serial=(-serial stdio -monitor none)
 
 machine() {
     timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
-        -machine "q35,accel=$accelerator" -m 256 -display none -net none -no-reboot \
+        -machine "q35,accel=$accelerator" -m "${MEMORY:-256}" -display none -net none -no-reboot \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive format=raw,file=fat:rw:"$out/esp" \

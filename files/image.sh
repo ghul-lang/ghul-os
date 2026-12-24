@@ -5,7 +5,7 @@
 #   files/image.sh <image> list                   every path, with each file's length
 #   files/image.sh <image> check                  reads everything
 #   files/image.sh <image> get <path> <file>      copies a file out
-#   files/image.sh <image> put <path> <file>      copies a file in
+#   files/image.sh <image> put <path> <file>      copies a file in, or a directory with all it has
 #   files/image.sh <image> directory <path>       makes a directory
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

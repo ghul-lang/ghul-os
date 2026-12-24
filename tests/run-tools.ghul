@@ -1,0 +1,51 @@
+// Runs a program that starts large ones from the disk, with most of the machine's memory.
+namespace Kernel is
+    use default
+    use Messages.PORT
+    use Messages.SERVICE
+
+    // A virtio disk.
+    DISK: word => 0x1042_1AF4w
+
+    run() is
+        let disk = PORT()
+        let files = PORT()
+        let console = PORT()
+        let device: Messages.Thing = Devices.find(DISK)!
+        let disk_service: Messages.Thing = SERVICE(disk, 1w)
+        let files_service: Messages.Thing = SERVICE(files, 1w)
+        let console_service: Messages.Thing = SERVICE(console, 1w)
+
+        start("disk", 0x200_0000w, [("device", device), ("port", thing(disk))] |> LIST())
+        start("files", 0x400_0000w, [("disk", disk_service), ("port", thing(files))] |> LIST())
+        start("console", 0x200_0000w, [("port", thing(console))] |> LIST())
+
+        // Some is left for the kernel.
+        let program = start("program", Memory.free / 8w * 7w, [("files", files_service), ("console", console_service)] |> LIST())
+
+        let ending = Programs.wait_for(program)
+
+        // For what it wrote last to be shown, and for what it changed to be saved.
+        Programs.run_for(2000w)
+
+        case ending
+        when e: Programs.Ending.EXITED then Console.write_line("the program ended with {e.status}")
+        when s: Programs.Ending.STOPPED then Console.write_line("the program was stopped")
+        when r: Programs.Ending.REFUSED then Console.write_line("the program wasn't run: {r.why}")
+        esac
+
+        Console.write_line("kernel: works")
+    si
+
+    thing(port: PORT) -> Messages.Thing => port
+
+    start(name: string, memory: word, handles: LIST[(name: string, thing: Messages.Thing)]) -> Programs.PROGRAM is
+        let serial: Messages.Thing = Serial.DEVICE(false)
+
+        if name !~ "program" then
+            handles.add((name = "serial", thing = serial))
+        fi
+
+        Programs.start(Programs.file(name), [], Programs.LIMITS(memory, 0w), handles)
+    si
+si

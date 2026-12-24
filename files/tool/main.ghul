@@ -52,6 +52,28 @@ check(volume: VOLUME, directory: ENTRY) -> Future[int] is
     return count
 si
 
+/// Copies a file into the disk, or a directory with everything in it.
+put(volume: VOLUME, path: string, from: string) -> Future is
+    let found = VOLUME.find(volume.root, path)
+
+    if IO.Directory.exists(from) then
+        if !found? then
+            done(volume.make(volume.root, path, true))
+        fi
+
+        for inside in IO.Directory.get_directories(from) |> cat(IO.Directory.get_files(from)) do
+            await put(volume, "{path}/{IO.Path.get_file_name(inside) ?? ""}", inside)
+        od
+
+        return
+    fi
+
+    let file = if found? then found! else done(volume.make(volume.root, path, false)) fi
+
+    done(await volume.set_length(file, 0L))
+    done(await volume.write(file, 0L, LIST[ubyte](IO.File.read_all_bytes(from))))
+si
+
 run(args: string[]) -> Future is
     let image = args[0]
     let what = args[1]
@@ -85,12 +107,7 @@ run(args: string[]) -> Future is
 
         IO.File.write_all_bytes(args[3], bytes.to_array())
     elif what =~ "put" then
-        let bytes = LIST[ubyte](IO.File.read_all_bytes(args[3]))
-        let found = VOLUME.find(volume.root, args[2])
-        let file = if found? then found! else done(volume.make(volume.root, args[2], false)) fi
-
-        done(await volume.set_length(file, 0L))
-        done(await volume.write(file, 0L, bytes))
+        await put(volume, args[2], args[3])
         done(await volume.save())
         IO.File.write_all_bytes(image, disk.bytes.to_array())
     elif what =~ "directory" then
