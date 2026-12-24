@@ -18,6 +18,7 @@
 # - files: the disk and file services, on a machine started twice with the same disk, which is
 #   then checked on Linux
 # - starts: programs that start others, from a file
+# - lends: a program that lends the serial port and a disk to those it starts
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
 # - links: ghul-link, as a program on the system, links another, which is then started
@@ -48,7 +49,7 @@ put_linker() (
 export -f put_linker
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2=
 
     # Those that run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint ]]; then
@@ -95,6 +96,9 @@ check() {
         starts)  file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/tests/starts/program.ghul"
                  mapfile -t expected < "$here/tests/starts/expected" ;;
+        lends)   file="$here/tests/run-lends.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/lends/typed"
+                 run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/services/console/terminal.ghul $here/tests/lends/program.ghul"
+                 mapfile -t expected < "$here/tests/lends/expected" ;;
         library) file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$(echo "$here"/library/*.{ghul,s}) $here/services/files/files.ghul $here/tests/library/program.ghul"
                  mapfile -t expected < "$here/tests/library/expected" ;;
@@ -118,6 +122,11 @@ check() {
         "$here/files/image.sh" "$disk" make 4096 || return 1
         if [[ "$name" == starts ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
+        elif [[ "$name" == lends ]]; then
+            for file in program console disk; do
+                "$here/files/image.sh" "$disk" put "$file" "$out/$file/program.elf" || return 1
+            done
+            disk2="$out/disk2.img"; truncate -s 0 "$disk2"; truncate -s 16M "$disk2"
         elif [[ "$name" == links ]]; then
             put_linker "$out" "$disk" > "$out/linker.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/linker.log"; return 1; }
         elif [[ "$name" == files ]]; then
@@ -126,7 +135,7 @@ check() {
     fi
 
     # The firmware writes to the same port first.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
     for line in "${expected[@]}"; do
@@ -161,7 +170,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format bigint volume hello damaged several messages console files starts library links)
+    names=(format bigint volume hello damaged several messages console files starts lends library links)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

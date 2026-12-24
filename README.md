@@ -74,6 +74,7 @@ releases it names into `out/fetched`.
 - `tests/library/`: a program that says the same as it does on Linux.
 - `tests/links/`: ghul-link, as a program on the system, links another, which is then started.
 - `tests/starts/`: a program that starts others from a file.
+- `tests/lends/`: a program that lends the serial port and a disk to those it starts.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
@@ -106,6 +107,10 @@ The kernel finds what is on the PCI bus, and knows nothing about what any of it 
 program can give it a device. The program can then use the device's registers, and a piece of memory
 that the device can use too, and is told when it interrupts (`src/devices.ghul`).
 
+A program can lend a device, or the serial port, to one that it starts. It can't use it itself until that one has
+ended or closed its handle, and then it can again. So a first program can have all the devices, start the service for each,
+and start one again that has failed (`src/loans.ghul`).
+
 A device can write to any memory, so a program that has one is trusted with everything. The processor
 has a part that can limit a device, which the kernel doesn't use yet.
 
@@ -122,7 +127,7 @@ so what the disk gives back wrongly is an error and not a wrong answer.
 
 A program can start others with `Programs.start` (`program/programs.ghul`), from an executable that
 `FileSystems.load` reads from a file. It gives the new one texts, at most 64 KB of them together, which that reads as
-`Program.arguments`. It also says which services the new one can call, which ports it receives calls at, and how much
+`Program.arguments`. It also says which services the new one can call, which ports it receives calls at, what it is lent, and how much
 memory and time it can have. A handle is given by name, so a text can say what a handle is for.
 The memory and time come out of its own until the new one ends, so starting programs
 never gets it more. It is told how each one ends, and can stop it. Those still running when it ends are stopped too.

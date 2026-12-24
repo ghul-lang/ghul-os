@@ -13,9 +13,15 @@ source "$here/../tools.sh"
 
 tool="${OUT:-$here/../out/files}/image"
 
-# Built again only when something it is made of is newer.
+# Built again only when something it is made of is newer, and by one test at a time.
+mkdir -p "$(dirname "$tool")"
+exec 9> "$tool.lock"
+flock 9
+
 if [[ ! -e "$tool" || -n "$(find "$here" "$GHUL_COMPILER" -newer "$tool" -type f \( -name '*.ghul' -o -name ghul-compiler \))" ]]; then
     build_linux "$tool" "$here"/*.ghul "$here/tool/main.ghul"
 fi
+
+exec 9>&-
 
 "$tool" "$@"

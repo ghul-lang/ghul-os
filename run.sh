@@ -5,8 +5,8 @@
 #   KVM=1        run on the processor directly, which needs access to /dev/kvm
 #   KEYBOARD=1   send what is typed to the serial port, with no limit on time. Ctrl-A and then x
 #                stops the machine
-#   DISK=<file> a disk for the machine, which the file has every byte of
-#   MEMORY=<number>  megabytes of it, 256 if this isn't given
+#   DISK=<file> a disk for the machine, which the file has every byte of, and DISK2 a second
+#   MEMORY=<number>  megabytes of memory, 256 if this isn't given
 #   TYPE=<file>  type what the file says. Each line is what to wait for, => and what to type then,
 #                with \n and the like as printf has them
 set -uo pipefail
@@ -20,6 +20,7 @@ accelerator=tcg
 
 disk=()
 [[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
+[[ -n "${DISK2:-}" ]] && disk+=(-drive "if=none,id=disk2,format=raw,file=$DISK2" -device virtio-blk-pci,drive=disk2,disable-legacy=on)
 
 serial=(-serial stdio -monitor none)
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)

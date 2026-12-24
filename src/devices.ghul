@@ -12,17 +12,32 @@ namespace Devices is
     /// The most devices there can be.
     MOST: int => 15
 
-    /// The most memory that one can use.
+    /// How much memory one can use.
     MOST_MEMORY: word => 0x10_0000w
 
+    /// A device, and the memory that it can use. That stays the device's when a program ends, because the
+    /// device may still be writing there.
+    class DEVICE(hardware: Machine.Hardware, index: int) is
+        /// Whoever can use it, or null.
+        user: HOLD? public
+
+        /// Where its memory is, MOST_MEMORY of it, or 0 if it has none.
+        memory: word
+
+        /// Gives it memory if it has none, and gives whether it has any. It is always the same amount, or
+        /// a program that asks for little would leave too little for the next one that has the device.
+        take_memory() -> bool is
+            if memory == 0w /\ Memory.free >= Programs.RESERVE + MOST_MEMORY then
+                memory = Memory.take_run(MOST_MEMORY)
+            fi
+
+            memory != 0w
+        si
+    si
+
     /// The right to use a device.
-    class DEVICE(hardware: Machine.Hardware, index: int): Messages.Thing is
-        super()
-
-        owner: PROGRAM? public
-
-        /// Its owner's handle.
-        handle: word public
+    class HOLD(lender: Loans.HOLD?, device: DEVICE): Loans.HOLD is
+        super(lender)
 
         /// Whether the owner has been told of an interrupt and hasn't received that yet.
         is_told: bool public
@@ -30,35 +45,44 @@ namespace Devices is
         // How many interrupts its owner has been told of.
         _seen: word
 
-        // Memory that it can use. It stays the device's when its program ends, because the device
-        // may still be writing there.
-        _memory: word
-        _memory_length: word
+        // Where the owner has each range of its registers, and then its memory, and how much. An address
+        // is 0 if it hasn't asked.
+        _mapped: Collections.LIST[(address: word, length: word)]
 
-        can_pass: bool => false
+        MEMORY: int static => 6
 
-        /// Called when it is given to a program.
-        start(owner: PROGRAM, handle: word) is
-            self.owner = owner
-            self.handle = handle
+        init(..) is _mapped = Collections.LIST[(address: word, length: word)]() si
+
+        for_borrower() -> Loans.HOLD => HOLD(self, device)
+
+        begin() is
             is_told = false
-            _seen = _count(index)
-            hardware.start(index)
+            _seen = _count(device.index)
+            _mapped = [(address = 0w, length = 0w) for i in 0..7] |> Collections.LIST()
+            device.user = self
+            device.hardware.start(device.index)
 
-            if _memory != 0w then
-                Machine.clear(_memory, _memory_length)
+            if device.memory != 0w then
+                Machine.clear(device.memory, MOST_MEMORY)
             fi
         si
 
-        close() is
-            hardware.stop()
-            owner = null
+        end() is
+            device.hardware.stop()
+            device.user = null
+
+            // The tables of one that has ended are about to go.
+            if let program = owner /\ !program.ending? then
+                for (address, length) in _mapped do
+                    program.unmap(address, length)
+                od
+            fi
         si
 
         /// Tells its program if there has been an interrupt.
         tell() is
             if let program = owner /\ !is_told then
-                let count = _count(index)
+                let count = _count(device.index)
 
                 if count != _seen then
                     _seen = count
@@ -68,40 +92,36 @@ namespace Devices is
             fi
         si
 
-        /// Gives its memory to the running program, and writes where the device finds it at `place`.
+        /// Gives the device's memory to the running program, and writes where the device finds it at `place`.
         /// Gives the program's address for it, or 0.
         take_memory(program: PROGRAM, length: word, place: word) -> word is
-            if length <= 0w \/ length > MOST_MEMORY then
+            if length <= 0w \/ length > MOST_MEMORY \/ !device.take_memory() then
                 return 0w
             fi
 
-            if _memory == 0w then
-                if Memory.free < Programs.RESERVE + length then
-                    return 0w
-                fi
+            write(place, 0, device.memory)
 
-                _memory = Memory.take_run(length)
-                _memory_length = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
-            fi
-
-            if _memory == 0w \/ length > _memory_length then
-                return 0w
-            fi
-
-            write(place, 0, _memory)
-
-            program.map(_memory, _memory_length, Machine.Access.PROGRAM_READ_WRITE)
+            _map(program, MEMORY, device.memory, MOST_MEMORY, Machine.Access.PROGRAM_READ_WRITE)
         si
 
         /// Gives the running program the address of one of its ranges of registers, or 0.
         map_registers(program: PROGRAM, range: word) -> word is
-            if range < 0w \/ range > 5w then
+            if range < 0w \/ range >= word(MEMORY) then
                 return 0w
             fi
 
-            let (address, length) = hardware.registers(int(range))
+            let (address, length) = device.hardware.registers(int(range))
 
-            return if length == 0w then 0w else program.map(address, length, Machine.Access.PROGRAM_DEVICE) fi
+            return if length == 0w then 0w else _map(program, int(range), address, length, Machine.Access.PROGRAM_DEVICE) fi
+        si
+
+        // Once for each, so that asking again takes no more of the kernel's memory.
+        _map(program: PROGRAM, which: int, physical: word, length: word, access: Machine.Access) -> word is
+            if _mapped[which].length == 0w then
+                _mapped[which] = (address = program.map(physical, length, access), length = length)
+            fi
+
+            _mapped[which].address
         si
     si
 
@@ -124,11 +144,11 @@ namespace Devices is
         od
     si
 
-    /// Gives the first device of a kind that no program has, or null.
-    find(kind: word) -> DEVICE? is
+    /// Gives the first device of a kind that no program has, to give to one, or null.
+    find(kind: word) -> HOLD? is
         for device in _devices do
-            if device.hardware.kind == kind /\ !device.owner? then
-                return device
+            if device.hardware.kind == kind /\ !device.user? then
+                return HOLD(null, device)
             fi
         od
 
@@ -144,7 +164,7 @@ namespace Devices is
     /// Tells the programs whose devices have interrupted.
     tell() is
         for device in _devices do
-            device.tell()
+            device.user?.tell()
         od
     si
 si

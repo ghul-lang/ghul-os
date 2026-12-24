@@ -1,0 +1,43 @@
+// Runs a program that has the serial port and a disk, and lends them to the services that it starts.
+namespace Kernel is
+    use default
+    use Messages.PORT
+    use Messages.SERVICE
+
+    // A virtio disk.
+    DISK: word => 0x1042_1AF4w
+
+    run() is
+        let held = Memory.free + Memory.used
+
+        together()
+
+        // The memory of both disks stays theirs.
+        Console.write_line("kernel: {if Memory.free + Memory.used >= held - 2w * Devices.MOST_MEMORY then "has all its memory" else "lost memory" fi}")
+        Console.write_line("kernel: works")
+    si
+
+    together() is
+        // The disk with the files has services that the kernel starts.
+        let disk = PORT()
+        let files = PORT()
+        let disk_port: Messages.Thing = disk
+        let files_port: Messages.Thing = files
+        let first_disk: Messages.Thing = Devices.find(DISK)!
+        let disk_service = Programs.start(Programs.file("disk"), [], limits(), [("device", first_disk), ("port", disk_port)])
+        let for_files: Messages.Thing = SERVICE(disk, 1w)
+        let file_service = Programs.start(Programs.file("files"), [], limits(), [("disk", for_files), ("port", files_port)])
+
+        let serial: Messages.Thing = Serial.DEVICE(true)
+        let second_disk: Messages.Thing = Devices.find(DISK)!
+        let for_first: Messages.Thing = SERVICE(files, 1w)
+
+        Programs.wait_for(Programs.start(
+            Programs.file("program"), ["first"], Programs.LIMITS(0x600_0000w, 0w), [("serial", serial), ("device", second_disk), ("files", for_first)]
+        ))
+        Programs.stop(file_service)
+        Programs.stop(disk_service)
+    si
+
+    limits() -> Programs.LIMITS => Programs.LIMITS(0x200_0000w, 0w)
+si
