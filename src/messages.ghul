@@ -11,7 +11,8 @@ namespace Messages is
     LONGEST: word => 0x1_0000w
 
     /// The most calls a program can have unanswered, and the most bytes it can have sent, or
-    /// been answered with, that haven't been received. They count in whole pages.
+    /// been answered with, that haven't been received. They count in whole pages, and at least one
+    /// for each message.
     MOST_CALLS: int => 64
     MOST_BYTES: word => 0x10_0000w
 
@@ -89,7 +90,13 @@ namespace Messages is
 
         _copies: int
 
-        share() is _copies = _copies + 1 si
+        share() is
+            if _copies == 0 then
+                port.services = port.services + 1
+            fi
+
+            _copies = _copies + 1
+        si
 
         close() is
             _copies = _copies - 1
@@ -115,6 +122,10 @@ namespace Messages is
     struct BODY(address: word, length: word) is
         /// How much memory it takes.
         size: word => (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+        /// How much a program is answerable for because of it. A message without bytes takes
+        /// memory too.
+        cost: word => if length == 0w then Memory.PAGE else size fi
 
         release() is
             if length > 0w then
@@ -154,7 +165,7 @@ namespace Messages is
 
             if caller.ending? \/ tag == 0w then
                 event.drop()
-            elif caller.held + body.size > MOST_BYTES then
+            elif caller.held + body.cost > MOST_BYTES then
                 event.drop()
                 fail(TOO_MANY)
             else
@@ -343,9 +354,9 @@ namespace Messages is
             return CLOSED
         fi
 
-        let size = BODY(0w, length).size
+        let cost = BODY(0w, length).cost
 
-        if tag != 0w /\ program.unanswered == MOST_CALLS \/ program.held + size > MOST_BYTES then
+        if tag != 0w /\ program.unanswered == MOST_CALLS \/ program.held + cost > MOST_BYTES then
             return TOO_MANY
         fi
 
@@ -359,7 +370,7 @@ namespace Messages is
             program.unanswered = program.unanswered + 1
         fi
 
-        program.held = program.held + size
+        program.held = program.held + cost
         _pass(program, handles, things)
         owner.tell(EVENT(CALLED, CALL(program, tag), service.port, service.number, body, things))
 
@@ -409,7 +420,7 @@ namespace Messages is
             if let call = event.call then
                 if kind == CALLED then
                     if !call.caller.ending? then
-                        call.caller.held = call.caller.held - event.body.size
+                        call.caller.held = call.caller.held - event.body.cost
                     fi
 
                     if !has_room then
@@ -422,7 +433,10 @@ namespace Messages is
                 else
                     name = call.tag
                     program.unanswered = program.unanswered - 1
-                    program.held = program.held - event.body.size
+
+                    if kind == ANSWERED then
+                        program.held = program.held - event.body.cost
+                    fi
 
                     if !has_room /\ count > 0 then
                         event.drop()

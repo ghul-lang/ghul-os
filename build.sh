@@ -56,6 +56,12 @@ done
 ld -pie --eh-frame-hdr --no-dynamic-linker -z defs --gc-sections -e start -T "$machine/image.ld" \
     "${objects[@]}" -o "$out/kernel.elf"
 
+# Only the sections named here are copied, so code in any other would be missing.
+if other="$(readelf -SW "$out/kernel.elf" | grep ' AX ' | grep -v ' \.text ')"; then
+    echo "machine/x86-64/image.ld has to place this code: $other" >&2
+    exit 1
+fi
+
 objcopy -j .text -j .data -j .eh_frame -j .eh_frame_hdr -j .rela -j .reloc \
     -I elf64-x86-64 -O efi-app-x86_64 "$out/kernel.elf" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 

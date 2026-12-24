@@ -72,6 +72,10 @@ A program can call another through a handle it was given when it was started. Th
 bytes of the call and of the answer, and knows nothing about what they mean. `src/messages.ghul` is the
 kernel's side of it and `program/messages.ghul` a program's, where an answer is a future.
 
+A program can have 32 connections to a service (`Connections.MOST_CONNECTIONS`), or as many as the service
+says, so that one program can't use up what the others need. They are counted by the handle they were made
+through. Whoever starts a program gives it one of its own, and a program that passes it on shares its 32.
+
 ## an uncaught exception
 
 ```text

@@ -6,7 +6,9 @@ namespace Connections is
     use Ghul.Result
 
     /// One connection, as the service sees it.
-    class CLIENT(number: word) is
+    ///
+    /// - opener: the number of the service that it connected through
+    class CLIENT(number: word, opener: word) is
         /// Called when the connection has ended.
         on_closed: (() -> void)? public
 
@@ -19,10 +21,16 @@ namespace Connections is
         init(..) is steps = LIST[(operation: int, argument: int)]() si
     si
 
-    /// Answers what arrives at a port.
+    /// The most connections at once through one service that a port has, unless its server says another
+    /// number.
+    MOST_CONNECTIONS: int => 32
+
+    /// Answers what arrives at a port. Whoever starts a program gives it a service with a number of
+    /// its own, and each of these can have `most` connections. A program that passes its service on
+    /// shares them, so it can't get more that way.
     ///
     /// - on_text: called with the bytes of a call that is only text, as `write_line` makes
-    class SERVER(port: Messages.PORT, operations: OPERATIONS, on_text: (ubyte[]) -> void) is
+    class SERVER(port: Messages.PORT, operations: OPERATIONS, on_text: (ubyte[]) -> void, most: int) is
         // The most bytes in a client's description.
         LONGEST_DESCRIPTION: int static => 0x4000
 
@@ -32,8 +40,16 @@ namespace Connections is
         _clients: MAP[word, CLIENT]
         _last: word
 
+        // How many connections there are through each service that has any.
+        _opened: MAP[word, int]
+
+        init(port: Messages.PORT, operations: OPERATIONS, on_text: (ubyte[]) -> void) is
+            self.init(port, operations, on_text, MOST_CONNECTIONS)
+        si
+
         init(..) is
             _clients = MAP[word, CLIENT]()
+            _opened = MAP[word, int]()
             _last = FIRST
 
             port.on_unreachable = number is
@@ -41,12 +57,25 @@ namespace Connections is
                     let client = _clients[number]
 
                     _clients.remove(number)
+                    _count(client.opener, -1)
 
                     if let tell = client.on_closed then
                         tell()
                     fi
                 fi
             si
+        si
+
+        _connections(opener: word) -> int => if _opened.contains_key(opener) then _opened[opener] else 0 fi
+
+        _count(opener: word, change: int) is
+            let count = _connections(opener) + change
+
+            if count == 0 then
+                _opened.remove(opener)
+            else
+                _opened[opener] = count
+            fi
         si
 
         /// Goes on until the port is closed. A call that takes long doesn't keep the others waiting.
@@ -76,7 +105,12 @@ namespace Connections is
         si
 
         _connect(call: Messages.CALL) is
-            let client = CLIENT(_last + 1w)
+            if _connections(call.number) >= most then
+                _fail(call, WAS_REFUSED, "the program has {most} connections to the service, which is the most it can have")
+                return
+            fi
+
+            let client = CLIENT(_last + 1w, call.number)
 
             if let why = _match(client, call.message.bytes) then
                 _fail(call, WAS_REFUSED, why)
@@ -92,6 +126,7 @@ namespace Connections is
 
             _last = client.number
             _clients[client.number] = client
+            _count(call.number, 1)
 
             let to = Format.WRITER()
 

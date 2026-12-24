@@ -4,7 +4,8 @@ SECTIONS
 {
     image_base = .;
     . = 0x1000;
-    .text : { code_start = .; *(.text .text.*) . = ALIGN(4096); code_end = .; }
+    /* ghul-llvm puts what must not allocate in a section of its own. */
+    .text : { code_start = .; *(.text .text.* ghul_no_allocate) . = ALIGN(4096); code_end = .; }
     . = ALIGN(4096);
     .data : {
         *(.rodata .rodata.*)

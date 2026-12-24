@@ -14,47 +14,50 @@ namespace Kernel is
 
     together() is
         let port = PORT()
-        let console = SERVICE(port, 1w)
         let serial: Messages.Thing = Serial.DEVICE(true)
         let port_thing: Messages.Thing = port
-
-        // So that it isn't gone between the programs.
-        console.share()
 
         let service = Programs.start(Programs.file("console"), 0w, limits(), [("serial", serial), ("port", port_thing)])
 
         // Two that write lines at once.
-        let first = start(1w, console)
-        let second = start(2w, console)
+        let first = start(1w, port)
+        let second = start(2w, port)
 
         Programs.wait_for(first)
         Programs.wait_for(second)
-        Programs.wait_for(start(3w, console))
+        Programs.wait_for(start(3w, port))
 
         // One that doesn't end its last line.
-        Programs.wait_for(start(9w, console))
+        Programs.wait_for(start(9w, port))
 
         // One that ends while it reads, and one that asks after it.
-        let ends = start(4w, console)
+        let ends = start(4w, port)
 
         Programs.run_for(300w)
 
-        let asks = start(5w, console)
+        let asks = start(5w, port)
 
         Programs.wait_for(ends)
         Programs.wait_for(asks)
-        Programs.wait_for(start(6w, console))
+        Programs.wait_for(start(6w, port))
+
+        // One that takes all the connections it can, and one that isn't kept from connecting by that.
+        let between = PORT()
+        let greedy = start(10w, port, ("port", between))
+        let beside = start(11w, port, ("other", SERVICE(between, 0w)))
+
+        Programs.wait_for(beside)
+        Programs.wait_for(greedy)
 
         // The service is stopped while programs use it.
-        let writes = start(7w, console)
-        let reads = start(8w, console)
+        let writes = start(7w, port)
+        let reads = start(8w, port)
 
         Programs.run_for(300w)
         Programs.stop(service)
         Console.write_line("the console was stopped")
         Console.write_line("the one that wrote: {ending(Programs.wait_for(writes))}")
         Console.write_line("the one that read: {ending(Programs.wait_for(reads))}")
-        console.close()
     si
 
     ending(how: Programs.Ending) -> string =>
@@ -66,5 +69,12 @@ namespace Kernel is
 
     limits() -> Programs.LIMITS => Programs.LIMITS(0x200_0000w, 0w)
 
-    start(argument: word, console: Messages.Thing) -> Programs.PROGRAM => Programs.start(Programs.file("program"), argument, limits(), [("console", console)])
+    /// Starts a program with a console service of its own, numbered as the program is.
+    start(argument: word, port: PORT) -> Programs.PROGRAM => Programs.start(Programs.file("program"), argument, limits(), [("console", SERVICE(port, argument))])
+
+    start(argument: word, port: PORT, other: (string, Messages.Thing)) -> Programs.PROGRAM is
+        let console: Messages.Thing = SERVICE(port, argument)
+
+        Programs.start(Programs.file("program"), argument, limits(), [("console", console), other])
+    si
 si
