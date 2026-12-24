@@ -192,14 +192,7 @@ getrlimit:
 stub $libghul_out_of_memory
     jmp     host_out_of_memory
 
-# The collector refuses a call into ghūl from a thread other than the one that started
-# it. The kernel and a program are called before it is started, when it takes that thread to be 0.
-.globl pthread_self
-pthread_self:
-    xor     %eax, %eax
-    ret
-
-# From here to the next comment is what the collector asks of threads, from runtime 64.4.0.
+# From here to the next comment is what the collector asks of threads.
 # There is one: where its lists of free cells are, and where its stack is. The collector reads the
 # first three words of a record, and the second only while that thread is stopped.
 .section .tbss, "awT", @nobits
@@ -377,7 +370,6 @@ refuse $ghul_personality, "the C library's unwinder was used"
 .ifndef PROGRAM
 refuse $ghul_host_exit, "an exception left ghūl"
 .endif
-refuse $libghul_refuse_foreign_thread, "another thread called ghūl"
 
 # Comparing and writing any value reaches these. A program has the arithmetic in bigint/, and the kernel
 # has none.

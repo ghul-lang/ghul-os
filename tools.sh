@@ -38,13 +38,11 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # What each variable names, or else what this machine has, or else what `ghul` installs and
 # the releases below.
 LINK_VERSION=0.1.3
-# The oldest that can link a program without a C runtime.
-COMPILER_VERSION=97.17.0
+# The oldest that can build the runtime's collector without LLVM.
+COMPILER_VERSION=97.18.0
 # The oldest that can build the runtime's collector, and has libghul-scan.a.
 LLVM_VERSION=1.27.0
-# The one to use. From 64.4.0 the collector needs storage for each thread, which compiler 97.17.0
-# can't build in without LLVM.
-RUNTIME_VERSION=64.3.0
+RUNTIME_VERSION=64.4.0
 
 # Where src/programs.ghul has a program's addresses start.
 PROGRAM_BASE=0x8000000000

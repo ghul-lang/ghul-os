@@ -9,7 +9,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
 
-SOURCE_VERSION=97.17.0
+SOURCE_VERSION=97.18.0
 
 out="$1"
 
