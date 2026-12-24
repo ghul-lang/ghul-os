@@ -286,7 +286,9 @@ stub $ghul_foreign_call_end
 refuse $ghul_personality, "the C library's unwinder was used"
 
 # Called only when an exception reaches a function that was called from outside ghūl.
+.ifndef PROGRAM
 refuse $ghul_host_exit, "an exception left ghūl"
+.endif
 refuse $libghul_refuse_foreign_thread, "another thread called ghūl"
 
 # Comparing and writing any value reaches these. A program has the arithmetic in bigint/, and the kernel
@@ -300,8 +302,10 @@ refuse $ghul_host_bigint_\name, "the kernel used a bigint, which there is no ari
 .endif
 .endr
 
-# The text that goes with that. common/exceptions.ghul writes its own.
-stub write
+# The text that goes with that. common/exceptions.ghul writes its own. A program with library/ has
+# another that writes files too.
+.weak write
+write:
     mov     %rdx, %rax
     ret
 

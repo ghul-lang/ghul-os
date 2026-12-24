@@ -8,6 +8,7 @@ _start:
     call    program_start
     call    "$ghul_entry"
     mov     %eax, %ebx
+finish:
     call    "$ghul_exit_sweep"
     call    program_end
     mov     %ebx, %edi
@@ -18,6 +19,13 @@ machine_stop:
     mov     $0x202, %eax
     syscall
     ud2
+
+# $ghul_host_exit(status): ends the program from anywhere in it.
+.globl "$ghul_host_exit"
+"$ghul_host_exit":
+    mov     %edi, %ebx
+    and     $-16, %rsp
+    jmp     finish
 
 # word program_kernel_call(number, a, b, c). The instruction overwrites rcx and r11.
 .globl program_kernel_call
@@ -43,13 +51,20 @@ address machine_code_end, etext
 address machine_call_table, __eh_frame_hdr_start
 address machine_throw_null_reference, null_reference_used
 
-# There are no arguments, and there is no environment.
-.irp name, argument_count, argument, environment_count, environment_name, environment_lookup
+# There is no environment.
+.irp name, environment_count, environment_name, environment_lookup
 .globl "$ghul_host_\name"
 "$ghul_host_\name":
 .endr
     xor     %eax, %eax
     ret
+
+# program/program.ghul has these.
+.irp name, argument_count, argument
+.globl "$ghul_host_\name"
+"$ghul_host_\name":
+    jmp     host_\name
+.endr
 
 # program/events.ghul has these. A name with a $ can't be written there.
 .irp name, condition_wait, sleep

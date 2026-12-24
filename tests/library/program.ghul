@@ -1,0 +1,121 @@
+// Uses files as any program for Linux does, and says the same here as there.
+use default
+use IO.File
+use IO.Directory
+
+name(e: Ghul.Exception) -> string =>
+    case e
+    when f: IO.FileNotFoundException then "no file"
+    when d: IO.DirectoryNotFoundException then "no directory"
+    when u: Ghul.UnauthorizedAccessException then "denied"
+    when i: IO.IOException then "failed"
+    else "something else"
+    esac
+
+try_to(what: string, work: () -> string) is
+    try
+        write_line("{what}: {work()}")
+    catch e: Ghul.Exception
+        write_line("{what}: {name(e)}")
+    yrt
+si
+
+last(paths: string{}) -> string => paths |> map(p => IO.Path.get_file_name(p) ?? "") |> join(" ")
+
+write_part(big: ubyte[]) is
+    let stream = use File.open_read("deep/big")
+    let some = [0ub for i in 0..999] |> ARRAY()
+    let at mut = 0
+    let is_same mut = true
+
+    // Not in step with how much is read from the disk at once.
+    do
+        let count = stream.read(some, 0, 999)
+
+        if count == 0 then
+            break
+        fi
+
+        is_same = is_same /\ 0..count |> all(i => some[i] == big[at + i])
+        at = at + count
+    od
+
+    write_line("in parts: {at}, {is_same}")
+si
+
+write_lines() is
+    let writer = use File.create_text("lines")
+
+    for i in 0..5000 do
+        writer.write_line("line {i}")
+    od
+si
+
+entry(args: string[]) -> int is
+    // The kernel's test starts it twice.
+    if args.count != 1 \/ args[0] !~ "1" then
+        return 0
+    fi
+
+    Directory.create_directory("work/deep/er")
+    Directory.set_current_directory("work")
+
+    write_line("in {IO.Path.get_file_name(Directory.get_current_directory())}")
+
+    File.write_all_text("a.txt", "hello, é and 𝄞\nsecond\n")
+    File.append_all_text("a.txt", "third\n")
+    write_line("text: {File.read_all_text("a.txt").replace("\n", "|")}")
+    write_line("bytes: {File.read_all_bytes("a.txt").count}")
+
+    for line in File.read_lines("a.txt") do
+        write_line("line: {line}")
+    od
+
+    // More than goes in one message.
+    let big = [ubyte((i * 7 + i / 256) & 0xFF) for i in 0..150_000]
+
+    File.write_all_bytes("deep/big", big)
+
+    let back = File.read_all_bytes("deep/big")
+
+    write_line("big: {back.count}, {0..big.count |> all(i => back[i] == big[i])}")
+
+    write_part(big)
+    write_lines()
+
+    let lines = File.read_all_lines("lines")
+
+    write_line("lines: {lines.count}, {lines[4999]}")
+
+    // Shorter than what it replaces.
+    File.write_all_text("lines", "short")
+    write_line("replaced: {File.read_all_text("lines")}")
+
+    write_line("there: {File.exists("a.txt")} {File.exists("b.txt")} {File.exists("deep")} {Directory.exists("deep")} {Directory.exists("a.txt")}")
+    write_line("above: {File.exists("../work/./deep/../a.txt")}")
+
+    try_to("read nothing", () => File.read_all_text("none"))
+    try_to("read nowhere", () => File.read_all_text("none/none"))
+    try_to("read a directory", () => File.read_all_text("deep"))
+    try_to("open nothing", () => (File.open_read("none"); "opened"))
+    try_to("write nowhere", () => (File.write_all_text("none/none", "x"); "wrote"))
+    try_to("write a directory", () => (File.write_all_text("deep", "x"); "wrote"))
+    try_to("delete nothing", () => (File.delete("none"); "deleted"))
+    try_to("delete nowhere", () => (File.delete("none/none"); "deleted"))
+    try_to("move", () => (File.move("a.txt", "deep/b.txt"); File.read_all_lines("deep/b.txt")[1]))
+    try_to("move nothing", () => (File.move("a.txt", "c.txt"); "moved"))
+
+    write_line("files: {last(Directory.get_files("."))}")
+    write_line("directories: {last(Directory.get_directories("."))}")
+    write_line("in deep: {last(Directory.get_files("deep"))}")
+
+    File.delete("deep/big")
+    try_to("delete one with something in it", () => (Directory.delete("deep", false); "deleted"))
+    try_to("delete all of it", () => (Directory.delete("deep", true); "deleted"))
+    write_line("left: {last(Directory.get_files("."))}, {last(Directory.get_directories("."))}.")
+
+    // From inside a call, with things still to do after it.
+    Process.exit(7)
+    write_line("it went on")
+    0
+si

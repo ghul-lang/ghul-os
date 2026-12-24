@@ -47,6 +47,8 @@ releases it names into `out/fetched`.
 
 - `src/`: the kernel, in ghūl. `machine.ghul` declares what it needs from the machine.
 - `program/`: what is linked into a program: how it starts, writes and gets memory.
+- `library/`: the runtime library's files, such as `IO.File`, over the file service. A program that is built
+  with it and is given a service called "files" can use them as it would on Linux.
 - `bigint/`: the arithmetic of whole numbers of any size, which is linked into a program. `bigint/test.sh`
   tests it on Linux, against the C library's.
 - `uncollected/`: memory for a program without the collector. With `WITHOUT_LLVM=1`, `build.sh` builds the
@@ -69,6 +71,7 @@ releases it names into `out/fetched`.
 - `tests/messages/`: programs that call each other.
 - `tests/console/`: programs that use the console, and what is typed at them.
 - `tests/files/`: programs that use files, and the disk.
+- `tests/library/`: a program that says the same as it does on Linux.
 - `tests/starts/`: a program that starts others from a file.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.

@@ -1,0 +1,64 @@
+// Memory and text for calls to foreign functions, which the compiler has get their text as UTF-8.
+namespace LibraryMemory is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // Its length goes before a block.
+    HEADER: word => 16w
+
+    @export("host_take_block")
+    take(length: word) -> word is
+        let result = Memory.take_needed(length + HEADER)
+
+        write(result, 0, length + HEADER)
+        result + HEADER
+    si
+
+    @export("host_give_back_block")
+    give_back(address: word) is
+        if address != 0w then
+            Calls.give_back_memory(address - HEADER, read[word](address, -int(HEADER)))
+        fi
+    si
+
+    /// Writes UTF-16 as UTF-8 at `to`, and gives how many bytes that is. `half` is where the first half of a
+    /// character is kept, if that is where the text ends.
+    @export("host_encode")
+    encode(units: word, count: int, to: word, half: word) -> word is
+        let at mut = 0
+
+        let put = (byte: int) is
+            write(to, at, ubyte(byte))
+            at = at + 1
+        si
+
+        for i in 0..count do
+            let unit = int(read[ushort](units, i * 2))
+            let before = int(read[ushort](half, 0))
+
+            write(half, 0, 0us)
+
+            if unit >= 0xD800 /\ unit < 0xDC00 then
+                write(half, 0, ushort(unit))
+            elif before != 0 /\ unit >= 0xDC00 /\ unit < 0xE000 then
+                let code = 0x10000 + (before - 0xD800) * 0x400 + unit - 0xDC00
+
+                put(0xF0 | (code >> 18))
+                put(0x80 | ((code >> 12) & 0x3F))
+                put(0x80 | ((code >> 6) & 0x3F))
+                put(0x80 | (code & 0x3F))
+            elif unit < 0x80 then
+                put(unit)
+            elif unit < 0x800 then
+                put(0xC0 | (unit >> 6))
+                put(0x80 | (unit & 0x3F))
+            else
+                put(0xE0 | (unit >> 12))
+                put(0x80 | ((unit >> 6) & 0x3F))
+                put(0x80 | (unit & 0x3F))
+            fi
+        od
+
+        word(at)
+    si
+si

@@ -18,6 +18,8 @@
 # - files: the disk and file services, on a machine started twice with the same disk, which is
 #   then checked on Linux
 # - starts: programs that start others, from a file
+# - library: a program that uses files as one for Linux does, through the runtime library. What it
+#   says is what it says there
 # - without-llvm-: a test of a program, which the compiler's own code generator builds. It has no
 #   collector
 # - damaged: the kernel refuses executables with damaged headers, or loads them
@@ -73,6 +75,9 @@ check() {
         starts)  file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/tests/starts/program.ghul"
                  mapfile -t expected < "$here/tests/starts/expected" ;;
+        library) file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
+                 run="$(echo "$here"/library/*.{ghul,s}) $here/services/files/files.ghul $here/tests/library/program.ghul"
+                 mapfile -t expected < "$here/tests/library/expected" ;;
         program-*) file="$here/tests/run-program.ghul"
                  run="$here/tests/run-probe.ghul $here/tests/works/${name#program-}.ghul"
                  expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
@@ -90,7 +95,7 @@ check() {
         "$here/files/image.sh" "$disk" make 4096 || return 1
         if [[ "$name" == starts ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
-        else
+        elif [[ "$name" == files ]]; then
             OUT="$out" DISK="$disk" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/first" 2>&1
         fi
     fi
@@ -125,7 +130,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format bigint volume hello damaged several messages console files starts)
+    names=(format bigint volume hello damaged several messages console files starts library)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")
@@ -136,7 +141,7 @@ if [[ ${#names[@]} == 0 ]]; then
         names+=("program-$(basename "$file" .ghul)")
     done
 
-    names+=(without-llvm-{several,console,program-exception} without-llvm-programs/{hello,awaits,exception,null-reference})
+    names+=(without-llvm-{several,console,library,program-exception} without-llvm-programs/{hello,awaits,exception,null-reference})
 fi
 
 if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"' _ {}; then
