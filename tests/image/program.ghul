@@ -1,0 +1,81 @@
+// A program with a view of the executables in the kernel's image, and those it starts from there, which are
+// this one too. What it is started with says which it is, and where the first has the view.
+use default
+use Concurrency.Future
+use Ghul.Interop.read
+use Messages.PORT
+use Messages.SERVICE
+
+view() -> word => Calls.view_image(Program.handle("image"))
+
+/// Starts one from the image, which is given the view too if `is_given`, and says how it ended.
+run(role: string, is_given: bool) -> Future is
+    let given = [(name = "serial", handle = Program.handle("serial"))] |> LIST()
+
+    if is_given then
+        given.add((name = "image", handle = Program.handle("image")))
+    fi
+
+    let program = Programs.start(
+        Programs.image(Program.handle("image"))!.file("program")!, [role, "{view()}"], Programs.LIMITS(Memory.allowed() / 2w, 0w),
+        LIST[(name: string, service: SERVICE)](), LIST[(name: string, port: PORT)](), given
+    )!
+
+    write_line("{role}: {await program.wait()}")
+si
+
+first() -> Future is
+    let file = Programs.image(Program.handle("image"))!.file("program")!
+
+    write_line("an executable: {file.length > 1000L}, {read[uint](file.address, 0) == 0x464C_457Fu}")
+
+    // It is the last, so the view ends with the page that it does.
+    let end = file.address + word(file.length)
+    let left = (Memory.PAGE - end % Memory.PAGE) % Memory.PAGE
+
+    write_line("after it: {0..int(left) |> filter(i => read[ubyte](end, i) != 0ub) |> count()}")
+    write_line("no such one: {Programs.image(Program.handle("image"))!.file("progra")?}")
+    write_line("asked again: {view() == view()}")
+    write_line("with another handle: {Calls.view_image(Program.handle("serial"))}, {Calls.view_image(0w)}")
+
+    try
+        file.put(0L, LIST([0ub]))
+    catch e: Ghul.Exception
+        write_line("not changed: {e.message}")
+    yrt
+
+    write_line("given back: {Calls.give_back_memory(view(), Memory.PAGE)}")
+    file.close()
+    write_line("closed: {file.is_open}, {Programs.image(Program.handle("image"))!.file("program")!.is_open}")
+
+    await run("without", false)
+    await run("reads", false)
+    await run("writes", true)
+    await run("has the kernel write", true)
+    await run("passes on", true)
+    write_line("still has it: {view() != 0w}, {read[word](view(), 0) != 0w}")
+si
+
+entry(args: string[]) -> Future is
+    case args[0]
+    when "first" then
+        await first()
+    when "without" then
+        // Handles are numbered from 1.
+        write_line("views without a handle for it: {1::100 |> filter(h => Calls.view_image(word(h)) != 0w) |> count()}")
+    when "reads" then
+        write_line("it read {read[word](word.parse(args[1]), 0)}")
+    when "writes" then
+        write_line("it can read: {read[word](view(), 0) != 0w}")
+        Ghul.Interop.write(view(), 0, 0w)
+        write_line("it wrote")
+    when "has the kernel write" then
+        Calls.given(0, view(), Memory.PAGE)
+        write_line("the kernel wrote")
+    when "passes on" then
+        await run("without", false)
+        await run("last", true)
+    when "last" then
+        write_line("the last can read: {read[word](view(), 0) != 0w}")
+    esac
+si

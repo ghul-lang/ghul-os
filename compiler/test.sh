@@ -32,8 +32,8 @@ fi
 link="$(cd "$(dirname "$GHUL_LINK")/../../.." && pwd)"
 RTTI=1 build_program "$out/link" "$link"/{src,command}/*.ghul "$root"/library/*.{ghul,s} "$root/services/files/files.ghul"
 
-OUT="$out" PROGRAM="$root/tests/run-tools.ghul" RUN="$root/services/files/files.ghul $root/tests/links/steps.ghul" \
-    RTTI=1 SERVICES="console disk files" "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
+OUT="$out" PROGRAM="$root/src/system.ghul" RUN="$root/services/files/files.ghul $root/tests/links/steps.ghul" \
+    RTTI=1 SERVICES="first console disk files" "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
 # What goes on the disk. There is no assembler for the system, so that part of a program is assembled here.
 rm -rf "${tree:?}"
@@ -62,6 +62,8 @@ cd "$tree"
     echo hello.ghul
 } > arguments
 
+cp "$out/program/program.elf" steps-program
+echo steps-program > start
 cat > steps <<S
 1200 compiler @arguments
 96 link --base 0x8000000000 -o made $(echo parts/*.o) parts/program.o
@@ -79,7 +81,7 @@ serial="$(OUT="$out" DISK="$disk" MEMORY=2048 TIMEOUT="${TIMEOUT:-600}" "$root/r
 echo "$serial"
 
 for line in 'compiler Ending.EXITED(status = 0)' 'link Ending.EXITED(status = 0)' 'hello from a program built here' \
-    'made Ending.EXITED(status = 0)' 'kernel: works'; do
+    'made Ending.EXITED(status = 0)' 'first: steps-program ended with 0'; do
     grep -qxF -- "$line" <<< "$serial" || { echo "failed: no line '$line'"; exit 1; }
 done
 

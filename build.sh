@@ -23,7 +23,7 @@ out="${OUT:-$here/out}"
 machine="$here/machine/x86-64"
 mkdir -p "$out/esp/EFI/BOOT"
 
-mapfile -t sources < <(ls "$here"/{src,common}/*.ghul "$machine"/{,common/}*.ghul | grep -v '/hello\.ghul$')
+mapfile -t sources < <(ls "$here"/{src,common}/*.ghul "$machine"/{,common/}*.ghul | grep -v -e '/hello\.ghul$' -e '/system\.ghul$')
 
 # An interrupt can arrive while the kernel allocates, the collector calls the next two, and
 # what calls the last doesn't expect a collection. What reports a fault mustn't allocate

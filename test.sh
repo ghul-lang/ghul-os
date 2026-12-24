@@ -19,6 +19,8 @@
 #   then checked on Linux
 # - starts: programs that start others, from a file
 # - lends: a program that lends the serial port and a disk to those it starts
+# - image: a program with a view of the executables in the kernel's image
+# - system: the whole system, which the kernel starts one program of
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
 # - links: ghul-link, as a program on the system, links another, which is then started
@@ -45,12 +47,14 @@ put_linker() (
     "$1/linux/ghul-link" --base 0x8000000000 -o "$1/same" "$1"/parts/*.o
     "$here/files/image.sh" "$2" put link "$1/link/program.elf"
     "$here/files/image.sh" "$2" put parts "$1/parts"
+    "$here/files/image.sh" "$2" put steps-program "$1/program/program.elf"
+    "$here/files/image.sh" "$2" put start "$here/tests/links/start"
     "$here/files/image.sh" "$2" put steps "$here/tests/links/steps"
 )
 export -f put_linker
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory=
 
     # Those that run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint ]]; then
@@ -100,10 +104,15 @@ check() {
         lends)   file="$here/tests/run-lends.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/lends/typed"
                  run="$here/files/blocks.ghul $here/services/disk/disk.ghul $here/services/files/files.ghul $here/services/console/terminal.ghul $here/tests/lends/program.ghul"
                  mapfile -t expected < "$here/tests/lends/expected" ;;
+        image)   file="$here/tests/run-image.ghul"; run="$here/tests/image/program.ghul"
+                 mapfile -t expected < "$here/tests/image/expected" ;;
+        system)  file="$here/src/system.ghul"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
+                 run="$here/services/files/files.ghul $here/services/console/terminal.ghul $here/tests/system/program.ghul"
+                 mapfile -t expected < "$here/tests/system/expected" ;;
         library) file="$here/tests/run-starts.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$(echo "$here"/library/*.{ghul,s}) $here/services/files/files.ghul $here/tests/library/program.ghul"
                  mapfile -t expected < "$here/tests/library/expected" ;;
-        links)   file="$here/tests/run-tools.ghul"; rtti=1; services="console disk files"; disk="$out/disk.img"
+        links)   file="$here/src/system.ghul"; rtti=1; services="first console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/services/files/files.ghul $here/tests/links/steps.ghul"
                  mapfile -t expected < "$here/tests/links/expected" ;;
         program-*) file="$here/tests/run-program.ghul"
@@ -123,6 +132,8 @@ check() {
         "$here/files/image.sh" "$disk" make 4096 || return 1
         if [[ "$name" == starts ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
+        elif [[ "$name" == system ]]; then
+            "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
         elif [[ "$name" == lends ]]; then
             for file in program console disk; do
                 "$here/files/image.sh" "$disk" put "$file" "$out/$file/program.elf" || return 1
@@ -136,7 +147,7 @@ check() {
     fi
 
     # The firmware writes to the same port first.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
     for line in "${expected[@]}"; do
@@ -158,6 +169,12 @@ check() {
         return 1
     fi
 
+    # The first program has this saved before the machine stops.
+    if [[ "$name" == system ]] && ! { "$here/files/image.sh" "$disk" get wrote "$out/wrote" && cmp "$out/wrote" "$here/tests/system/wrote"; }; then
+        echo "failed: $name: what the program wrote isn't on the disk"
+        return 1
+    fi
+
     # The linker makes the same on both systems.
     if [[ "$name" == links ]] && ! { "$here/files/image.sh" "$disk" get made "$out/made" && cmp "$out/made" "$out/same"; }; then
         echo "failed: $name: it isn't what ghul-link makes on Linux"
@@ -171,7 +188,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(format bigint volume hello damaged several messages console files starts lends library links)
+    names=(format bigint volume hello damaged several messages console files starts lends image system library links)
     for file in "$here"/tests/{works,stops,programs}/*.ghul; do
         file="${file#"$here/tests/"}"
         names+=("${file%.ghul}")

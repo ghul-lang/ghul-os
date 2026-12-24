@@ -1,0 +1,141 @@
+// The first program, and the only one that the kernel starts. It has every device, and the executables in the
+// kernel's image. From those it starts the console, the disk and the files, and then, from the disk, the
+// program that the file `start` there names. When that ends, so does this, and the machine stops.
+use default
+use Collections.Iterable
+use Concurrency.Future
+use Ghul.Result
+use Messages.PORT
+use Messages.SERVICE
+
+// A virtio disk.
+DISK: word => 0x1042_1AF4w
+
+// Bytes of memory for each service, and for this program besides what it reads from the disk.
+CONSOLE_MEMORY: word => 0x100_0000w
+DISK_MEMORY: word => 0x100_0000w
+OWN_MEMORY: word => 0x80_0000w
+
+/// The files have more on a machine that has more, for what they keep of the disk.
+files_memory() -> word is
+    let part = Memory.allowed() / 4w
+
+    if part < 0x400_0000w then part else 0x400_0000w fi
+si
+
+// Each program has a number of its own at a service, so that they don't share its connections.
+FOR_THIS: word => 1w
+FOR_OTHERS: word => 2w
+
+/// Starts a service from the kernel's image, and gives the port that it has.
+start_service(image: Programs.IMAGE, name: string, memory: word, services: Iterable[(name: string, service: SERVICE)], lent: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
+    let port = PORT.open()
+    let own = port.service(FOR_THIS)
+    let others = port.service(FOR_OTHERS)
+    let file = image.file(name)
+
+    if !file? then
+        throw Ghul.Exception("the kernel's image has no {name}")
+    fi
+
+    if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = Programs.start(file, [], Programs.LIMITS(memory, 0w), services, [(name = "port", port = port)], lent) then
+        throw Ghul.Exception("{name} wasn't started: {failed.error.why}")
+    fi
+
+    (own, others)
+si
+
+/// The first disk among the devices, which the kernel numbers from 0.
+find_disk() -> word is
+    let devices = from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w)
+
+    if let disk = devices |> find(d => Calls.read_device(d, 0w) == DISK) then
+        return disk
+    fi
+
+    throw Ghul.Exception("the machine has no disk that this can use")
+si
+
+/// Starts what the disk says to, and gives how it ended.
+start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)]) -> Future[string] is
+    let text = await FileSystems.read_all(files, "start", 0x1000)
+
+    if let failed: Result.ERROR[LIST[ubyte], Connections.Error] = text then
+        return "the disk doesn't say what to start: {failed.error}"
+    fi
+
+    let words = Text.Encoding.utf8.get_string(text! |> ARRAY()).split(['\n'])[0].split([' ']) |> filter(w => w.length > 0) |> LIST()
+
+    if words.count == 0 then
+        return "the file `start` on the disk is empty"
+    fi
+
+    let entry = await files.about(words[0])
+
+    if let failed: Result.ERROR[FileSystems.Entry, Connections.Error] = entry then
+        return "{words[0]} can't be read: {failed.error}"
+    fi
+
+    // All that is left. It is held until the program starts, or this program could use much of it itself before
+    // it first collects.
+    let memory = Memory.allowed() - OWN_MEMORY - word(entry!.length)
+    let held = Calls.take_memory(memory)
+
+    if held == 0w then
+        return "there isn't enough memory to start {words[0]}"
+    fi
+
+    let file = await FileSystems.load(files, words[0])
+
+    Calls.give_back_memory(held, memory)
+
+    if let failed: Result.ERROR[Programs.FILE, Connections.Error] = file then
+        return "{words[0]} can't be read: {failed.error}"
+    fi
+
+    let started = Programs.start(
+        file!, words |> skip(1), Programs.LIMITS(memory, 0w), services, LIST[(name: string, port: PORT)]()
+    )
+
+    file!.close()
+
+    return case started
+    when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then "{words[0]} wasn't started: {failed.error.why}"
+    when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then
+        case await ok.value.wait()
+        when e: Programs.Ending.EXITED then "{words[0]} ended with {e.status}"
+        when s: Programs.Ending.STOPPED then "{words[0]} was stopped"
+        esac
+    esac
+si
+
+entry() -> Future is
+    let none = LIST[(name: string, service: SERVICE)]()
+    let image = Programs.image(Program.handle("image"))!
+    let (console, others_console) = start_service(image, "console", CONSOLE_MEMORY, none, [(name = "serial", handle = Program.handle("serial"))])
+
+    Console.write_to(console)
+
+    let terminal = (await Terminals.connect(console))!
+    let how mut = ""
+
+    try
+        let (disk, _) = start_service(image, "disk", DISK_MEMORY, [(name = "console", service = others_console)], [(name = "device", handle = find_disk())])
+        let (own_files, files) = start_service(
+            image, "files", files_memory(), [(name = "console", service = others_console), (name = "disk", service = disk)], LIST[(name: string, handle: word)]()
+        )
+        let directory = (await FileSystems.connect(own_files))!
+
+        how = await start_from_disk(directory, [(name = "console", service = others_console), (name = "files", service = files)])
+
+        // The machine is about to stop.
+        if let failed: Result.ERROR[int, Connections.Error] = await directory.save() then
+            how = "{how}, and what was changed can't be saved: {failed.error}"
+        fi
+    catch e: Ghul.Exception
+        how = e.message
+    yrt
+
+    // The console service stops with this program. Once it has answered, it has written everything before this.
+    (await terminal.write(Terminals.Line("first: {how}", Terminals.Style.PLAIN, null)))!
+si

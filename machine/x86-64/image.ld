@@ -8,6 +8,9 @@ SECTIONS
     .text : { code_start = .; *(.text .text.* ghul_no_allocate) . = ALIGN(4096); code_end = .; }
     . = ALIGN(4096);
     .data : {
+        *(.programs)
+        . = ALIGN(4096);
+        programs_end = .;
         *(.rodata .rodata.*)
         *(.gcc_except_table .gcc_except_table.*)
         *(.data.rel.ro .data.rel.ro.*)

@@ -16,6 +16,8 @@ kernel's image, and they can start others from files.
 Files are on a virtio disk, which virtual machines have. The disk's driver and the file service are
 programs too.
 
+The kernel starts one program, which has every device and starts all the others.
+
 ```sh
 ./test.sh          # build and boot the kernel once for each test
 ./build.sh         # build out/esp/EFI/BOOT/BOOTX64.EFI
@@ -33,6 +35,13 @@ KEYBOARD=1 ./run.sh
 files/image.sh disk.img make 4096
 files/image.sh disk.img put readme README.md
 DISK=disk.img ./run.sh
+
+# the whole system, which starts what the file `start` on the disk names, here a program and its arguments
+SERVICES="first console disk files" PROGRAM=src/system.ghul RTTI=1 \
+    RUN="$(echo services/{files/files,console/terminal}.ghul) tests/system/program.ghul" ./build.sh
+files/image.sh disk.img put program out/program/program.elf
+echo "program one two" > out/start && files/image.sh disk.img put start out/start
+DISK=disk.img KEYBOARD=1 ./run.sh
 
 COLLECT_EVERY=1 ./test.sh   # the same tests, collecting at every allocation, which is slow
 ./probes.sh        # try the features the kernel doesn't have yet
@@ -56,6 +65,7 @@ releases it names into `out/fetched`.
 - `uncollected/`: memory for a program without the collector. With `WITHOUT_LLVM=1`, `build.sh` builds the
   program with the compiler's own code generator, which can't use the collector yet.
 - `common/`: what both have: exceptions, reports and text.
+- `services/first/`: the first program, and the only one that the kernel starts.
 - `services/console/`: the program that has the serial port. What other programs write goes through it,
   and it reads lines for them. `terminal.ghul` there is for a program that uses it.
 - `services/disk/`: the program that drives the disk. `disk.ghul` there is for a program that uses it.
@@ -77,6 +87,8 @@ releases it names into `out/fetched`.
 - `tests/links/`: ghul-link, as a program on the system, links another, which is then started.
 - `tests/starts/`: a program that starts others from a file.
 - `tests/lends/`: a program that lends the serial port and a disk to those it starts.
+- `tests/image/`: a program with a view of the executables in the kernel's image.
+- `tests/system/`: what the first program starts from the disk.
 - `tests/several/`: one program that is started several times at once, to do different things.
 - `tests/programs/`: programs the kernel runs, most of which do something they can't.
 - `probes/`: features that don't work yet.
@@ -124,6 +136,20 @@ nothing above it. It can pass on a directory inside that, to be changed or only 
 What a program changes is on the disk after `save`, or by itself about a second later. If the machine
 goes off, the disk has everything as it was at one save, never a part of one. Every block has a checksum,
 so what the disk gives back wrongly is an error and not a wrong answer.
+
+## starting the system
+
+`src/system.ghul` has the kernel start one program, `services/first`, with the serial port, every device that it
+found, and a view of the executables in the kernel's image. That program starts the console, the disk and the files from
+there, and lends them their devices. Then it reads the file `start` on the disk. The first line is the path of an executable
+and its arguments, with spaces between them. The program has the services `console` and `files`, and the memory that is left.
+When it ends, the first program saves the disk and ends, and the machine stops.
+
+The view can only be read, and has nothing in it besides the executables (`common/images.ghul`). A program can pass the
+handle for it on, and keeps its own, because nobody can change what is there. The first program doesn't pass it on.
+
+Most tests don't start the system like this. They have the kernel start programs itself, so that it can check what happens
+to them and that it has all its memory afterwards.
 
 ## starting a program
 

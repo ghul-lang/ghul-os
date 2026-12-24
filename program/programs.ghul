@@ -27,10 +27,12 @@ namespace Programs is
         time: word
     );
 
-    /// An executable, in memory of its own until it is closed. It can be started many times.
+    /// An executable, in memory of its own until it is closed or in the kernel's image. It can be started many times.
     class FILE is
         address: word
         length: long
+
+        _is_in_image: bool
 
         /// Takes memory for one that is `length` bytes long. Fill it with `put`.
         init(length: long) is
@@ -38,10 +40,18 @@ namespace Programs is
             address = if length > 0L then Calls.take_memory(word(length)) else 0w fi
         si
 
+        /// One in the kernel's image, which `IMAGE.file` gives.
+        init(address: word, length: long) is
+            self.address = address
+            self.length = length
+            _is_in_image = true
+        si
+
         /// Whether there was enough memory, and it hasn't been closed.
         is_open: bool => address != 0w
 
         put(start: long, bytes: LIST[ubyte]) is
+            assert !_is_in_image else "a file in the kernel's image can't be changed"
             assert is_open /\ start >= 0L /\ start <= length - long(bytes.count) else "that isn't in the file"
 
             for i in 0..bytes.count do
@@ -50,11 +60,29 @@ namespace Programs is
         si
 
         close() is
-            if is_open then
+            if is_open /\ !_is_in_image then
                 Calls.give_back_memory(address, word(length))
-                address = 0w
             fi
+
+            address = 0w
         si
+    si
+
+    /// The executables in the kernel's image. This program can read them, and nobody can change them.
+    class IMAGE(address: word) is
+        /// Gives one to start, or null if there is none with that name.
+        file(name: string) -> FILE? is
+            let (start, length) = Images.find(address, name)
+
+            return if start == 0w then null else FILE(start, long(length)) fi
+        si
+    si
+
+    /// Gives the executables in the kernel's image, or null if `handle` isn't one for them.
+    image(handle: word) -> IMAGE? is
+        let address = Calls.view_image(handle)
+
+        return if address == 0w then null else IMAGE(address) fi
     si
 
     /// A program that this one started.
@@ -125,7 +153,7 @@ namespace Programs is
     /// - services: what it can call, with the names it knows them by. This program still can too
     /// - ports: ports for it to receive calls at, which become its own. Make services for one first
     /// - lent: handles for devices or the serial port. This program can't use one, and has nothing of it in memory, until
-    ///   the new one has ended or closed its handle
+    ///   the new one has ended or closed its handle. One for the kernel's image can be here too, and both have that
     start(
         file: FILE, arguments: Iterable[string], limits: LIMITS, services: Iterable[(name: string, service: Messages.SERVICE)],
         ports: Iterable[(name: string, port: Messages.PORT)], lent: Iterable[(name: string, handle: word)]

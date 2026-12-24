@@ -51,16 +51,19 @@ namespace Devices is
 
         MEMORY: int static => 6
 
+        // Whether its owner has asked for any of those.
+        _is_used: bool
+
         init(..) is _mapped = Collections.LIST[(address: word, length: word)]() si
 
         for_borrower() -> Loans.HOLD => HOLD(self, device)
 
         begin() is
             is_told = false
+            _is_used = false
             _seen = _count(device.index)
             _mapped = [(address = 0w, length = 0w) for i in 0..7] |> Collections.LIST()
             device.user = self
-            device.hardware.start(device.index)
 
             if device.memory != 0w then
                 Machine.clear(device.memory, MOST_MEMORY)
@@ -68,7 +71,10 @@ namespace Devices is
         si
 
         end() is
-            device.hardware.stop()
+            if _is_used then
+                device.hardware.stop()
+            fi
+
             device.user = null
 
             // The tables of one that has ended are about to go.
@@ -99,6 +105,7 @@ namespace Devices is
                 return 0w
             fi
 
+            _use()
             write(place, 0, device.memory)
 
             _map(program, MEMORY, device.memory, MOST_MEMORY, Machine.Access.PROGRAM_READ_WRITE)
@@ -110,9 +117,19 @@ namespace Devices is
                 return 0w
             fi
 
+            _use()
+
             let (address, length) = device.hardware.registers(int(range))
 
             return if length == 0w then 0w else _map(program, int(range), address, length, Machine.Access.PROGRAM_DEVICE) fi
+        si
+
+        // A device that its owner never uses is left as it was.
+        _use() is
+            if !_is_used then
+                _is_used = true
+                device.hardware.start(device.index)
+            fi
         si
 
         // Once for each, so that asking again takes no more of the kernel's memory.
@@ -143,6 +160,10 @@ namespace Devices is
             fi
         od
     si
+
+    /// Gives each device that no program has, to give to one.
+    all() -> Collections.LIST[HOLD] =>
+        _devices |> Ghul.Pipes.filter(d => !d.user?) |> Ghul.Pipes.map(d => HOLD(null, d)) |> Collections.LIST()
 
     /// Gives the first device of a kind that no program has, to give to one, or null.
     find(kind: word) -> HOLD? is
