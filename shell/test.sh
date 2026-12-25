@@ -10,7 +10,7 @@ root="$here/.."
 out="${OUT:-$root/out/shell}"
 mkdir -p "$out"
 
-"$here/system.sh" "$out/disk.img" "$root/tests/shell/notes.txt" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
+"$here/system.sh" "$out/disk.img" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
 
 OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }

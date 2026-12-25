@@ -1,0 +1,279 @@
+// Compiles a program from its source on the disk, and runs it.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use IO.Std.write_line
+    use Messages.SERVICE
+    use Text.Encoding
+
+    /// The lines of a file, for a program to read as its input in place of what is typed.
+    class INPUT is
+        /// The service to give the program, with the name "input".
+        service: SERVICE
+
+        _lines: string[]
+        _next: int
+
+        init() is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[string, string]("read_input", (client, prompt) => Future.from_result(_read()))
+            service = port.service(1w)
+            _lines = []
+
+            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+        si
+
+        /// Starts again, with another text.
+        use_text(text: string) is
+            let lines = text.replace("\r\n", "\n").split(['\n']) |> LIST()
+
+            // After the end of the last line there isn't another.
+            if lines[lines.count - 1].length == 0 then
+                lines.remove_at(lines.count - 1)
+            fi
+
+            _lines = lines
+            _next = 0
+        si
+
+        _read() -> Result[string, Error] is
+            if _next >= _lines.count then
+                return Result.ERROR(Terminals.ENDED)
+            fi
+
+            _next = _next + 1
+
+            return Result.OK(_lines[_next - 1])
+        si
+    si
+
+    /// What a call like `run("hello.ghul", "an argument")` does. The compiler makes a program of the file, or of every source
+    /// file in a directory and those in it. The program starts in the directory of the file, and can change what is there.
+    class PROGRAMS(files: FileSystems.Directory, tools: TOOLS) is
+        RUN: string static => "run"
+
+        /// The same, but the first argument is a file that the program reads as its input.
+        RUN_WITH_INPUT: string static => "run_with_input"
+
+        /// The most that a program can use. It can run for as long as it likes, because control-C ends it.
+        MEMORY: word static => 0x2000_0000w
+
+        SYSTEM: string static => "system"
+
+        // The compiler's arguments for the libraries, and those with the program's too.
+        LIBRARIES: string static => "program-arguments"
+        ARGUMENTS: string static => "run-arguments"
+
+        // Where the source is copied to, because the compiler can only reach what is in SYSTEM.
+        SOURCES: string static => "program"
+        MADE: string static => "made"
+
+        BUILD_MEMORY: word static => 0x4800_0000w
+
+        MOST_BYTES: int static => 0x100_0000
+
+        _output: OUTPUT
+        _input: INPUT
+
+        init(..) is
+            _output = OUTPUT()
+            _input = INPUT()
+        si
+
+        /// Whether a call is for this.
+        has(call: CALL) -> bool => call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT
+
+        run(call: CALL) -> Future is
+            if let problem = await _run(call) then
+                write_line("{call.name} {problem}")
+            fi
+        si
+
+        _run(call: CALL) -> Future[string?] is
+            let given = LIST[string](call.arguments)
+            let more = LIST[(name: string, service: SERVICE)](tools.others)
+
+            if call.name =~ RUN_WITH_INPUT then
+                if given.count < 2 then
+                    return "needs the input's file and the program's"
+                fi
+
+                case await FileSystems.read_all(files, given[0], MOST_BYTES)
+                when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the input: {failed.error}"
+                when ok: Result.OK[LIST[ubyte], Error] then _input.use_text(Encoding.utf8.get_string(ok.value |> ARRAY()))
+                esac
+
+                more.add((name = "input", service = _input.service))
+                given.remove_at(0)
+            elif given.count == 0 then
+                return "needs the program's file or directory"
+            fi
+
+            let path = given[0].trim_end(['/'])
+            let entry = await files.about(path)
+
+            if !entry? then
+                return "can't find {path}"
+            fi
+
+            let end = path.last_index_of('/')
+            let directory = if entry!.is_directory then path elif end > 0 then path.substring(0, end) else "" fi
+            let names = LIST[string]()
+
+            if entry!.is_directory then
+                if let why = await _find(directory, "", names) then
+                    return "can't use {path}: {why}"
+                fi
+            elif path.ends_with(".ghul") then
+                names.add(path.substring(end + 1))
+            else
+                return "needs a file whose name ends with .ghul"
+            fi
+
+            if names.count == 0 then
+                return "found no .ghul files in {path}"
+            fi
+
+            if let why = await _build(directory, names) then
+                return why
+            fi
+
+            given.remove_at(0)
+
+            return await tools.run_program("{SYSTEM}/{MADE}", given, USES(directory, true, MEMORY, 0w, tools.console), more)
+        si
+
+        _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi
+
+        // Adds the source files that are below `directory` in `below`, as paths from `directory`. Gives why it can't, or null.
+        _find(directory: string, below: string, names: LIST[string]) -> Future[string?] is
+            let after mut = ""
+
+            do
+                let some = await files.list(_joined(directory, below), after)
+
+                if let failed: Result.ERROR[LIST[FileSystems.Entry], Error] = some then
+                    return "{failed.error}"
+                fi
+
+                if some!.count == 0 then
+                    return null
+                fi
+
+                for entry in some! do
+                    let name = _joined(below, entry.name)
+
+                    after = entry.name
+
+                    if entry.is_directory then
+                        if let why = await _find(directory, name, names) then
+                            return why
+                        fi
+                    elif name.ends_with(".ghul") then
+                        names.add(name)
+                    fi
+                od
+            od
+        si
+
+        // Removes a directory with what is in it, if it is there.
+        _remove(path: string) -> Future is
+            do
+                let some = await files.list(path, "")
+
+                if !some? \/ some!.count == 0 then
+                    break
+                fi
+
+                for entry in some! do
+                    if entry.is_directory then
+                        await _remove("{path}/{entry.name}")
+                    elif let failed: Result.ERROR[int, Error] = await files.remove("{path}/{entry.name}") then
+                        return
+                    fi
+                od
+            od
+
+            await files.remove(path)
+        si
+
+        // Compiles the files, which are in `directory`, and shows what the compiler says. Gives why there is no program, or null.
+        _build(directory: string, names: LIST[string]) -> Future[string?] is
+            let copies = "{SYSTEM}/{SOURCES}"
+
+            await _remove(copies)
+            await files.make_directory(copies)
+
+            for name in names do
+                // Those that are there already give an error that doesn't matter.
+                let slash mut = name.index_of('/')
+
+                while slash >= 0 do
+                    await files.make_directory("{copies}/{name.substring(0, slash)}")
+                    slash = name.index_of('/', slash + 1)
+                od
+
+                case await FileSystems.read_all(files, _joined(directory, name), MOST_BYTES)
+                when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read {name}: {failed.error}"
+                when ok: Result.OK[LIST[ubyte], Error] then
+                    if let why = await write_all(files, "{copies}/{name}", ok.value) then
+                        return "can't copy {name}: {why}"
+                    fi
+                esac
+            od
+
+            case await FileSystems.read_all(files, "{SYSTEM}/{LIBRARIES}", MOST_BYTES)
+            when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
+            when ok: Result.OK[LIST[ubyte], Error] then
+                let sources = names |> Ghul.Pipes.map(name => "{SOURCES}/{name}\n") |> string()
+                let arguments = "{Encoding.utf8.get_string(ok.value |> ARRAY())}-o\n{MADE}\n{sources}"
+
+                if let why = await write_all(files, "{SYSTEM}/{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
+                    return "can't write the compiler's arguments: {why}"
+                fi
+            esac
+
+            _output.clear()
+
+            let problem = await tools.start(
+                "{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, 0w, _output.service))
+
+            for line in (await _output.take()).split(['\n']) do
+                // The paths are those of the copies.
+                let shown = if line.starts_with("{SOURCES}/") then line.substring(SOURCES.length + 1) else line fi
+
+                if shown.length > 0 /\ !shown.starts_with("*** ") /\ !shown.starts_with("!!! ") then
+                    write_line(shown)
+                fi
+            od
+
+            return if !problem? then null elif problem =~ "ended with 1" then "can't compile it" else "can't compile it: the compiler {problem}" fi
+        si
+    si
+
+    /// Replaces a file. Gives why it can't, or null.
+    write_all(files: FileSystems.Directory, path: string, bytes: LIST[ubyte]) -> Future[string?] is
+        // The first time it isn't there, which is an error that doesn't matter.
+        await files.remove(path)
+
+        let at mut = 0
+
+        do
+            let count = Ghul.Math.min(bytes.count - at, FileSystems.MOST_BYTES)
+
+            if let failed: Result.ERROR[int, Error] = await files.write(path, long(at), bytes.get_range(at, count)) then
+                return "{failed.error}"
+            fi
+
+            at = at + count
+
+            if at >= bytes.count then
+                return null
+            fi
+        od
+    si
+si

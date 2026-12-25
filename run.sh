@@ -102,7 +102,8 @@ type_from() {
     while IFS= read -r line; do
         wait="${line%%=>*}"; text="${line#*=>}"
         found=0
-        [[ -n "$wait" ]] && for ((i = 0; i < 1800; i++)); do
+        # For as long as the machine runs, because what it does first can take minutes.
+        [[ -n "$wait" ]] && while true; do
             found="$(tail -c +$((at + 1)) "$out/serial" | LC_ALL=C grep -abo -F -m1 -- "$wait" | head -1)"
             [[ -n "$found" ]] && break
             [[ -e "$out/typing" ]] || return

@@ -35,8 +35,23 @@ cp -r "${fetched_libraries[1]#*=}/src" "$tree/raster"
 cp "$here/cells/steps.ghul" "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree"/{os,raster} -type f ! -name '*.ghul' -delete
-rm -rf "${tree:?}"/os/{format,connection}/tests "${tree:?}/os/library/keys"
+rm -rf "${tree:?}"/os/{format,connection}/tests
 as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
+as --defsym PROGRAM=1 "$root/library/keys/keys.s" -o "$tree/parts/keys.o"
+
+cd "$tree"
+# A program of its own, which `run` compiles: these, then -o, the program to make, and its sources.
+{
+    sed '/^--native-input$/,+1d' arguments | grep -v '\.ghul$'
+    for file in parts/*.o; do printf '%s\n' --native-input "$file"; done
+    echo --rtti-roots
+    for name in format connection library services; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
+    printf '%s\n' --library-source "${fetched_libraries[1]%%=*}=raster"
+    grep '\.ghul$' arguments
+    find raster os/{format,connection,library,services} -name '*.ghul' | sort
+} > program-arguments
+cd - > /dev/null
+
 as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/session.o"
 
 cd "$tree"
