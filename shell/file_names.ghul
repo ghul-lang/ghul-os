@@ -1,0 +1,135 @@
+// The names of files, for Tab to complete in a call like `run("programs/hello.ghul")`.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Repl.COMPLETION_QUERY
+    use Ghul.Result
+    use Text.StringBuilder
+
+    class FILE_NAMES(files: FileSystems.Directory) is
+        // The calls whose arguments can be files, and which argument is a program's source.
+        CALLS: Collections.Iterable[(name: string, program: int)] static =>
+            [(name = PROGRAMS.RUN, program = 0), (name = PROGRAMS.RUN_WITH_INPUT, program = 1), (name = "edit", program = -1)]
+
+        /// Finds the path that the cursor is in, or gives null if it isn't in an argument that can be one. `start` is where the
+        /// path starts in the line. `is_program` is whether it has to be a program's source.
+        ///
+        /// - line: the line
+        /// - column: the cursor's column, from 0
+        path_at(line: string, column: int) -> (start: int, is_program: bool)? static is
+            let before = line.substring(0, column)
+            let open = before.index_of('(')
+
+            if open < 0 then
+                return null
+            fi
+
+            let name = before.substring(0, open).trim()
+            let start: int? mut = null
+            let argument mut = 0
+            let at mut = open + 1
+
+            while at < column do
+                let c = before[at]
+
+                if c == '"' then
+                    start = if start? then null else at + 1 fi
+                elif c == '\\' /\ start? then
+                    at = at + 1
+                elif c == ',' /\ !start? then
+                    argument = argument + 1
+                elif c == ')' /\ !start? then
+                    return null
+                fi
+
+                at = at + 1
+            od
+
+            if !start? then
+                return null
+            fi
+
+            for call in CALLS do
+                if call.name =~ name then
+                    return (start = start, is_program = argument == call.program)
+                fi
+            od
+
+            return null
+        si
+
+        /// Finds where the part of a path that Tab completes starts, which is after its last slash. Gives null if the cursor isn't
+        /// in a path.
+        ///
+        /// - line: the line
+        /// - column: the cursor's column, from 0
+        start(line: string, column: int) -> int? static =>
+            if let path = path_at(line, column) then
+                path.start + line.substring(path.start, column - path.start).last_index_of('/') + 1
+            else
+                null
+            fi
+
+        /// Gives what the part of a path before the cursor can be, as it is written in a ghūl text. A directory ends with a slash.
+        /// Only directories and ghūl files are offered for a program's source. Gives null if the cursor isn't in a path.
+        ///
+        /// - line: the line
+        /// - column: the cursor's column, from 0
+        names(line: string, column: int) -> Future[Collections.List[string]?] is
+            let path = path_at(line, column)
+
+            if !path? then
+                return null
+            fi
+
+            let typed = line.substring(path.start, column - path.start)
+            let slash = typed.last_index_of('/')
+            let directory = if slash > 0 then _unescaped(typed.substring(0, slash)) else "" fi
+            let result = LIST[string]()
+            let after mut = ""
+
+            // The files service lists a directory in parts.
+            do
+                let some = await files.list(directory, after)
+
+                if let ok: Result.OK[LIST[FileSystems.Entry], Error] = some /\ ok.value.count > 0 then
+                    for entry in ok.value do
+                        if entry.is_directory then
+                            result.add("{_escaped(entry.name)}/")
+                        elif !path.is_program \/ entry.name.ends_with(".ghul") then
+                            result.add(_escaped(entry.name))
+                        fi
+                    od
+
+                    after = ok.value[ok.value.count - 1].name
+                else
+                    break
+                fi
+            od
+
+            return COMPLETION_QUERY.narrow(result, typed.substring(slash + 1))
+        si
+
+        // As it is written in a ghūl text.
+        _escaped(name: string) -> string static is
+            let result = StringBuilder()
+
+            for c in name do
+                if c == '"' \/ c == '\\' then
+                    result.append('\\')
+                elif c == '{' \/ c == '}' then
+                    result.append(c)
+                fi
+
+                result.append(c)
+            od
+
+            return result.to_string()
+        si
+
+        // What a text that _escaped wrote, or the user, is.
+        _unescaped(text: string) -> string static =>
+            if let call = call_from("f(\"{text}\")") then call.arguments[0] else text fi
+    si
+si
