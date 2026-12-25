@@ -51,10 +51,22 @@ namespace Shell is
 
         /// Runs a program until it ends, and gives what went wrong, or null if nothing did.
         start(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[string?] is
+            return case await begin(path, arguments, uses)
+            when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then failed.error.why
+            when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then
+                case await ok.value.wait()
+                when e: Programs.Ending.EXITED then if e.status == 0 then null else "ended with {e.status}" fi
+                when s: Programs.Ending.STOPPED then "was stopped"
+                esac
+            esac
+        si
+
+        /// Starts a program, or says what went wrong.
+        begin(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[Result[Programs.PROGRAM, Programs.Refusal]] is
             let loaded = await FileSystems.load(files, path)
 
             if let failed: Result.ERROR[Programs.FILE, Error] = loaded then
-                return "can't be read: {failed.error}"
+                return Result.ERROR(Programs.Refusal("can't be read: {failed.error}"))
             fi
 
             let file = loaded!
@@ -64,26 +76,24 @@ namespace Shell is
                 let shared = await files.share(uses.directory, uses.can_write)
 
                 if let failed: Result.ERROR[SERVICE, Error] = shared then
-                    return "can't have the files: {failed.error}"
+                    return Result.ERROR(Programs.Refusal("can't have the files: {failed.error}"))
                 fi
 
                 let left = Memory.allowed() - OWN_MEMORY
 
                 if left <= 0w then
-                    return "wasn't started: the shell has too little memory left"
+                    return Result.ERROR(Programs.Refusal("wasn't started: the shell has too little memory left"))
                 fi
 
                 let limits = Programs.LIMITS(if left < uses.memory then left else uses.memory fi, uses.milliseconds)
                 let services = [(name = "console", service = uses.console), (name = "files", service = shared!)]
+                let started = Programs.start(file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)]())
 
-                return case Programs.start(file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)]())
-                when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then "wasn't started: {failed.error.why}"
-                when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then
-                    case await ok.value.wait()
-                    when e: Programs.Ending.EXITED then if e.status == 0 then null else "ended with {e.status}" fi
-                    when s: Programs.Ending.STOPPED then "was stopped"
-                    esac
-                esac
+                if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = started then
+                    return Result.ERROR(Programs.Refusal("wasn't started: {failed.error.why}"))
+                fi
+
+                return started
             finally
                 file.close()
             yrt

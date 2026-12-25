@@ -17,6 +17,10 @@ namespace Shell is
         SOURCE: string static => "line/line.ghul"
         PROGRAM: string static => "line/program"
 
+        // The compiler's arguments for a line, whatever the line is.
+        ARGUMENTS: string static => "line-arguments"
+
+        // For a compiler that is started for one line, when the one that stays running can't compile it.
         BUILD_MEMORY: word static => 0x4800_0000w
         BUILD_MILLISECONDS: word static => 120_000w
 
@@ -26,7 +30,14 @@ namespace Shell is
         _session: SESSION
         _is_ready: bool
 
-        init(..) is _session = SESSION(VALUES) si
+        // It needs time before it can compile the first line, so it is started before there is one.
+        _compiler: COMPILER
+
+        init(..) is
+            _session = SESSION(VALUES)
+            _compiler = COMPILER(tools, SYSTEM)
+            Concurrency.detach(_compiler.start())
+        si
 
         run(source: string) -> Future is
             if !_is_ready then
@@ -101,17 +112,23 @@ namespace Shell is
             return result
         si
 
-        // Runs the compiler, and shows what it reported if it failed.
+        // Compiles a line, and shows what the compiler reported if it failed.
         _compile(line: LINE) -> Future[bool] is
-            output.clear()
+            let made = await _compiler.compile(ARGUMENTS)
 
-            let problem = await tools.start("{SYSTEM}/compiler", ["@line-arguments"], USES(SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, output.service))
-
-            if !problem? then
-                return true
+            if made? then
+                return made.is_made \/ _failed(line, made.report, "can't compile that")
             fi
 
-            let errors = REPORT.errors(await output.take(), SOURCE, line)
+            output.clear()
+
+            let problem = await tools.start("{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, output.service))
+
+            return if problem? then _failed(line, await output.take(), problem) else true fi
+        si
+
+        _failed(line: LINE, report: string, problem: string) -> bool is
+            let errors = REPORT.errors(report, SOURCE, line)
 
             for error in errors do
                 write_line(error)

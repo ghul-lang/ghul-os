@@ -23,6 +23,7 @@ RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
 
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
+cp "$built/compiler/server.elf" "$tree/compiler-server"
 mkdir -p "$tree"/{line/support,os/services/files}
 cp -r "$root"/{format,connection,library} "$tree/os"
 cp "$root/services/files/files.ghul" "$tree/os/services/files"
@@ -39,8 +40,9 @@ as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
     done
     printf '%s\n' --library-source line@0.0.0=line/support --rtti-roots
     (cd "$tree" && find os/{format,connection,library,services} -name '*.ghul' | sort)
-    printf '%s\n' -o line/program line/support/show.ghul line/support/kept.ghul line/line.ghul
-} > "$tree/line-arguments"
+    printf '%s\n' line/support/show.ghul line/support/kept.ghul
+} > "$tree/server-arguments"
+{ cat "$tree/server-arguments"; printf '%s\n' -o line/program line/line.ghul; } > "$tree/line-arguments"
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
 

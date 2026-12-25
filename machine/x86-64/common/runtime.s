@@ -180,11 +180,17 @@ munmap:
 
 # getrlimit(resource, limit): how many bytes the collector can expect to have, which decides how
 # many it allocates before it first collects. It is the same for each of the resources.
+#
+# With more than a quarter of this in use, the collector collects after every few megabytes. A program with STAYS
+# is to collect rarely, so this says four times what it has. It can then run out of memory that collecting would have freed.
 .globl getrlimit
 getrlimit:
     push    %rsi
     call    host_memory_allowed
     pop     %rsi
+.ifdef STAYS
+    shl     $2, %rax
+.endif
     mov     %rax, (%rsi)
     xor     %eax, %eax
     ret

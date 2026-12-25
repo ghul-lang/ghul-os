@@ -59,7 +59,8 @@ releases it names into `out/fetched`.
 - `library/`: the runtime library's files, such as `IO.File`, over the file service. A program that is built
   with it and is given a service called "files" can use them as it would on Linux.
 - `compiler/`: `compiler/test.sh` builds the ghūl compiler as a program for the system. There it compiles a
-  program from the disk, which is started. The test takes about 6 minutes and 8 GB.
+  program from the disk, which is started. The test takes about 6 minutes and 8 GB. `compiler/server.ghul` is
+  what lets it stay running, as `server.elf`, and `compiler/serves.sh` tests that.
 - `bigint/`: the arithmetic of whole numbers of any size, which is linked into a program. `bigint/test.sh`
   tests it on Linux, against the C library's.
 - `common/`: what both have: exceptions, reports and text.
@@ -174,7 +175,8 @@ whole numbers. A tool can read every file and change none, and has 32 MB and a m
 
 Anything else is ghūl, which goes to a `Runner` (`runner.ghul`). Nothing else in the shell depends on how that runs
 it. `line_programs.ghul` is the one there is: it makes a program of each line, with the compiler in
-`system/` on the disk, and starts it. The last expression's value is shown.
+`system/` on the disk, and starts it. The last expression's value is shown. The compiler stays running
+(`compiler.ghul`). It compiles the libraries once, and goes back to how it was then after each line, which takes about 50 ms.
 
 Later lines can use what a line defined (`session.ghul`). Its functions and types go into their programs as source, and
 its variables as values, which each program leaves in files in the format that calls between programs use. So a variable
@@ -192,6 +194,20 @@ A program can start others with `Programs.start` (`program/programs.ghul`), from
 memory and time it can have. A handle is given by name, so a text can say what a handle is for.
 The memory and time come out of its own until the new one ends, so starting programs
 never gets it more. It is told how each one ends, and can stop it. Those still running when it ends are stopped too.
+
+## going back
+
+A program can mark how it is, and later go back to that (`program/marks.ghul`, and `src/marks.ghul` in the kernel). Its
+memory and its registers are then as they were, and `Marks.mark` returns a second time, with the reason. The program goes back
+because it asked to, when it ends, in place of being stopped for a fault, after the time that it gave, or because whoever
+started it says so. Or it keeps what has changed, and then can't go back.
+
+What it did outside itself isn't undone, such as writing a file. A handle that it was given since is closed, and one
+that it closed since is there again. It isn't told the answer to a call that it made since. It can't mark while it waits for an
+answer or for a program that it started, or while it has a device.
+
+The kernel copies a page when the program first writes to it after marking. The copies count as the program's memory.
+`tests/time-marks` has what all this takes.
 
 ## an uncaught exception
 

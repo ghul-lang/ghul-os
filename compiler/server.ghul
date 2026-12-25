@@ -1,0 +1,63 @@
+// What the compiler needs of the C library to stay running, with --fork-server. For each program it calls fork, compiles
+// the program in the new process, and waits for that to end. Here there is one process: fork marks how the compiler is
+// and returns as in the new one, and when that ends, the compiler goes back to its mark and fork returns as in the old one.
+//
+// It is told what to compile by lines from the console service, which whoever starts it provides.
+namespace CompilerServer is
+    use Ghul.Result
+    use Ghul.Interop.write
+    use Marks.Return
+
+    // How long one program can take to compile, in milliseconds.
+    MOST: word => 120_000w
+
+    // The number that the old process has for the new one, and how that ended, as waitpid gives it.
+    CHILD: int => 2
+    _status: int
+
+    // The signals that a process is ended by for a bad address, and for taking too long.
+    BAD_ADDRESS: int => 11
+    TOO_LONG: int => 9
+
+    @export("host_fork")
+    _fork() -> int is
+        case Marks.mark(MOST)
+        when m: Return.MARKED then
+            return 0
+        when r: Return.REFUSED then
+            return -1
+        when e: Return.EXITED then
+            _status = (e.status & 0xFF) * 256
+        when t: Return.OUT_OF_TIME then
+            _status = TOO_LONG
+        else
+            _status = BAD_ADDRESS
+        esac
+
+        CHILD
+    si
+
+    @export("host_wait_for_process")
+    _wait(process: int, status: word, options: int) -> int is
+        write(status, 0, _status)
+        process
+    si
+
+    _terminal: Terminals.Terminal?
+
+    // It says how much memory it has left as the prompt, for a test. Gives the address of a string, or 0 when there is no more to do.
+    @export("host_read_line")
+    _read_line() -> word is
+        if !_terminal? then
+            _terminal = Terminals.connect(Program.service("console")).result!
+
+            // Every program starts from the memory as it is now. If one had to collect what compiling the libraries left,
+            // that would write to nearly all of it, and each page would need a copy.
+            Ghul.GC.get_total_memory(true)
+        fi
+
+        let line = _terminal.read_line("{Memory.allowed()}").result
+
+        if line? then Memory.address_of(line!) else 0w fi
+    si
+si

@@ -1,0 +1,163 @@
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+    use Ghul.Result
+    use Text.Encoding
+
+    /// The compiler, which stays running. It compiles the libraries once, and then each program from there. It takes its
+    /// requests as lines typed at a console, and says on that console how each one ended.
+    ///
+    /// - directory: what the compiler and the libraries are in, and all that the compiler can reach
+    class COMPILER(tools: TOOLS, directory: string) is
+        // Its arguments for the libraries.
+        ARGUMENTS: string static => "@server-arguments"
+
+        MEMORY: word static => 0x4800_0000w
+
+        // What it writes before a program's status. It writes a line like the second if it can't use what it has of the libraries.
+        DONE: string static => "\u0001build-done "
+        CANNOT_SERVE: string static => "for a build its snapshot cannot serve"
+
+        // The most that is kept of what it writes about one program.
+        MOST: int static => 0x4_0000
+
+        _service: Messages.SERVICE
+        _bytes: LIST[ubyte]
+
+        // Null unless it is running or being started. It gives why it couldn't be.
+        _started: Future[string?]?
+        _program: Programs.PROGRAM?
+
+        /// How many bytes it could still have when it last asked for a request, which is what it gives as its prompt.
+        left: string
+
+        // What it waits for, and who waits for it: null is that it has ended.
+        _wants: Future[Result[string, Error]]?
+        _request: string?
+        _answer: Future[string?]?
+
+        init(..) is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[string, string]("read_line", (client, prompt) => (left = prompt; _next()))
+            _service = port.service(1w)
+            _bytes = LIST[ubyte]()
+            left = ""
+
+            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is _wrote(text) si).serve())
+        si
+
+        /// Starts it, if it isn't running. Gives why it can't, or null.
+        start() -> Future[string?] is
+            let started = _started ?? _start()
+
+            _started = started
+
+            return await started
+        si
+
+        _start() -> Future[string?] is
+            let result = await tools.begin("{directory}/compiler-server", ["--fork-server", ARGUMENTS], USES(directory, true, MEMORY, 0w, _service))
+
+            if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = result then
+                return failed.error.why
+            fi
+
+            _program = result!
+            Concurrency.detach(_watch(result!))
+
+            return null
+        si
+
+        _watch(program: Programs.PROGRAM) -> Future is
+            await program.wait()
+
+            _program = null
+            _started = null
+            _wants = null
+            _request = null
+            _finish(null)
+        si
+
+        // A new one needs the memory that this has.
+        _stop() -> Future is
+            if let program = _program then
+                program.stop()
+                await program.wait()
+            fi
+
+            _started = null
+        si
+
+        _next() -> Future[Result[string, Error]] is
+            let line = Future[Result[string, Error]]()
+
+            _wants = line
+            _send()
+
+            return await line
+        si
+
+        _send() is
+            if let request = _request, wants = _wants then
+                _request = null
+                _wants = null
+                wants.set_result(Result.OK(request))
+            fi
+        si
+
+        _finish(result: string?) is
+            if let answer = _answer then
+                _answer = null
+                answer.set_result(result)
+            fi
+        si
+
+        _wrote(text: ubyte[]) is
+            if _bytes.count < MOST then
+                _bytes.add_range(text)
+            fi
+
+            // It ends what it writes about a program with one short line.
+            let last = Encoding.utf8.get_string(text |> ARRAY())
+
+            if last.contains(DONE) then
+                let all = Encoding.utf8.get_string(_bytes |> ARRAY()).replace("\r", "")
+
+                _bytes.clear()
+                _finish(if all.contains(DONE) then all else "{all}\n{last}" fi)
+            fi
+        si
+
+        /// Compiles a program. Gives whether it did, and what it wrote, or null if this can't compile it and a compiler started
+        /// for it has to.
+        ///
+        /// - arguments: the file that has the compiler's arguments for it
+        compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
+            if await start()? then
+                await _stop()
+                return null
+            fi
+
+            let answer = Future[string?]()
+
+            _answer = answer
+            _bytes.clear()
+            _request = arguments
+            _send()
+
+            let report = await answer
+
+            // It ends with 1 for a program with a mistake. Anything else is that it was stopped.
+            if !report? \/ report.contains(CANNOT_SERVE) \/ !(report.contains("{DONE}0\n") \/ report.contains("{DONE}1\n")) then
+                await _stop()
+                return null
+            fi
+
+            return (is_made = report.contains("{DONE}0\n"), report = report)
+        si
+    si
+si
