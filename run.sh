@@ -18,8 +18,9 @@ cp /usr/share/OVMF/OVMF_VARS_4M.fd "$out/vars.fd"
 accelerator=tcg
 [[ "${KVM:-}" == 1 ]] && accelerator=kvm
 
-# With QEMU's usual way to use a file, the machine can stop for ever if a request to the disk is under way when a program that
-# drives it is stopped. io_uring doesn't have that problem, but a container may not allow it.
+# With its usual way to use a file, QEMU 10.2.1 can miss the first request that a disk gets after the program that drove it was
+# stopped with one under way, and the machine then waits for ever. It doesn't with io_uring, which a container may not allow.
+# QEMU 10.0.13 doesn't have this problem.
 way=threads
 timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial none \
     -drive "if=none,format=raw,read-only=on,aio=io_uring,file=$out/vars.fd" <<< quit > /dev/null 2>&1 && way=io_uring
