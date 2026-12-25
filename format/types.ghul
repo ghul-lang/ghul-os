@@ -1,9 +1,8 @@
-// The types of this program that it sends or receives, found by reflection.
+// Finds what the types that this program sends or receives are made of, with reflection.
 //
-// A type can be sent if it is a scalar, a string, a LIST, an enum, a union, a tuple, or a class or
-// struct whose init takes all of its public members. A null can only be sent where the type says so:
-// `int?`, `Point?` of a struct, or `MAYBE[string]` of a class, because reflection doesn't tell
-// `string?` from `string`.
+// You can send a scalar, a string, a LIST, an enum, a union, a tuple, or a class or struct whose init takes all of
+// its public members. You can only send a null if the type is an optional that reflection can see: `int?`, `Point?`
+// if Point is a struct, or `MAYBE[string]`. Reflection can't tell `string?` from `string`.
 namespace Format is
     use Collections.LIST
     use Collections.MAP
@@ -17,16 +16,17 @@ namespace Format is
     use Ghul.Reflection.ConstructorInfo
     use Ghul.Reflection.MethodInfo
 
-    /// How to take a value apart and make another.
+    /// How to read the members of a record, and how to make a new one.
     class RECORD_TYPE(
-        /// What an instance is made with, in the order its init has them.
+        /// Functions that read each member, in the order that the init takes them.
         members: LIST[(object) -> object?],
+        /// Makes an instance from the arguments of its init.
         make: (ARRAY[object?]) -> object?
     )
 
-    /// What a shape is here.
+    /// A type of this program, for one shape of the description.
     class LOCAL_TYPE(type: Ghul.Type) is
-        /// Of a record, or of each variant of a union.
+        /// For a record, how to read and make it. For a union, the same for each variant.
         records: LIST[RECORD_TYPE]
 
         /// The type of each variant of a union.
@@ -42,15 +42,19 @@ namespace Format is
         si
     si
 
+    /// The types that a program sends or receives, and their description.
+    ///
+    /// - handle_type: the type that stands for a handle, or null if there isn't one
     class TYPES is
         description: DESCRIPTION
 
-        /// For each shape of the description.
+        /// The type for each shape of the description, in the same order.
         locals: LIST[LOCAL_TYPE]
 
+        // The number of the shape for each type.
         _numbers: MAP[Ghul.Type, int]
 
-        // The type that stands for something the kernel passes.
+        // The type that stands for a handle, or null.
         _handle_type: Ghul.Type?
 
         init(handle_type: Ghul.Type?) is
@@ -60,8 +64,8 @@ namespace Format is
             _handle_type = handle_type
         si
 
-        /// Adds something a service does, for which the program sends or receives an `A` and
-        /// then an `R`.
+        /// Adds an operation that takes an `A` and returns an `R`, and returns its number. The result is an ERROR if
+        /// one of the types can't be sent, or there is already an operation with that name.
         operation[A, R](name: string) -> Result[int, Error] is
             for operation in description.operations do
                 if operation.name =~ name then
@@ -75,9 +79,11 @@ namespace Format is
             ))
         si
 
-        /// Gives the number of a type's shape.
+        /// Adds a type, if it isn't already there, and returns the number of its shape. The result is an ERROR if it
+        /// can't be sent.
         add(type: Ghul.Type) -> Result[int, Error] => attempt(() => _add(type))
 
+        // Returns the exception for a type that can't be sent.
         _fail(type: Ghul.Type, why: string) -> Ghul.Exception => FAILURE(Error.TYPE("{type}: {why}"))
 
         _add(type: Ghul.Type) -> int is
@@ -88,7 +94,7 @@ namespace Format is
             let number = description.shapes.count
             let local = LOCAL_TYPE(type)
 
-            // It has its number first, since it can have itself in it.
+            // The type gets its number before its shape is known, because it can contain itself.
             _numbers[type] = number
             description.shapes.add(Shape.TEXT)
             locals.add(local)
@@ -102,6 +108,7 @@ namespace Format is
             return number
         si
 
+        // Works out the shape of a type, and fills in `local`.
         _shape(type: Ghul.Type, local: LOCAL_TYPE) -> Shape is
             if type =~ typeof string then
                 return Shape.TEXT
@@ -151,7 +158,7 @@ namespace Format is
             return Shape.RECORD(type.full_name, _fields(type, local))
         si
 
-        // A union's variants, or null for another type.
+        // Returns the variants of a union, or null if the type isn't a union.
         _variants(type: Ghul.Type) -> LIST[Ghul.Type]? is
             for attribute in type.get_custom_attributes(false) do
                 if let `union: UNION_ATTRIBUTE = attribute then
@@ -162,6 +169,7 @@ namespace Format is
             return null
         si
 
+        // Returns the fields of a record or variant, and adds how to read and make it to `local`.
         _fields(type: Ghul.Type, local: LOCAL_TYPE) -> LIST[FIELD] is
             let constructors = type.get_constructors(BindingFlags.PUBLIC | BindingFlags.INSTANCE)
 
@@ -192,7 +200,7 @@ namespace Format is
             let is_tuple = type.is_generic_type /\ members.contains_key("0")
 
             for parameter in constructors[0].get_parameters() do
-                // Reflection has numbers for the names of what a tuple has.
+                // Reflection gives the members of a tuple numbers for names.
                 let name = if is_tuple then "{parameter.position}" else parameter.name ?? "" fi
 
                 if !members.contains_key(name) then
@@ -214,6 +222,7 @@ namespace Format is
             return fields
         si
 
+        // Returns which scalar a type is, or null if it isn't one.
         _scalar(type: Ghul.Type) -> Scalar? =>
             if type =~ typeof bool then Scalar.BOOL
             elif type =~ typeof byte then Scalar.BYTE
@@ -232,9 +241,10 @@ namespace Format is
             else null
             fi
 
-        /// Writes a value of the type with that number.
+        /// Returns a value as bytes.
         ///
-        /// - handles: what the kernel has to pass beside the bytes is added here
+        /// - number: the number of its type's shape
+        /// - handles: this adds the handles in the value here. They have to be passed separately from the bytes
         write(number: int, value: object?, handles: LIST[object]) -> Result[ubyte[], Error] =>
             attempt[ubyte[]](() => (
                 let to = WRITER()
@@ -243,7 +253,7 @@ namespace Format is
                 to.bytes
             ))
 
-        /// Writes one after what is already in `to`, and gives how many bytes there are.
+        /// Writes a value after what is already in `to`, and returns how many bytes `to` then has.
         write(to: WRITER, number: int, value: object?, handles: LIST[object]) -> Result[int, Error] =>
             attempt(() => (_write(to, number, value, handles, 0); to.bytes.count))
 
@@ -327,9 +337,10 @@ namespace Format is
         si
     si
 
-    /// How deep values can be inside each other.
+    /// How many values can be inside each other.
     DEEPEST: int => 100
 
+    /// Returns a scalar as the bits to send.
     bits_of(scalar: Scalar, value: object) -> ulong =>
         case scalar
         when Scalar.BOOL then if cast bool(value) then 1ul else 0ul fi
@@ -348,6 +359,7 @@ namespace Format is
         else ulong(int(cast char(value)))
         esac
 
+    /// Returns the scalar that some bits stand for.
     from_bits(scalar: Scalar, bits: ulong) -> object =>
         case scalar
         when Scalar.BOOL then cast object(bits != 0ul)

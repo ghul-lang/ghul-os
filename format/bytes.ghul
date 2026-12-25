@@ -1,27 +1,28 @@
-// The binary format of what programs send each other. It doesn't need the kernel, so it is
-// tested on Linux.
+// The binary format of the messages between programs. This directory doesn't use the kernel, so its tests run on
+// Linux.
 namespace Format is
     use Collections.LIST
     use Ghul.Result
 
-    /// The format's own version. A program says the oldest and newest it knows when it connects.
+    /// The version of the format. When a program connects, it sends the oldest and the newest version that it knows.
     VERSION: ubyte => 1ub
 
-    /// Why something couldn't be described, matched, written or read.
+    /// Why a type couldn't be described or matched, or a value couldn't be written or read.
     union Error: Ghul.Error is
-        /// A type can't be sent.
+        /// Values of this type can't be sent.
         TYPE(why: string);
-        /// What one side writes, the other can't read.
+        /// The two programs' types don't fit, so one can't read what the other writes.
         MISMATCH(why: string);
-        /// A value can't be sent.
+        /// This value can't be sent.
         VALUE(why: string);
-        /// The bytes aren't what their description says.
+        /// The bytes don't fit the description of their type.
         BYTES(why: string);
-        /// The value has a variant or a member of an enum that the reader's type doesn't.
+        /// The value is a variant of a union, or a member of an enum, that the reader's type doesn't have.
         UNKNOWN(name: string);
     si
 
-    /// Thrown inside the format, and given as a result by everything public.
+    /// The exception that the code in this directory throws. Public functions catch it, and return its `error` as a
+    /// result.
     class FAILURE: Ghul.Exception is
         error: Error
 
@@ -31,7 +32,7 @@ namespace Format is
         si
     si
 
-    /// Gives what `make` does, or the error it fails with.
+    /// Calls `make`, and returns its result, or the error if it throws a FAILURE.
     attempt[T](make: () -> T) -> Result[T, Error] is
         try
             return Result.OK(make())
@@ -40,7 +41,7 @@ namespace Format is
         yrt
     si
 
-    /// Puts numbers and text in bytes. Numbers are little-endian.
+    /// Writes numbers and text as bytes. The lowest byte of a number is first.
     class WRITER is
         bytes: LIST[ubyte]
 
@@ -48,7 +49,7 @@ namespace Format is
 
         put(value: ubyte) is bytes.add(value) si
 
-        /// Puts the lowest `size` bytes of a number.
+        /// Writes the lowest `size` bytes of a number.
         put(value: ulong, size: int) is
             let rest mut = value
 
@@ -58,10 +59,11 @@ namespace Format is
             od
         si
 
+        /// Writes a count, as four bytes.
         put_count(count: int) is put(ulong(count), 4) si
 
-        /// Puts text as UTF-8, after its length in bytes. Half of a UTF-16 pair becomes three
-        /// bytes as any other character would, so that nothing is lost.
+        /// Writes text as UTF-8, after its length in bytes. Half of a surrogate pair is written as three bytes, like
+        /// other characters in its range, so that reading it gives the same text.
         put_text(text: string) is
             let start = bytes.count
 
@@ -108,23 +110,29 @@ namespace Format is
             od
         si
 
+        // Writes the lowest 6 bits of `code`, as a byte that continues a character.
         _continue(code: int) is bytes.add(ubyte(0x80 | (code & 0x3F))) si
     si
 
-    /// Takes them out again. It doesn't trust the bytes.
+    /// Reads what WRITER writes. The bytes can come from a program that isn't trusted, so every function throws a
+    /// FAILURE if they are wrong.
     class READER(bytes: ubyte[]) is
+        /// Where in the bytes the next read starts.
         position: int
 
-        // How many more values can be read. Some take no bytes, and without this a few bytes
-        // could ask for any number of those.
+        // How many more values can be read. Some values don't take any bytes, so without a limit a few bytes could
+        // ask for billions of them.
         _values: long
 
         init(..) is _values = 4096L + 64L * long(bytes.count) si
 
+        /// How many bytes haven't been read.
         left: int => bytes.count - position
 
+        /// Returns the exception for bytes that are wrong, to throw.
         fail(why: string) -> Ghul.Exception => FAILURE(Error.BYTES("{why} at {position}"))
 
+        /// Counts one value towards the limit. Throws a FAILURE if there are too many.
         count_value() is
             _values = _values - 1L
 
@@ -133,6 +141,7 @@ namespace Format is
             fi
         si
 
+        /// Reads one byte.
         take() -> ubyte is
             if left < 1 then
                 throw fail("the end is missing")
@@ -142,6 +151,7 @@ namespace Format is
             bytes[position - 1]
         si
 
+        /// Reads a number of `size` bytes, up to 8.
         take(size: int) -> ulong is
             if left < size then
                 throw fail("the end is missing")
@@ -157,7 +167,8 @@ namespace Format is
             result
         si
 
-        /// Takes a count of things that `size` bytes at least are needed for.
+        /// Reads a count of things that take at least `size` bytes each. Throws a FAILURE if there aren't enough
+        /// bytes left for that many.
         take_count(size: int) -> int is
             let count = take(4)
 
@@ -168,6 +179,7 @@ namespace Format is
             int(count)
         si
 
+        /// Reads text that `put_text` wrote.
         take_text() -> string is
             let end = take_count(1) + position
             let result = Text.StringBuilder()
@@ -211,7 +223,7 @@ namespace Format is
             result.to_string()
         si
 
-        /// Fails unless everything was taken.
+        /// Throws a FAILURE if there are bytes left.
         finish() is
             if left != 0 then
                 throw fail("{left} bytes too many")

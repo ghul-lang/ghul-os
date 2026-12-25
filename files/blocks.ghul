@@ -1,13 +1,14 @@
-// Files on a disk: what they need from the disk, and why something couldn't be done. Nothing in
-// this directory needs the kernel, so it is tested on Linux.
+// What the file system needs from a disk, and the errors that it returns. This directory doesn't use the kernel, so
+// its tests run on Linux.
 namespace Files is
     use Collections.LIST
     use Concurrency.Future
     use Ghul.Result
 
-    /// The bytes in a block. Everything on the disk is in whole blocks.
+    /// How many bytes a block has. The disk is read and written in whole blocks.
     BLOCK: int => 4096
 
+    /// Why something couldn't be done.
     union Error: Ghul.Error is
         NOT_FOUND(path: string);
         EXISTS(path: string);
@@ -18,30 +19,31 @@ namespace Files is
         BAD_RANGE(why: string);
         FULL;
         READ_ONLY(why: string);
-        /// What is on the disk isn't what was written there, or never was files.
+        /// The disk doesn't have what was written to it, or was never given a file system.
         DAMAGED(why: string);
-        /// A newer version of the format wrote it, and this one can't use it.
+        /// A newer version of the format wrote the disk, and this version can't use it.
         VERSION(why: string);
-        /// The disk couldn't do it.
+        /// The disk couldn't read or write.
         DISK(why: string);
     si
 
-    /// Numbered blocks that are still there when the machine has been off.
+    /// A disk, as numbered blocks that keep what is written to them when the machine is off.
     trait Blocks is
-        /// How many there are.
+        /// How many blocks the disk has.
         count: long;
 
-        /// Gives the bytes of `count` blocks from `start`.
+        /// Reads `count` blocks, starting at the block `start`.
         read(start: long, count: int) -> Future[Result[LIST[ubyte], Error]];
 
-        /// Writes whole blocks from `start`. They may be lost, in any order, until `flush`.
+        /// Writes blocks, starting at the block `start`. `bytes` has to be a whole number of blocks. If the power
+        /// goes off before the next `flush`, any of these writes can be lost.
         write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]];
 
-        /// Makes sure that everything written so far will still be there.
+        /// Waits until everything written so far will still be there if the power goes off.
         flush() -> Future[Result[int, Error]];
     si
 
-    /// Blocks in memory.
+    /// A disk in memory, for tests and for making an image.
     class MEMORY_BLOCKS(bytes: LIST[ubyte]): Blocks is
         count: long => long(bytes.count / BLOCK)
 
@@ -64,7 +66,7 @@ namespace Files is
         si
     si
 
-    // Numbers in blocks have their lowest byte first.
+    // The functions below read and write numbers of `size` bytes at `at`, with the lowest byte first.
 
     _get(bytes: LIST[ubyte], at: int, size: int) -> ulong is
         let result mut = 0ul
@@ -94,10 +96,10 @@ namespace Files is
         result
     si
 
-    /// A number that is almost certainly different if any of the bytes are. It finds damage, not
-    /// somebody who wants to deceive.
+    /// Returns a checksum. If any of the bytes change, it is almost certainly different. It finds damage, but doesn't
+    /// protect against somebody who changes the bytes on purpose.
     ///
-    /// - length: a multiple of 8
+    /// - length: how many bytes, which has to be a multiple of 8
     checksum(bytes: LIST[ubyte], start: int, length: int) -> ulong is
         let result mut = 0xCBF2_9CE4_8422_2325ul
         let at mut = start
