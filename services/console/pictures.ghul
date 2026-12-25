@@ -1,0 +1,61 @@
+// The pictures that are among the text.
+namespace Terminals is
+    use default
+
+    /// Says what is wrong with a picture's size, or gives null.
+    problem_with(picture: Picture) -> string? =>
+        if picture.width <= 0 \/ picture.height <= 0 then
+            "the picture has no pixels"
+        elif long(picture.width) * long(picture.height) > long(MOST_PICTURES / 4w) then
+            "the picture has more than {MOST_PICTURES / 4w} pixels"
+        else
+            null
+        fi
+
+    /// A picture that is kept. The program that made it can still change it, or have ended.
+    class KEPT_PICTURE(region: Shared.REGION, width: int, height: int): Image is
+        /// How many bytes it takes.
+        length: word => region.length
+
+        line(y: int) -> word => region.address + word(y) * word(width) * 4w
+
+        close() is region.close() si
+    si
+
+    /// The pictures that are kept, with the oldest first.
+    ///
+    /// - forget: called with each one that no longer is, before its memory is given back
+    class PICTURES(forget: (KEPT_PICTURE) -> void) is
+        _kept: LIST[KEPT_PICTURE]
+
+        init(..) is _kept = LIST[KEPT_PICTURE]() si
+
+        /// Keeps one whose size is right, or says why it can't.
+        keep(picture: Picture) -> Ghul.Result[KEPT_PICTURE, string] is
+            let wanted = (word(picture.width) * word(picture.height) * 4w + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+            while _kept.count > 0 /\ (_kept |> map(k => k.length) |> sum()) + wanted > MOST_PICTURES do
+                let oldest = _kept[0]
+
+                _kept.remove_at(0)
+                forget(oldest)
+                oldest.close()
+            od
+
+            if let region = Shared.open(picture.pixels.handle) then
+                let result = KEPT_PICTURE(region, picture.width, picture.height)
+
+                if region.length != wanted then
+                    result.close()
+                    return Ghul.Result.ERROR("the picture's memory has {region.length} bytes and not {wanted}")
+                fi
+
+                _kept.add(result)
+
+                return Ghul.Result.OK(result)
+            fi
+
+            return Ghul.Result.ERROR("the picture's memory can't be used")
+        si
+    si
+si

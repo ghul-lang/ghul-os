@@ -226,6 +226,26 @@ screen, you can only type at the serial port.
 
 The console draws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
 
+### pictures among the text
+
+You can draw an image with [ghul-raster](https://github.com/ghul-lang/ghul-raster) and show it among the text. This works at the shell's
+prompt:
+
+```ghul
+let image = Raster.IMAGE(200, 100)
+
+image.clear(255ub, 255ub, 255ub)
+image.line(10.0, 90.0, 190.0, 10.0)
+show(image)
+```
+
+The picture scrolls with the text. If it is wider than the screen, the right side is cut off. It can have at most 4 million pixels, which
+is also the most that the console keeps for all the pictures together. When there are more, the console drops the oldest. On the serial port you
+only see a line with the size of the picture.
+
+To show images from a program of your own, add the sources and the dependency on ghul-raster from `library/pictures/ghul-project.json` to
+your manifest, and write `use Pictures.show`. `show` puts the pixels in shared memory, and calls the console with it.
+
 ## the shell
 
 You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor takes the keyboard while you type (`shell/typing.ghul`). You can

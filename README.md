@@ -80,6 +80,13 @@ Then type some ghūl:
 IO.File.read_all_text("notes.txt")
 ```
 
+You can also draw a picture, and show it below the prompt:
+
+```ghul
+let image = Raster.IMAGE(200, 100); image.clear(255ub, 255ub, 255ub); image.line(10.0, 90.0, 190.0, 10.0)
+show(image)
+```
+
 Press Tab to complete a name. If several names fit, the shell lists them. Lines that start with `:` are commands: `:help` lists them all,
 `:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
 cells in a file.
@@ -136,7 +143,7 @@ it. Set `KVM=1` to make any of them faster.
 | `shell/` | the shell |
 | `tools/` | programs that you can call from the shell: the text editor |
 | `compiler/` | building the ghūl compiler as a program for the system |
-| `library/` | `IO.File` and the rest of ghūl's file library, using the file service |
+| `library/` | `IO.File` and the rest of ghūl's file library, using the file service; and `Pictures.show`, for pictures among the console's text |
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |
 | `connection/`, `format/` | how programs call each other, and the format of what they send |
 | `files/` | the format of files on a disk, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disks |

@@ -30,6 +30,7 @@
 # - screen: programs that lend each other the screen and draw on it, and a picture of what they drew
 # - shown: the console on the screen, compared with sums of pictures that were right
 # - windows: a program with ghul-gui's widgets in a window on the screen
+# - pictures: pictures among the text on the console
 # - system: the whole system, which the kernel starts one program of
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
@@ -203,6 +204,8 @@ check() {
                  mapfile -t expected < "$here/tests/shown/expected" ;;
         windows) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/windows"; type="$here/tests/windows/typed"
                  mapfile -t expected < "$here/tests/windows/expected" ;;
+        pictures) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/pictures"; type="$here/tests/pictures/typed"
+                 mapfile -t expected < "$here/tests/pictures/expected" ;;
         additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
                  additions="$(printf "$here/tests/additions/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
                  mapfile -t expected < "$here/tests/additions/expected" ;;
@@ -322,7 +325,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown windows additions system shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown windows pictures additions system shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

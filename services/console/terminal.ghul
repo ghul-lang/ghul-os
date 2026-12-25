@@ -28,6 +28,16 @@ namespace Terminals is
     @reflected()
     struct Size(columns: int public, rows: int public);
 
+    /// A picture to show.
+    ///
+    /// - pixels: the handle for the shared memory that it is in, four bytes for each pixel with no space between the lines. As a
+    ///   number, a pixel has red in bits 16 to 23, green in the 8 below them and blue in the last 8
+    @reflected()
+    struct Picture(width: int public, height: int public, pixels: Messages.SERVICE public);
+
+    /// The most bytes that the pixels of one picture take, and those of all that the console keeps.
+    MOST_PICTURES: word => 0x100_0000w
+
     /// What was typed, as a terminal sends it in UTF-8.
     @reflected()
     struct TypedKeys(bytes: LIST[ubyte] public);
@@ -38,6 +48,12 @@ namespace Terminals is
     trait Terminal is
         /// Writes a line, and gives how many characters it has.
         write(line: Line) -> Future[Result[int, Error]];
+
+        /// Shows a picture below what is written, and what is written next goes below that. It scrolls with the text. What doesn't
+        /// fit in the width of the screen is left out, and the oldest pictures disappear when there are too many to keep.
+        ///
+        /// The serial port only gets a line that says how large it is, and so does the screen while a program has the keys.
+        show(picture: Picture) -> Future[Result[int, Error]];
 
         /// Shows a prompt, and gives what is typed until the end of the line. Others can write
         /// meanwhile. If several programs ask, they get a line each, in the order they asked.
@@ -75,11 +91,14 @@ namespace Terminals is
 
         /// The size of the screen, or an error if there is only a serial port, whose terminal can have any.
         size() -> Future[Result[Size, Error]];
+
+        close();
     si
 
     /// The console service, for a program that was given it.
     class REMOTE(connection: Connections.CONNECTION): Terminal is
         write(line: Line) -> Future[Result[int, Error]] => connection.call[Line, int]("write", line)
+        show(picture: Picture) -> Future[Result[int, Error]] => connection.call[Picture, int]("show", picture)
         read_line(prompt: string) -> Future[Result[string, Error]] => connection.call[string, string]("read_line", prompt)
         read_line_once(prompt: string) -> Future[Result[string, Error]] => connection.call[string, string]("read_line_once", prompt)
         edit_line(draft: Draft) -> Future[Result[Typed, Error]] => connection.call[Draft, Typed]("edit_line", draft)
@@ -88,12 +107,14 @@ namespace Terminals is
         read_keys(milliseconds: int) -> Future[Result[TypedKeys, Error]] => connection.call[int, TypedKeys]("read_keys", milliseconds)
         give_back_keys() -> Future[Result[int, Error]] => connection.call[int, int]("give_back_keys", 0)
         size() -> Future[Result[Size, Error]] => connection.call[int, Size]("size", 0)
+        close() is connection.close() si
     si
 
     connect(service: Messages.SERVICE) -> Future[Result[Terminal, Error]] is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Line, int]("write")
+        operations.operation[Picture, int]("show")
         operations.operation[string, string]("read_line")
         operations.operation[string, string]("read_line_once")
         operations.operation[Draft, Typed]("edit_line")
