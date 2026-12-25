@@ -1,0 +1,124 @@
+// Fills outlines, and gives how much of each pixel they cover.
+namespace Fonts is
+    use default
+    use Outline = LIST[LIST[Point]]
+
+    class FILLING(width: int, height: int) is
+        // What each line's left edge adds to the coverage of the pixels to its right. A row has two more places than pixels,
+        // for what is past the end.
+        _changes: VECTOR[double]
+        _stride: int => width + 2
+
+        init(..) is _changes = repeat(0.0) |> VECTOR(_stride * height) si
+
+        /// Adds an outline.
+        ///
+        /// - place: where a point of the outline is in pixels, with y going down
+        add(outline: Outline, place: (Point) -> (double, double)) is
+            for contour in outline do
+                if contour.count > 1 then _contour(contour, place) fi
+            od
+        si
+
+        _contour(contour: LIST[Point], place: (Point) -> (double, double)) is
+            let points = LIST[Point]()
+
+            // Between two that aren't on the line there is one that is, half way.
+            for (i, point) in contour |> index() do
+                let next = contour[(i + 1) % contour.count]
+                points.add(point)
+                if !point.is_on /\ !next.is_on then points.add(_middle(point, next)) fi
+            od
+
+            let start = points |> find_index(p => p.is_on) ?? 0
+            let from mut = place(points[start])
+            let i mut = 1
+
+            while i <= points.count do
+                let point = points[(start + i) % points.count]
+
+                if point.is_on then
+                    let to = place(point)
+                    _line(from, to)
+                    from = to
+                    i = i + 1
+                else
+                    let to = place(points[(start + i + 1) % points.count])
+                    _curve(from, place(point), to)
+                    from = to
+                    i = i + 2
+                fi
+            od
+        si
+
+        _middle(a: Point, b: Point) -> Point => Point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0, true)
+
+        _curve(a: (double, double), b: (double, double), c: (double, double)) is
+            let (ax, ay) = a, (bx, by) = b, (cx, cy) = c
+            let from mut = a
+
+            for step in 1::STEPS do
+                let t = double(step) / double(STEPS), s = 1.0 - t
+                let to = (s * s * ax + 2.0 * s * t * bx + t * t * cx, s * s * ay + 2.0 * s * t * by + t * t * cy)
+
+                _line(from, to)
+                from = to
+            od
+        si
+
+        STEPS: int static => 16
+
+        // Each row that the line crosses gets how much of its height that is, less the part of a pixel to the left of it.
+        _line(a: (double, double), b: (double, double)) is
+            let (ax, ay) = a, (bx, by) = b
+
+            if ay == by then return fi
+
+            let direction = if ay < by then 1.0 else -1.0 fi
+            let (top_x, top, bottom_x, bottom) = if ay < by then (ax, ay, bx, by) else (bx, by, ax, ay) fi
+            let slope = (bottom_x - top_x) / (bottom - top)
+
+            for y in max(0, int(floor(top)))..min(height, int(ceiling(bottom))) do
+                let from = max(double(y), top), to = min(double(y + 1), bottom)
+
+                _in_row(y, top_x + (from - top) * slope, top_x + (to - top) * slope, (to - from) * direction)
+            od
+        si
+
+        // Part of a line inside a row, split where it goes from one pixel to the next.
+        _in_row(y: int, x0: double, x1: double, amount: double) is
+            let left = _within(min(x0, x1)), right = _within(max(x0, x1))
+            let last = int(floor(right))
+            let at mut = left
+
+            for x in int(floor(left))::last do
+                let end = min(right, double(x + 1))
+                let share = if right > left then amount * (end - at) / (right - left) else amount fi
+                let covered = double(x + 1) - (at + end) / 2.0
+
+                _add(y, x, share * covered)
+                _add(y, x + 1, share * (1.0 - covered))
+                at = end
+            od
+        si
+
+        _within(x: double) -> double => max(0.0, min(double(width), x))
+
+        _add(y: int, x: int, value: double) is
+            _changes[y * _stride + x] = _changes[y * _stride + x] + value
+        si
+
+        /// How much of each pixel in a row is covered, from 0 to 1.
+        row(y: int) -> LIST[double] is
+            let result = LIST[double]()
+            let covered mut = 0.0
+
+            for x in 0..width do
+                covered = covered + _changes[y * _stride + x]
+                result.add(min(1.0, Ghul.Math.abs(covered)))
+            od
+
+            result
+        si
+    si
+si

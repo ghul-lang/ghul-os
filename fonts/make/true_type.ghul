@@ -1,0 +1,222 @@
+// Reads the outlines of a TrueType font: as much of the format as Fira Code uses.
+namespace Fonts is
+    use default
+
+    /// A point of an outline. A curve goes past one that isn't on it.
+    struct Point(x: double public, y: double public, is_on: bool public);
+
+    /// Closed lines, which fill where one goes round.
+    use Outline = LIST[LIST[Point]]
+
+    class TRUE_TYPE is
+        _bytes: ubyte[]
+        _tables: MAP[string, int]
+        _names: MAP[string, int]
+        _groups: LIST[(first: int, last: int, glyph: int)]
+
+        init(bytes: ubyte[]) is
+            _bytes = bytes
+            _tables = MAP[string, int]()
+            _names = MAP[string, int]()
+            _groups = LIST[(first: int, last: int, glyph: int)]()
+
+            for i in 0.._word(4) do
+                let entry = 12 + i * 16
+                _tables[_text(entry, 4)] = _long(entry + 8)
+            od
+
+            _read_characters()
+            _read_names()
+        si
+
+        units_per_em: int => _word(_tables["head"] + 18)
+        ascent: int => _short(_tables["hhea"] + 4)
+        descent: int => _short(_tables["hhea"] + 6)
+        copyright: string => _name(0)
+        version: string => _name(5)
+
+        advance(glyph: int) -> int is
+            let count = _word(_tables["hhea"] + 34)
+            _word(_tables["hmtx"] + min(glyph, count - 1) * 4)
+        si
+
+        /// The glyph for a character, if the font has one.
+        glyph(character: int) -> int? is
+            let group = _groups |> find(g => character >= g.first /\ character <= g.last)
+            if group? then group.glyph + character - group.first else null fi
+        si
+
+        glyph(name: string) -> int => _names[name]
+
+        /// What to draw for a glyph, in the font's units with y going up.
+        outline(glyph: int) -> Outline is
+            let result = Outline()
+            let is_long = _short(_tables["head"] + 50) == 1
+            let offset = (g: int) => if is_long then _long(_tables["loca"] + g * 4) else _word(_tables["loca"] + g * 2) * 2 fi
+
+            if offset(glyph) == offset(glyph + 1) then
+                return result
+            fi
+
+            let start = _tables["glyf"] + offset(glyph)
+            let contours = _short(start)
+
+            if contours >= 0 then
+                _simple(result, start + 10, contours)
+            else
+                _parts(result, start + 10)
+            fi
+
+            result
+        si
+
+        _simple(result: Outline, start: int, contours: int) is
+            let ends = [_word(start + i * 2) for i in 0..contours]
+            let count = if contours == 0 then 0 else ends[contours - 1] + 1 fi
+            let instructions = start + contours * 2
+            let at mut = instructions + 2 + _word(instructions)
+            let flags = LIST[int]()
+
+            while flags.count < count do
+                let flag = int(_bytes[at])
+                let times = if flag & 8 != 0 then int(_bytes[at + 1]) else 0 fi
+
+                at = at + (if flag & 8 != 0 then 2 else 1 fi)
+                flags.add(flag)
+                for _ in 0..times do flags.add(flag) od
+            od
+
+            let coordinates = (short: int, same: int) is
+                let values = LIST[int]()
+                let value mut = 0
+
+                for flag in flags do
+                    if flag & short != 0 then
+                        let change = int(_bytes[at])
+                        value = value + (if flag & same != 0 then change else -change fi)
+                        at = at + 1
+                    elif flag & same == 0 then
+                        value = value + _short(at)
+                        at = at + 2
+                    fi
+
+                    values.add(value)
+                od
+
+                return values
+            si
+
+            let xs = coordinates(2, 16)
+            let ys = coordinates(4, 32)
+            let first mut = 0
+
+            for end in ends do
+                result.add([Point(double(xs[i]), double(ys[i]), flags[i] & 1 != 0) for i in first::end] |> LIST())
+                first = end + 1
+            od
+        si
+
+        // A glyph made of others, each moved and perhaps scaled.
+        _parts(result: Outline, start: int) is
+            let at mut = start
+            let flags mut = 0
+
+            do
+                flags = _word(at)
+                let glyph = _word(at + 2)
+                at = at + 4
+
+                if flags & 2 == 0 then
+                    throw DAMAGED("a glyph is placed by its points, which this doesn't do")
+                fi
+
+                let is_wide = flags & 1 != 0
+                let dx = double(if is_wide then _short(at) else _signed(at) fi)
+                let dy = double(if is_wide then _short(at + 2) else _signed(at + 1) fi)
+                at = at + (if is_wide then 4 else 2 fi)
+
+                let xx mut = 1.0, xy mut = 0.0, yx mut = 0.0, yy mut = 1.0
+
+                if flags & 8 != 0 then
+                    xx = _fraction(at)
+                    yy = xx
+                    at = at + 2
+                elif flags & 0x40 != 0 then
+                    xx = _fraction(at)
+                    yy = _fraction(at + 2)
+                    at = at + 4
+                elif flags & 0x80 != 0 then
+                    xx = _fraction(at)
+                    xy = _fraction(at + 2)
+                    yx = _fraction(at + 4)
+                    yy = _fraction(at + 6)
+                    at = at + 8
+                fi
+
+                for contour in outline(glyph) do
+                    result.add([Point(p.x * xx + p.y * yx + dx, p.x * xy + p.y * yy + dy, p.is_on) for p in contour] |> LIST())
+                od
+
+                if flags & 0x20 == 0 then break fi
+            od
+        si
+
+        _read_characters() is
+            let table = _tables["cmap"]
+
+            for i in 0.._word(table + 2) do
+                let at = table + _long(table + 4 + i * 8 + 4)
+
+                if _word(at) == 12 /\ _groups.count == 0 then
+                    for g in 0.._long(at + 12) do
+                        let group = at + 16 + g * 12
+                        _groups.add((_long(group), _long(group + 4), _long(group + 8)))
+                    od
+                fi
+            od
+        si
+
+        // The names that aren't in the standard list of 258, which are after the indexes.
+        _read_names() is
+            let table = _tables["post"] + 32
+            let count = _word(table)
+            let own = LIST[string]()
+            let at mut = table + 2 + count * 2
+            let indexes = [_word(table + 2 + i * 2) - 258 for i in 0..count]
+
+            for _ in 0::(indexes |> max() ?? -1) do
+                let length = int(_bytes[at])
+                own.add(_text(at + 1, length))
+                at = at + 1 + length
+            od
+
+            for (glyph, place) in indexes |> index() do
+                if place >= 0 then _names[own[place]] = glyph fi
+            od
+        si
+
+        // One of the texts about the font, as Windows has them.
+        _name(id: int) -> string is
+            let table = _tables["name"]
+            let texts = table + _word(table + 4)
+
+            for i in 0.._word(table + 2) do
+                let entry = table + 6 + i * 12
+
+                if _word(entry) == 3 /\ _word(entry + 6) == id then
+                    let start = texts + _word(entry + 10)
+                    return [char(_word(start + c * 2)) for c in 0..(_word(entry + 8) / 2)] |> string()
+                fi
+            od
+
+            throw DAMAGED("the font doesn't have text {id}")
+        si
+
+        _word(at: int) -> int => (int(_bytes[at]) << 8) + int(_bytes[at + 1])
+        _short(at: int) -> int => (let value = _word(at); if value >= 0x8000 then value - 0x1_0000 else value fi)
+        _signed(at: int) -> int => (let value = int(_bytes[at]); if value >= 0x80 then value - 0x100 else value fi)
+        _long(at: int) -> int => (_word(at) << 16) + _word(at + 2)
+        _fraction(at: int) -> double => double(_short(at)) / 16384.0
+        _text(at: int, length: int) -> string => [char(int(_bytes[at + i])) for i in 0..length] |> string()
+    si
+si

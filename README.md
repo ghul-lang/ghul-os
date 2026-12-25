@@ -102,7 +102,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh                      # build and start the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
-files/test.sh                  # the file format, on Linux. format/, bigint/ and services/console/ have one too
+files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
 ```
@@ -126,6 +126,7 @@ it. Set `KVM=1` to make any of them faster.
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file service |
 | `connection/`, `format/` | how programs call each other, and the format of what they send |
 | `files/` | the format of files on a disk, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disks |
+| `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them. Nothing uses them yet |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `probes/` | features of ghūl that don't work in the kernel yet. `probes.sh` tries them |
@@ -134,4 +135,5 @@ Each folder with something to build has a `ghul-project.json` that lists its sou
 
 ## license
 
-[MIT](LICENSE)
+[MIT](LICENSE), except for the `.font` files in `fonts/`, which are made from Fira Code and are under the
+[SIL Open Font License](fonts/OFL.txt).

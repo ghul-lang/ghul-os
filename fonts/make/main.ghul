@@ -1,0 +1,251 @@
+// Makes raster fonts from Fira Code, and pictures of text in them. See fonts/make.sh.
+use default
+use Fonts.FILLING
+use Fonts.FONT
+use Fonts.Ligatures
+use Fonts.Point
+use Fonts.TRUE_TYPE
+use Outline = LIST[LIST[Point]]
+
+WIDTHS: int[] => [8, 10, 12, 16, 24]
+
+// Latin, Greek and Cyrillic, then punctuation, arrows, mathematics, boxes and shapes.
+CHARACTERS: (first: int, last: int)[] => [(0x20, 0x17F), (0x370, 0x4FF), (0x2010, 0x25FF)]
+
+struct Joined(text: string public, glyphs: string[] public, level: Ligatures public);
+
+// Each glyph is a cell wide, and the last one usually draws over the empty ones before it.
+JOINED: Joined[] =>
+    [split_joined(line) for line in [
+        "|> bar.spacer bar_greater.liga",
+        "||> bar.spacer bar.spacer bar_bar_greater.liga",
+        "=> equal_start.seq greater_equal_end.seq",
+        "-> hyphen_start.seq greater_hyphen_end.seq",
+        "<- less_hyphen_start.seq hyphen_end.seq",
+        "~> asciitilde.spacer asciitilde_greater.liga",
+        "== equal.spacer equal_equal.liga",
+        "!= exclam.spacer exclam_equal.liga",
+        ">= greater.spacer greater_equal.liga",
+        "<= less.spacer less_equal.liga",
+        "<> less.spacer less_greater.liga",
+        "<< less.spacer less_less.liga",
+        ">> greater.spacer greater_greater.liga",
+        ">>> greater.spacer greater.spacer greater_greater_greater.liga",
+        ":: colon.spacer colon_colon.liga",
+        ".. period.spacer period_period.liga",
+        "... period.spacer period.spacer period_period_period.liga",
+        "..< period.spacer period.spacer period_period_less.liga",
+        "?? question.spacer question_question.liga",
+        "?. question.spacer question_period.liga",
+        "++ plus.spacer plus_plus.liga",
+        "-- hyphen.spacer hyphen_hyphen.liga",
+        "** asterisk.spacer asterisk_asterisk.liga",
+        "// slash.spacer slash_slash.liga",
+        "/// slash.spacer slash.spacer slash_slash_slash.liga",
+        "/* slash.spacer slash_asterisk.liga",
+        "*/ asterisk.spacer asterisk_slash.liga",
+        "=~ equal.spacer equal_asciitilde.ss07",
+        "!~ exclam.spacer exclam_asciitilde.ss07",
+        "/\\ slash.spacer slash_backslash.liga",
+        "\\/ backslash.spacer backslash_slash.liga"
+    ]]
+
+split_joined(line: string) -> Joined is
+    let words = line.split(' ')
+    let level = if ["=~", "!~", "/\\", "\\/"] |> any(t => t =~ words[0]) then Ligatures.ALL else Ligatures.USUAL fi
+
+    Joined(words[0], words |> skip(1) |> ARRAY(), level)
+si
+
+// The middle of the font's plus and equals signs.
+MIDDLE: (x: double, y: double) => (600.0, 621.0)
+
+circle(radius: double, is_hole: bool) -> LIST[Point] is
+    let around = [double(i) * Ghul.Math.pi / 32.0 for i in 0..64]
+    let points = [Point(MIDDLE.x + radius * cos(a), MIDDLE.y + radius * sin(a), true) for a in around]
+
+    if is_hole then points |> LIST() else points |> reverse() |> LIST() fi
+si
+
+// A bar through the middle, turned by an angle.
+bar(half_length: double, half_width: double, angle: double) -> LIST[Point] is
+    let corners = [(-half_length, half_width), (half_length, half_width), (half_length, -half_width), (-half_length, -half_width)]
+
+    [Point(MIDDLE.x + x * cos(angle) - y * sin(angle), MIDDLE.y + x * sin(angle) + y * cos(angle), true) for (x, y) in corners] |> LIST()
+si
+
+rectangle(left: double, bottom: double, right: double, top: double) -> LIST[Point] =>
+    [Point(left, top, true), Point(right, top, true), Point(right, bottom, true), Point(left, bottom, true)] |> LIST()
+
+// The characters of linear algebra in ghūl that Fira Code doesn't have.
+ring() -> LIST[Point]{} => [circle(480.0, false), circle(365.0, true)]
+
+ADDED: (character: int, outline: Outline)[] => [
+    (0x2218, Outline([circle(270.0, false), circle(160.0, true)])),
+    (0x2295, Outline(ring() ++ [bar(420.0, 57.0, 0.0), bar(420.0, 57.0, Ghul.Math.pi / 2.0)])),
+    (0x2297, Outline(ring() ++ [bar(420.0, 57.0, Ghul.Math.pi / 4.0), bar(420.0, 57.0, Ghul.Math.pi * 0.75)])),
+    (0x2299, Outline(ring() ++ [circle(130.0, false)])),
+    (0x22C5, Outline([circle(130.0, false)]))
+]
+
+/// Draws glyphs side by side, and cuts what they cover into cells.
+class CUTTER(font: TRUE_TYPE, width: int) is
+    height: int => width * 2
+    cells: LIST[ubyte[]]
+
+    init(..) is cells = LIST[ubyte[]]() si
+
+    /// Adds the cells, and gives the number of the first.
+    add(outlines: Outline[]) -> int is
+        let first = cells.count
+        let advance = double(font.advance(font.glyph(int('0'))!))
+        let scale = double(width) / advance
+        // Another cell on each side, which takes what goes over the edge.
+        let filling = FILLING(width * (outlines.count + 2), height)
+
+        for (i, outline) in outlines |> index() do
+            let left = double(i + 1) * advance
+
+            filling.add(outline, p => ((p.x + left) * scale, (double(font.ascent) - p.y) * scale))
+        od
+
+        let rows = [filling.row(y) for y in 0..height]
+
+        for i in 1::outlines.count do
+            let level = (x: int, y: int) => int(floor(rows[y][i * width + x] * 15.0 + 0.5))
+
+            cells.add([ubyte((level(x * 2, y) << 4) + level(x * 2 + 1, y)) for y in 0..height for x in 0..(width / 2)])
+        od
+
+        first
+    si
+si
+
+make(font: TRUE_TYPE, width: int) -> ARRAY[ubyte] is
+    let cutter = CUTTER(font, width)
+    let added = ADDED |> map(a => (a.character, a.outline)) |> MAP()
+
+    if (font.ascent - font.descent) != font.advance(font.glyph(int('0'))!) * 2 then
+        throw Ghul.Exception("the font's cell isn't twice as high as it is wide")
+    fi
+
+    // The same order as FONT.MISSING and FONT.MISSING_WIDE.
+    let box = (right: double) => Outline([rectangle(140.0, 0.0, right, 1380.0), rectangle(240.0, 100.0, right - 100.0, 1280.0) |> reverse() |> LIST()])
+
+    cutter.add([box(1060.0)])
+    cutter.add([box(2260.0), Outline()])
+
+    let ranges = LIST[(first: int, count: int, cell: int)]()
+
+    for (first, last) in CHARACTERS do
+        for character in first::last do
+            let glyph = font.glyph(character)
+
+            if glyph? \/ added.contains_key(character) then
+                let cell = cutter.add([if glyph? then font.outline(glyph) else added[character] fi])
+                let before = if ranges.count > 0 then ranges[ranges.count - 1] else (first = -1, count = 0, cell = 0) fi
+
+                if before.first + before.count == character then
+                    ranges[ranges.count - 1] = (before.first, before.count + 1, before.cell)
+                else
+                    ranges.add((character, 1, cell))
+                fi
+            fi
+        od
+    od
+
+    let runs = LIST[(joined: Joined, cell: int)]()
+
+    for length in [4, 3, 2] do
+        for joined in JOINED |> filter(j => j.text.length == length) do
+            runs.add((joined, cutter.add([font.outline(font.glyph(name)) for name in joined.glyphs])))
+        od
+    od
+
+    let notice = Text.Encoding.utf8.get_bytes("{font.copyright}\nMade from Fira Code, {font.version}, and changed.\nThis Font Software is licensed under the SIL Open Font License, Version 1.1.\n")
+    let result = Text.Encoding.ascii.get_bytes(FONT.MAGIC) |> LIST()
+    let put = (value: int) is
+        for i in 0..4 do result.add(ubyte((value >> (i * 8)) & 0xFF)) od
+    si
+
+    for value in [width, cutter.height, cutter.cells.count, ranges.count, runs.count, notice.count] do put(value) od
+
+    for range in ranges do
+        put(range.first)
+        put(range.count)
+        put(range.cell)
+    od
+
+    for run in runs do
+        put(if run.joined.level == Ligatures.USUAL then 1 else 2 fi)
+        put(run.cell)
+        put(run.joined.text.length)
+        for i in 0..4 do put(if i < run.joined.text.length then int(run.joined.text[i]) else 0 fi) od
+    od
+
+    result.add_range(notice)
+    for cell in cutter.cells do result.add_range(cell) od
+
+    result |> ARRAY()
+si
+
+/// Draws lines of text as a PGM picture, light on dark.
+sample(font: FONT, lines: string[], level: Ligatures) -> ARRAY[ubyte] is
+    let columns = lines |> map(l => l.length) |> max() ?? 0
+    let across = columns * font.width
+    let pixels = repeat(24ub) |> VECTOR(across * lines.count * font.height)
+
+    for (row, line) in lines |> index() do
+        let cells = LIST[int]()
+
+        while cells.count < line.length do
+            let run = font.run_at(i => if i < line.length then int(line[i]) else 0 fi, cells.count, level)
+
+            if run? then
+                for i in 0..run.text.length do cells.add(run.first_cell + i) od
+            else
+                cells.add(font.cell(int(line[cells.count])))
+            fi
+        od
+
+        for (column, cell) in cells |> index() do
+            for y in 0..font.height do
+                for x in 0..font.width do
+                    pixels[(row * font.height + y) * across + column * font.width + x] = ubyte(24 + font.pixel(cell, x, y) * 13)
+                od
+            od
+        od
+    od
+
+    (Text.Encoding.ascii.get_bytes("P5 {across} {lines.count * font.height} 255\n") ++ pixels) |> ARRAY()
+si
+
+entry(arguments: string[]) -> int is
+    case arguments
+    when ["make", source, directory] then
+        let font = TRUE_TYPE(IO.File.read_all_bytes(source))
+
+        for width in WIDTHS do
+            let bytes = make(font, width)
+            // Reads it back, which checks it.
+            let made = FONT(bytes)
+
+            IO.File.write_all_bytes("{directory}/fira-code-{width}x{width * 2}.font", bytes)
+            write_line("{made.width}x{made.height}: {made.count} cells, {bytes.count / 1024} KB")
+        od
+        0
+    when ["sample", source, text, level, picture] then
+        let ligatures =
+            case level
+            when "off" then Ligatures.OFF
+            when "all" then Ligatures.ALL
+            else Ligatures.USUAL
+            esac
+
+        IO.File.write_all_bytes(picture, sample(FONT(IO.File.read_all_bytes(source)), IO.File.read_all_lines(text), ligatures))
+        0
+    else
+        write_line("see the top of fonts/make.sh")
+        1
+    esac
+si

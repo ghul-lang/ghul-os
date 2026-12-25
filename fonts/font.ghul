@@ -1,0 +1,189 @@
+// Reads a raster font. fonts/FORMAT.md describes the file. It doesn't need the kernel.
+namespace Fonts is
+    use default
+
+    class DAMAGED(message: string): Ghul.Exception is
+        super(message)
+    si
+
+    /// Which runs of characters are drawn joined.
+    enum Ligatures is
+        /// None.
+        OFF,
+        /// Those that still look like what was typed, such as `->` and `|>`.
+        USUAL,
+        /// Also those that look like another symbol: `=~`, `!~`, `/\` and `\/`.
+        ALL,
+    si
+
+    struct Run(text: string public, first_cell: int public, level: Ligatures public);
+
+    class FONT is
+        MAGIC: string static => "ghul font 1\n"
+
+        _bytes: ubyte[]
+        _ranges: LIST[(first: int, count: int, cell: int)]
+        _runs: LIST[Run]
+        _starts: SET[char]
+        _cells_at: int
+
+        /// The size of a cell in pixels.
+        width: int
+        height: int
+
+        /// How many cells there are.
+        count: int
+
+        /// The font's copyright and license.
+        notice: string
+
+        /// How many bytes a cell takes, two pixels to a byte.
+        cell_size: int => width / 2 * height
+
+        /// The longest run that is joined.
+        longest: int
+
+        init(bytes: ubyte[]) is
+            _bytes = bytes
+            _ranges = LIST[(first: int, count: int, cell: int)]()
+            _runs = LIST[Run]()
+            _starts = SET[char]()
+
+            let magic = Text.Encoding.ascii.get_bytes(MAGIC)
+
+            for i in 0..magic.count do
+                if i >= bytes.count \/ bytes[i] != magic[i] then
+                    throw DAMAGED("it isn't a font, or is of another version")
+                fi
+            od
+
+            let at mut = magic.count
+            let next = () => (let value = _number(at); at = at + 4; value)
+
+            width = next()
+            height = next()
+            count = next()
+
+            let ranges = next()
+            let runs = next()
+            let notice_length = next()
+
+            if width < 2 \/ width > 256 \/ width % 2 != 0 \/ height < 2 \/ height > 512 \/ count < CELLS_BEFORE \/ ranges > 0x1_0000 \/ runs > 0x1_0000 then
+                throw DAMAGED("its header is wrong")
+            fi
+
+            for _ in 0..ranges do
+                let range = (first = next(), count = next(), cell = next())
+
+                _check(range.cell, range.count)
+                _ranges.add(range)
+            od
+
+            for _ in 0..runs do
+                let level = next()
+                let first_cell = next()
+                let length = next()
+
+                if length < 2 \/ length > 4 then
+                    throw DAMAGED("a ligature's length is wrong")
+                fi
+
+                let characters = [char(next()), char(next()), char(next()), char(next())]
+                let text = characters |> take(length) |> string()
+
+                _check(first_cell, length)
+                _runs.add(Run(text, first_cell, if level == 1 then Ligatures.USUAL else Ligatures.ALL fi))
+                _starts.add(text[0])
+                longest = max(longest, length)
+            od
+
+            if notice_length > bytes.count - at then
+                throw DAMAGED("it ends too early")
+            fi
+
+            notice = Text.Encoding.utf8.get_string(bytes |> skip(at) |> take(notice_length) |> ARRAY())
+            _cells_at = at + notice_length
+
+            if long(_cells_at) + long(count) * long(cell_size) != long(bytes.count) then
+                throw DAMAGED("its length is wrong")
+            fi
+        si
+
+        /// The cell that stands for a character that the font doesn't have.
+        MISSING: int static => 0
+
+        /// The two cells for a missing character that is two cells wide.
+        MISSING_WIDE: int static => 1
+
+        /// How many cells come before the characters' own.
+        CELLS_BEFORE: int static => 3
+
+        _check(cell: int, length: int) is
+            if cell < 0 \/ length < 0 \/ length > count \/ cell > count - length then
+                throw DAMAGED("it names a cell that it doesn't have")
+            fi
+        si
+
+        // A number is never more than an int holds.
+        _number(at: int) -> int is
+            if at > _bytes.count - 4 then
+                throw DAMAGED("it ends too early")
+            fi
+
+            let value = (0..4) |> map(i => int(_bytes[at + i]) << (i * 8)) |> sum()
+
+            if value < 0 then
+                throw DAMAGED("a number in it is too large")
+            fi
+
+            value
+        si
+
+        /// The cell for a character, or `MISSING`.
+        cell(character: int) -> int is
+            let low mut = 0
+            let high mut = _ranges.count
+
+            while low < high do
+                let middle = (low + high) / 2
+                let range = _ranges[middle]
+
+                if character < range.first then
+                    high = middle
+                elif character >= range.first + range.count then
+                    low = middle + 1
+                else
+                    return range.cell + character - range.first
+                fi
+            od
+
+            MISSING
+        si
+
+        /// The longest run that is joined and that starts at `at`. The runs are in order of length.
+        ///
+        /// - character: the character at a place, or 0 where there isn't one
+        run_at(character: (int) -> int pure, at: int, level: Ligatures) -> Run? is
+            let first = character(at)
+
+            if first > 0x7F \/ !_starts.contains(char(first)) then
+                return null
+            fi
+
+            for run in _runs do
+                if run.level <= level /\ (0..run.text.length) |> all(i => character(at + i) == int(run.text[i])) then
+                    return run
+                fi
+            od
+
+            null
+        si
+
+        /// How much of a pixel the character covers, from 0 to 15.
+        pixel(cell: int, x: int, y: int) -> int is
+            let pair = int(_bytes[_cells_at + cell * cell_size + y * (width / 2) + x / 2])
+
+            if x % 2 == 0 then pair >> 4 else pair & 15 fi
+        si
+    si
+si

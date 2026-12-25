@@ -1,0 +1,127 @@
+// Reads the fonts in this folder, and fills some shapes.
+use default
+use Fonts.DAMAGED
+use Fonts.FILLING
+use Fonts.FONT
+use Fonts.Ligatures
+use Fonts.Point
+use Fonts.Run
+
+is_damaged(bytes: ARRAY[ubyte]) -> bool is
+    try
+        FONT(bytes)
+        return false
+    catch e: DAMAGED
+        return true
+    yrt
+si
+
+run_at(font: FONT, text: string, at: int, level: Ligatures) -> Run? =>
+    font.run_at(i => if i < text.length then int(text[i]) else 0 fi, at, level)
+
+covers(font: FONT, cell: int) -> int => [font.pixel(cell, x, y) for y in 0..font.height for x in 0..font.width] |> sum()
+
+reads(font: FONT, width: int) is
+    assert font.width == width /\ font.height == width * 2
+    assert font.notice.contains("The Fira Code Project Authors") /\ font.notice.contains("SIL Open Font License")
+    assert font.cell(int(' ')) != FONT.MISSING /\ covers(font, font.cell(int(' '))) == 0
+    assert covers(font, FONT.MISSING) > 0
+
+    // Every character of Latin, and some of the others.
+    for character in 0x20::0x7E do assert font.cell(character) != FONT.MISSING od
+    for character in "éūΣжλ→≤─█●∘⊕⊗⊙⋅" do assert font.cell(int(character)) != FONT.MISSING else "{character}" od
+    for character in [0, 0x1F, 0x7F, 0x6F22, 0x1F600] do assert font.cell(character) == FONT.MISSING od
+
+    // A full block fills its cell, and a line joins the next one.
+    let full = font.cell(0x2588)
+    assert covers(font, full) == 15 * font.width * font.height
+
+    let line = font.cell(0x2500)
+    assert (0..font.height) |> any(y => font.pixel(line, 0, y) > 0 /\ font.pixel(line, 0, y) == font.pixel(line, font.width - 1, y))
+si
+
+joins(font: FONT) is
+    let usual = (text: string, at: int) => run_at(font, text, at, Ligatures.USUAL)?.text ?? ""
+
+    assert usual("a |> b", 2) =~ "|>"
+    assert usual("a |> b", 3) =~ ""
+    assert usual("||>", 0) =~ "||>" else "the longest is taken"
+    assert usual(">>>", 0) =~ ">>>"
+    assert usual("=", 0) =~ ""
+    assert usual("ū>", 0) =~ ""
+
+    for text in ["=~", "!~", "/\\", "\\/"] do
+        assert usual(text, 0) =~ ""
+        assert run_at(font, text, 0, Ligatures.ALL)?.text =~ text
+    od
+
+    assert !run_at(font, "|>", 0, Ligatures.OFF)?
+
+    let arrow = run_at(font, "->", 0, Ligatures.USUAL)!
+    assert covers(font, arrow.first_cell) > 0 /\ covers(font, arrow.first_cell + 1) > 0
+si
+
+refuses(bytes: ARRAY[ubyte]) is
+    assert is_damaged([])
+    assert is_damaged(bytes |> take(40) |> ARRAY())
+    assert is_damaged(bytes |> take(bytes.count - 1) |> ARRAY())
+
+    // The header, the ranges and the ligatures, a byte at a time. It is refused, or is a font that can be read.
+    for at in 0..400 do
+        for value in [0ub, 0x7Fub, 0xFFub] do
+            let changed = bytes |> LIST()
+            changed[at] = value
+
+            try
+                let font = FONT(changed |> ARRAY())
+                assert font.cell(int('A')) < font.count
+                covers(font, font.cell(int('A')))
+            catch e: DAMAGED
+            yrt
+        od
+    od
+si
+
+close(a: double, b: double) -> bool => Ghul.Math.abs(a - b) < 0.0001
+
+fills() is
+    let shape = (points: (x: double, y: double)[]) => [[Point(x, y, true) for (x, y) in points] |> LIST()] |> LIST()
+    let as_is = (p: Point) => (p.x, p.y)
+
+    // From 0.5 to 2.25 across, and 0.25 to 1 down.
+    let box = FILLING(4, 2)
+    box.add(shape([(0.5, 0.25), (2.25, 0.25), (2.25, 1.0), (0.5, 1.0)]), as_is)
+    let row = box.row(0)
+    assert close(row[0], 0.375) /\ close(row[1], 0.75) /\ close(row[2], 0.1875) /\ close(row[3], 0.0)
+    assert box.row(1) |> all(c => close(c, 0.0))
+
+    // Half of a square, and over the edges, which only count inside.
+    let slope = FILLING(2, 2)
+    slope.add(shape([(0.0, 0.0), (2.0, 2.0), (0.0, 2.0)]), as_is)
+    assert close(slope.row(0)[0], 0.5) /\ close(slope.row(0)[1], 0.0) /\ close(slope.row(1)[0], 1.0) /\ close(slope.row(1)[1], 0.5)
+
+    let large = FILLING(2, 2)
+    large.add(shape([(-5.0, -5.0), (9.0, -5.0), (9.0, 9.0), (-5.0, 9.0)]), as_is)
+    assert (0..2) |> all(y => large.row(y) |> all(c => close(c, 1.0)))
+
+    // A circle of four curves: about 3.14, and TrueType's curves are a little inside.
+    let curved = FILLING(4, 4)
+    let corners = [Point(3.0, 1.0, false), Point(3.0, 3.0, false), Point(1.0, 3.0, false), Point(1.0, 1.0, false)] |> LIST()
+    curved.add([corners] |> LIST(), as_is)
+    let area = (0..4) |> map(y => curved.row(y) |> sum()) |> sum()
+    assert area > 3.2 /\ area < 3.4 else "{area}"
+si
+
+entry(arguments: string[]) is
+    for width in [8, 10, 12, 16, 24] do
+        let bytes = IO.File.read_all_bytes("{arguments[0]}/fira-code-{width}x{width * 2}.font")
+        let font = FONT(bytes)
+
+        reads(font, width)
+        joins(font)
+        if width == 8 then refuses(bytes) fi
+    od
+
+    fills()
+    write_line("fonts: all passed")
+si
