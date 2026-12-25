@@ -1,4 +1,4 @@
-// The display service. It has the screen, and the keyboard goes to what is in front.
+// The display service. It has the screen, and the keyboard and the mouse go to what is in front.
 namespace Displays is
     use default
     use Concurrency.Future
@@ -33,7 +33,12 @@ namespace Displays is
         init(..) is _inputs = LIST[Input]() si
 
         add(input: Input) is
-            if _inputs.count < MOST_INPUTS then
+            let last = if _inputs.count > 0 then _inputs[_inputs.count - 1] else null fi
+
+            // Only where the pointer is now matters.
+            if last? /\ isa Input.POINTER_MOVE(last) /\ isa Input.POINTER_MOVE(input) then
+                _inputs[_inputs.count - 1] = input
+            elif _inputs.count < MOST_INPUTS then
                 _inputs.add(input)
             fi
 
@@ -70,11 +75,15 @@ namespace Displays is
         _views: LIST[SHOWN]
         _front: SHOWN?
 
-        // What had each key that is held when it was pressed.
+        // It is shown once the mouse has moved, until a key is pressed.
+        _pointer: POINTER
+
+        // What was in front when each key or button that is held was pressed.
         _pressed_in: MAP[int, SHOWN]
 
         init(..) is
             _pressed_in = MAP[int, SHOWN]()
+            _pointer = POINTER(screen)
             _views = LIST[SHOWN]()
             _clear()
         si
@@ -93,6 +102,11 @@ namespace Displays is
         _copy(view: SHOWN, area: Area) is
             let left = max(area.x, 0), right = min(area.x + min(area.width, view.size.width), view.size.width)
             let top = max(area.y, 0), bottom = min(area.y + min(area.height, view.size.height), view.size.height)
+            let is_covered = _pointer.is_in(Area(view.x + left, view.y + top, right - left, bottom - top))
+
+            if is_covered then
+                _pointer.hide()
+            fi
 
             for y in top..bottom do
                 let from = view.region.address + word(y * view.line)
@@ -108,6 +122,10 @@ namespace Displays is
                     write(to, at, read[uint](from, at))
                 fi
             od
+
+            if is_covered then
+                _pointer.show()
+            fi
         si
 
         _bring(view: SHOWN?) is
@@ -115,7 +133,10 @@ namespace Displays is
                 return
             fi
 
+            let is_pointing = _pointer.is_shown
+
             _front = view
+            _pointer.hide()
 
             if !view? \/ view.size.width < screen.width \/ view.size.height < screen.height then
                 _clear()
@@ -123,6 +144,10 @@ namespace Displays is
 
             if view? then
                 _copy(view, Area(0, 0, view.size.width, view.size.height))
+            fi
+
+            if is_pointing then
+                _pointer.show()
             fi
         si
 
@@ -189,14 +214,11 @@ namespace Displays is
         /// - number: which key of the keyboard it is
         add(input: Input, number: int) is
             if let up: Input.KEY_UP = input then
-                // Something else can be in front by now.
-                if _pressed_in.contains_key(number) then
-                    _pressed_in[number].add(input)
-                    _pressed_in.remove(number)
-                fi
-
+                _released(number, _ => input)
                 return
             fi
+
+            _pointer.hide()
 
             if let down: Input.KEY_DOWN = input /\ down.key.control /\ down.key.alt then
                 let place = function_number(down.key.code)
@@ -210,9 +232,43 @@ namespace Displays is
                 fi
             fi
 
+            _pressed(number, _ => input)
+        si
+
+        _pressed(number: int, input: (SHOWN) -> Input) is
             if let front = _front then
                 _pressed_in[number] = front
-                front.add(input)
+                front.add(input(front))
+            fi
+        si
+
+        _released(number: int, input: (SHOWN) -> Input) is
+            // Something else can be in front by now.
+            if _pressed_in.contains_key(number) then
+                let view = _pressed_in[number]
+
+                _pressed_in.remove(number)
+                view.add(input(view))
+            fi
+        si
+
+        /// Takes how far the mouse moved.
+        move(right: int, down: int) is
+            _pointer.move(right, down)
+
+            if let front = _front then
+                front.add(Input.POINTER_MOVE(_pointer.x - front.x, _pointer.y - front.y))
+            fi
+        si
+
+        /// Takes a button that was pressed or released.
+        press(button: int, is_down: bool) is
+            // Keys have positive numbers.
+            if is_down then
+                _pointer.show()
+                _pressed(-button, view => Input.POINTER_DOWN(_pointer.x - view.x, _pointer.y - view.y, button))
+            else
+                _released(-button, view => Input.POINTER_UP(_pointer.x - view.x, _pointer.y - view.y, button))
             fi
         si
     si
@@ -220,19 +276,25 @@ namespace Displays is
     run() -> Future is
         let display = SHARED_DISPLAY(Machine.screen(Program.handle("screen"))!)
         let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.add(input, number))
-        let device = Program.handle("keyboard")
+        let mouse = MOUSE((right, down) => display.move(right, down), (button, is_down) => display.press(button, is_down))
         let page = Calls.take_memory(Memory.PAGE)
 
-        Events.on_arrived = () is
+        // Gives each byte that has arrived to `use_it`.
+        take(device: word, use_it: (ubyte) -> void) is
             let count mut = Memory.PAGE
 
             while count == Memory.PAGE do
                 count = Calls.take_bytes(device, page, Memory.PAGE)
 
                 for i in 0..int(count) do
-                    keyboard.code(read[ubyte](page, i))
+                    use_it(read[ubyte](page, i))
                 od
             od
+        si
+
+        Events.on_arrived = () is
+            take(Program.handle("keyboard"), value => keyboard.code(value))
+            take(Program.handle("mouse"), value => mouse.byte(value))
         si
 
         let operations = Connections.OPERATIONS()

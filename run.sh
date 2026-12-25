@@ -9,7 +9,8 @@
 #   MEMORY=<number>  megabytes of memory, 256 if this isn't given
 #   TYPE=<file>  type what the file says. Each line is what to wait for, if anything, => and what to type then,
 #                with \n and the like as printf has them. @name takes a picture of the screen, out/name.ppm,
-#                and `@ a shift-b ctrl-c` presses those keys, named as QEMU's sendkey has them
+#                and `@ a shift-b ctrl-c` presses those keys, named as QEMU's sendkey has them. Among them, move:30:-5 moves
+#                the mouse to the right and up, and button:1 holds its left button, 2 the middle one, 4 the right, and 0 none
 #   SCREEN=<display>  show the screen in a window, with QEMU's name for how, such as gtk or vnc=:1. Type in the window, or
 #                with KEYBOARD=1 at the serial port too
 set -uo pipefail
@@ -82,10 +83,17 @@ take_one_picture() {
     return 1
 }
 
-# press <key>...
+# press <key, move or button>...
 press() {
     local key
-    for key in "$@"; do echo "sendkey $key 20" > "$out/monitor.in"; sleep 0.1; done
+    for key in "$@"; do
+        case "$key" in
+            move:*)   key="${key#*:}"; echo "mouse_move ${key%:*} ${key#*:}" ;;
+            button:*) echo "mouse_button ${key#*:}" ;;
+            *)        echo "sendkey $key 20" ;;
+        esac > "$out/monitor.in"
+        sleep 0.1
+    done
 }
 
 # Types each text once what it waits for is on the serial port, after where the last was.
