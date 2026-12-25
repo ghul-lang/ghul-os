@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes an image of a disk that starts the shell, with all it needs to compile what is typed.
+# Makes an image of a disk that starts the shell, with all it needs to compile what is typed, and the editor.
 #
 #   shell/system.sh <image> [<file>...]   puts each file in the top directory, or in `tools` if its name
 #                                         ends with .elf
@@ -20,6 +20,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
+RTTI=1 OPTIMISE=1 build_program "$built/edit" "$root/tools/edit"
 
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
@@ -30,7 +31,7 @@ cp "$root/services/files/files.ghul" "$tree/os/services"
 cp "$here/cells/steps.ghul" "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree/os" -type f ! -name '*.ghul' -delete
-rm -rf "${tree:?}"/os/{format,connection}/tests
+rm -rf "${tree:?}"/os/{format,connection}/tests "${tree:?}/os/library/keys"
 as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
 as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/session.o"
 
@@ -61,6 +62,7 @@ put start "$work/start"
 put shell "$built/shell/program.elf"
 put system "$tree"
 mkdir "$work/tools"
+cp "$built/edit/program.elf" "$work/tools/edit"
 
 for file in "$@"; do
     if [[ "$file" == *.elf ]]; then cp "$file" "$work/tools/$(basename "$file" .elf)"; else put "$(basename "$file")" "$file"; fi

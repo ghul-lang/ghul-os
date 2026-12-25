@@ -39,6 +39,9 @@ namespace Terminals is
         // The programs that wait for control-C.
         _watchers: LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]
 
+        // The program that all keys go to, if one has taken them.
+        _taken: TAKEN_KEYS?
+
         // What is typed before a program asks.
         _ahead: QUEUE[ubyte]
 
@@ -65,8 +68,23 @@ namespace Terminals is
             od
         si
 
-        /// Writes what a program wrote. A line that is being typed is moved below it.
-        write(bytes: ubyte[]) is
+        /// Writes what a program wrote through a service with the number `opener`. A program that has the keys has the screen too.
+        write(bytes: ubyte[], opener: word) is
+            if let taken = _taken then
+                if taken.client.opener == opener then
+                    taken.wrote(bytes)
+                    _put(bytes)
+                    _flush()
+                else
+                    taken.hold(bytes)
+                fi
+            else
+                _write(bytes)
+            fi
+        si
+
+        // A line that is being typed is moved below what is written.
+        _write(bytes: ubyte[]) is
             _clear_left()
 
             if _readers.count > 0 then
@@ -86,7 +104,7 @@ namespace Terminals is
             _flush()
         si
 
-        write(line: Line) -> int is
+        write(client: CLIENT, line: Line) -> int is
             let indent = repeat(' ', max(0, min(line.indent ?? 0, 200))) |> string()
 
             let text =
@@ -95,7 +113,7 @@ namespace Terminals is
                 when p: Style.PLAIN then "{indent}{line.text}\n"
                 esac
 
-            write(Text.Encoding.utf8.get_bytes(text))
+            write(Text.Encoding.utf8.get_bytes(text), client.opener)
 
             indent.length + line.text.length
         si
@@ -122,7 +140,7 @@ namespace Terminals is
             client.on_closed = () is _forget(client) si
             _readers.add(reading)
 
-            if _readers.count == 1 then
+            if _readers.count == 1 /\ !_taken? then
                 _begin()
             fi
 
@@ -160,8 +178,87 @@ namespace Terminals is
             _flush()
         si
 
+        /// How many characters are shown, by the first output that knows.
+        size() -> Ghul.Result[Size, Error] =>
+            if let known = outputs |> find_map(o => o.size) then
+                Ghul.Result.OK(known)
+            else
+                Ghul.Result.ERROR(Error.FAILED("the size of the terminal isn't known"))
+            fi
+
+        take_keys(client: CLIENT) -> Ghul.Result[int, Error] is
+            if let taken = _taken then
+                return if taken.client == client then Ghul.Result.OK(0) else Ghul.Result.ERROR(Error.FAILED("another program has the keyboard")) fi
+            fi
+
+            client.on_closed = () is _forget(client) si
+            _clear_left()
+            _flush()
+
+            let taken = TAKEN_KEYS(client)
+
+            while _ahead.count > 0 do
+                taken.add(_ahead.dequeue())
+            od
+
+            _taken = taken
+
+            return Ghul.Result.OK(0)
+        si
+
+        read_keys(client: CLIENT, milliseconds: int) -> Future[Ghul.Result[TypedKeys, Error]] is
+            if let taken = _taken /\ taken.client == client then
+                return Ghul.Result.OK(TypedKeys(await taken.read(milliseconds)!))
+            fi
+
+            return Ghul.Result.ERROR(Error.FAILED("the program doesn't have the keyboard"))
+        si
+
+        give_back_keys(client: CLIENT) -> Ghul.Result[int, Error] is
+            if let taken = _taken /\ taken.client == client then
+                _give_back(taken)
+            fi
+
+            return Ghul.Result.OK(0)
+        si
+
+        // Goes on as before a program took the keys. It can have ended in the middle of anything.
+        _give_back(taken: TAKEN_KEYS) is
+            _taken = null
+            taken.close()
+
+            // Ends a sequence that was cut short, and goes back to the usual screen, cursor and colors.
+            _put("\u001b\\")
+
+            if taken.is_on_other_screen then
+                _put("\u001b[?1049l")
+            fi
+
+            _put("\u001b[m\u001b[?25h")
+            _put(taken.held)
+
+            if let loss = taken.loss then
+                _put(loss)
+            fi
+
+            for value in taken.take() do
+                _ahead.enqueue(value)
+            od
+
+            if _readers.count > 0 then
+                _put(CLEAR)
+                _begin()
+            fi
+
+            _flush()
+        si
+
         // Drops the readers of a program that has ended.
         _forget(client: CLIENT) is
+            if let taken = _taken /\ taken.client == client then
+                _give_back(taken)
+            fi
+
             let had = _readers.count > 0 /\ _readers[0].client == client
             let gone = _readers |> filter(r => r.client == client) |> LIST()
 
@@ -231,6 +328,7 @@ namespace Terminals is
                 od
             od
 
+            _taken?.give()
             _flush()
         si
 
@@ -240,10 +338,20 @@ namespace Terminals is
                 _typed_one(value)
             od
 
+            _taken?.give()
             _flush()
         si
 
         _typed_one(value: ubyte) is
+            if let taken = _taken then
+                if value != 3ub \/ !taken.is_stuck then
+                    taken.add(value)
+                    return
+                fi
+
+                _give_back(taken)
+            fi
+
             if value == 3ub then
                 _interrupt()
             elif _readers.count > 0 then
@@ -324,11 +432,15 @@ namespace Terminals is
         let terminal = SHARED_TERMINAL(serial, outputs)
         let operations = Connections.OPERATIONS()
 
-        operations.operation[Line, int]("write", (client, line) => _done(terminal.write(line)))
+        operations.operation[Line, int]("write", (client, line) => _done(terminal.write(client, line)))
         operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
         operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
         operations.operation[Draft, Typed]("edit_line", (client, draft) => terminal.edit_line(client, draft))
         operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
+        operations.operation[int, int]("take_keys", (client, _) => Future.from_result(terminal.take_keys(client)))
+        operations.operation[int, TypedKeys]("read_keys", (client, milliseconds) => terminal.read_keys(client, milliseconds))
+        operations.operation[int, int]("give_back_keys", (client, _) => Future.from_result(terminal.give_back_keys(client)))
+        operations.operation[int, Size]("size", (client, _) => Future.from_result(terminal.size()))
 
         Events.on_arrived = () is terminal.arrived() si
 
@@ -336,6 +448,10 @@ namespace Terminals is
             Concurrency.detach(type_keys(view, terminal, screen))
         fi
 
-        await Connections.SERVER(port, operations, (text: ubyte[]) is terminal.write(text) si).serve()
+        let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
+
+        server.on_text_from = (text: ubyte[], opener: word) is terminal.write(text, opener) si
+
+        await server.serve()
     si
 si
