@@ -72,7 +72,7 @@ export GHUL_COMPILER GHUL_LLVM GHUL_RUNTIME GHUL_LINK
 # read_manifest <folder>: sets `sources` to the files that the sources in the folder's
 # ghul-project.json name. An editor reads the same manifests, so what it shows is about what is
 # built. Sets `fetched_libraries` to the arguments for the libraries that it depends on from other
-# repositories, except the runtime. `ghul` fetches those.
+# repositories, except the runtime, and for the names that it defines. `ghul` fetches the libraries.
 read_manifest() {
     local folder options globs pattern file line
     folder="$(cd "$1" && pwd)"
@@ -90,7 +90,7 @@ read_manifest() {
         done
     done < "$globs"
 
-    fetched_libraries=()
+    mapfile -t fetched_libraries < <(sed -n 's/^--define //p' "$options" | sed 'i --define')
     while IFS= read -r line; do
         line="${line#--library-source }"
         [[ "$line" == @(ghul-runtime|ghul-os)@*=* || "$line" != *@*=/* ]] && continue

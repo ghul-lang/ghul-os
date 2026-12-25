@@ -25,12 +25,16 @@ RTTI=1 OPTIMISE=1 build_program "$built/edit" "$root/tools/edit"
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
 cp "$built/compiler/server.elf" "$tree/compiler-server"
-mkdir -p "$tree"/{cells,os/shell,os/services}
+mkdir -p "$tree"/{cells,os/shell,os/services,raster}
 cp -r "$root"/{format,connection,library} "$tree/os"
-cp "$root/services/files/files.ghul" "$tree/os/services"
+cp "$root"/services/{files/files,console/terminal}.ghul "$tree/os/services"
+
+# The library that makes the images that a line can show.
+read_manifest "$root/library/pictures"
+cp -r "${fetched_libraries[1]#*=}/src" "$tree/raster"
 cp "$here/cells/steps.ghul" "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
-find "$tree/os" -type f ! -name '*.ghul' -delete
+find "$tree"/{os,raster} -type f ! -name '*.ghul' -delete
 rm -rf "${tree:?}"/os/{format,connection}/tests "${tree:?}/os/library/keys"
 as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
 as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/session.o"
@@ -44,7 +48,8 @@ cd "$tree"
     # for code that is to be kept.
     printf '%s\n' --rtti-roots --json-diagnostics --cell-value cell_value --suppress impure-function-argument
     for name in format connection library services shell; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
-    find os/{format,connection,library,services,shell} -name '*.ghul' | sort
+    printf '%s\n' --library-source "${fetched_libraries[1]%%=*}=raster"
+    find raster os/{format,connection,library,services,shell} -name '*.ghul' | sort
 } > library-arguments
 { printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE"; cat library-arguments; } > server-arguments
 
