@@ -97,6 +97,7 @@ type_from() {
         [[ -n "$wait" ]] && for ((i = 0; i < 1800; i++)); do
             found="$(tail -c +$((at + 1)) "$out/serial" | LC_ALL=C grep -abo -F -m1 -- "$wait" | head -1)"
             [[ -n "$found" ]] && break
+            [[ -e "$out/typing" ]] || return
             sleep 0.1
         done
         at=$((at + ${found%%:*} + ${#wait}))

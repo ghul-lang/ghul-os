@@ -1,0 +1,139 @@
+// Gives the kernel's memory a map with free memory in several places, and checks that it uses all of that and nothing else.
+use default
+use Ghul.Interop.read
+use Ghul.Interop.write
+
+PAGE: word => 4096w
+
+// What memory has in it before the kernel starts.
+OLD: word => 0x25A5_A5A5_A5A5_A5A5w
+
+ENTRY: int => 48
+
+// The kinds of memory, as UEFI numbers them.
+RESERVED: int => 0
+LOADER_CODE: int => 1
+LOADER_DATA: int => 2
+BOOT_CODE: int => 3
+BOOT_DATA: int => 4
+RUNTIME_CODE: int => 5
+RUNTIME_DATA: int => 6
+FREE: int => 7
+UNUSABLE: int => 8
+ACPI_TABLES: int => 9
+ACPI_STORAGE: int => 10
+DEVICE: int => 11
+
+struct RANGE(kind: int public, page: int public, pages: int public);
+
+let ranges = [
+    // Two that touch, which make one run of 32 pages.
+    RANGE(FREE, 0, 16), RANGE(FREE, 16, 16),
+    RANGE(RUNTIME_CODE, 32, 4), RANGE(RUNTIME_DATA, 36, 4),
+    RANGE(FREE, 40, 8),
+    RANGE(ACPI_TABLES, 48, 2), RANGE(ACPI_STORAGE, 50, 2),
+    RANGE(FREE, 52, 1),
+    // Where a screen's pixels can be. There may also be no range for them, as for page 63.
+    RANGE(RESERVED, 53, 5), RANGE(DEVICE, 58, 5),
+    RANGE(LOADER_CODE, 64, 2), RANGE(LOADER_DATA, 66, 2), RANGE(BOOT_CODE, 68, 2), RANGE(BOOT_DATA, 70, 2),
+    RANGE(UNUSABLE, 72, 2),
+    // The firmware's map needn't be in order.
+    RANGE(FREE, 90, 10), RANGE(FREE, 80, 10)]
+
+let ALL = 100
+let start = Machine.take_from_linux(PAGE, word(ALL) * PAGE)
+let map = Machine.workspace()
+
+for i in 0..(ALL * 512) do write(start, i * 8, OLD) od
+
+put_entry(index: int, kind: int, address: word, pages: int) is
+    let at = map + word(Firmware.MAP + index * ENTRY)
+
+    write(at, Firmware.KIND, kind)
+    write(at, Firmware.START, address)
+    write(at, Firmware.PAGES, word(pages))
+si
+
+// Below 1 MB, where a write would end this program.
+put_entry(0, FREE, 0x1000w, 0x9F)
+
+for i in 0..ranges.count do
+    put_entry(i + 1, ranges[i].kind, start + word(ranges[i].page) * PAGE, ranges[i].pages)
+od
+
+write(map, Firmware.MAP_SIZE, word((ranges.count + 1) * ENTRY))
+write(map, Firmware.ENTRY_SIZE, word(ENTRY))
+
+let is_free = repeat(false) |> VECTOR(ALL)
+
+for range in ranges do
+    for i in range.page..(range.page + range.pages) do is_free[i] = range.kind == FREE od
+od
+
+let expected = is_free |> count(f => f)
+
+Memory.start()
+assert Memory.free == word(expected) * PAGE else "{Memory.free / PAGE} pages are free, not {expected}"
+
+// The longest run is the two that touch.
+assert Memory.take_run(33w * PAGE) == 0w else "it gave a run across memory that isn't free"
+let long = Memory.take_run(32w * PAGE)
+assert long == start else "it didn't join the ranges that touch"
+Memory.give_back_run(long, 32w * PAGE)
+
+let taken = SET[int]()
+
+take_all() is
+    do
+        let address = Memory.take_unset_page()
+
+        if address == 0w then return fi
+
+        let page = int((address - start) / PAGE)
+
+        assert address >= start /\ page < ALL /\ is_free[page] else "it gave page {page}, which isn't free"
+        assert taken.add(page) else "it gave page {page} twice"
+        for i in 0..512 do write(address, i * 8, 0w) od
+    od
+si
+
+take_all()
+assert taken.count == expected /\ Memory.free == 0w else "it gave {taken.count} pages of {expected}"
+
+for page in (0..ALL) |> filter(p => !is_free[p]) do
+    for i in 0..512 do
+        assert read[word](start, page * 4096 + i * 8) == OLD else "page {page} isn't free, and was written"
+    od
+od
+
+// All of it can be used again.
+for page in taken do Memory.give_back_run(start + word(page) * PAGE, PAGE) od
+
+assert Memory.free == word(expected) * PAGE /\ Memory.take_run(32w * PAGE) == start else "it didn't take the pages back"
+
+// The kernel can reach what was free or only for starting, and none of the rest.
+class TABLES: Machine.PageTables is
+    mapped: LIST[word]
+    init() is mapped = LIST[word]() si
+
+    map(address: word, physical: word, length: word, access: Machine.Access) is
+        for i in 0..int(length / PAGE) do mapped.add(address + word(i) * PAGE) od
+    si
+
+    unmap(address: word) is mapped.remove(address) si
+    activate() is si
+si
+
+let tables = TABLES()
+
+Memory.protect(tables)
+
+for range in ranges do
+    let is_kernels = range.kind == FREE \/ (range.kind >= LOADER_CODE /\ range.kind <= BOOT_DATA)
+
+    for page in range.page..(range.page + range.pages) do
+        assert tables.mapped.contains(start + word(page) * PAGE) == is_kernels else "page {page} of kind {range.kind}"
+    od
+od
+
+write_line("the kernel's memory: all passed")

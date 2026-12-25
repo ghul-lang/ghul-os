@@ -16,6 +16,7 @@
 #   other versions of its types
 # - volume: the format of files on a disk, on Linux
 # - bigint: the arithmetic of whole numbers, on Linux
+# - memory: what the kernel uses of the firmware's map of the memory, on Linux
 # - fonts: the raster fonts, on Linux
 # - files: the disk and file services, on a machine started twice with the same disk, which is
 #   then checked on Linux
@@ -97,9 +98,9 @@ check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory= additions=
 
     # Those that run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == memory ]]; then
         mkdir -p "$out"
-        if ! OUT="$out" "$here/${name/volume/files}/test.sh" > "$out/log" 2>&1; then
+        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
             return 1
         fi
@@ -269,7 +270,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint fonts volume hello damaged several messages console files starts lends image screen shown additions system shell shell-source library links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts lends image screen shown additions system shell shell-source library links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
