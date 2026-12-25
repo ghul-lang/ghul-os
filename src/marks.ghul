@@ -51,6 +51,9 @@ namespace Marks is
         // What the program gave back since.
         _removed: Collections.LIST[Programs.PIECE]
 
+        // What was loaded since, which is below `_next`.
+        _loaded: Collections.LIST[Programs.PIECE]
+
         // The latest page of those that say what was written, or 0.
         _written: word
 
@@ -64,6 +67,7 @@ namespace Marks is
             _tables = program.tables.root
             _state = Memory.take_page()
             _removed = Collections.LIST[Programs.PIECE]()
+            _loaded = Collections.LIST[Programs.PIECE]()
             program.tables.protect(Programs.STACK_START, Programs.STACK_SIZE)
         si
 
@@ -83,6 +87,11 @@ namespace Marks is
                 fi
             od
 
+            for piece in _loaded do
+                program.tables.protect(piece.address, piece.length)
+            od
+
+            _loaded.clear()
             _next = program.next
             _null_handler = program.null_handler
             _until = if milliseconds == 0w then 0w else program.time + milliseconds * 1000w fi
@@ -101,6 +110,13 @@ namespace Marks is
             fi
         si
 
+        /// Takes note of pieces of memory with an executable that the program has loaded beside itself.
+        was_loaded(pieces: Collections.Iterable[Programs.PIECE]) is
+            _loaded.add_range(pieces)
+        si
+
+        _was_loaded(piece: Programs.PIECE) -> bool => _loaded |> Ghul.Pipes.any(p => p.address == piece.address)
+
         /// Has the program, which isn't running, be as it was, but for `reason` as what marking gives it.
         go_back(reason: word) is
             is_active = false
@@ -112,13 +128,18 @@ namespace Marks is
 
                 let piece = program.pieces[at]
 
-                if piece.address >= _next /\ piece.address < Programs.STACK_START then
+                if (piece.address >= _next /\ piece.address < Programs.STACK_START) \/ _was_loaded(piece) then
                     Memory.give_back_run(piece.physical, piece.length)
                     program.used = program.used - piece.length
                     program.pieces.remove_at(at)
                 fi
             od
 
+            for piece in _loaded do
+                program.tables.clear(piece.address, piece.length)
+            od
+
+            _loaded.clear()
             program.tables.clear(_next, program.next - _next)
             program.next = _next
 
@@ -146,7 +167,7 @@ namespace Marks is
         /// Has memory that the program gives back stay its own until the changes are kept, if it had it when it marked.
         /// Gives whether it does.
         holds(piece: Programs.PIECE) -> bool is
-            if !is_active \/ piece.address >= _next then
+            if !is_active \/ piece.address >= _next \/ _was_loaded(piece) then
                 return false
             fi
 

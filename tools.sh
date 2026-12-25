@@ -42,7 +42,7 @@ LINK_VERSION=0.1.3
 COMPILER_VERSION=97.18.0
 # The oldest that can build the runtime's collector, and has libghul-scan.a.
 LLVM_VERSION=1.27.0
-RUNTIME_VERSION=64.4.0
+RUNTIME_VERSION=64.6.0
 
 # Where src/programs.ghul has a program's addresses start.
 PROGRAM_BASE=0x8000000000
@@ -152,6 +152,7 @@ compile_object() {
 
 # compile_without_llvm <directory> <object>... -- <source>...: writes program.elf there, with the
 # compiler's own code generator and linker. That can't check what allocates.
+# CELL has the options for a cell of a session, and FILE the name to write in place of program.elf.
 compile_without_llvm() {
     local directory="$1" library inputs=(); shift
     while [[ "$1" != -- ]]; do inputs+=(--native-input "$1"); shift; done
@@ -160,7 +161,7 @@ compile_without_llvm() {
 
     "$GHUL_COMPILER" --target native --x86-no-llvm --x86-no-runtime --x86-base "$PROGRAM_BASE" --llvm-collector ghul \
         --no-line-tables --optimise "${OPTIMISE:-2}" \
-        "${inputs[@]}" -o "$directory/program.elf" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
+        ${CELL:-} "${inputs[@]}" -o "$directory/${FILE:-program.elf}" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
         || { cat "$directory/compile.log" >&2; return 1; }
 }
 
@@ -215,6 +216,27 @@ build_program() {
         compile_object "$directory" "${all[@]}" "${given[@]}" "${flags[@]}"
 
     "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
+}
+
+# build_additions <directory> <program> <line>...: builds a program as the first cell of a session, and each line as one
+# that the program can load while it runs: program.elf, and a file for each line named for its source. Each line can use
+# the program and the lines before it. PROGRAM_BASE and what follows it, up to 256 MB, is for the program itself.
+build_additions() {
+    local directory="$1" cells=("$2") system=() sources file line count=0; shift 2
+    CELL="--cell-link 0" WITHOUT_LLVM=1 build_program "$directory" "${cells[@]}" "$root/machine/x86-64/session/session.s" || return 1
+
+    read_manifest "$root" || return 1
+    for file in "${sources[@]}"; do
+        [[ "$file" == "$root"/@(format|connection)/* ]] || system+=("$file")
+    done
+
+    for line in "$@"; do
+        cells+=("$line")
+        count=$((count + 1))
+        LIBRARIES="common program bigint machine/x86-64/common" CELL="--cell-link $count" FILE="$(basename "$line" .ghul).elf" \
+            PROGRAM_BASE="$(printf '0x%x' $((PROGRAM_BASE + 0x10000000 + count * 0x1000000)))" \
+            compile_without_llvm "$directory" -- "${system[@]}" "${cells[@]}" || return 1
+    done
 }
 
 # build_linux <file> <folder or source>...: builds a program for this machine. A folder stands for the

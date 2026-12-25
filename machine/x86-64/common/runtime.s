@@ -243,6 +243,17 @@ stub $libghul_threads_before_fork
 stub $libghul_threads_after_fork
     ret
 
+# The collector marks on this thread alone, so it is told that it can start no others.
+stub $libghul_marking_start
+    mov     $1, %eax
+    ret
+stub $libghul_marking_begin
+    ret
+stub $libghul_marking_share
+stub $libghul_marking_take
+    xor     %eax, %eax
+    ret
+
 # What is exported calls the first of these when it is entered, and gives what it gets to the
 # second when it ends. 0 is for a thread that the collector knows.
 stub $libghul_thread_enter

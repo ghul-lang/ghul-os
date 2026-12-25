@@ -31,11 +31,65 @@ namespace Unwinder is
     // Where the last value read ended.
     _at: word
 
+    // The tables of code that was loaded later, in pages. A page starts with the address of the one before, or
+    // 0, and how many tables it has. Then it has three words for each: where the code starts, where it ends, and
+    // the table.
+    _added: word
+
+    FIRST: word => 16w
+    ENTRY: word => 24w
+    MOST: word => 170w
+
     /// Whether it can be used yet.
     is_open: bool => _state != 0w
 
     /// Prepares the unwinder, once there is memory.
     open() is _state = Memory.take_page() si
+
+    /// Has walks go through code that was loaded later. The code and the table have to stay.
+    ///
+    /// - start: where the code starts
+    /// - end: where it ends
+    /// - table: the table of its functions that the linker made
+    add_table(start: word, end: word, table: word) is
+        if _added == 0w \/ read[word](_added, 8) == MOST then
+            let page = Memory.take_page()
+
+            write(page, 0, _added)
+            _added = page
+        fi
+
+        let count = read[word](_added, 8)
+        let entry = _added + FIRST + count * ENTRY
+
+        write(entry, 0, start)
+        write(entry, 8, end)
+        write(entry, 16, table)
+        write(_added, 8, count + 1w)
+    si
+
+    /// The table of functions for the code at `place`, or 0 if there is no code there.
+    table_for(place: word) -> word is
+        if place >= Machine.code_start() /\ place < Machine.code_end() then
+            return Machine.call_table()
+        fi
+
+        let page mut = _added
+
+        while page != 0w do
+            for i in 0..int(read[word](page, 8)) do
+                let entry = page + FIRST + word(i) * ENTRY
+
+                if place >= read[word](entry, 0) /\ place < read[word](entry, 8) then
+                    return read[word](entry, 16)
+                fi
+            od
+
+            page = read[word](page, 0)
+        od
+
+        0w
+    si
 
     /// Starts a walk.
     ///
@@ -294,11 +348,12 @@ namespace Unwinder is
     // Finds the entry for the last function that starts at or before `address`, by the
     // table of them the linker sorts. Its addresses are relative to its own.
     _entry(address: word) -> word is
-        if !Faults.is_code(address) then
+        let table = table_for(address)
+
+        if table == 0w then
             return 0w
         fi
 
-        let table = Machine.call_table()
         let first mut = 0
         let last mut = read[int](table, 8)
 

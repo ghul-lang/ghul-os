@@ -1,0 +1,89 @@
+// The first cell of a session. It has the compiler that stays running compile lines, each as a cell, and loads and runs each
+// one here. It says how long that took.
+use default
+use Concurrency.Future
+use Connections.Error
+use Ghul.Result
+use Text.Encoding
+
+SYSTEM: string => "system"
+
+// Each is a cell called line1, line2 and so on. The ninth has a mistake, so the next one takes its place.
+lines() -> string[] => [
+    "write_line(\"{{6 * 7}}\")",
+    "let some = [1, 2, 3] |> map(x => x * 2) |> LIST()\nwrite_line(\"{{some}}\")",
+    "use line2.some\nsome.add(8)\nwrite_line(\"{{some |> sum()}}\")",
+    "struct POINT(x: int public, y: int public)\nlet twice = (p: POINT) => POINT(p.x * 2, p.y * 2)\nwrite_line(\"{{twice(POINT(3, 4))}}\")",
+    "use line4.POINT\nuse line4.twice\nuse line2.some\nlet points = some |> map(i => twice(POINT(i, 0))) |> LIST()\nwrite_line(\"{{points |> map(p => p.x) |> sum()}}\")",
+    "union SHAPE is CIRCLE(r: double); SQUARE(s: double); si\narea(s: SHAPE) -> double => case s when c: SHAPE.CIRCLE then 3.0 * c.r * c.r when q: SHAPE.SQUARE then q.s * q.s esac\nwrite_line(\"{{area(SHAPE.SQUARE(3.0))}}\")",
+    "use line6.SHAPE\nuse line6.area\nclass NOTED(shape: SHAPE public): Ghul.Exception is super(\"an area of {{area(shape)}}\"); si\nthrow NOTED(SHAPE.CIRCLE(2.0))",
+    "use line7.NOTED\ntry throw NOTED(line6.SHAPE.SQUARE(4.0)) catch e: NOTED write_line(\"caught {{e.message}}\") yrt",
+    "write_line(\"{{nothing(3)}}\")",
+    "use line2.some\nlet counts = MAP[string, int]()\nfor i in some do counts[\"n{{i}}\"] = i od\nwrite_line(\"{{counts[\"n8\"]}}\")"
+]
+
+// Where the first line goes, and how far apart they are.
+FIRST: word => 0x80_1000_0000w
+APART: word => 0x10_0000w
+
+write_file(files: FileSystems.Directory, path: string, text: string) -> Future is
+    await files.remove(path)
+    (await files.write(path, 0L, Encoding.utf8.get_bytes(text) |> LIST()))!
+si
+
+run_lines() -> Future is
+    let files = (await FileSystems.connect(Program.service("files")))!
+    let compiler = Shell.COMPILER(Shell.TOOLS(files, Program.service("console")), SYSTEM)
+    let library = Encoding.utf8.get_string((await FileSystems.read_all(files, "{SYSTEM}/library-arguments", 0x10_0000))! |> ARRAY())
+    let cells = LIST(["lines/program.ghul"])
+    let from_start = Calls.milliseconds()
+
+    if let why = await compiler.start() then
+        write_line("the compiler {why}")
+        return
+    fi
+
+    for i in 0..lines().count do
+        let name = "line{cells.count}"
+        let from = Calls.milliseconds()
+
+        await write_file(files, "{SYSTEM}/lines/{name}.ghul", "use default\n{lines()[i]}\n")
+        await write_file(
+            files, "{SYSTEM}/request",
+            "--cell-link\n{cells.count}\n--x86-base\n0x{long(FIRST + word(cells.count) * APART):X}\n{library}-o\nlines/{name}\n{cells |> join("\n")}\nlines/{name}.ghul\n"
+        )
+
+        let result = await compiler.compile("request")
+        let compiled = Calls.milliseconds()
+
+        if !result? then
+            write_line("{name} needs a new compiler")
+            return
+        elif !result.is_made then
+            write_line("{name} has a mistake: {result.report.split(['\n']) |> filter(l => l.contains("error: ")) |> join(" ")}")
+            write_line("time: {name}: {compiled - from} ms")
+        else
+            let file = (await FileSystems.load(files, "{SYSTEM}/lines/{name}"))!
+            let read = Calls.milliseconds()
+            let addition = Additions.load(file)!
+            let loaded = Calls.milliseconds()
+
+            file.close()
+
+            try
+                addition.run()
+            catch e: Ghul.Exception
+                write_line("{name} threw: {e.message}")
+            yrt
+
+            write_line(
+                "time: {name}: {Calls.milliseconds() - from} ms: {compiled - from} to compile, {read - compiled} to read, {loaded - read} to load, {Calls.milliseconds() - loaded} to run"
+            )
+            cells.add("lines/{name}.ghul")
+        fi
+    od
+
+    write_line("{cells.count - 1} lines ran, {Calls.milliseconds() - from_start} ms with starting the compiler")
+si
+
+Concurrency.run(run_lines)

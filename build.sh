@@ -10,6 +10,8 @@
 #   RUN             the folder of a ghūl program for the kernel to run, or its sources and any
 #                   assembly for it (default: none). It is linked as out/program/program.elf
 #                   and held in the kernel as "program"
+#   ADDITIONS       ghūl sources that RUN, which is one source, can load while it runs, in the order that
+#                   they use each other (default: none). The kernel holds each under the name of its source
 #   RTTI            1 if that program uses format/ and connection/
 #   SERVICES        the names of programs in services/ for the kernel to have too
 #   GHUL_LINK       ghul-link (default: ../ghul-link/command/out/native/ghul-link)
@@ -37,7 +39,14 @@ NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear machine_copy p
 objects=("$out/program.o")
 : > "$out/programs.inc"
 
-if [[ -n "${RUN:-}" ]]; then
+if [[ -n "${ADDITIONS:-}" ]]; then
+    build_additions "$out/program" "$RUN" $ADDITIONS
+    for file in $ADDITIONS; do
+        name="$(basename "$file" .ghul)"
+        echo "program \"$name\", \"$out/program/$name.elf\"" >> "$out/programs.inc"
+    done
+    echo "program \"program\", \"$out/program/program.elf\"" >> "$out/programs.inc"
+elif [[ -n "${RUN:-}" ]]; then
     build_program "$out/program" $RUN
     echo "program \"program\", \"$out/program/program.elf\"" >> "$out/programs.inc"
 fi

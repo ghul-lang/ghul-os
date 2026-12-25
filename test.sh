@@ -23,6 +23,7 @@
 # - shell: the shell, started by the system, runs a tool and says what went wrong with others
 # - shell-source: how the shell takes what is typed apart, on Linux
 # - image: a program with a view of the executables in the kernel's image
+# - additions: a program that loads others into itself, which share its types, values and exceptions
 # - system: the whole system, which the kernel starts one program of
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
@@ -96,7 +97,7 @@ take_apart() (
 export -f take_apart
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory= additions=
 
     # Those that run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint ]]; then
@@ -167,6 +168,9 @@ check() {
                  mapfile -t expected < "$here/tests/lends/expected" ;;
         image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
+        additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
+                 additions="$(printf "$here/tests/additions/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
+                 mapfile -t expected < "$here/tests/additions/expected" ;;
         system)  file="$here/src"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
                  run="$here/tests/system"
                  mapfile -t expected < "$here/tests/system/expected" ;;
@@ -187,7 +191,7 @@ check() {
     esac
 
     mkdir -p "$out"
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" RTTI="$rtti" SERVICES="$services" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
@@ -254,7 +258,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint volume hello damaged several messages console files starts lends image system shell shell-source library links)
+    names=(projects format bigint volume hello damaged several messages console files starts lends image additions system shell shell-source library links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

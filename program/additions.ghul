@@ -1,0 +1,72 @@
+// Code that is loaded into this program while it runs. The compiler builds it as a later cell of a session whose
+// first cell is this program, for an address that nothing here uses. It shares this program's memory, collector
+// and types, and is never unloaded, except by going back to a mark.
+namespace Additions is
+    use Ghul.Interop.read
+    use Ghul.Result
+
+    @extern("", "program_call_address")
+    _call(address: word) -> int
+
+    /// Code that has been loaded.
+    class ADDITION(start: word) is
+        /// Runs it, and gives its status. An exception that it doesn't handle comes from here.
+        run() -> int => _call(start)
+    si
+
+    /// Loads an executable beside this program, without running it. The program can close the file afterwards.
+    load(file: Programs.FILE) -> Result[ADDITION, Programs.Refusal] is
+        if !file.is_open then
+            return Result.ERROR(Programs.Refusal("there is no file"))
+        fi
+
+        let page = Calls.take_memory(Memory.PAGE)
+
+        if page == 0w then
+            return Result.ERROR(Programs.Refusal("there isn't enough memory"))
+        fi
+
+        let start = Calls.load(file.address, word(file.length), page)
+
+        let why = if start < 0w then Text.Encoding.utf8.get_string([read[ubyte](page, i) for i in 0..int(-start)]) else "" fi
+
+        Calls.give_back_memory(page, Memory.PAGE)
+
+        if start <= 0w then
+            return Result.ERROR(Programs.Refusal(why))
+        fi
+
+        _add_calls(file.address)
+        return Result.OK(ADDITION(start))
+    si
+
+    // Has exceptions pass through its code. The kernel has checked the file.
+    _add_calls(file: word) is
+        let headers = file + read[word](file, 32)
+        let table mut = 0w
+
+        for i in 0..int(read[ushort](file, 56)) do
+            let header = headers + word(i * 56)
+
+            // Where the linker's table of functions is.
+            if read[uint](header, 0) == 0x6474_E550u then
+                table = read[word](header, 16)
+            fi
+        od
+
+        if table == 0w then
+            return
+        fi
+
+        for i in 0..int(read[ushort](file, 56)) do
+            let header = headers + word(i * 56)
+
+            // A part to load, with code in it.
+            if read[uint](header, 0) == 1u /\ read[uint](header, 4) & 1u != 0u then
+                let start = read[word](header, 16)
+
+                Unwinder.add_table(start, start + read[word](header, 40), table)
+            fi
+        od
+    si
+si

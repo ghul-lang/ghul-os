@@ -38,6 +38,11 @@ program_kernel_call:
     syscall
     ret
 
+# int program_call_address(address): calls the code there, which nothing is passed to.
+.globl program_call_address
+program_call_address:
+    jmp     *%rdi
+
 .macro address name, symbol
 .globl \name
 \name:
