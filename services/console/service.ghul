@@ -1,5 +1,4 @@
-// The console service. It has the serial port to itself, and every other program's text goes
-// through it.
+// The console service. Every other program's text goes through it.
 namespace Terminals is
     use default
     use Concurrency.Future
@@ -15,14 +14,16 @@ namespace Terminals is
         init(..) is line = Future[Ghul.Result[string, Error]]() si
     si
 
-    class SERIAL_TERMINAL(device: word) is
+    /// The terminal that every program shares.
+    ///
+    /// - device: the serial port, which has the keys
+    /// - outputs: what shows the text
+    class SHARED_TERMINAL(device: word, outputs: Output[]) is
         // Moves to the start of the line and clears it.
         CLEAR: string static => "\r\u001b[K"
 
-        // A page for what goes to the kernel and one for what comes from it.
-        _out: word
+        // A page for what comes from the kernel.
         _in: word
-        _count: int
 
         // The first gets the next line.
         _readers: LIST[READING]
@@ -38,7 +39,6 @@ namespace Terminals is
         _ahead: QUEUE[ubyte]
 
         init(..) is
-            _out = Calls.take_memory(Memory.PAGE)
             _in = Calls.take_memory(Memory.PAGE)
             _readers = LIST[READING]()
             _typed = EDITED_LINE((bytes: ubyte[]) is _put(bytes) si)
@@ -47,30 +47,18 @@ namespace Terminals is
             _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
         si
 
-        _put(value: ubyte) is
-            if _count == int(Memory.PAGE) then
-                _flush()
-            fi
-
-            Ghul.Interop.write(_out, _count, value)
-            _count = _count + 1
-        si
-
         _put(bytes: ubyte[]) is
-            for value in bytes do
-                if value == 10ub then
-                    _put(13ub)
-                fi
-
-                _put(value)
+            for output in outputs do
+                output.put(bytes)
             od
         si
 
         _put(text: string) is _put(Text.Encoding.utf8.get_bytes(text)) si
 
         _flush() is
-            Console.put_bytes(device, _out, word(_count))
-            _count = 0
+            for output in outputs do
+                output.flush()
+            od
         si
 
         /// Writes what a program wrote. A line that is being typed is moved below it.
@@ -254,7 +242,8 @@ namespace Terminals is
     si
 
     run() -> Future is
-        let terminal = SERIAL_TERMINAL(Program.handle("serial"))
+        let serial = Program.handle("serial")
+        let terminal = SHARED_TERMINAL(serial, [SERIAL_OUTPUT(serial)])
         let operations = Connections.OPERATIONS()
 
         operations.operation[Line, int]("write", (client, line) => _done(terminal.write(line)))
