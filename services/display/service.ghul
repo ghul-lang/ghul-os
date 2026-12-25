@@ -1,0 +1,246 @@
+// The display service. It has the screen, and the keyboard goes to what is in front.
+namespace Displays is
+    use default
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// The most views at once. Each takes as much memory as its picture.
+    MOST_VIEWS: int => 4
+
+    /// The most that is kept for a program that doesn't ask for its input. What comes after that is dropped.
+    MOST_INPUTS: int => 256
+
+    done[T](value: T) -> Future[Ghul.Result[T, Error]] is
+        return Ghul.Result.OK(value)
+    si
+
+    fail[T](why: string) -> Future[Ghul.Result[T, Error]] is
+        return Ghul.Result.ERROR(Error.FAILED(why))
+    si
+
+    /// What one program shows.
+    ///
+    /// - x, y: where on the screen it is
+    class SHOWN(client: CLIENT, region: Shared.REGION, size: Size, x: int, y: int) is
+        line: int => size.width * 4
+
+        _inputs: LIST[Input]
+        _waiting: Future[Ghul.Result[Inputs, Error]]?
+
+        init(..) is _inputs = LIST[Input]() si
+
+        add(input: Input) is
+            if _inputs.count < MOST_INPUTS then
+                _inputs.add(input)
+            fi
+
+            _give()
+        si
+
+        // Gives what there is to whoever waits for it.
+        _give() is
+            if let waiting = _waiting /\ _inputs.count > 0 then
+                let inputs = _inputs
+
+                _waiting = null
+                _inputs = LIST[Input]()
+                waiting.set_result(Ghul.Result.OK(Inputs(inputs)))
+            fi
+        si
+
+        inputs() -> Future[Ghul.Result[Inputs, Error]] is
+            if _waiting? then
+                return Ghul.Result.ERROR(Error.FAILED("the program waits for input already"))
+            fi
+
+            let waiting = Future[Ghul.Result[Inputs, Error]]()
+
+            _waiting = waiting
+            _give()
+
+            return await waiting
+        si
+    si
+
+    class SHARED_DISPLAY(screen: Machine.Screen) is
+        // In the order in which they were opened.
+        _views: LIST[SHOWN]
+        _front: SHOWN?
+
+        // What had each key that is held when it was pressed.
+        _pressed_in: MAP[int, SHOWN]
+
+        init(..) is
+            _pressed_in = MAP[int, SHOWN]()
+            _views = LIST[SHOWN]()
+            _clear()
+        si
+
+        _clear() is
+            for y in 0..screen.height do
+                let line = screen.address + word(y) * word(screen.line)
+
+                for x in 0..screen.width do
+                    write(line, x * 4, 0u)
+                od
+            od
+        si
+
+        // Copies part of a view to the screen.
+        _copy(view: SHOWN, area: Area) is
+            let left = max(area.x, 0), right = min(area.x + min(area.width, view.size.width), view.size.width)
+            let top = max(area.y, 0), bottom = min(area.y + min(area.height, view.size.height), view.size.height)
+
+            for y in top..bottom do
+                let from = view.region.address + word(y * view.line)
+                let to = screen.address + word(view.y + y) * word(screen.line) + word(view.x * 4)
+                let at mut = left * 4
+
+                while at + 8 <= right * 4 do
+                    write(to, at, read[word](from, at))
+                    at = at + 8
+                od
+
+                if at < right * 4 then
+                    write(to, at, read[uint](from, at))
+                fi
+            od
+        si
+
+        _bring(view: SHOWN?) is
+            if view == _front then
+                return
+            fi
+
+            _front = view
+
+            if !view? \/ view.size.width < screen.width \/ view.size.height < screen.height then
+                _clear()
+            fi
+
+            if view? then
+                _copy(view, Area(0, 0, view.size.width, view.size.height))
+            fi
+        si
+
+        _of(client: CLIENT) -> SHOWN? => _views |> find(v => v.client == client)
+
+        open(client: CLIENT, size: Size) -> Future[Ghul.Result[Opened, Error]] is
+            let width = if size.width == 0 then screen.width else size.width fi
+            let height = if size.height == 0 then screen.height else size.height fi
+
+            if _of(client)? then
+                return await fail[Opened]("the connection has a view already")
+            elif width < 0 \/ height < 0 \/ width > screen.width \/ height > screen.height then
+                return await fail[Opened]("the screen is {screen.width} by {screen.height}")
+            elif _views.count == MOST_VIEWS then
+                return await fail[Opened]("there are {MOST_VIEWS} views, which is the most there can be")
+            fi
+
+            let region = Shared.make(word(height) * word(width * 4))
+
+            if !region? then
+                return await fail[Opened]("there isn't enough memory for the picture")
+            fi
+
+            let view = SHOWN(client, region, Size(width, height), (screen.width - width) / 2, (screen.height - height) / 2)
+
+            client.on_closed = () is _close(view) si
+            _views.add(view)
+            _bring(view)
+
+            return Ghul.Result.OK(Opened(width, height, view.line, screen.has_red_first, Messages.SERVICE(region.handle)))
+        si
+
+        _close(view: SHOWN) is
+            _views.remove(view)
+            view.region.close()
+
+            if _front == view then
+                _bring(if _views.count > 0 then _views[_views.count - 1] else null fi)
+            fi
+        si
+
+        show(client: CLIENT, area: Area) -> Future[Ghul.Result[int, Error]] is
+            let view = _of(client)
+
+            if !view? then
+                return await fail[int]("the connection has no view")
+            fi
+
+            if view == _front then
+                _copy(view, area)
+            fi
+
+            return Ghul.Result.OK(0)
+        si
+
+        inputs(client: CLIENT) -> Future[Ghul.Result[Inputs, Error]] is
+            let view = _of(client)
+
+            return if view? then await view.inputs() else await fail[Inputs]("the connection has no view") fi
+        si
+
+        /// Takes a key that was pressed or released.
+        ///
+        /// - number: which key of the keyboard it is
+        add(input: Input, number: int) is
+            if let up: Input.KEY_UP = input then
+                // Something else can be in front by now.
+                if _pressed_in.contains_key(number) then
+                    _pressed_in[number].add(input)
+                    _pressed_in.remove(number)
+                fi
+
+                return
+            fi
+
+            if let down: Input.KEY_DOWN = input /\ down.key.control /\ down.key.alt then
+                let place = function_number(down.key.code)
+
+                if place > 0 then
+                    if place <= _views.count then
+                        _bring(_views[place - 1])
+                    fi
+
+                    return
+                fi
+            fi
+
+            if let front = _front then
+                _pressed_in[number] = front
+                front.add(input)
+            fi
+        si
+    si
+
+    run() -> Future is
+        let display = SHARED_DISPLAY(Machine.screen(Program.handle("screen"))!)
+        let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.add(input, number))
+        let device = Program.handle("keyboard")
+        let page = Calls.take_memory(Memory.PAGE)
+
+        Events.on_arrived = () is
+            let count mut = Memory.PAGE
+
+            while count == Memory.PAGE do
+                count = Calls.take_bytes(device, page, Memory.PAGE)
+
+                for i in 0..int(count) do
+                    keyboard.code(read[ubyte](page, i))
+                od
+            od
+        si
+
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[Size, Opened]("open", (client, size) => display.open(client, size))
+        operations.operation[Area, int]("show", (client, area) => display.show(client, area))
+        operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
+
+        await Connections.SERVER(Program.port("port"), operations, (_: ubyte[]) is si).serve()
+    si
+si

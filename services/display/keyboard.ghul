@@ -1,0 +1,150 @@
+// Turns the codes that a PC's keyboard sends into keys.
+namespace Displays is
+    use default
+    use IO.KeyCode
+
+    /// What the keys with characters on them give, by the rows of a keyboard. Each row has the characters of its keys from
+    /// left to right.
+    ///
+    /// - plain: without another key, `shifted`: with Shift, `other`: with the right Alt key, where a space is none
+    class LAYOUT(plain: string[], shifted: string[], other: string[]) is
+        // The code of the first key in each row. The last is the key that only some keyboards have, beside the left Shift.
+        FIRST: int[] static => [0x02, 0x10, 0x1E, 0x2B, 0x56]
+
+        /// The keyboard of the United States.
+        US: LAYOUT static => LAYOUT(
+            ["1234567890-=", "qwertyuiop[]", "asdfghjkl;'`", "\\zxcvbnm,./", "\\"],
+            ["!@#$%^&*()_+", "QWERTYUIOP{{}}", "ASDFGHJKL:\"~", "|ZXCVBNM<>?", "|"],
+            ["", "", "", "", ""]
+        )
+
+        /// The character of a key, or null if it doesn't have one.
+        find(code: int, is_shifted: bool, is_other: bool) -> char? is
+            for (row, first) in FIRST |> index() do
+                let at = code - first
+                let has = if is_other then other[row] elif is_shifted then shifted[row] else plain[row] fi
+
+                if at >= 0 /\ at < plain[row].length then
+                    return if at < has.length /\ !(is_other /\ has[at] == ' ') then has[at] else null fi
+                fi
+            od
+
+            null
+        si
+    si
+
+    /// What a keyboard's keys mean.
+    ///
+    /// - layout: which characters are on them
+    /// - put: called when a key is pressed or released, with a number for the key itself, but not for Shift and the others that
+    ///   change what a key means
+    class KEYBOARD(layout: LAYOUT, put: (Input, int) -> void) is
+        // Which keys are held.
+        _left_shift: bool
+        _right_shift: bool
+        _left_control: bool
+        _right_control: bool
+        _alt: bool
+        _right_alt: bool
+
+        _is_capital: bool
+        _has_numbers: bool
+
+        // The code comes after 0xE0, or is one of the two after 0xE1, which is for Pause.
+        _is_second: bool
+        _to_skip: int
+
+        init(..) is _has_numbers = true si
+
+        _is_shifted: bool => _left_shift \/ _right_shift
+        _is_control: bool => _left_control \/ _right_control
+
+        /// Takes a byte that the keyboard sent.
+        code(value: ubyte) is
+            let code = int(value)
+
+            if _to_skip > 0 then
+                _to_skip = _to_skip - 1
+                return
+            elif code == 0xE0 then
+                _is_second = true
+                return
+            elif code == 0xE1 then
+                _to_skip = 2
+                return
+            fi
+
+            let is_second = _is_second
+            let is_down = code < 0x80
+
+            _is_second = false
+
+            case code & 0x7F
+            when 0x2A then if !is_second then _left_shift = is_down fi
+            when 0x36 then if !is_second then _right_shift = is_down fi
+            when 0x1D then if is_second then _right_control = is_down else _left_control = is_down fi
+            when 0x38 then if is_second then _right_alt = is_down else _alt = is_down fi
+            when 0x3A then if is_down then _is_capital = !_is_capital fi
+            when 0x45 then if is_down then _has_numbers = !_has_numbers fi
+            else
+                if let key = if is_second then _second(code & 0x7F) else _first(code & 0x7F) fi then
+                    let number = (code & 0x7F) + (if is_second then 0x80 else 0 fi)
+
+                    put(if is_down then Input.KEY_DOWN(key) else Input.KEY_UP(key) fi, number)
+                fi
+            esac
+        si
+
+        _named(code: KeyCode) -> Key? => Key(code, '\u0000', _is_shifted, _is_control, _alt)
+        _typed(character: char) -> Key? => Key(KeyCode.CHARACTER, character, false, _is_control, _alt)
+
+        _first(code: int) -> Key? =>
+            case code
+            when 0x01 then _named(KeyCode.ESCAPE)
+            when 0x0E then _named(KeyCode.BACKSPACE)
+            when 0x0F then _named(KeyCode.TAB)
+            when 0x1C then _named(KeyCode.ENTER)
+            when 0x39 then _typed(' ')
+            when 0x37 then _typed('*')
+            when 0x4A then _typed('-')
+            when 0x4E then _typed('+')
+            when 0x57 then _named(KeyCode.F11)
+            when 0x58 then _named(KeyCode.F12)
+            else
+                if code >= 0x3B /\ code <= 0x44 then
+                    _named(FUNCTIONS[code - 0x3B])
+                elif code >= 0x47 /\ code <= 0x53 then
+                    if _has_numbers != _is_shifted then _typed("789-456+1230."[code - 0x47]) else _second(code) fi
+                else
+                    _character(code)
+                fi
+            esac
+
+        // The keys that were added to the first PC's, which have the same codes as those on the right with numbers.
+        _second(code: int) -> Key? =>
+            case code
+            when 0x1C then _named(KeyCode.ENTER)
+            when 0x35 then _typed('/')
+            when 0x47 then _named(KeyCode.HOME)
+            when 0x48 then _named(KeyCode.UP)
+            when 0x4B then _named(KeyCode.LEFT)
+            when 0x4D then _named(KeyCode.RIGHT)
+            when 0x4F then _named(KeyCode.END)
+            when 0x50 then _named(KeyCode.DOWN)
+            when 0x49 then _named(KeyCode.PAGE_UP)
+            when 0x51 then _named(KeyCode.PAGE_DOWN)
+            when 0x52 then _named(KeyCode.INSERT)
+            when 0x53 then _named(KeyCode.DELETE)
+            else null
+            esac
+
+        _character(code: int) -> Key? is
+            // Capitals are only for letters, and not with Control.
+            let plain = layout.find(code, false, false)
+            let is_letter = plain? /\ plain >= 'a' /\ plain <= 'z'
+            let found = layout.find(code, _is_shifted != (is_letter /\ _is_capital /\ !_is_control), _right_alt)
+
+            return if found? then _typed(found) else null fi
+        si
+    si
+si

@@ -20,7 +20,7 @@ mkdir -p "$out"
 "$here/build.sh" "$out"
 
 OUT="$out" PROGRAM="$root/src" RUN="$root/tests/links" \
-    RTTI=1 SERVICES="first console disk files" "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
+    RTTI=1 SERVICES="first display console disk files" "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
 "$here/tree.sh" "$tree" "$out/compiler/program.elf"
 cd "$tree"

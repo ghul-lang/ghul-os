@@ -107,7 +107,7 @@ limits what a device can write to, which the kernel doesn't use yet.
 The kernel gets the screen from the firmware, as an area of memory with four bytes for each pixel. It keeps the size that the firmware
 chose. A program can be lent the screen in the same way as the serial port, and then draws by writing to that memory (`src/screen.ghul`,
 `program/screen.ghul`). Some machines don't have a screen that works like this, and on those the program can't get a handle for
-one. The console service draws text on it.
+one.
 
 The kernel looks for a PC's keyboard controller, which virtual machines and many laptops have. A program that is lent the keyboard gets the
 codes of the keys that are pressed and released (`src/keyboard.ghul`). The kernel can't use a USB keyboard.
@@ -129,13 +129,44 @@ was at one save, and never only part of a save. Every block has a checksum, so i
 The kernel starts one program, `services/first` (`src/system/system.ghul`). It gives that program the serial port, the screen, the
 keyboard, every device that it found, and a view of the executables in the kernel's image. The first program:
 
-1. starts the console, the disk and the files from the image, and lends them their devices
+1. starts the display, the console, the disk and the files from the image, and lends them their devices. It doesn't start the display if there
+   isn't a screen
 2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces
-3. starts that program with the services `console` and `files`, and the memory that is left
+3. starts that program with the services `console`, `files` and `display`, and the memory that is left
 4. saves the disk and ends when that program ends. The machine then stops
 
 Most tests don't start the system like this. In those, the kernel starts the programs itself, so that it can check what happens to them, and
 that it has all its memory back afterwards.
+
+## the display
+
+The display service (`services/display`) has the screen and the keyboard. A program that is given the service `display` can show pictures and
+read keys:
+
+```ghul
+let view = (await Displays.open(Program.service("display"), Displays.Size(500, 300)))!
+let picture = view.picture
+
+for x in 0..500 do
+    Ghul.Interop.write(picture.address, x * 4, picture.pixel(255, 160, 0))
+od
+
+await view.show(Displays.Area(0, 0, 500, 300))
+```
+
+The picture is in memory that the program shares with the display. `show` copies the part that you name to the screen. `inputs` waits for keys
+that are pressed or released (`services/display/display.ghul`).
+
+One view is in front at a time and gets the keys. If it is smaller than the screen, it is in the middle of it. A new view is in front until the
+program closes it or ends. The most recently opened of the others is then in front. There can be four views, and the console's is one of
+them.
+
+To change which view is in front, press Ctrl-Alt with a function key: F1 for the console, F2 for the view that was opened after it, and so on.
+
+The display turns the codes from the keyboard into keys, with the layout of a keyboard from the United States
+(`services/display/keyboard.ghul`).
+
+The shell gives the display to the programs in `tools/`, but not to the lines that you type.
 
 ## typing at the console
 
@@ -171,8 +202,8 @@ Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol, unless t
 | `ESC[?9101l` | stops that |
 
 You can type at the keyboard as well as at the serial port. The console turns each key into the bytes that a terminal sends for it
-(`services/console/keyboard.ghul`), with the layout of a keyboard from the United States. Shift with page up or page down scrolls half a
-screen.
+(`services/console/keys.ghul`). Press Shift with page up or page down to scroll half a screen. On a machine without a
+screen, you can only type at the serial port.
 
 The console draws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
 

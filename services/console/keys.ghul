@@ -1,0 +1,68 @@
+// The bytes that a terminal sends for a key.
+namespace Terminals is
+    use default
+    use Displays.Key
+    use IO.KeyCode
+
+    /// How many half screens a key scrolls back, or 0 if it is one to type.
+    scrolls(key: Key) -> int =>
+        if !key.shift \/ key.control \/ key.alt then 0
+        elif key.code == KeyCode.PAGE_UP then 1
+        elif key.code == KeyCode.PAGE_DOWN then -1
+        else 0
+        fi
+
+    /// Gives them as UTF-8, or nothing for a key that a terminal has nothing for.
+    bytes_of(key: Key) -> ubyte[] => Text.Encoding.utf8.get_bytes(_text_of(key))
+
+    _text_of(key: Key) -> string is
+        // Which of Shift, Alt and Control are held, as terminals number them.
+        let held = 1 + (if key.shift then 1 else 0 fi) + (if key.alt then 2 else 0 fi) + (if key.control then 4 else 0 fi)
+
+        // With Alt, a key sends ESC before what it does otherwise.
+        let plain = (text: string) => if key.alt then "\u001b{text}" else text fi
+        let lettered = (letter: char, start: string) => if held == 1 then "\u001b{start}{letter}" else "\u001b[1;{held}{letter}" fi
+        let numbered = (number: int) => if held == 1 then "\u001b[{number}~" else "\u001b[{number};{held}~" fi
+
+        return case key.code
+        when KeyCode.CHARACTER then
+            if !key.control then
+                plain("{key.character}")
+            elif let value = _with_control(key.character) then
+                plain("{value}")
+            else
+                ""
+            fi
+        when KeyCode.ENTER then plain("\r")
+        when KeyCode.ESCAPE then plain("\u001b")
+        when KeyCode.BACKSPACE then plain(if key.control then "\u0017" else "\u007f" fi)
+        when KeyCode.TAB then plain(if key.shift then "\u001b[Z" else "\t" fi)
+        when KeyCode.UP then lettered('A', "[")
+        when KeyCode.DOWN then lettered('B', "[")
+        when KeyCode.RIGHT then lettered('C', "[")
+        when KeyCode.LEFT then lettered('D', "[")
+        when KeyCode.HOME then lettered('H', "[")
+        when KeyCode.END then lettered('F', "[")
+        when KeyCode.INSERT then numbered(2)
+        when KeyCode.DELETE then numbered(3)
+        when KeyCode.PAGE_UP then numbered(5)
+        when KeyCode.PAGE_DOWN then numbered(6)
+        else
+            let number = Displays.function_number(key.code);
+
+            if number <= 4 then lettered("PQRS"[number - 1], "O") else numbered([15, 17, 18, 19, 20, 21, 23, 24][number - 5]) fi
+        esac
+    si
+
+    // A letter gives its place in the alphabet, and a few others what follows those.
+    _with_control(character: char) -> char? is
+        let at = int(character)
+
+        return if at >= 0x40 /\ at < 0x7F then char(at & 0x1F)
+        elif character == ' ' \/ character == '2' then '\u0000'
+        elif character == '6' then '\u001e'
+        elif character == '-' \/ character == '/' then '\u001f'
+        else null
+        fi
+    si
+si

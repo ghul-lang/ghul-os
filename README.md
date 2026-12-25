@@ -59,7 +59,7 @@ To get to the shell's prompt:
 shell/system.sh out/shell.img tests/shell/notes.txt
 
 # build the kernel with the services it starts
-SERVICES="first console disk files" PROGRAM=src RTTI=1 ./build.sh
+SERVICES="first display console disk files" PROGRAM=src RTTI=1 ./build.sh
 
 # start it, with 3 GB of memory
 DISK=out/shell.img MEMORY=3072 KEYBOARD=1 KVM=1 ./run.sh
@@ -126,7 +126,7 @@ it. Set `KVM=1` to make any of them faster.
 | `machine/x86-64/` | what depends on the processor: starting up, page tables, interrupts |
 | `program/` | what every program is built with: how it starts, gets memory and calls others |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
-| `services/` | the programs that run the console, the disk and the files, and `first`, which starts them |
+| `services/` | the programs that run the display, the console, the disk and the files, and `first`, which starts them |
 | `shell/` | the shell |
 | `compiler/` | building the ghūl compiler as a program for the system |
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file service |

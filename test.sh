@@ -171,21 +171,21 @@ check() {
                  mapfile -t expected < "$here/tests/screen/expected" ;;
         shares)  file="$here/tests/kernels/shares"; run="$here/tests/shares"
                  mapfile -t expected < "$here/tests/shares/expected" ;;
-        shown)   file="$here/tests/kernels/shown"; rtti=1; services=console; run="$here/tests/shown"; type="$here/tests/shown/typed"
+        shown)   file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/shown"; type="$here/tests/shown/typed"
                  mapfile -t expected < "$here/tests/shown/expected" ;;
         additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
                  additions="$(printf "$here/tests/additions/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
                  mapfile -t expected < "$here/tests/additions/expected" ;;
-        system)  file="$here/src"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
+        system)  file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
                  run="$here/tests/system"
                  mapfile -t expected < "$here/tests/system/expected" ;;
         library) file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/tests/library"
                  mapfile -t expected < "$here/tests/library/expected" ;;
-        shell)   file="$here/src"; rtti=1; services="first console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
+        shell)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
                  run="$here/shell"
                  mapfile -t expected < "$here/tests/shell/expected" ;;
-        links)   file="$here/src"; rtti=1; services="first console disk files"; disk="$out/disk.img"; memory=512
+        links)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/links"
                  mapfile -t expected < "$here/tests/links/expected" ;;
         program-*) file="$here/tests/kernels/program"

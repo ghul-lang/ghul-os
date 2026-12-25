@@ -1,0 +1,95 @@
+// What the display service does, for it and for the programs that use it.
+namespace Displays is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    @reflected()
+    struct Inputs(inputs: LIST[Input] public);
+
+    /// A size in pixels.
+    @reflected()
+    struct Size(width: int public, height: int public);
+
+    /// Part of a picture, in pixels.
+    @reflected()
+    struct Area(x: int public, y: int public, width: int public, height: int public);
+
+    /// A view that was opened.
+    ///
+    /// - line: how many bytes there are from one line of its picture to the next
+    /// - pixels: the handle for the memory that the picture is in
+    @reflected()
+    struct Opened(width: int public, height: int public, line: int public, has_red_first: bool public, pixels: Messages.SERVICE public);
+
+    /// What one program shows, which has the whole screen when it is in front. If it is smaller, it is in the middle of it.
+    ///
+    /// A view that is opened is in front of the others. When it is closed, the one that was opened before it is. Control, Alt and a
+    /// function key bring one to the front: F1 the one that was opened first, F2 the next, and so on.
+    trait View is
+        /// Where to draw. Nothing is seen until `show`. It is ordinary memory, so it can be read too.
+        picture: Machine.Screen;
+
+        /// Shows part of the picture as it is now, and answers once that is on the screen, or at once if another view is in front.
+        show(area: Area) -> Future[Result[int, Error]];
+
+        /// Waits until the user does something while this view is in front, and gives all of that since the last time. The release of
+        /// a key goes to the view that was in front when it was pressed.
+        inputs() -> Future[Result[LIST[Input], Error]];
+
+        close();
+    si
+
+    class REMOTE(connection: Connections.CONNECTION, region: Shared.REGION, picture: Machine.Screen): View is
+        show(area: Area) -> Future[Result[int, Error]] => connection.call[Area, int]("show", area)
+
+        inputs() -> Future[Result[LIST[Input], Error]] is
+            return case await connection.call[int, Inputs]("inputs", 0)
+            when ok: Result.OK[Inputs, Error] then Result.OK[LIST[Input], Error](ok.value.inputs)
+            when failed: Result.ERROR[Inputs, Error] then Result.ERROR[LIST[Input], Error](failed.error)
+            esac
+        si
+
+        close() is
+            connection.close()
+            region.close()
+        si
+    si
+
+    /// Opens a view.
+    ///
+    /// - service: the display service
+    /// - size: at most the size of the screen, or null for all of it
+    open(service: Messages.SERVICE, size: Size?) -> Future[Result[View, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[Size, Opened]("open")
+        operations.operation[Area, int]("show")
+        operations.operation[int, Inputs]("inputs")
+
+        let connected = await Connections.connect(service, operations)
+
+        if let failed: Result.ERROR[Connections.CONNECTION, Error] = connected then
+            return Result.ERROR(failed.error)
+        fi
+
+        let connection = connected!
+        let answer = await connection.call[Size, Opened]("open", size ?? Size(0, 0))
+
+        if let failed: Result.ERROR[Opened, Error] = answer then
+            connection.close()
+            return Result.ERROR(failed.error)
+        fi
+
+        let opened = answer!
+
+        if let region = Shared.open(opened.pixels.handle) then
+            return Result.OK(REMOTE(connection, region, Machine.Screen(region.address, opened.width, opened.height, opened.line, opened.has_red_first)))
+        fi
+
+        connection.close()
+
+        return Result.ERROR(Error.FAILED("the program can't have enough memory for the picture"))
+    si
+si

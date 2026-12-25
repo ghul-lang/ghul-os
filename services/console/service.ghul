@@ -285,37 +285,22 @@ namespace Terminals is
         si
     si
 
-    /// Types what the keyboard sends.
-    ///
-    /// - device: the handle for the keyboard, or 0 if there is none
-    class KEYS(device: word, terminal: SHARED_TERMINAL, screen: SCREEN_OUTPUT?) is
-        _in: word
-        _keyboard: KEYBOARD
+    /// Types what the display's keys give, until the display has ended.
+    type_keys(view: Displays.View, terminal: SHARED_TERMINAL, screen: SCREEN_OUTPUT) -> Future is
+        while let inputs: Ghul.Result.OK[LIST[Displays.Input], Error] = await view.inputs() do
+            for input in inputs.value do
+                if let down: Displays.Input.KEY_DOWN = input then
+                    let back = scrolls(down.key)
 
-        init(..) is
-            _in = Calls.take_memory(Memory.PAGE)
-            _keyboard = KEYBOARD(
-                LAYOUT.US,
-                (bytes: ubyte[]) is
-                    screen?.show_end()
-                    terminal.arrived(bytes)
-                si,
-                (count: int) is screen?.scroll(count) si
-            )
-        si
-
-        /// Takes what has arrived.
-        arrived() is
-            let count mut = if device == 0w then 0w else Memory.PAGE fi
-
-            while count == Memory.PAGE do
-                count = Calls.take_bytes(device, _in, Memory.PAGE)
-
-                for i in 0..int(count) do
-                    _keyboard.code(Ghul.Interop.read[ubyte](_in, i))
-                od
+                    if back != 0 then
+                        screen.scroll(back)
+                    else
+                        screen.show_end()
+                        terminal.arrived(bytes_of(down.key))
+                    fi
+                fi
             od
-        si
+        od
     si
 
     _done(count: int) -> Future[Ghul.Result[int, Error]] is
@@ -323,10 +308,14 @@ namespace Terminals is
     si
 
     run() -> Future is
+        // Before it awaits anything, or a call that arrives meanwhile is refused.
+        let port = Program.port("port")
         let serial = Program.handle("serial")
         let outputs = LIST[Output]([SERIAL_OUTPUT(serial)])
 
-        let screen = if let screen = Machine.screen(Program.handle("screen")) then SCREEN_OUTPUT(screen) else null fi
+        let opened = await Displays.open(Program.service("display"), null)
+        let view = if opened? then opened! else null fi
+        let screen = if view? then SCREEN_OUTPUT(view) else null fi
 
         if screen? then
             outputs.add(screen)
@@ -341,13 +330,12 @@ namespace Terminals is
         operations.operation[Draft, Typed]("edit_line", (client, draft) => terminal.edit_line(client, draft))
         operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
 
-        let keys = KEYS(Program.handle("keyboard"), terminal, screen)
+        Events.on_arrived = () is terminal.arrived() si
 
-        Events.on_arrived = () is
-            terminal.arrived()
-            keys.arrived()
-        si
+        if view? /\ screen? then
+            Concurrency.detach(type_keys(view, terminal, screen))
+        fi
 
-        await Connections.SERVER(Program.port("port"), operations, (text: ubyte[]) is terminal.write(text) si).serve()
+        await Connections.SERVER(port, operations, (text: ubyte[]) is terminal.write(text) si).serve()
     si
 si

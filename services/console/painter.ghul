@@ -1,4 +1,4 @@
-// Draws a grid on the screen.
+// Draws a grid in a picture.
 namespace Terminals is
     use default
     use Fonts.FONT
@@ -6,13 +6,23 @@ namespace Terminals is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// Draws a grid on the screen, and only what has changed since it last did.
+    /// The smallest area that has both.
+    around(a: Displays.Area, b: Displays.Area) -> Displays.Area is
+        let x = min(a.x, b.x), y = min(a.y, b.y)
+
+        Displays.Area(x, y, max(a.x + a.width, b.x + b.width) - x, max(a.y + a.height, b.y + b.height) - y)
+    si
+
+    /// Draws a grid in a picture, and only what has changed since it last did.
     ///
-    /// - screen: where to draw
+    /// - screen: the picture
     /// - font: the font, whose file is also at `address`
     class PAINTER(screen: Machine.Screen, font: FONT, address: word) is
         columns: int => screen.width / font.width
         rows: int => screen.height / font.height
+
+        // What was drawn since `paint` began.
+        _drawn: Displays.Area?
 
         // What each row of the screen shows, and what one will.
         _shown: LIST[LAID_OUT]
@@ -21,7 +31,7 @@ namespace Terminals is
         // The row of the grid that each shows, and how many changes it had, to know without laying it out that it is the same.
         _known: LIST[(row: ROW?, changes: int, cursor: int, ligatures: Ligatures)]
 
-        // One row of cells in ordinary memory. The screen's is too slow to draw each cell in.
+        // One row of cells.
         _pixels: word
         _line: int => columns * font.width * 4
 
@@ -38,6 +48,7 @@ namespace Terminals is
             _levels = Calls.take_memory(Memory.PAGE)
             _level_colors = -1L
             _clear()
+            _drawn = Displays.Area(0, 0, screen.width, screen.height)
         si
 
         // The whole screen, with what is outside the grid.
@@ -62,7 +73,8 @@ namespace Terminals is
 
         _pixel(color: int) -> uint => screen.pixel((color >> 16) & 255, (color >> 8) & 255, color & 255)
 
-        paint(grid: GRID) is
+        /// Draws what has changed, and gives where that is, or null if nothing has.
+        paint(grid: GRID) -> Displays.Area? is
             let ligatures = if !grid.is_joined then Ligatures.OFF elif grid.is_all_joined then Ligatures.ALL else Ligatures.USUAL fi
 
             for r in 0..rows do
@@ -76,6 +88,11 @@ namespace Terminals is
                     _paint_row(r)
                 fi
             od
+
+            let result = _drawn
+
+            _drawn = null
+            result
         si
 
         // Draws from the first cell that has changed to the last.
@@ -112,6 +129,9 @@ namespace Terminals is
                 od
             od
 
+            let area = Displays.Area(first * font.width, r * font.height, (last + 1 - first) * font.width, font.height)
+
+            _drawn = if _drawn? then around(_drawn, area) else area fi
             _shown[r] = _next
             _next = shown
         si
