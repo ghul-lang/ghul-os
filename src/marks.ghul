@@ -3,7 +3,7 @@
 // was given since, and has it carry on from where it marked, with the reason.
 //
 // What it did outside itself isn't undone: files, text, and calls that it made. Those calls aren't answered
-// any more. It is told again how a call went that it had made before it marked. A handle that it passed on for good stays gone.
+// any more. What is in memory that it shares stays as it is, because others use that too. It is told again how a call went that it had made before it marked. A handle that it passed on for good stays gone.
 //
 // After going back, the kernel still keeps track of which pages are written, but keeps no copies. So a program
 // that marks again soon has only those to visit, and not all that it has.
@@ -58,6 +58,7 @@ namespace Marks is
 
         // What the program gave back since.
         _removed: Collections.LIST[Programs.PIECE]
+        _removed_views: Collections.LIST[Shared.VIEW]
 
         // What was loaded since, which is below `_next`.
         _loaded: Collections.LIST[Programs.PIECE]
@@ -81,6 +82,7 @@ namespace Marks is
             _tables = program.tables.root
             _state = Memory.take_page()
             _removed = Collections.LIST[Programs.PIECE]()
+            _removed_views = Collections.LIST[Shared.VIEW]()
             _loaded = Collections.LIST[Programs.PIECE]()
             _told = Collections.LIST[Messages.EVENT]()
             program.tables.protect(Programs.STACK_START, Programs.STACK_SIZE)
@@ -168,6 +170,19 @@ namespace Marks is
                 fi
             od
 
+            at = program.views.count
+
+            while at > 0 do
+                at = at - 1
+
+                let view = program.views[at]
+
+                if view.address >= _next then
+                    program.views.remove_at(at)
+                    program.drop_view(view)
+                fi
+            od
+
             for piece in _loaded do
                 program.tables.clear(piece.address, piece.length)
             od
@@ -187,6 +202,13 @@ namespace Marks is
             od
 
             _removed.clear()
+
+            for view in _removed_views do
+                program.tables.map(view.address, view.region.physical, view.region.length, Machine.Access.PROGRAM_READ_WRITE)
+                program.views.add(view)
+            od
+
+            _removed_views.clear()
             _end_written(true)
             program.handles.go_back()
             program.go_back(_told)
@@ -207,6 +229,16 @@ namespace Marks is
             fi
 
             _removed.add(piece)
+            true
+        si
+
+        /// The same for a region that the program shares.
+        holds(view: Shared.VIEW) -> bool is
+            if !is_active \/ view.address >= _next then
+                return false
+            fi
+
+            _removed_views.add(view)
             true
         si
 
@@ -326,6 +358,12 @@ namespace Marks is
             od
 
             _removed.clear()
+
+            for view in _removed_views do
+                program.drop_view(view)
+            od
+
+            _removed_views.clear()
         si
 
         /// Gives back its memory, when the program has ended.

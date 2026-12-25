@@ -1,0 +1,49 @@
+// Memory that this program shares with others. src/shared.ghul, in the kernel, says how long it lasts.
+namespace Shared is
+    use Ghul.Interop.read
+
+    /// Memory that every program with the handle can read and write. Going back to a mark doesn't undo what is written there.
+    ///
+    /// The programs have to agree on who writes when. A call to the other and its answer do for that.
+    class REGION(
+        /// The right to use it, to pass on. The other program gives it to `open`.
+        handle: Messages.HANDLE,
+        /// Where this program has it, or 0 once it is closed.
+        address: word,
+        /// How many bytes it has, in whole pages.
+        length: word
+    ) is
+        /// Gives it back. The others that have it open still have it, and it counts towards their memory. If none has, what is in it
+        /// is gone.
+        close() is
+            if address != 0w then
+                Calls.give_back_memory(address, length)
+                address = 0w
+                handle.close()
+            fi
+        si
+    si
+
+    /// Makes at least `length` bytes of zeroed memory to share, or gives null if this program can't have that much.
+    make(length: word) -> REGION? is
+        let place = Memory.take_page()
+        let handle = Calls.make_shared(length, place)
+        let address = read[word](place, 0)
+
+        Calls.give_back_memory(place, Memory.PAGE)
+
+        if handle == 0w then null else REGION(Messages.HANDLE(handle), address, (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE) fi
+    si
+
+    /// Uses the memory that another program shares. It counts in full towards this program's memory. Gives null if this
+    /// program can't have that much, or if no program has the memory open any more.
+    open(handle: Messages.HANDLE) -> REGION? is
+        let place = Memory.take_page()
+        let address = Calls.map_shared(handle.value, place)
+        let length = read[word](place, 0)
+
+        Calls.give_back_memory(place, Memory.PAGE)
+
+        if address == 0w then null else REGION(handle, address, length) fi
+    si
+si

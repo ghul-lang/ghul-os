@@ -63,6 +63,9 @@ namespace Programs is
     class PROGRAM(tables: Machine.PageTables, limits: LIMITS) is
         pieces: Collections.LIST[PIECE]
 
+        /// The regions that it shares, which `used` counts too.
+        views: Collections.LIST[Shared.VIEW]
+
         /// Where the next memory it asks for goes. Addresses aren't used twice.
         next: word public
 
@@ -128,6 +131,7 @@ namespace Programs is
 
         init(..) is
             pieces = Collections.LIST[PIECE]()
+            views = Collections.LIST[Shared.VIEW]()
             next = HEAP_START
             handles = Messages.HANDLES()
             events = Collections.QUEUE[Messages.EVENT]()
@@ -227,6 +231,42 @@ namespace Programs is
             fi
         si
 
+        /// Whether it can have `length` more bytes, by what it is allowed and what there is, and there are addresses for them.
+        has_room_for(length: word) -> bool is
+            let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+            length > 0w /\ size >= length /\ size <= limits.memory - used /\ Memory.free >= RESERVE /\ size <= Memory.free - RESERVE /\
+                size <= STACK_START - 0x1_0000w - next
+        si
+
+        /// Lets it use a region, and gives the address, or 0 if there isn't enough memory or the region is gone. If it has the
+        /// region already, that is where it has it.
+        view(region: Shared.REGION) -> word is
+            for view in views do
+                if view.region == region then
+                    return view.address
+                fi
+            od
+
+            if region.is_gone \/ !has_room_for(region.length) then
+                return 0w
+            fi
+
+            let address = map(region.physical, region.length, Machine.Access.PROGRAM_READ_WRITE)
+
+            region.use_it()
+            views.add(Shared.VIEW(address, region))
+            used = used + region.length
+
+            address
+        si
+
+        /// Takes a region out of what it is answerable for, once it can't use it.
+        drop_view(view: Shared.VIEW) is
+            used = used - view.region.length
+            view.region.leave_it()
+        si
+
         /// Gives it zeroed memory at `address`, and says where the kernel can reach that, or
         /// 0 if there isn't enough.
         add(address: word, length: word, access: Machine.Access) -> word is
@@ -279,7 +319,7 @@ namespace Programs is
             od
         si
 
-        /// Gives back the memory that starts at `address`, all of which it has to be.
+        /// Gives back the memory that starts at `address`, or its view of a region there. `length` has to be all of it.
         remove(address: word, length: word) -> bool is
             for i in 0..pieces.count do
                 let piece = pieces[i]
@@ -303,6 +343,22 @@ namespace Programs is
                 fi
             od
 
+            for i in 0..views.count do
+                let view = views[i]
+                let size = view.region.length
+
+                if view.address == address /\ length > 0w /\ length <= size /\ length + Memory.PAGE > size then
+                    unmap(address, size)
+                    views.remove_at(i)
+
+                    if !(mark? /\ mark.holds(view)) then
+                        drop_view(view)
+                    fi
+
+                    return true
+                fi
+            od
+
             false
         si
 
@@ -319,6 +375,10 @@ namespace Programs is
 
             for piece in pieces do
                 Memory.give_back_run(piece.physical, piece.length)
+            od
+
+            for view in views do
+                drop_view(view)
             od
 
             if state != 0w then

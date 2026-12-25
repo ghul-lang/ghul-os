@@ -36,6 +36,8 @@ namespace Calls is
     SEND_BACK: word => 0x21Dw
     LOAD: word => 0x21Ew
     MAP_SCREEN: word => 0x21Fw
+    MAKE_SHARED: word => 0x220w
+    MAP_SHARED: word => 0x221w
 
     // How many bytes a program has for why it couldn't load something.
     WHY: word => 0x100w
@@ -66,7 +68,7 @@ namespace Calls is
 
             return address
         elif number == GIVE_BACK_MEMORY then
-            // All of what one TAKE_MEMORY gave. Gives 1 if it was that, or 0.
+            // All of what one TAKE_MEMORY, MAKE_SHARED or MAP_SHARED gave. Gives 1 if it was that, or 0.
             return if a >= Programs.HEAP_START /\ a < program.next /\ program.remove(a, b) then 1w else 0w fi
         elif number == THROW_FOR_NULL then
             // Where to carry on when a null reference is used, as if the code that used it
@@ -292,6 +294,30 @@ namespace Calls is
                 write(b, 24, if Firmware.screen_has_red_first then 1w else 0w fi)
 
                 return device.map(program)
+            fi
+        elif number == MAKE_SHARED then
+            // At least `a` bytes, zeroed, that the program can share. Gives a handle, or 0 if there isn't enough memory or
+            // there are too many handles, and at `b` the address.
+            if !_allows(b, 8w, true, place) \/ !program.handles.has_room then
+                return 0w
+            fi
+
+            if let region = Shared.make(program, a) then
+                write(b, 0, program.view(region))
+
+                return program.handles.add(region)
+            fi
+        elif number == MAP_SHARED then
+            // Has the program use the region whose handle is `a` too. Gives the address, and at `b` how many bytes it has, or 0
+            // if there is no such handle, there isn't enough memory, or no program has the region any more.
+            if !_allows(b, 8w, true, place) then
+                return 0w
+            fi
+
+            if let region: Shared.REGION = program.handles.find(a) then
+                write(b, 0, region.length)
+
+                return program.view(region)
             fi
         else
             Programs.stop_for("it made a kernel call that this kernel doesn't have", place)

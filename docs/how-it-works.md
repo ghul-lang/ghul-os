@@ -28,7 +28,7 @@ are still running when it ends.
 
 ### going back
 
-A program can mark its state and later go back to it (`program/marks.ghul`, and `src/marks.ghul` in the kernel). Its memory and registers
+A program can mark its state and later go back to it (`program/marks.ghul`, and `src/marks.ghul` in the kernel). Its own memory and registers
 are then as they were at the mark, and `Marks.mark` returns a second time, with the reason. A program goes back when:
 
 - it asks to
@@ -77,6 +77,20 @@ program's part is in `program/messages.ghul`, and gives the answer as a future.
 A program can have 32 connections to a service (`Connections.MOST_CONNECTIONS`), unless the service sets another limit, so one program
 can't use up the connections that others need. The service counts connections by the handle that they were made through. If a program
 passes its own handle on, the two share its 32.
+
+### shared memory
+
+A message can have at most 64 KB, and the kernel copies it. For more than that, such as a picture, two programs can use the same memory. One
+makes a region with `Shared.make` (`program/shared.ghul`) and sends its handle in a message. The other opens it with `Shared.open`.
+
+- Every program that has the handle can open the region, read and write all of it, and pass the handle on. The kernel doesn't stop two
+  programs from writing at the same time, so they have to agree on whose turn it is, for example with a call and its answer.
+- The region counts in full towards the memory of every program that has it open. If that is more than a program is allowed, it can't open the
+  region.
+- The region lasts until no program has it open. If the program that made it ends or is stopped, the others keep it. A handle by itself doesn't
+  keep the region.
+- Going back to a mark doesn't change what is in the region, because other programs use it too. If the program closed the region after
+  the mark, the region is open again at the same address. If it opened one after the mark, that one is closed.
 
 ## devices
 

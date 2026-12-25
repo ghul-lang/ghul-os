@@ -21,6 +21,7 @@
 # - files: the disk and file services, on a machine started twice with the same disk, which is
 #   then checked on Linux
 # - starts: programs that start others, from a file
+# - shares: programs that use the same memory, and what is left when each ends
 # - lends: a program that lends the serial port and a disk to those it starts
 # - shell: the shell, started by the system, runs a tool and says what went wrong with others
 # - shell-source: how the shell takes what is typed apart, on Linux
@@ -168,6 +169,8 @@ check() {
                  mapfile -t expected < "$here/tests/image/expected" ;;
         screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
                  mapfile -t expected < "$here/tests/screen/expected" ;;
+        shares)  file="$here/tests/kernels/shares"; run="$here/tests/shares"
+                 mapfile -t expected < "$here/tests/shares/expected" ;;
         shown)   file="$here/tests/kernels/shown"; rtti=1; services=console; run="$here/tests/shown"; type="$here/tests/shown/typed"
                  mapfile -t expected < "$here/tests/shown/expected" ;;
         additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
@@ -270,7 +273,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts lends image screen shown additions system shell shell-source library links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown additions system shell shell-source library links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

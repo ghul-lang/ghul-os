@@ -1,0 +1,123 @@
+// Programs that share memory. The argument says which this is.
+use default
+use Concurrency.Future
+use Ghul.Interop.read
+use Ghul.Interop.write
+use Marks.Return
+use Messages.MESSAGE
+
+// More than the 2 MB that the kernel can map at once, and not a multiple of that.
+LENGTH: word => 0x50_1000w
+OTHER: word => 0x30_0000w
+
+allowed() -> word => Calls.any(0x214w, 0w, 0w, 0w)
+
+/// Writes `value` and more to the start of each page.
+fill(address: word, value: int) is
+    for i in 0..int(LENGTH / Memory.PAGE) do
+        write(address + word(i) * Memory.PAGE, 0, value + i)
+    od
+si
+
+has(address: word, value: int) -> bool => 0..int(LENGTH / Memory.PAGE) |> all(i => read[int](address + word(i) * Memory.PAGE, 0) == value + i)
+
+refusals() is
+    let place = Calls.take_memory(Memory.PAGE)
+
+    write_line("refused: {[Calls.make_shared(length, place) for length in [0w, -1w, 0x7FFF_FFFF_FFFF_FFFFw, 0x1000_0000w]]}, {Calls.map_shared(12345w, place)}")
+si
+
+first() -> Future is
+    let port = Program.port("port")
+    let before = allowed()
+    let region = Shared.make(LENGTH)!
+
+    write_line("first: starts empty: {read[word](region.address, 0) == 0w}, counts: {before - allowed() == LENGTH}")
+    fill(region.address, 100)
+    refusals()
+
+    for i in 0..2 do
+        (await port.receive())!.reply(MESSAGE([], [region.handle]))
+    od
+
+    let written = (await port.receive())!
+
+    write_line("first: the second wrote: {has(region.address, 200)}")
+
+    // Now that both have it.
+    let with_it = allowed()
+    let wrong mut = 0
+
+    for i in 1::200 do
+        if let m: Return.MARKED = Marks.mark(0w) then
+            write(region.address, 0, i)
+            Shared.make(OTHER)!
+            Calls.give_back_memory(region.address, LENGTH)
+            Marks.go_back(0)
+        fi
+
+        // What is in it isn't undone.
+        if read[int](region.address, 0) != i \/ read[int](region.address + Memory.PAGE, 0) != 201 \/ allowed() != with_it then
+            wrong = wrong + 1
+        fi
+    od
+
+    write_line("first: went back 200 times: {wrong} wrong")
+    write(region.address, 0, 200)
+
+    // At each address in turn, so that the kernel maps some of it 2 MB at a time where it had mapped pages.
+    for i in 1::512 do
+        if let m: Return.MARKED = Marks.mark(0w) then
+            Calls.give_back_memory(Calls.take_memory(word(i) * Memory.PAGE), word(i) * Memory.PAGE)
+            Shared.make(0x40_0000w)!
+            Marks.go_back(0)
+        fi
+    od
+
+    Marks.mark(0w)
+    Calls.give_back_memory(region.address, LENGTH)
+    Marks.keep()
+    write_line("first: given back: {allowed() == with_it + LENGTH}")
+
+    let place = Calls.take_memory(Memory.PAGE)
+    let again = Calls.map_shared(region.handle.value, place)
+
+    write_line("first: has it again: {has(again, 200)}")
+    written.reply([])
+si
+
+small(others: Messages.SERVICE) -> Future is
+    let handle = (await others.call([]))!.handles[0]
+
+    write_line("small: can have {if Shared.open(handle)? then "it" else "less than it" fi}")
+si
+
+second(others: Messages.SERVICE) -> Future is
+    let handle = (await others.call([]))!.handles[0]
+    let before = allowed()
+    let region = Shared.open(handle)!
+
+    write_line("second: the first wrote: {has(region.address, 100)}, counts: {before - allowed() == LENGTH}, length: {region.length == LENGTH}")
+    write_line("second: the same again: {Shared.open(handle)!.address == region.address}, {before - allowed() == LENGTH}")
+    fill(region.address, 200)
+    (await others.call([]))!
+
+    // The first ends without answering this.
+    write_line("second: {if let failed: Ghul.Result.ERROR[MESSAGE, Messages.Error] = await others.call([]) then "the first has ended" else "answered" fi}")
+    write_line("second: still has it: {has(region.address, 200)}")
+
+    let place = Calls.take_memory(Memory.PAGE)
+
+    write_line("second: given back: {Calls.give_back_memory(region.address, Memory.PAGE)}, {Calls.give_back_memory(region.address, LENGTH)}, {allowed() + Memory.PAGE == before}")
+    write_line("second: gone: {Calls.map_shared(handle.value, place) == 0w}")
+    Console.flush()
+    write(region.address, 0, 1)
+si
+
+entry() -> Future is
+    case Program.arguments[0]
+    when "first" then await first()
+    when "small" then await small(Program.service("first"))
+    else await second(Program.service("first"))
+    esac
+si

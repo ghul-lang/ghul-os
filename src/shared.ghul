@@ -1,0 +1,57 @@
+// Memory that several programs can use at once. One makes a region, and passes the handle for it to others. The kernel doesn't
+// know what is in it.
+//
+// A region counts in full towards the memory of every program that has it mapped, and lasts for as long as one does. So a program
+// can't have more than it is allowed to by getting memory from another, and the end of one doesn't take the memory from the rest.
+// A handle by itself doesn't keep the memory.
+namespace Shared is
+    /// The right to map a region. Whoever has it can read and write all of it, and pass the right on.
+    ///
+    /// - physical: where it is, `length` bytes of whole pages
+    class REGION(physical: word, length: word): Messages.Thing is
+        super()
+
+        // How many programs have it.
+        _uses: int
+
+        /// Whether its memory was given back, because no program had it any more.
+        is_gone: bool
+
+        /// Called when one more program has it.
+        use_it() is _uses = _uses + 1 si
+
+        /// Called when one doesn't have it any more.
+        leave_it() is
+            _uses = _uses - 1
+
+            if _uses == 0 then
+                is_gone = true
+                Memory.give_back_run(physical, length)
+            fi
+        si
+    si
+
+    /// Where a program has a region.
+    struct VIEW(address: word, region: REGION)
+
+    /// Makes a zeroed region of at least `length` bytes, which has to be more than 0, that `program` can use, or gives null if there
+    /// isn't enough memory.
+    make(program: Programs.PROGRAM, length: word) -> REGION? is
+        if !program.has_room_for(length) then
+            return null
+        fi
+
+        let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+        let physical = Memory.take_run(size)
+
+        if physical == 0w then
+            return null
+        fi
+
+        let region = REGION(physical, size)
+
+        program.view(region)
+
+        region
+    si
+si
