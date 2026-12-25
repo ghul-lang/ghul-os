@@ -1,0 +1,125 @@
+// The runtime library's standard input, which is what is typed at the console that a program was given, a line at a time. If the
+// program was given a service with the name "input", that has the lines instead, such as those of a file.
+//
+// Control-D at the start of a line is the end of the input. Control-C is too, for a program that isn't stopped by it.
+namespace LibraryLines is
+    use Connections.Error
+    use Ghul.Result
+
+    // What was typed and not read, with the ends of its lines, and how much of it has been read.
+    _text: string?
+    _at: int
+
+    _is_ended: bool
+
+    /// Whether the lines come from somewhere else than a keyboard.
+    has_input: bool => Program.handle("input") != 0w
+
+    /// Forgets what is left of a line, and that the input has ended.
+    restart() is
+        _text = null
+        _is_ended = false
+    si
+
+    // Asks for a line if none is left. Gives whether there is one. A line of a session can be undone while it waits here, and what it
+    // opened is closed then. So each time has a connection of its own, or the console would go on waiting to give it a line.
+    _fetch() -> bool is
+        if _is_ended \/ _text? then
+            return !_is_ended
+        fi
+
+        // What was written so far belongs on the screen before a line is typed.
+        Console.flush()
+
+        // The console gives a line only while no program has the keys.
+        if !has_input then
+            LibraryKeys.release()
+        fi
+
+        try
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[string, string]("read_input")
+
+            let connected = Connections.connect(Program.service(if has_input then "input" else "console" fi), operations).result
+
+            if connected? then
+                let connection = connected!
+
+                if let line: Result.OK[string, Error] = connection.call[string, string]("read_input", "").result then
+                    _text = "{line.value}\n"
+                    _at = 0
+                fi
+
+                connection.close()
+            fi
+        catch e: Ghul.Exception
+        yrt
+
+        _is_ended = !_text?
+
+        return !_is_ended
+    si
+
+    // Takes the rest of the text that there is, but for the end of its line.
+    _take() -> string is
+        let text = _text!
+        let result = text.substring(_at, text.length - 1 - _at)
+
+        _text = null
+
+        return result
+    si
+
+    // The runtime library is given the address of a string, or 0 at the end. It is kept here until the next one.
+    _given: string?
+
+    @export("host_lines_read_line")
+    _read_line() -> word is
+        if !_fetch() then
+            return 0w
+        fi
+
+        let line = _take()
+
+        _given = line
+
+        return Memory.address_of(line)
+    si
+
+    @export("host_lines_read_to_end")
+    _read_to_end() -> word is
+        let all = Text.StringBuilder()
+
+        while _fetch() do
+            all.append(_take()).append('\n')
+        od
+
+        let text = all.to_string()
+
+        _given = text
+
+        return Memory.address_of(text)
+    si
+
+    /// The next character, which stays there, or -1 at the end.
+    peek() -> int => if _fetch() then int(_text![_at]) else -1 fi
+
+    /// Takes the next character, or gives -1 at the end.
+    read() -> int is
+        let result = peek()
+
+        if result >= 0 then
+            _at = _at + 1
+
+            if _at == _text!.length then
+                _text = null
+            fi
+        fi
+
+        return result
+    si
+
+    /// Whether a line is here already. Nothing says so of the console before a line is asked for.
+    has_line() -> bool => !_is_ended /\ (_text? \/ (has_input /\ _fetch()))
+si

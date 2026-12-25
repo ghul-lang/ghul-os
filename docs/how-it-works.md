@@ -201,7 +201,9 @@ Ctrl-C included, and nothing that you type is shown unless the program writes it
 program gives the keyboard back or ends. It also puts the cursor and colors back, and leaves the screen for programs that use all of it. If
 the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it. The shell asks for Ctrl-C to always be a key.
 
-`IO.Keyboard` of the runtime library works this way in a program that has `library/keys/` among its sources.
+`IO.Keyboard` of the runtime library works this way in a program that has `library/keys/` among its sources. The program can also read lines
+from standard input, which are those that you type at the console. Press Ctrl-D at the start of a line to end the input. If whoever starts
+the program gives it a service with the name `input`, the lines come from there instead (`library/keys/lines.ghul`).
 
 ## the console on the screen
 
@@ -259,7 +261,17 @@ If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts
 has 32 MB and a minute.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) with the console's screen and keys
-(`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and no limit on its time.
+(`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and its time isn't limited.
+
+`run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul`). The arguments after the file's name go to the program. If you
+name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
+type, and can use the screen. It can change files, but can only use the directory that its source is in. It can have 512 MB, and its time
+isn't limited. Press Ctrl-C to stop it, or to stop the compiler. If the program ends with a status other than 0, the shell shows it.
+
+`run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
+
+A program doesn't share anything with the lines that you type, so what it defines is gone when it ends. It takes much longer to compile than
+a line, because the compiler has to make the code of the libraries too.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to the mark
@@ -273,9 +285,10 @@ uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the libr
 If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
 stays, and later lines can use what it defined.
 
-The program marks its state before each line. If the line causes a fault, uses all of the stack or memory, calls `exit` or takes longer than a
-minute, or you press Ctrl-C, the program goes back to the mark. The variables then have the values that they had before the line, and later
-lines can't use what the line defined. Changes that it made to files on the disk stay.
+The program marks its state before each line. The program goes back to the mark if the line causes a fault, uses all of the stack or memory,
+calls `exit` or takes longer than a minute, or if you press Ctrl-C. The minute includes the time that the line waits for you to type. The
+variables then have the values that they had before the line, and later lines can't use what the line defined. Changes that it made to files
+on the disk stay.
 
 If a line declares a type again, earlier functions and variables go on using the type as it was. The shell lists those that do.
 
@@ -283,6 +296,7 @@ The commands that start with `:` and the search for names come from the same lib
 doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
 starts a second compiler (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and answers questions about text
 without compiling it to a program. It can have 768 MB. If there isn't enough memory for it, the shell says so and goes on without it.
+If `run` needs that memory to compile a program, the shell stops the second compiler, and starts it again when you next need it.
 
 ## exceptions and faults
 
@@ -301,9 +315,9 @@ function (`common/unwinder.ghul`). It reports faults from the processor in the s
 
 ## building
 
-`tools.sh` finds the compiler, ghul-llvm, ghul-link and ghul-runtime, and lists the variables that you can set to use others. It uses
-`../ghul-runtime` if that is the version it needs, and `../ghul-link` if you have built it. Otherwise it downloads the releases that it names to
-`out/fetched`.
+`tools.sh` finds the compiler, ghul-llvm, ghul-link and ghul-runtime, and lists the variables that you can set to use other versions of
+them. It uses `../ghul-runtime` if that is an unchanged checkout of the release that it names, and `../ghul-link` if you have built it.
+Otherwise it downloads the releases that it names to `out/fetched`.
 
 A new program needs a folder with a `ghul-project.json`. In folders that hold many programs, such as `tests/programs/`, the manifest above
 them has what they share. `projects.sh` checks that every project compiles, and that every source file is in one. `test.sh` runs it too.
