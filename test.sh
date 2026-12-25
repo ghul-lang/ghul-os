@@ -336,7 +336,7 @@ if [[ ${#names[@]} == 0 ]]; then
         names+=("program-$(basename "$file" .ghul)")
     done
 
-    names+=(without-llvm-{several,console,library,program-exception} without-llvm-programs/{hello,awaits,collected,exception,library-names,null-reference})
+    names+=(without-llvm-{several,console,library,program-exception} without-llvm-programs/{hello,awaits,collected,exception,library-names,math,null-reference})
 fi
 
 if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"' _ {}; then

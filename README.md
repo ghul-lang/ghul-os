@@ -136,7 +136,7 @@ it. Set `KVM=1` to make any of them faster.
 | folder | what is in it |
 |---|---|
 | `src/` | the kernel |
-| `machine/x86-64/` | what depends on the processor: starting up, page tables, interrupts |
+| `machine/x86-64/` | what depends on the processor: starting up, page tables, interrupts, and `sin`, `pow` and the like |
 | `program/` | what every program is built with: how it starts, gets memory and calls others |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
 | `services/` | the programs that run the display, the console, the disk and the files, and `first`, which starts them |
