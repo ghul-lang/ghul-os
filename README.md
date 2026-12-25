@@ -137,6 +137,7 @@ it. Set `KVM=1` to make any of them faster.
 | `tools/` | programs that you can call from the shell: the text editor |
 | `compiler/` | building the ghūl compiler as a program for the system |
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file service |
+| `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |
 | `connection/`, `format/` | how programs call each other, and the format of what they send |
 | `files/` | the format of files on a disk, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disks |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
