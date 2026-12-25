@@ -78,7 +78,7 @@ chmod:
     ret
 
 # These stop the program, and name what it asked for. A program can define its own.
-.irp name, fork, execv, waitpid, strdup, $ghul_host_process_begin, $ghul_host_process_add_argument, $ghul_host_process_run, $ghul_host_process_output, $ghul_host_process_error, $ghul_host_process_failure, $ghul_host_stdin_peek, $ghul_host_stdin_read, $ghul_host_stdin_read_line, $ghul_host_stdin_wait, $ghul_host_stdin_pending, $ghul_host_math_floor
+.irp name, fork, execv, waitpid, strdup, $ghul_host_process_begin, $ghul_host_process_add_argument, $ghul_host_process_run, $ghul_host_process_output, $ghul_host_process_error, $ghul_host_process_failure, $ghul_host_stdin_peek, $ghul_host_stdin_read, $ghul_host_stdin_read_line, $ghul_host_stdin_wait, $ghul_host_stdin_pending
 .section .rodata
 9:  .asciz  "the program used \name, which there isn't here"
 .section .text

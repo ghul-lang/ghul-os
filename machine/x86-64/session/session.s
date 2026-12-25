@@ -22,7 +22,6 @@ lacks $ghul_host_file_read
 lacks $ghul_host_file_read_into
 lacks $ghul_host_flush
 lacks $ghul_host_math_atan2
-lacks $ghul_host_math_floor
 lacks $ghul_host_process_add_argument
 lacks $ghul_host_process_begin
 lacks $ghul_host_process_error

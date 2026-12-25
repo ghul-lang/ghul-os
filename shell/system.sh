@@ -24,25 +24,34 @@ RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
 cp "$built/compiler/server.elf" "$tree/compiler-server"
-mkdir -p "$tree"/{line/support,os/services/files}
+mkdir -p "$tree"/{cells,os/shell,os/services}
 cp -r "$root"/{format,connection,library} "$tree/os"
-cp "$root/services/files/files.ghul" "$tree/os/services/files"
-cp "$here"/line/*.ghul "$tree/line/support"
+cp "$root/services/files/files.ghul" "$tree/os/services"
+cp "$here/cells/steps.ghul" "$tree/os/shell"
+cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree/os" -type f ! -name '*.ghul' -delete
 rm -rf "${tree:?}"/os/{format,connection}/tests
 as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
+as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/session.o"
+
+cd "$tree"
 {
-    # A line mostly runs once, and optimizing takes much longer than that saves.
-    sed '/^--optimise$/{n;s/.*/0/}' "$tree/arguments"
-    printf '%s\n' --native-input parts/library.o
-    for name in format connection library services/files; do
-        printf '%s\n' --library-source "${name//\//-}@0.0.0=os/$name"
-    done
-    printf '%s\n' --library-source line@0.0.0=line/support --rtti-roots
-    (cd "$tree" && find os/{format,connection,library,services} -name '*.ghul' | sort)
-    printf '%s\n' line/support/show.ghul line/support/kept.ghul
-} > "$tree/server-arguments"
-{ cat "$tree/server-arguments"; printf '%s\n' -o line/program line/line.ghul; } > "$tree/line-arguments"
+    # Only the first cell has the objects, and each is told where it goes. A line mostly runs once, and optimizing takes
+    # much longer than that saves.
+    sed -e '/^--native-input$/,+1d' -e '/^--x86-base$/,+1d' -e '/^--optimise$/{n;s/.*/0/}' arguments
+    # As `ghul repl` has it: the errors in a form to read, the value of each line for later ones, and without a warning that is
+    # for code that is to be kept.
+    printf '%s\n' --rtti-roots --json-diagnostics --cell-value cell_value --suppress impure-function-argument
+    for name in format connection library services shell; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
+    find os/{format,connection,library,services,shell} -name '*.ghul' | sort
+} > library-arguments
+{ printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE"; cat library-arguments; } > server-arguments
+
+# The program that the lines are loaded into, which is the first cell.
+objects=()
+for file in parts/*.o; do objects+=(--native-input "$file"); done
+"$GHUL_COMPILER" @server-arguments "${objects[@]}" -o cells/start cells/start.ghul > "$built/start.log" 2>&1 || { cat "$built/start.log" >&2; exit 1; }
+cd - > /dev/null
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
 

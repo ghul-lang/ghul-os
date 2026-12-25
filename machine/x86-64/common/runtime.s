@@ -353,6 +353,32 @@ stub $ghul_host_math_sqrt
     sqrtsd  %xmm0, %xmm0
     ret
 
+# double round(double): `value` without its fraction, then with 1 added or taken away if that is on the wrong side of it. One too large for a word has no
+# fraction. The sign stays, for zero.
+.macro rounds name, when, by
+stub $ghul_host_math_\name
+    cvttsd2si %xmm0, %rax
+    movabs  $0x8000000000000000, %rcx
+    cmp     %rcx, %rax
+    je      9f
+    cvtsi2sd %rax, %xmm1
+    .ifnb \when
+    ucomisd %xmm0, %xmm1
+    \when  8f
+    add     $\by, %rax
+    cvtsi2sd %rax, %xmm1
+8:
+    .endif
+    movq    %rcx, %xmm2
+    andpd   %xmm2, %xmm0
+    orpd    %xmm1, %xmm0
+9:  ret
+.endm
+
+rounds truncate
+rounds floor, jbe, -1
+rounds ceiling, jae, 1
+
 # int $ghul_identity_hash(object). An object doesn't move, so its address identifies it. The
 # addresses of objects of one size are alike in their low bits, so they are mixed as MurmurHash3
 # does it.

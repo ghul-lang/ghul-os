@@ -70,29 +70,13 @@ put_tools() (
 )
 export -f put_tools
 
-# run_session <directory> <the program that writes the programs>: the programs of a whole session, one after
-# another, each with the variables that those before it left.
-run_session() {
-    local program
-    rm -rf "${1:?}"; mkdir -p "$1"/{values,programs}
-    "$2" "$here/tests/shell/session-typed" "$1/values" "$1/programs"
-    printf '%s\0' "$1"/programs/*.ghul | xargs -0 -P "${JOBS:-4}" -I{} bash -c '
-        source "$here/tools.sh"
-        build_linux "${1%.ghul}" --rtti-roots "$here"/format/*.ghul "$here/shell/line" "$1"' _ {} || return 1
-
-    for program in "$1"/programs/*.ghul; do "${program%.ghul}"; done > "$1/shown" 2>&1
-    diff "$here/tests/shell/session-expected" "$1/shown"
-}
-export -f run_session
-
 # take_apart <directory>: runs the tests of the shell's source that need no system.
 take_apart() (
     set -e
     source "$here/tools.sh"
     build_linux "$1/calls" "$here/tests/shell/calls"
     build_linux "$1/statements" "$here/tests/shell/statements"
-    build_linux "$1/session" "$here/tests/shell/session"
-    "$1/calls" && "$1/statements" && run_session "$1/session.d" "$1/session"
+    "$1/calls" && "$1/statements"
 )
 export -f take_apart
 

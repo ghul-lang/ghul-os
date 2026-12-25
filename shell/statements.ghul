@@ -1,69 +1,13 @@
-// What a line has in it, found from its tokens. The compiler decides what it means, so this only has to be right
+// Whether what is typed is finished, found from its tokens. The compiler decides what it means, so this only has to be right
 // for text that compiles.
 namespace Shell is
     use Collections.LIST
-    use Collections.SET
-
-    enum StatementKind is
-        // A `use`, or a function or type.
-        USE,
-        DEFINITION,
-        LET,
-        // An expression, or a call, which may have a value.
-        EXPRESSION,
-        // Anything else, such as an assignment or a loop.
-        OTHER
-    si
-
-    class STATEMENT(text: string public, start: int public, kind: StatementKind public, tokens: LIST[SOURCE_TOKEN] public);
+    use Ghul.Repl.SOURCE_TOKEN
+    use Ghul.Repl.SOURCE_TOKENS
 
     class STATEMENTS is
         _OPENERS: ARRAY[string] static => ["is", "if", "do", "case", "try", "val", "(", "[", "{{"]
         _CLOSERS: ARRAY[string] static => ["si", "fi", "od", "esac", "yrt", "lav", ")", "]", "}}"]
-        _DEFINERS: ARRAY[string] static => ["class", "struct", "union", "trait", "enum", "partial", "impl", "namespace"]
-        _OTHERS: ARRAY[string] static => ["for", "while", "do", "assert", "return", "throw", "break", "continue", "yield", "try"]
-
-        /// Gives the statements of some source, in order.
-        of(source: string) -> LIST[STATEMENT] static is
-            let result = LIST[STATEMENT]()
-            let open = LIST[string]()
-            let tokens mut = LIST[SOURCE_TOKEN]()
-            let at_break mut = false
-
-            let finish = () is
-                if tokens.count > 0 then
-                    let start = tokens[0].start
-
-                    result.add(STATEMENT(source.substring(start, tokens[tokens.count - 1].end - start), start, _kind_of(tokens), tokens))
-                    tokens = LIST[SOURCE_TOKEN]()
-                fi
-            si
-
-            for token in SOURCE_TOKENS.of(source) do
-                if token.text =~ "\n" then
-                    at_break = at_break \/ open.count == 0
-                    continue
-                fi
-
-                if open.count == 0 /\ token.text =~ ";" then
-                    finish()
-                    at_break = false
-                    continue
-                fi
-
-                if at_break /\ tokens.count > 0 /\ !_joins(tokens, token) then
-                    finish()
-                fi
-
-                at_break = false
-                tokens.add(token)
-                _track(open, token)
-            od
-
-            finish()
-
-            result
-        si
 
         /// Whether source has to have more after it: a block or a bracket is open, or it ends with an operator.
         is_open(source: string) -> bool static is
@@ -80,180 +24,6 @@ namespace Shell is
             open.count > 0 \/ (last? /\ last.text !~ ";" /\ _wants_more(last))
         si
 
-        /// Gives the names in some source, with those in the parts of text that are in braces. Those after a dot
-        /// are left out, because they are members of something.
-        names_in(source: string) -> LIST[string] static is
-            let result = LIST[string]()
-            let is_member mut = false
-
-            for token in SOURCE_TOKENS.of(source) do
-                if token.is_word then
-                    if !is_member then
-                        result.add(token.text)
-                    fi
-                elif token.text[0] == '"' then
-                    _names_in_text(result, token.text)
-                elif !(token.text[0].is_digit \/ "()[]{{}},;@'\n".index_of(token.text[0]) >= 0) /\ !token.text.ends_with('.') then
-                    // An operator is a name too.
-                    result.add(token.text)
-                fi
-
-                is_member = token.text.ends_with('.') /\ !token.text.ends_with("..")
-            od
-
-            result
-        si
-
-        /// Gives the names in a definition that aren't its own, as those of what it takes and has are.
-        names_in_definition(definition: STATEMENT) -> LIST[string] static is
-            let own = SET[string]()
-            let tokens = definition.tokens
-
-            for i in 0..tokens.count - 1 do
-                if tokens[i].is_word /\ tokens[i + 1].text =~ ":" then
-                    own.add(tokens[i].text)
-                fi
-            od
-
-            names_in(definition.text) |> Ghul.Pipes.filter(n => !own.contains(n)) |> LIST()
-        si
-
-        /// Whether a definition is a function, which can use variables.
-        is_function(definition: STATEMENT) -> bool static => !_has(_DEFINERS, definition.tokens[_after_pragmas(definition.tokens)].text)
-
-        _names_in_text(names: LIST[string], text: string) static is
-            let i mut = 1
-
-            while i < text.length do
-                if text[i] == '\\' \/ (text[i] == '{' /\ i + 1 < text.length /\ text[i + 1] == '{') then
-                    i = i + 2
-                elif text[i] == '{' then
-                    let end = SOURCE_TOKENS.after_interpolation(text, i + 1)
-
-                    names.add_range(names_in(text.substring(i + 1, end - i - 2)))
-                    i = end
-                else
-                    i = i + 1
-                fi
-            od
-        si
-
-        /// What a definition is replaced by another with: its kind of thing and its name, and for an operator what it
-        /// takes too, because there are often several.
-        name_of(definition: STATEMENT) -> string static is
-            let tokens = definition.tokens
-            let first = _after_pragmas(tokens)
-
-            if _has(["impl", "partial", "namespace"], tokens[first].text) then
-                return _until(tokens, first, "is")
-            elif _has(_DEFINERS, tokens[first].text) /\ first + 1 < tokens.count then
-                return tokens[first + 1].text
-            elif tokens[first].is_word then
-                return tokens[first].text
-            fi
-
-            let end = _after_brackets(tokens, first + 1)
-
-            tokens |> Ghul.Pipes.skip(first) |> Ghul.Pipes.take(end - first) |> Ghul.Pipes.map(t => t.text) |> Ghul.Pipes.join(" ")
-        si
-
-        /// Whether a definition adds to something else, so that nothing names it.
-        adds_to_another(definition: STATEMENT) -> bool static =>
-            _has(["impl", "partial", "namespace"], definition.tokens[_after_pragmas(definition.tokens)].text)
-
-        _until(tokens: LIST[SOURCE_TOKEN], from: int, end: string) -> string static =>
-            tokens |> Ghul.Pipes.skip(from) |> Ghul.Pipes.take_while(t => t.text !~ end) |> Ghul.Pipes.map(t => t.text) |> Ghul.Pipes.join(" ")
-
-        /// Gives the variables that a `let` declares, and whether each can be assigned to.
-        variables_of(`let: STATEMENT) -> LIST[(name: string, is_mutable: bool)] static is
-            let result = LIST[(name: string, is_mutable: bool)]()
-            let tokens = `let.tokens
-            let i mut = _after_pragmas(tokens) + 1
-
-            while i < tokens.count do
-                // Up to the comma before the next one, if there is any.
-                let end = _after_clause(tokens, i)
-
-                if tokens[i].text =~ "(" then
-                    let close = _after_brackets(tokens, i)
-
-                    for j in i..close do
-                        if tokens[j].is_word /\ tokens[j].text !~ "mut" /\ tokens[j].text !~ "_" then
-                            result.add((_spelled(tokens[j]), j + 1 < close /\ tokens[j + 1].text =~ "mut"))
-                        fi
-                    od
-                elif tokens[i].is_word then
-                    let is_mutable = tokens |> Ghul.Pipes.skip(i) |> Ghul.Pipes.take(end - i) |> Ghul.Pipes.take_while(t => t.text !~ "=") |> Ghul.Pipes.any(t => t.text =~ "mut")
-
-                    result.add((_spelled(tokens[i]), is_mutable))
-                fi
-
-                i = end + 1
-            od
-
-            result
-        si
-
-        _spelled(token: SOURCE_TOKEN) -> string static => if token.is_escaped then "`{token.text}" else token.text fi
-
-        _after_clause(tokens: LIST[SOURCE_TOKEN], from: int) -> int static is
-            let open = LIST[string]()
-            let i mut = from
-
-            while i < tokens.count /\ !(open.count == 0 /\ tokens[i].text =~ ",") do
-                _track(open, tokens[i])
-                i = i + 1
-            od
-
-            i
-        si
-
-        // Whether a line that starts with `next` goes on with a statement.
-        _joins(before: LIST[SOURCE_TOKEN], next: SOURCE_TOKEN) -> bool static is
-            if next.text[0] == '.' \/ next.text[0] == '?' \/ next.text =~ "|>" \/ next.text =~ "&|>" then
-                return true
-            fi
-
-            // A pragma belongs to what comes after it.
-            if before[0].text =~ "@" /\ _is_pragma(before) then
-                return true
-            fi
-
-            _wants_more(before[before.count - 1])
-        si
-
-        // `@`, a name with dots in it, and maybe something in brackets.
-        _is_pragma(tokens: LIST[SOURCE_TOKEN]) -> bool static is
-            let i mut = 1
-
-            while i < tokens.count /\ (tokens[i].is_word \/ tokens[i].text =~ ".") do
-                i = i + 1
-            od
-
-            i == tokens.count \/ (tokens[i].text =~ "(" /\ _after_brackets(tokens, i) == tokens.count)
-        si
-
-        // Where what follows a bracket's partner is.
-        _after_brackets(tokens: LIST[SOURCE_TOKEN], from: int) -> int static is
-            let open = LIST[string]()
-            let i mut = from
-
-            do
-                if i >= tokens.count then
-                    break
-                fi
-
-                _track(open, tokens[i])
-                i = i + 1
-
-                if open.count == 0 then
-                    break
-                fi
-            od
-
-            i
-        si
-
         // An operator or a comma, but not `x!` or `x?`.
         _wants_more(token: SOURCE_TOKEN) -> bool static is
             let first = token.text[0]
@@ -268,7 +38,7 @@ namespace Shell is
                 return
             fi
 
-            if _has(_OPENERS, token.text) then
+            if _OPENERS |> Ghul.Pipes.any(o => o =~ token.text) then
                 open.add(token.text)
                 return
             fi
@@ -287,76 +57,5 @@ namespace Shell is
                 fi
             od
         si
-
-        _after_pragmas(tokens: LIST[SOURCE_TOKEN]) -> int static is
-            let start mut = 0
-
-            while start + 1 < tokens.count /\ tokens[start].text =~ "@" do
-                start = start + 2
-
-                while start + 1 < tokens.count /\ tokens[start].text =~ "." do
-                    start = start + 2
-                od
-
-                if start < tokens.count /\ tokens[start].text =~ "(" then
-                    start = _after_brackets(tokens, start)
-                fi
-            od
-
-            start
-        si
-
-        _kind_of(tokens: LIST[SOURCE_TOKEN]) -> StatementKind static is
-            let start = _after_pragmas(tokens)
-
-            if start >= tokens.count then
-                return StatementKind.OTHER
-            fi
-
-            let first = tokens[start]
-
-            if !first.is_escaped then
-                if first.text =~ "use" then
-                    // `use x = file` closes it when the block ends, and is a statement.
-                    return StatementKind.USE
-                elif first.text =~ "let" then
-                    return StatementKind.LET
-                elif _has(_DEFINERS, first.text) then
-                    return StatementKind.DEFINITION
-                elif _has(_OTHERS, first.text) then
-                    return StatementKind.OTHER
-                fi
-            fi
-
-            // A name, then brackets, then what makes it a function: `=>`, `is` or `->`.
-            let next mut = start + 1
-
-            if next < tokens.count /\ tokens[next].text =~ "[" then
-                next = _after_brackets(tokens, next)
-            fi
-
-            if first.text !~ "(" /\ next < tokens.count /\ tokens[next].text =~ "(" then
-                let after = _after_brackets(tokens, next)
-
-                if after < tokens.count /\ (tokens[after].text =~ "=>" \/ tokens[after].text =~ "is" \/ tokens[after].text =~ "->") then
-                    return StatementKind.DEFINITION
-                fi
-            fi
-
-            // An assignment, or a loop with a label.
-            let open = LIST[string]()
-
-            for token in tokens |> Ghul.Pipes.skip(start) do
-                if open.count == 0 /\ (token.text =~ "=" \/ token.text =~ ":") then
-                    return StatementKind.OTHER
-                fi
-
-                _track(open, token)
-            od
-
-            StatementKind.EXPRESSION
-        si
-
-        _has(words: ARRAY[string], word: string) -> bool static => words |> Ghul.Pipes.any(w => w =~ word)
     si
 si

@@ -1,0 +1,108 @@
+// Reads what the compiler writes about a cell. ghul-cli has the same for Linux, in host/src/cell_report.ghul and
+// host/src/compiler_diagnostics.ghul.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Ghul.Repl.CELL_DIAGNOSTIC
+    use Ghul.Repl.CELL_LOCATION
+    use Ghul.Repl.CELL_RELATED
+    use Json.Value
+
+    /// What the compiler says of a cell that it made.
+    ///
+    /// - exports: the names that later cells can use
+    /// - functions: those that are of functions
+    /// - value_type: the type of the value it ends with, if it does
+    /// - replaced: for each type that it declares again, the names in earlier cells that use the earlier one
+    class CELL_REPORT(exports: LIST[string], functions: LIST[string], value_type: string?, replaced: MAP[string, LIST[string]]) is
+        /// Reads the part of a report that is about one cell.
+        read(report: string, name: string) -> CELL_REPORT static is
+            for cell in _items(_member(Json.parse(report), "cells")) do
+                if _text(cell, "cell") =~ name then
+                    let replaced = MAP[string, LIST[string]]()
+
+                    for each in _items(_member(cell, "replaced")) do
+                        if let of = _text(each, "name") then
+                            replaced[of] = _texts(each, "users")
+                        fi
+                    od
+
+                    return CELL_REPORT(_texts(cell, "exports"), _texts(cell, "functions"), _text(cell, "type"), replaced)
+                fi
+            od
+
+            CELL_REPORT(LIST[string](), LIST[string](), null, MAP[string, LIST[string]]())
+        si
+    si
+
+    /// The errors and warnings in what the compiler wrote, which are JSON, one on each line. Other lines are messages, but for
+    /// those that say how the build went.
+    diagnostics_in(output: string) -> LIST[CELL_DIAGNOSTIC] is
+        let result = LIST[CELL_DIAGNOSTIC]()
+
+        for line in output.split(['\n']) do
+            let text = line.trim()
+
+            if text.starts_with("{{") then
+                result.add(_diagnostic(Json.parse(text)))
+            elif text.length > 0 /\ !text.starts_with("***") /\ !text.starts_with("!!!") /\ !text.starts_with(COMPILER.DONE) then
+                result.add(CELL_DIAGNOSTIC.note(text))
+            fi
+        od
+
+        result
+    si
+
+    _diagnostic(value: Value) -> CELL_DIAGNOSTIC is
+        let at = _location(value)
+        let related = LIST[CELL_RELATED]()
+
+        for each in _items(_member(value, "related")) do
+            let there = _location(each)
+
+            // Advice has the place of what it is about.
+            related.add(CELL_RELATED(_text(each, "message") ?? "", if there? /\ at? /\ there.render() =~ at.render() then null else there fi))
+        od
+
+        let severity = _text(value, "severity") ?? "error"
+
+        CELL_DIAGNOSTIC(at, if severity =~ "warning" then "warn" else severity fi, _text(value, "code"), _text(value, "message") ?? "", related)
+    si
+
+    _location(value: Value) -> CELL_LOCATION? =>
+        if let path = _text(value, "path") then
+            CELL_LOCATION(path, _number(value, "start_line"), _number(value, "start_column"), _number(value, "end_line"), _number(value, "end_column"))
+        else
+            null
+        fi
+
+    _member(value: Value, name: string) -> Value? is
+        if let object: Value.OBJECT = value then
+            for member in object.fields do
+                if member.key =~ name then
+                    return member.value
+                fi
+            od
+        fi
+
+        null
+    si
+
+    _items(value: Value?) -> Value{} => if let array: Value.ARRAY = value then array.items else [] fi
+
+    _text(value: Value, name: string) -> string? => if let text: Value.STRING = _member(value, name) then text.value else null fi
+
+    _texts(value: Value, name: string) -> LIST[string] is
+        let result = LIST[string]()
+
+        for item in _items(_member(value, name)) do
+            if let text: Value.STRING = item then
+                result.add(text.value)
+            fi
+        od
+
+        result
+    si
+
+    _number(value: Value, name: string) -> int => if let number: Value.NUMBER = _member(value, name) then int(number.value) else 0 fi
+si

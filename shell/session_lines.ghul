@@ -1,0 +1,210 @@
+// Runs each line as a cell of one session. The compiler makes its code, and the program that the session is in loads and
+// runs that. What the lines share, and what each can use, is worked out by the code that `ghul repl` has for it.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Repl.CELL_REPLY
+    use Ghul.Repl.CELL_REQUEST
+    use Ghul.Repl.LOADED_CELL
+    use Ghul.Result
+    use IO.Std.write_line
+    use Text.Encoding
+
+    /// - files: the shell's own files
+    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS): Runner is
+        // What the compiler and the libraries are in, and all that the compiler can reach.
+        SYSTEM: string static => "system"
+
+        // Where the cells are in there, and the first of them, which is the program that the session is in.
+        CELLS: string static => "cells"
+        START: string static => "start"
+
+        // The arguments for the libraries, and those for a cell.
+        LIBRARIES: string static => "library-arguments"
+        ARGUMENTS: string static => "cell-arguments"
+
+        // For a compiler that is started for one line, when the one that stays running can't compile it.
+        BUILD_MEMORY: word static => 0x4800_0000w
+        BUILD_MILLISECONDS: word static => 120_000w
+
+        // Where the code of the first line goes, and how far apart they are. The program is before that, and its heap after.
+        FIRST: word static => 0x80_1000_0000w
+        APART: word static => 0x100_0000w
+
+        _session: Ghul.Repl.SESSION
+        _program: SESSION_PROGRAM
+        _output: OUTPUT
+
+        // It needs time before it can compile the first line, so it is started before there is one.
+        _compiler: COMPILER
+
+        // The lines whose code the program has, which each later one is compiled with.
+        _cells: LIST[string]
+
+        // How many lines have had an address.
+        _count: int
+        _libraries: string?
+
+        init(..) is
+            _session = Ghul.Repl.SESSION()
+            // Functions of one name from several lines are overloads.
+            _session.records_steps = true
+            _program = SESSION_PROGRAM(tools, "{SYSTEM}/{CELLS}/{START}")
+            _output = OUTPUT()
+            _compiler = COMPILER(tools, SYSTEM)
+            _cells = LIST[string]()
+            Concurrency.detach(_compiler.start())
+        si
+
+        _path(name: string) -> string => "{SYSTEM}/{CELLS}/{name}"
+
+        run(source: string) -> Future is
+            if let why = await _run(source) then
+                write_line("the line can't be run: {why}")
+            fi
+        si
+
+        // Gives what is wrong with the system, if that is why the line can't run.
+        _run(source: string) -> Future[string?] is
+            let request mut = _session.prepare(source)
+            let compiled mut = await _compile(request)
+
+            if !compiled.is_made /\ _session.drop_failed_imports(request, compiled.diagnostics).count > 0 then
+                request = _session.prepare(source)
+                compiled = await _compile(request)
+            fi
+
+            if !compiled.is_made then
+                _show(source, request, CELL_REPLY(compiled.diagnostics, null))
+
+                return if compiled.diagnostics.count == 0 then compiled.problem ?? "the compiler doesn't say why" else compiled.problem fi
+            fi
+
+            let report = await _report(request.name)
+
+            if let failed: Result.ERROR[CELL_REPORT, string] = report then
+                return failed.error
+            fi
+
+            let ran = await _program.run(Steps.Step(_path(request.name), report!.value_type ?? ""))
+
+            case ran
+            when ended: Result.ERROR[Steps.Outcome, string] then
+                await _forget()
+                write_line("the session {ended.error}, and what it had is gone")
+            when ok: Result.OK[Steps.Outcome, string] then
+                if !ok.value.is_loaded then
+                    return ok.value.problem
+                elif ok.value.problem.length > 0 then
+                    // What it defines isn't kept.
+                    _show(source, request, CELL_REPLY(compiled.diagnostics, null))
+                    write_line("Unhandled exception. {ok.value.problem}")
+                else
+                    _cells.add(request.name)
+                    _show(source, request, CELL_REPLY(compiled.diagnostics, LOADED_CELL(report!.exports, report!.functions)))
+                    _show_replaced(request, report!)
+                fi
+            esac
+
+            return null
+        si
+
+        // Has the session take a line, or not if the reply has nothing that was loaded, and shows what the compiler said.
+        _show(source: string, request: CELL_REQUEST, reply: CELL_REPLY) is
+            let outcome = _session.accept(request, reply)
+            let label = Ghul.Repl.cell_label_for(_session.label_of(request.index))
+
+            for line in Ghul.Repl.DIAGNOSTIC_VIEW.lines(outcome.records, label, source, null) do
+                write_line(line)
+            od
+        si
+
+        // Says what still uses a type as it was before the line declared it again.
+        _show_replaced(request: CELL_REQUEST, report: CELL_REPORT) is
+            for name in request.carried_names do
+                if report.replaced.contains_key(name) /\ report.replaced[name].count > 0 then
+                    write_line("still using previous {name}: {report.replaced[name] |> Ghul.Pipes.join(", ")}")
+                fi
+            od
+        si
+
+        // Starts again with nothing, for a program that has nothing yet.
+        _forget() -> Future is
+            _session.forget_cells()
+            _cells.clear()
+        si
+
+        _compile(request: CELL_REQUEST) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC], problem: string?)] is
+            let none = LIST[Ghul.Repl.CELL_DIAGNOSTIC]()
+
+            if !_libraries? then
+                case await FileSystems.read_all(files, "{SYSTEM}/{LIBRARIES}", 0x10_0000)
+                when failed: Result.ERROR[LIST[ubyte], Error] then
+                    return (is_made = false, diagnostics = none, problem = "{failed.error}")
+                when ok: Result.OK[LIST[ubyte], Error] then
+                    _libraries = Encoding.utf8.get_string(ok.value |> ARRAY())
+                esac
+            fi
+
+            let address = FIRST + word(_count) * APART
+
+            _count = _count + 1
+
+            let names = LIST[string]([START])
+
+            names.add_range(_cells)
+            names.add(request.name)
+
+            let sources = names |> Ghul.Pipes.map(name => "{CELLS}/{name}.ghul") |> Ghul.Pipes.join("\n")
+            let arguments =
+                "--cell-link\n{_cells.count + 1}\n--x86-base\n0x{long(address):x}\n{_libraries}-o\n{CELLS}/{request.name}\n{sources}\n"
+
+            if let why = await _write("{_path(request.name)}.ghul", request.source) ?? await _write("{SYSTEM}/{ARGUMENTS}", arguments) then
+                return (is_made = false, diagnostics = none, problem = why)
+            fi
+
+            let made = await _compiler.compile(ARGUMENTS)
+
+            if made? then
+                return (is_made = made.is_made, diagnostics = diagnostics_in(made.report), problem = null)
+            fi
+
+            _output.clear()
+
+            let problem = await tools.start(
+                "{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, _output.service))
+            let diagnostics = diagnostics_in(await _output.take())
+
+            return (is_made = !problem?, diagnostics = diagnostics, problem = if problem? /\ diagnostics.count == 0 then "the compiler {problem}" else null fi)
+        si
+
+        _report(name: string) -> Future[Result[CELL_REPORT, string]] is
+            return case await FileSystems.read_all(files, "{_path(name)}.cells.json", 0x10_0000)
+            when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("what the compiler says of it can't be read: {failed.error}")
+            when ok: Result.OK[LIST[ubyte], Error] then Result.OK(CELL_REPORT.read(Encoding.utf8.get_string(ok.value |> ARRAY()), name))
+            esac
+        si
+
+        _write(path: string, text: string) -> Future[string?] is
+            let bytes = Encoding.utf8.get_bytes(text) |> LIST()
+
+            // The first time it isn't there, which is an error that doesn't matter.
+            await files.remove(path)
+
+            let at mut = 0
+
+            while at < bytes.count do
+                let some = bytes |> Ghul.Pipes.skip(at) |> Ghul.Pipes.take(FileSystems.MOST_BYTES) |> LIST()
+
+                if let failed: Result.ERROR[int, Error] = await files.write(path, long(at), some) then
+                    return "{failed.error}"
+                fi
+
+                at = at + some.count
+            od
+
+            return null
+        si
+    si
+si

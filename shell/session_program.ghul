@@ -1,0 +1,129 @@
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+    use Steps.Outcome
+    use Steps.Step
+
+    /// The program that a session is in, which asks this for each line to run.
+    ///
+    /// - path: where the program is
+    class SESSION_PROGRAM(tools: TOOLS, path: string) is
+        // What it and all that the lines made can use.
+        MEMORY: word static => 0x1000_0000w
+
+        // How long a line can take.
+        MILLISECONDS: int static => 60_000
+
+        _service: SERVICE
+        _program: Programs.PROGRAM?
+
+        // What it waits for, and the line that is waiting for it.
+        _wants: Future[Result[Step, Error]]?
+        _step: Step?
+
+        // Who waits to be told how a line went.
+        _ran: Future[Result[Outcome, string]]?
+        _is_late: bool
+
+        init(..) is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[Outcome, Step](Steps.NEXT, (client, outcome) => _next(outcome))
+            _service = port.service(1w)
+            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+        si
+
+        is_running: bool => _program?
+
+        _start() -> Future[string?] is
+            let result = await tools.begin(path, [], USES("", true, MEMORY, 0w, tools.console), [(name = "session", service = _service)])
+
+            if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = result then
+                return failed.error.why
+            fi
+
+            _program = result!
+            Concurrency.detach(_watch(result!))
+
+            return null
+        si
+
+        _watch(program: Programs.PROGRAM) -> Future is
+            let ending = await program.wait()
+
+            _program = null
+            _wants = null
+            _step = null
+
+            _finish(
+                Result.ERROR(
+                    case ending
+                    when e: Programs.Ending.EXITED then "ended with {e.status}"
+                    when s: Programs.Ending.STOPPED then if _is_late then "was stopped: the line took too long" else "was stopped" fi
+                    esac))
+        si
+
+        _finish(result: Result[Outcome, string]) is
+            if let ran = _ran then
+                _ran = null
+                ran.set_result(result)
+            fi
+        si
+
+        _next(outcome: Outcome) -> Future[Result[Step, Error]] is
+            let step = Future[Result[Step, Error]]()
+
+            _wants = step
+
+            // The first time, it says how nothing went.
+            if _step? then
+                _send()
+            else
+                _finish(Result.OK(outcome))
+            fi
+
+            return await step
+        si
+
+        _send() is
+            if let step = _step, wants = _wants then
+                _step = null
+                _wants = null
+                wants.set_result(Result.OK(step))
+            fi
+        si
+
+        _stop_late(ran: Future[Result[Outcome, string]]) -> Future is
+            await Concurrency.sleep(MILLISECONDS)
+
+            if let program = _program /\ _ran? /\ _ran == ran then
+                _is_late = true
+                program.stop()
+            fi
+        si
+
+        /// Runs a line, starting the program first if there isn't one. Gives how it went, or how the program ended.
+        run(step: Step) -> Future[Result[Outcome, string]] is
+            if !_program? then
+                if let why = await _start() then
+                    return Result.ERROR(why)
+                fi
+            fi
+
+            let ran = Future[Result[Outcome, string]]()
+
+            _ran = ran
+            _is_late = false
+            _step = step
+            _send()
+            Concurrency.detach(_stop_late(ran))
+
+            return await ran
+        si
+    si
+si

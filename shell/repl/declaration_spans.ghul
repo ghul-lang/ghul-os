@@ -1,7 +1,123 @@
-// Splits source into words, literals, brackets and operators, without needing a compiler. This is a copy of
-// what `ghul repl` uses, from repl/src/declaration_spans.ghul in ghul-cli.
-namespace Shell is
+// A copy of repl/src/declaration_spans.ghul in ghul-cli 13.5.0, which `ghul repl` uses.
+namespace Ghul.Repl is
     use Collections.LIST
+
+    // A type declared at the top level of a cell, or a partial or impl
+    // block adding to one: what it is, the type it names, and where its
+    // text runs, as character offsets into the cell, end exclusive.
+    class DECLARATION(kind: string, name: string, start: int, end: int) is
+        is_extension: bool => kind =~ "partial" \/ kind =~ "impl"
+
+        text_in(source: string) -> string => source.substring(start, end - start)
+    si
+
+    // Finds the top-level type declarations in the text of a cell that
+    // compiled. Compiled text is complete, so every block keyword has its
+    // closer and counting them finds where each declaration ends; this is
+    // not a parser, and says nothing useful about text that did not
+    // compile.
+    class DECLARATION_SPANS is
+        _TYPE_KINDS: ARRAY[string] static => ["class", "struct", "union", "trait", "enum", "partial", "impl"]
+        _OPENERS: ARRAY[string] static => ["is", "if", "do", "case", "try", "val", "(", "["]
+        _CLOSERS: ARRAY[string] static => ["si", "fi", "od", "esac", "yrt", "lav", ")", "]"]
+
+        of(source: string) -> Collections.List[DECLARATION] static is
+            let tokens = SOURCE_TOKENS.of(source)
+            let result = LIST[DECLARATION]()
+
+            let i mut = 0
+            let pragma_start mut = -1
+
+            while i < tokens.count do
+                let token = tokens[i]
+
+                if token.text =~ "\n" \/ token.text =~ ";" then
+                    i = i + 1
+                    continue
+                fi
+
+                if token.text =~ "@" then
+                    if pragma_start < 0 then
+                        pragma_start = token.start
+                    fi
+
+                    i = _statement_end(tokens, i)
+                    continue
+                fi
+
+                let start = if pragma_start >= 0 then pragma_start else token.start fi
+                pragma_start = -1
+
+                let end = _statement_end(tokens, i)
+
+                if _contains(_TYPE_KINDS, token.text) /\ !token.is_escaped then
+                    if let name = _target_name(tokens, i, end) then
+                        result.add(DECLARATION(token.text, name, start, tokens[end - 1].end))
+                    fi
+                fi
+
+                i = end
+            od
+
+            return result
+        si
+
+        // One past the last token of the statement starting at `i`: the
+        // first line break or `;` outside any bracket or block.
+        _statement_end(tokens: LIST[SOURCE_TOKEN], i: int) -> int static is
+            let depth mut = 0
+            let j mut = i
+
+            while j < tokens.count do
+                let token = tokens[j]
+
+                if !token.is_escaped then
+                    if _contains(_OPENERS, token.text) then
+                        depth = depth + 1
+                    elif _contains(_CLOSERS, token.text) then
+                        depth = depth - 1
+                    elif depth == 0 /\ (token.text =~ "\n" \/ token.text =~ ";") then
+                        return j
+                    fi
+                fi
+
+                j = j + 1
+            od
+
+            return j
+        si
+
+        // The type a declaration names: the word after its keyword, or for
+        // an impl block the word after `for`.
+        _target_name(tokens: LIST[SOURCE_TOKEN], i: int, end: int) -> string? static is
+            let kind = tokens[i].text
+            let j mut = i + 1
+
+            if kind =~ "impl" then
+                while j < end /\ !(tokens[j].text =~ "for" /\ !tokens[j].is_escaped) do
+                    j = j + 1
+                od
+
+                j = j + 1
+            fi
+
+            if j < end /\ tokens[j].is_word then
+                return tokens[j].text
+            fi
+
+            return null
+        si
+
+        _contains(words: ARRAY[string], word: string) -> bool static is
+            for w in words do
+                if w =~ word then
+                    return true
+                fi
+            od
+
+            return false
+        si
+    si
 
     // A word, a number, a string or character literal, a bracket or brace,
     // `;`, `,`, `@`, a run of operator characters or a line break, with
@@ -88,7 +204,7 @@ namespace Shell is
                 elif c == '{' /\ _at(source, i + 1, '{') then
                     i = i + 2
                 elif c == '{' then
-                    i = after_interpolation(source, i + 1)
+                    i = _after_interpolation(source, i + 1)
                 else
                     i = i + 1
                 fi
@@ -97,7 +213,7 @@ namespace Shell is
             return i
         si
 
-        after_interpolation(source: string, start: int) -> int static is
+        _after_interpolation(source: string, start: int) -> int static is
             let i mut = start
             let depth mut = 0
 

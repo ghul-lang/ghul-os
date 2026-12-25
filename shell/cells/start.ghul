@@ -1,0 +1,52 @@
+// The program that a session is in, which is its first cell. The shell compiles each line as another cell, and this loads and
+// runs it here, so that everything the lines made stays as it is.
+use default
+use Concurrency.Future
+use Ghul.Result
+
+run_step(files: FileSystems.Directory, step: Steps.Step) -> Future[Steps.Outcome] is
+    let loaded = await FileSystems.load(files, step.path)
+
+    if let failed: Result.ERROR[Programs.FILE, Connections.Error] = loaded then
+        return Steps.Outcome(false, "{failed.error}")
+    fi
+
+    let file = loaded!
+    let addition = Additions.load(file)
+
+    file.close()
+
+    if let refused: Result.ERROR[Additions.ADDITION, Programs.Refusal] = addition then
+        return Steps.Outcome(false, refused.error.why)
+    fi
+
+    Console.value_label = if step.value_type.length > 0 then "{step.value_type}: " else "" fi
+
+    try
+        addition!.run()
+    catch e: Ghul.Exception
+        return Steps.Outcome(true, "{e.get_type()}: {e.message}")
+    yrt
+
+    return Steps.Outcome(true, "")
+si
+
+run_steps() -> Future is
+    let files = (await FileSystems.connect(Program.service("files")))!
+    let shell = (await Steps.connect(Program.service("session")))!
+    let outcome mut = Steps.Outcome(true, "")
+
+    do
+        case await Steps.next(shell, outcome)
+        when ok: Result.OK[Steps.Step, Connections.Error] then
+            outcome = await run_step(files, ok.value)
+            Console.flush()
+        when failed: Result.ERROR[Steps.Step, Connections.Error] then
+            // The shell has ended, unless something is wrong.
+            write_line("the session can't get a line: {failed.error}")
+            return
+        esac
+    od
+si
+
+Concurrency.run(run_steps)
