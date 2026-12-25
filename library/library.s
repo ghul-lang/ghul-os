@@ -19,6 +19,7 @@ same write, host_write_file
 same lseek, host_seek
 same ftruncate, host_set_length
 same close, host_close
+same rename, host_replace
 same malloc, host_take_block
 same free, host_give_back_block
 
