@@ -9,7 +9,8 @@ namespace Terminals is
     ///
     /// - history: the lines that the arrows go through, which this one is added to
     /// - ends_at_tab: whether Tab ends it too
-    class READING(client: CLIENT, draft: Draft, history: HISTORY, ends_at_tab: bool) is
+    /// - is_input: whether control-D at its start is the end of what the program reads
+    class READING(client: CLIENT, draft: Draft, history: HISTORY, ends_at_tab: bool, is_input: bool) is
         line: Future[Ghul.Result[Typed, Error]]
 
         init(..) is line = Future[Ghul.Result[Typed, Error]]() si
@@ -160,14 +161,20 @@ namespace Terminals is
             fi
         si
 
-        read_line(client: CLIENT, prompt: string, is_kept: bool) -> Future[Ghul.Result[string, Error]] is
-            return case await _read(READING(client, Draft(prompt, "", ""), if is_kept then _history_of(client) else HISTORY() fi, false))
+        read_line(client: CLIENT, prompt: string, is_kept: bool) -> Future[Ghul.Result[string, Error]] =>
+            _read_text(READING(client, Draft(prompt, "", ""), if is_kept then _history_of(client) else HISTORY() fi, false, false))
+
+        read_input(client: CLIENT, prompt: string) -> Future[Ghul.Result[string, Error]] =>
+            _read_text(READING(client, Draft(prompt, "", ""), HISTORY(), false, true))
+
+        _read_text(reading: READING) -> Future[Ghul.Result[string, Error]] is
+            return case await _read(reading)
             when ok: Ghul.Result.OK[Typed, Error] then Ghul.Result.OK("{ok.value.before}{ok.value.after}")
             when failed: Ghul.Result.ERROR[Typed, Error] then Ghul.Result.ERROR(failed.error)
             esac
         si
 
-        edit_line(client: CLIENT, draft: Draft) -> Future[Ghul.Result[Typed, Error]] => _read(READING(client, draft, _history_of(client), true))
+        edit_line(client: CLIENT, draft: Draft) -> Future[Ghul.Result[Typed, Error]] => _read(READING(client, draft, _history_of(client), true, false))
 
         _read(reading: READING) -> Future[Ghul.Result[Typed, Error]] is
             let client = reading.client
@@ -397,11 +404,27 @@ namespace Terminals is
         si
 
         _key(value: ubyte) is
-            if value == 9ub /\ _readers[0].ends_at_tab /\ _typed.is_between_keys then
+            if value == 4ub /\ _readers[0].is_input /\ _typed.is_between_keys /\ _typed.is_empty then
+                _end_input()
+            elif value == 9ub /\ _readers[0].ends_at_tab /\ _typed.is_between_keys then
                 _finish(false)
             elif _typed.key(value) then
                 _finish(true)
             fi
+        si
+
+        // Tells the program that asked first that there is no more.
+        _end_input() is
+            let reading = _readers[0]
+
+            _put("\n")
+            _readers.remove_at(0)
+
+            if _readers.count > 0 then
+                _ask()
+            fi
+
+            reading.line.set_result(Ghul.Result.ERROR(ENDED))
         si
 
         // Gives the line to the program that asked first.
@@ -477,6 +500,7 @@ namespace Terminals is
         operations.operation[Picture, int]("show", (client, picture) => _showed(terminal.show(client, picture), picture))
         operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
         operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
+        operations.operation[string, string]("read_input", (client, prompt) => terminal.read_input(client, prompt))
         operations.operation[Draft, Typed]("edit_line", (client, draft) => terminal.edit_line(client, draft))
         operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
         operations.operation[bool, int]("take_keys", (client, keeps_control_c) => Future.from_result(terminal.take_keys(client, keeps_control_c)))
