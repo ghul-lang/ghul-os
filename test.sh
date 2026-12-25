@@ -260,6 +260,10 @@ check() {
 
     # The firmware writes to the same port first.
     serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+
+    # What the editor of a line leaves on the terminal, without each step of the typing.
+    [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
+
     serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
     for line in "${expected[@]}"; do

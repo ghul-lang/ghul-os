@@ -1,55 +1,64 @@
-// Runs a program in an address space of its own, without the kernel's privileges. It gets
-// everything else it needs through kernel calls.
+// Runs programs. Each one has its own address space, and runs without the kernel's privileges. It gets everything
+// else that it needs through kernel calls.
 //
-// Several programs can be started, and take turns to run while the kernel waits for one of
-// them. The kernel leaves a program only on the way back to it, so no ghūl function in the
-// kernel is ever half done while another program runs, and one stack is enough for it.
+// Programs take turns to run while the kernel waits for one of them to end. The kernel only switches programs when it
+// isn't doing anything for the one that was running. So a function in the kernel is never interrupted half way
+// through by another program, and the kernel only needs one stack.
 namespace Programs is
     use Ghul.Interop.read
 
     /// How a program ended.
     union Ending is
-        /// It asked to, with this status.
+        /// It asked to end, with this status.
         EXITED(status: int);
-        /// The kernel stopped it, and has said why.
+        /// The kernel ended it. If that was for a fault or a limit, the kernel has written the reason to the serial
+        /// port.
         STOPPED;
-        /// The kernel couldn't run it.
+        /// The kernel couldn't start it, for the reason in `why`.
         REFUSED(why: string);
     si
 
-    // Where things are in a program's addresses. It is linked to be loaded at the start.
+    // The layout of a program's addresses. The program itself is loaded at the start, then comes the memory that it
+    // asks for, and its stack is at the end.
     STACK_SIZE: word => 0x4_0000w
     STACK_END: word => Machine.PROGRAMS_END - Memory.PAGE
     STACK_START: word => STACK_END - STACK_SIZE
     HEAP_START: word => Machine.PROGRAMS_START + 0x40_0000_0000w
 
-    // What programs can't have, so that the kernel doesn't run out.
+    // How many bytes of memory the kernel keeps for itself.
     RESERVE: word => 0x80_0000w
 
-    // How many milliseconds a program runs for while others wait.
+    // How many milliseconds a program can run before the others get a turn.
     TURN: word => 10w
 
-    /// What a program can use.
+    /// The limits on what a program can use.
     struct LIMITS(
-        /// Bytes of memory.
+        /// How many bytes of memory it can have.
         memory: word,
-        /// Milliseconds of running, or 0 for no limit. Waiting doesn't count.
+        /// How many milliseconds it can run for, or 0 for no limit. Time that it spends waiting doesn't count.
         time: word
     ) is
-        /// No limit on time, and half of the memory that is free.
+        /// Allows half of the memory that is free now, and any amount of time.
         init() is
             memory = Memory.free / 2w
             time = 0w
         si
     si
 
-    /// Memory a program has: `length` bytes at `address`, held from `physical`.
+    /// A block of a program's memory.
+    ///
+    /// - address: its address in the program
+    /// - physical: its physical address
+    /// - length: its length in bytes
     struct PIECE(address: word, physical: word, length: word)
 
-    /// An executable in memory.
+    /// An executable in the kernel's memory, or in the running program's.
+    ///
+    /// - address: where it starts
+    /// - length: its length in bytes
     struct FILE(address: word, length: word)
 
-    /// Gives the executable of that name from the kernel's image.
+    /// Returns the executable called `name` from the kernel's image. Throws an exception if there isn't one.
     file(name: string) -> FILE is
         let (address, length) = Images.find(Machine.programs(), name)
 
@@ -60,73 +69,83 @@ namespace Programs is
         throw Ghul.Exception("the kernel has no program {name}")
     si
 
+    /// A program: its memory, its handles, and what it is doing.
+    ///
+    /// - tables: its page tables
+    /// - limits: what it can use
     class PROGRAM(tables: Machine.PageTables, limits: LIMITS) is
+        /// The memory that only this program has.
         pieces: Collections.LIST[PIECE]
 
-        /// The regions that it shares, which `used` counts too.
+        /// The shared regions that it uses. `used` includes them.
         views: Collections.LIST[Shared.VIEW]
 
-        /// Where the next memory it asks for goes. Addresses aren't used twice.
+        /// The address that the next memory it asks for will have. An address isn't used again after its memory is
+        /// freed.
         next: word public
 
-        /// How many bytes it has.
+        /// How many bytes of memory it has.
         used: word public
 
-        /// What tells the program that started it when it ends, or null if the kernel did.
+        /// What the program that started this one uses to find out when it ends, or null if the kernel started it.
         child: Children.CHILD? public
 
+        /// How it ended, or null if it hasn't.
         ending: Ending? public
 
-        /// The page `Machine.enter_program` uses, or 0.
+        /// The physical address of the page that holds its registers while it isn't running, or 0.
         state: word public
 
-        /// Where its thread's own storage ends, or 0 if it has none.
+        /// The address that the storage for its thread ends at, or 0 if it doesn't have any.
         thread: word public
 
-        /// Where it throws for a null reference, or 0, while it isn't running.
+        /// The address of the code that runs when it uses a null reference, or 0. While the program is running,
+        /// `Programs.null_handler` has this instead.
         null_handler: word public
 
-        /// When it can next run, by `Clock.milliseconds`.
+        /// The earliest time that it can next run, as `Clock.milliseconds` measures it.
         ready_at: word public
 
-        /// Microseconds it has run for.
+        /// How many microseconds it has run for.
         time: word public
 
-        /// How many times it has been given a turn.
+        /// How many turns it has had.
         turns: word public
 
+        /// Its handles.
         handles: Messages.HANDLES
 
-        /// What it hasn't been told yet, in order.
+        /// The events that it hasn't received yet, in order.
         events: Collections.QUEUE[Messages.EVENT]
 
-        /// The names of the handles it was started with.
+        /// The names and handles of the things that it was started with.
         given: Collections.LIST[(name: string, handle: word)]
 
-        /// Where the event it waits for goes, or 0 if it isn't waiting for one.
+        /// The address of the buffer for the event that it is waiting for, or 0 if it isn't waiting for one.
         buffer: word public
 
-        /// Where it has the executables in the kernel's image, or 0 if it hasn't asked.
+        /// The address that it reads the executables in the kernel's image at, or 0 if it hasn't asked for them.
         image: word public
 
-        /// How many of its calls it doesn't know the result of.
+        /// How many of its calls it hasn't received the result of.
         unanswered: int public
 
-        /// How it was when it last marked that, or null if it never has.
+        /// Its mark, which it can go back to, or null if it has never made one.
         mark: Marks.MARK? public
 
-        /// What it has asked for that is done when it isn't running, as `Marks` has it, and the milliseconds that go with that.
+        /// What it has asked for that the kernel does once it isn't running: one of the constants in `Marks`.
+        /// `asked_for` is the number of milliseconds that it passed.
         asked: int public
         asked_for: word public
 
-        /// The reason that it is to go back to its mark, or 0.
+        /// The reason that it is about to go back to its mark, or 0 if it isn't.
         goes_back: word public
 
-        /// What it does now is since this.
+        /// The period that it is in now. See `Marks.SINCE`.
         since: Marks.SINCE public
 
-        /// How much of the kernel's memory it is answerable for: calls it has made and answers
-        /// it has been given, until they are received.
+        /// How many bytes it has in messages that haven't been received: calls that it has made and answers that it
+        /// has been sent. `Messages.MOST_BYTES` is the limit.
         held: word public
 
         init(..) is
@@ -139,7 +158,10 @@ namespace Programs is
             since = Marks.SINCE()
         si
 
-        /// Gives it a handle, before it runs.
+        /// Gives it a handle for something. Call this before it first runs.
+        ///
+        /// - name: the name that the program finds the handle by
+        /// - thing: what the handle is for
         give(name: string, thing: Messages.Thing) is
             let handle = handles.add(thing)
 
@@ -155,7 +177,7 @@ namespace Programs is
             given.add((name, handle))
         si
 
-        /// Tells it of something, as soon as it waits.
+        /// Queues an event for it. If it is waiting for one, it can run again.
         tell(event: Messages.EVENT) is
             if event.kind == Messages.ANSWERED then
                 held = held + event.body.cost
@@ -168,10 +190,10 @@ namespace Programs is
             fi
         si
 
-        /// Whether it hasn't been told of something that happened to a port.
+        /// Whether it has events for a port that it hasn't received yet.
         has_events_for(port: Messages.PORT) -> bool => events |> Ghul.Pipes.any(e => e.port == port)
 
-        /// Fails the calls to a port that it hasn't been told of.
+        /// Removes a port's events that it hasn't received. The calls among them fail.
         refuse_calls(port: Messages.PORT) is
             for i in 0..events.count do
                 let event = events.dequeue()
@@ -184,10 +206,10 @@ namespace Programs is
             od
         si
 
-        /// Forgets the calls it has made since it marked, whose answers mustn't reach it any more, and has it told again what
-        /// it was told since then of what was there before.
+        /// Puts its events in order when it goes back to its mark. It drops the answers to calls that the program
+        /// made after the mark. The program receives the events in `told` again, before the others.
         ///
-        /// - told: that, in order
+        /// - told: the events that it received after the mark and has to receive again, in order
         go_back(told: Collections.LIST[Messages.EVENT]) is
             since.is_undone = true
             since = Marks.SINCE()
@@ -219,6 +241,7 @@ namespace Programs is
             od
         si
 
+        // Drops an event that it won't receive. If the event is a call, the call fails.
         _refuse(event: Messages.EVENT) is
             event.drop()
 
@@ -231,7 +254,8 @@ namespace Programs is
             fi
         si
 
-        /// Whether it can have `length` more bytes, by what it is allowed and what there is, and there are addresses for them.
+        /// Whether it can have `length` more bytes. That depends on its limit, on how much memory is free, and on the
+        /// addresses that it has left.
         has_room_for(length: word) -> bool is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
@@ -239,8 +263,9 @@ namespace Programs is
                 size <= STACK_START - 0x1_0000w - next
         si
 
-        /// Lets it use a region, and gives the address, or 0 if there isn't enough memory or the region is gone. If it has the
-        /// region already, that is where it has it.
+        /// Lets it use a shared region, and returns the address that it finds the region at. If it is already using
+        /// the region, it gets the same address. Returns 0 if there isn't enough memory, or if every program that
+        /// used the region has closed it or ended.
         view(region: Shared.REGION) -> word is
             for view in views do
                 if view.region == region then
@@ -261,14 +286,19 @@ namespace Programs is
             address
         si
 
-        /// Takes a region out of what it is answerable for, once it can't use it.
+        /// Stops counting a region as part of the memory that it uses. Call this once the program can't use the
+        /// region any more.
         drop_view(view: Shared.VIEW) is
             used = used - view.region.length
             view.region.leave_it()
         si
 
-        /// Gives it zeroed memory at `address`, and says where the kernel can reach that, or
-        /// 0 if there isn't enough.
+        /// Adds zeroed memory to the program at `address`. Returns the physical address of that memory, which the
+        /// kernel can use to fill it, or 0 if the program would go over its limit or there isn't enough free memory.
+        ///
+        /// - address: where the program will find it, which has to be a multiple of `Memory.PAGE`
+        /// - length: how many bytes. This is rounded up to whole pages
+        /// - access: how the program can use it
         add(address: word, length: word, access: Machine.Access) -> word is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
@@ -287,7 +317,8 @@ namespace Programs is
             physical
         si
 
-        /// Takes away all but the first `count` pieces of its memory, which it hasn't used. It must be the running program.
+        /// Frees all but the first `count` blocks of its memory. Loading an executable uses this to undo what it did
+        /// if it fails. The program must be the running one, and mustn't have used the memory.
         drop_pieces(count: int) is
             while pieces.count > count do
                 let piece = pieces[pieces.count - 1]
@@ -299,7 +330,12 @@ namespace Programs is
             od
         si
 
-        /// Lets it use memory that isn't its own, whole pages of it, and gives the address it has there.
+        /// Lets it use memory that doesn't belong to it, such as a device's registers. Returns the address that it
+        /// finds the memory at.
+        ///
+        /// - physical: the physical address
+        /// - length: how many bytes, which has to be a multiple of `Memory.PAGE`
+        /// - access: how the program can use it
         map(physical: word, length: word, access: Machine.Access) -> word is
             let address = next
 
@@ -309,7 +345,7 @@ namespace Programs is
             address
         si
 
-        /// Keeps it from using what `map` gave it. It must be the running program.
+        /// Removes a mapping that `map` made. The program must be the running one.
         unmap(address: word, length: word) is
             let at mut = 0w
 
@@ -319,7 +355,11 @@ namespace Programs is
             od
         si
 
-        /// Gives back the memory that starts at `address`, or its view of a region there. `length` has to be all of it.
+        /// Frees memory that it asked for, or stops it using a shared region. Returns false if it doesn't have a
+        /// block or a region like that. The program must be the running one.
+        ///
+        /// - address: the address that the memory starts at
+        /// - length: the length in bytes, which has to be all of it
         remove(address: word, length: word) -> bool is
             for i in 0..pieces.count do
                 let piece = pieces[i]
@@ -362,8 +402,8 @@ namespace Programs is
             false
         si
 
-        /// Closes all its handles and gives back all its memory, once it has ended. The
-        /// processor must not be using its tables.
+        /// Closes its handles and frees its memory, once it has ended. The processor must not be using its page
+        /// tables.
         release() is
             handles.close_all()
 
@@ -393,20 +433,25 @@ namespace Programs is
         si
     si
 
-    /// The mapping used when no program runs.
+    /// The page tables that the kernel uses when no program is running.
     kernel_tables: Machine.PageTables public
+
+    // The program that is running, or null.
     _current: PROGRAM?
 
-    // Those that haven't ended, in the order of their turns.
+    // The programs that haven't ended and aren't running, in the order of their turns.
     _started: Collections.LIST[PROGRAM]
 
-    // Those that are to be stopped before another runs.
+    // The programs that are to be ended before any program next runs.
     _stopping: Collections.QUEUE[PROGRAM]
 
-    // How many more milliseconds the running program has, or 0.
+    // How many milliseconds are left of the running program's turn, or 0 if no program is running or its turn is
+    // over.
     _turn: word
 
-    /// Prepares to run programs.
+    /// Prepares to run programs. Call this once.
+    ///
+    /// - tables: the kernel's page tables
     open(tables: Machine.PageTables) is
         kernel_tables = tables
         _started = Collections.LIST[PROGRAM]()
@@ -414,14 +459,20 @@ namespace Programs is
         Machine.calls_on()
     si
 
-    /// Loads the executable held at `file`, runs it, and waits for it to end.
+    /// Starts a program from an executable, and runs programs until it ends. It doesn't get any arguments, and has
+    /// the default limits.
+    ///
+    /// - file: the executable
+    /// - handles: the things that it is given handles for, and their names
     run(file: FILE, handles: Collections.Iterable[(name: string, thing: Messages.Thing)]) -> Ending => wait_for(start(file, [], LIMITS(), handles))
 
-    /// Loads an executable, to run while the kernel waits. If it can't be run,
-    /// it has ended already.
+    /// Starts a program from an executable, and returns it. It runs the next time that the kernel waits. If it can't
+    /// be started, the program that this returns has already ended, with REFUSED.
     ///
-    /// - arguments: what the program can read as `Program.arguments`
-    /// - handles: what it can reach, with the names it knows them by
+    /// - file: the executable
+    /// - arguments: what the program finds in `Program.arguments`
+    /// - limits: what it can use
+    /// - handles: the things that it is given handles for, and their names
     start(
         file: FILE, arguments: Collections.Iterable[string], limits: LIMITS,
         handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
@@ -459,13 +510,16 @@ namespace Programs is
         yrt
     si
 
-    /// Has a program that was loaded run when it is its turn.
+    /// Adds a program from `load` to those that take turns to run.
     begin(program: PROGRAM) is _started.add(program) si
 
-    /// Loads an executable, and throws an `Executable.EXCEPTION` if it can't be run. The program that is running can use
-    /// the memory it is in.
+    /// Makes a program from an executable. It doesn't run until it is passed to `begin`. Throws an
+    /// `Executable.EXCEPTION` if it can't be run.
     ///
-    /// - arguments: the address of bytes for the program, which it gets a copy of in its own memory
+    /// - file: the executable, which can be in the running program's memory
+    /// - arguments: the address of the program's encoded arguments. The program gets a copy
+    /// - length: their length in bytes
+    /// - limits: what it can use
     load(file: FILE, arguments: word, length: word, limits: LIMITS) -> PROGRAM is
         let program = PROGRAM(kernel_tables.for_program(), limits)
         let is_loaded mut = false
@@ -481,7 +535,7 @@ namespace Programs is
                 throw Executable.EXCEPTION("there isn't enough memory")
             fi
 
-            // It can give this back, as it can other memory.
+            // The program can free this memory like any other.
             let at = if length == 0w then 0w else program.next fi
 
             if length > 0w then
@@ -497,7 +551,7 @@ namespace Programs is
 
             program.state = Memory.take_page()
 
-            // As if it had been called, 8 bytes below a multiple of 16.
+            // The stack starts 8 bytes below a multiple of 16, as it does in a function that has just been called.
             Machine.new_program_state(program.state, start, STACK_END - 8w, at, length, program.thread)
             is_loaded = true
         finally
@@ -509,7 +563,7 @@ namespace Programs is
         program
     si
 
-    /// Runs the programs that have been started until `program` has ended.
+    /// Runs programs until `program` has ended, and returns how it ended.
     wait_for(program: PROGRAM) -> Ending is
         while !program.ending? do
             _run_next()
@@ -520,7 +574,7 @@ namespace Programs is
         program.ending!
     si
 
-    /// Runs the programs that have been started for at least `milliseconds`.
+    /// Runs programs for at least `milliseconds`.
     run_for(milliseconds: word) is
         let end = Clock.milliseconds + milliseconds
 
@@ -529,20 +583,22 @@ namespace Programs is
         od
     si
 
-    /// Ends a program, if it hasn't ended. The kernel calls this only while none runs.
+    /// Ends a program at once, if it hasn't already ended. Call this only while no program is running.
     stop(program: PROGRAM) is
         stop_soon(program)
         _stop_those()
     si
 
-    /// Ends a program before any runs again. Stopping one closes its handles, which can stop those that it
-    /// started, so doing that at once could take any amount of stack.
+    /// Marks a program to be ended before any program next runs. If it has already ended, this doesn't do anything.
+    /// It isn't ended at once, because ending it closes its handles, which can end the programs that it started, and
+    /// those that they started. Calling into each one could overflow the kernel's stack, so they wait in a queue.
     stop_soon(program: PROGRAM) is
         if !program.ending? then
             _stopping.enqueue(program)
         fi
     si
 
+    // Ends the programs that `stop_soon` queued.
     _stop_those() is
         while _stopping.count > 0 do
             let program = _stopping.dequeue()
@@ -555,7 +611,8 @@ namespace Programs is
         od
     si
 
-    // Gives the next program that can run its turn, or waits for an interrupt if none can.
+    // Sends the events for bytes and interrupts that have arrived, then runs the next program that can run for one
+    // turn. If no program can run, it waits for an interrupt.
     _run_next() is
         _stop_those()
         Serial.tell()
@@ -585,6 +642,7 @@ namespace Programs is
         Machine.wait()
     si
 
+    // Runs a program until its turn is over, or until it stops for another reason.
     _run(program: PROGRAM) is
         let from = Clock.microseconds
 
@@ -624,7 +682,7 @@ namespace Programs is
         fi
     si
 
-    // Does what the program asked for that it can't be running for, or has it go back.
+    // Does what a program asked for that can't be done while it is running: making a mark, or going back to it.
     _finish(program: PROGRAM) is
         let asked = program.asked
 
@@ -640,7 +698,8 @@ namespace Programs is
         fi
     si
 
-    /// Called in the timer's interrupt, so it must not allocate.
+    /// Counts a millisecond of the running program's turn, and ends the turn if that was the last. The timer's
+    /// interrupt calls this, so it must not allocate.
     tick() is
         if _turn > 0w then
             _turn = _turn - 1w
@@ -651,8 +710,8 @@ namespace Programs is
         fi
     si
 
-    /// Ends the running program's turn, if there is one, because another may have something to do.
-    /// Called in an interrupt, so it must not allocate.
+    /// Ends the running program's turn, if there is one, so that a program that has something to do can run.
+    /// Interrupts call this, so it must not allocate.
     give_way() is
         if _turn > 0w then
             _turn = 0w
@@ -660,21 +719,27 @@ namespace Programs is
         fi
     si
 
-    /// Whether the running program has asked to throw for a null reference, and can be
-    /// given the address `slot` on its stack.
+    /// Whether the running program handles null references itself, and there is room on its stack to call the code
+    /// that does.
+    ///
+    /// - slot: the address on its stack that the return address would go at
     can_throw(slot: word) -> bool =>
         null_handler != 0w /\ slot % 8w == 0w /\ slot >= STACK_START /\ slot < STACK_END
 
-    /// Where the running program throws for a null reference, or 0. It isn't in PROGRAM,
-    /// because what deals with a fault mustn't use an object, which could be null.
+    /// The address of the code that runs when the running program uses a null reference, or 0. It is here, and not
+    /// only in the program, because the fault handler uses it. The fault handler mustn't use an object, because the
+    /// reference to that could be null.
     null_handler: word
 
+    /// Whether an address is in the 64 KB below a program's stack. A fault there usually means that the stack grew
+    /// too large.
     is_below_stack(address: word) -> bool => address < STACK_START /\ address >= STACK_START - 0x1_0000w
 
-    /// Ends the running program, once the kernel is done with what it did, and says why. If it can go back to a mark, it
-    /// does that instead.
+    /// Ends the running program for something that it did, once the kernel has finished what it is doing for it, and
+    /// reports why. If the program can go back to its mark, it goes back instead of ending.
     ///
-    /// - place: where in the program that was
+    /// - why: the reason, for the report
+    /// - place: the address in the program where it happened
     stop_for(why: string, place: word) is
         if can_go_back then
             _report("went back", why, place)
@@ -688,12 +753,14 @@ namespace Programs is
     /// Whether the running program has a mark that it can go back to.
     can_go_back: bool => if let mark = Marks.running then mark.is_active else false fi
 
-    /// Has the running program go back to its mark, once the kernel is done with what it did.
+    /// Makes the running program go back to its mark, once the kernel has finished what it is doing for it. `reason`
+    /// is what the kernel call that made the mark returns.
     go_back(reason: word) is
         _current!.goes_back = reason
         Machine.leave_program()
     si
 
+    // Writes what happened to the running program, and where, to the serial port.
     _report(what: string, why: string, place: word) is
         Console.write_line("")
         Console.write("program ")
@@ -712,13 +779,14 @@ namespace Programs is
         Console.write_line("")
     si
 
+    // Ends the running program, once the kernel has finished what it is doing for it.
     _end(ending: Ending) is
         _current!.ending = ending
         Machine.leave_program()
     si
 
-    /// Has the running program not run again for at least `milliseconds`, or until something
-    /// makes it ready.
+    /// Stops the running program for at least `milliseconds`, or until it gets an event that it is waiting for. If
+    /// `milliseconds` is negative, only an event makes it run again.
     pause(milliseconds: word) is
         let now = Clock.milliseconds
         let until = now + milliseconds
@@ -727,13 +795,14 @@ namespace Programs is
         Machine.leave_program()
     si
 
-    /// How many programs have been started and haven't ended.
+    /// How many programs haven't ended. This doesn't include the one that is running.
     count: int => _started.count
 
-    /// The program that is running.
+    /// The program that is running. There has to be one.
     current: PROGRAM => _current!
 
-    /// Ends the running program, which asked to, or has it go back to its mark.
+    /// Ends the running program with a status, because it asked to. If it can go back to its mark, it goes back
+    /// instead.
     end(status: int) is
         if can_go_back then
             go_back(Marks.EXITED | (word(status) & 0xFFFF_FFFFw))
