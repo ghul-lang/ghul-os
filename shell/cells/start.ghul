@@ -4,17 +4,9 @@ use default
 use Concurrency.Future
 use Ghul.Result
 
-run_step(files: FileSystems.Directory, step: Steps.Step) -> Future[Steps.Outcome] is
-    let loaded = await FileSystems.load(files, step.path)
-
-    if let failed: Result.ERROR[Programs.FILE, Connections.Error] = loaded then
-        return Steps.Outcome(false, "{failed.error}")
-    fi
-
-    let file = loaded!
+// Loads and runs a line. An exception ends it here, and then what it did is undone too.
+run_file(file: Programs.FILE, step: Steps.Step, can_go_back: bool) -> Steps.Outcome is
     let addition = Additions.load(file)
-
-    file.close()
 
     if let refused: Result.ERROR[Additions.ADDITION, Programs.Refusal] = addition then
         return Steps.Outcome(false, refused.error.why)
@@ -25,10 +17,49 @@ run_step(files: FileSystems.Directory, step: Steps.Step) -> Future[Steps.Outcome
     try
         addition!.run()
     catch e: Ghul.Exception
-        return Steps.Outcome(true, "{e.get_type()}: {e.message}")
+        // It is written before going back, which has no memory of it.
+        write_line("Unhandled exception. {e.get_type()}: {e.message}")
+
+        if can_go_back then
+            Marks.go_back(0)
+        fi
+
+        return Steps.Outcome(false, "")
     yrt
 
-    return Steps.Outcome(true, "")
+    Console.flush()
+    Steps.Outcome(true, "")
+si
+
+run_step(files: FileSystems.Directory, step: Steps.Step) -> Future[Steps.Outcome] is
+    let loaded = await FileSystems.load(files, step.path)
+
+    if let failed: Result.ERROR[Programs.FILE, Connections.Error] = loaded then
+        return Steps.Outcome(false, "{failed.error}")
+    fi
+
+    let file = loaded!
+
+    // What is written before this can't be taken back with the rest.
+    Console.flush()
+
+    let outcome =
+        case Marks.mark(0w)
+        when m: Marks.Return.MARKED then
+            let result = run_file(file, step, true)
+
+            Marks.keep()
+            result
+        when r: Marks.Return.REFUSED then run_file(file, step, false)
+        when e: Marks.Return.EXITED then Steps.Outcome(false, "the line ended with {e.status}")
+        when s: Marks.Return.SENT_BACK then Steps.Outcome(false, "the line took too long")
+        // The exception or the kernel has said why.
+        else Steps.Outcome(false, "")
+        esac
+
+    file.close()
+
+    return outcome
 si
 
 run_steps() -> Future is
@@ -40,7 +71,6 @@ run_steps() -> Future is
         case await Steps.next(shell, outcome)
         when ok: Result.OK[Steps.Step, Connections.Error] then
             outcome = await run_step(files, ok.value)
-            Console.flush()
         when failed: Result.ERROR[Steps.Step, Connections.Error] then
             // The shell has ended, unless something is wrong.
             write_line("the session can't get a line: {failed.error}")

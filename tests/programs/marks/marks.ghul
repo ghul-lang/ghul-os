@@ -11,15 +11,21 @@
 // expect: a full stack: Return.FAULTED
 // expect: 0 wrong after those
 // expect: kept: true, true, true
-// expect: with an event to receive: Return.REFUSED
+// expect: told again that its service was closed: true, true
 // expect: kept and marked again: 3
-// expect: with an answer to come: Return.REFUSED
-// expect: afterwards: Return.MARKED
+// expect: answered since: \[2\], then \[2\], \[3\]
+// expect: answered after: \[4\], \[5\]
+// expect: passed a service: \[6\], then \[6\]
+// expect: 60 calls, 100 times: 0 wrong
+// expect: arrived since: \[7\], then Error.CLOSED
 // expect: the program ended with 0
 use default
 use Ghul.Interop.read
 use Ghul.Interop.write
 use Marks.Return
+use Concurrency.Future
+use Ghul.Result
+use Messages.MESSAGE
 
 PAGES: int => 512
 LENGTH: word => word(PAGES) * Memory.PAGE
@@ -138,10 +144,19 @@ entry() is
     Marks.go_back(1)
     write_line("kept: {state.changed == 5}, {read[int](state.block + 2w * Memory.PAGE, 8) == -5}, {!Calls.close(state.service)}")
 
-    // It can't mark before it has been told that its service was closed.
+    // It hasn't been told yet that its service was closed.
     let buffer = Calls.take_memory(0x1_1000w)
+    let closed = Marks.mark(0w)
+    let is_told = Calls.wait(buffer, 0w) /\ read[word](buffer, 0) == 4w
 
-    write_line("with an event to receive: {Marks.mark(0w)}")
+    if let m: Return.MARKED = closed then
+        // What it learned is in memory that is undone, so this says it now.
+        IO.Std.write("told again that its service was closed: {is_told}, ")
+        Console.flush()
+        Marks.go_back(0)
+    fi
+
+    write_line("{is_told}")
     while Calls.wait(buffer, 0w) do od
 
     for i in 1::3 do
@@ -157,15 +172,123 @@ entry() is
 
     write_line("kept and marked again: {state.changed}")
 
-    // It can't mark while it waits for an answer.
-    let port = Messages.PORT.open()
-    let answer = port.service(1w).call([1ub])
-
-    write_line("with an answer to come: {Marks.mark(0w)}")
-    port.close()
-    Concurrency.run(answer)
-    write_line("afterwards: {Marks.mark(0w)}")
     Marks.keep()
+    Concurrency.run(cross)
+si
+
+shown(answer: Result[MESSAGE, Messages.Error]) -> string =>
+    case answer
+    when ok: Result.OK[MESSAGE, Messages.Error] then "{ok.value.bytes}"
+    when failed: Result.ERROR[MESSAGE, Messages.Error] then "{failed.error}"
+    esac
+
+// Calls that it made before it marked, and are answered since.
+cross() -> Future is
+    let port = Messages.PORT.open()
+    let service = port.service(1w)
+
+    let first = service.call([1ub])
+    let arrived = (await port.receive())!
+
+    if let m: Return.MARKED = Marks.mark(0w) then
+        arrived.reply([2ub])
+        IO.Std.write("answered since: {shown(await first)}, then ")
+        Marks.go_back(0)
+    fi
+
+    let next = service.call([1ub])
+
+    (await port.receive())!.reply([3ub])
+    write_line("{shown(await first)}, {shown(await next)}")
+
+    // One that it makes since isn't answered, even if a later one has taken its place.
+    let before = service.call([1ub])
+    let asked = (await port.receive())!
+
+    if let m: Return.MARKED = Marks.mark(0w) then
+        service.call([1ub])
+        Marks.go_back(0)
+    fi
+
+    let after = service.call([1ub])
+
+    (await port.receive())!.reply([100ub])
+    (await port.receive())!.reply([5ub])
+    asked.reply([4ub])
+    write_line("answered after: {shown(await before)}, {shown(await after)}")
+
+    // A service that it is given with an answer is there again.
+    let inner = Messages.PORT.open()
+    let giving = service.call([1ub])
+    let to_give = (await port.receive())!
+    let given = Marks.mark(0w)
+
+    if let m: Return.MARKED = given then
+        to_give.reply(MESSAGE([0ub], [inner.service(1w).handle]))
+    fi
+
+    let called = Messages.SERVICE((await giving)!.handles[0]).call([1ub])
+
+    (await inner.receive())!.reply([6ub])
+
+    if let m: Return.MARKED = given then
+        IO.Std.write("passed a service: {shown(await called)}, then ")
+        Marks.go_back(0)
+    fi
+
+    write_line("{shown(await called)}")
+    write_line("60 calls, 100 times: {await many(port, service)} wrong")
+
+    // One that arrives since is refused.
+    let late = service.call([7ub])
+
+    if let m: Return.MARKED = Marks.mark(0w) then
+        IO.Std.write("arrived since: {(await port.receive())!.message.bytes}, then ")
+        Marks.go_back(0)
+    fi
+
+    write_line("{shown(await late)}")
+si
+
+// Has many calls answered before and after going back, or keeping what changed.
+many(port: Messages.PORT, service: Messages.SERVICE) -> Future[int] is
+    let wrong mut = 0
+
+    for i in 1::100 do
+        let answers = [service.call([ubyte(j)]) for j in 0..60]
+        let calls = LIST[Messages.CALL]()
+
+        for j in 0..60 do
+            calls.add((await port.receive())!)
+        od
+
+        let is_marked = isa Return.MARKED(Marks.mark(0w))
+
+        if is_marked then
+            for j in 0..30 do
+                calls[j].reply([ubyte(j + 1)])
+                await answers[j]
+            od
+
+            if i % 3 != 0 then
+                Marks.go_back(0)
+            fi
+
+            Marks.keep()
+        fi
+
+        for j in 30..60 do
+            calls[j].reply([ubyte(j + 1)])
+        od
+
+        for j in 0..60 do
+            if shown(await answers[j]) !~ "[{j + 1}]" then
+                wrong = wrong + 1
+            fi
+        od
+    od
+
+    return wrong
 si
 
 try_it(what: string, milliseconds: word, state: STATE, it: () -> void) is

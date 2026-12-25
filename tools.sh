@@ -38,8 +38,8 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # What each variable names, or else what this machine has, or else what `ghul` installs and
 # the releases below.
 LINK_VERSION=0.1.3
-# The oldest that can build the runtime's collector without LLVM.
-COMPILER_VERSION=97.18.0
+# The oldest that can link the lines of a session without LLVM.
+COMPILER_VERSION=97.21.0
 # The oldest that can build the runtime's collector, and has libghul-scan.a.
 LLVM_VERSION=1.27.0
 RUNTIME_VERSION=64.6.0

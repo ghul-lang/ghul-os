@@ -3,7 +3,7 @@
 // was given since, and has it carry on from where it marked, with the reason.
 //
 // What it did outside itself isn't undone: files, text, and calls that it made. Those calls aren't answered
-// any more. A handle that it passed on for good stays gone.
+// any more. It is told again how a call went that it had made before it marked. A handle that it passed on for good stays gone.
 //
 // After going back, the kernel still keeps track of which pages are written, but keeps no copies. So a program
 // that marks again soon has only those to visit, and not all that it has.
@@ -34,6 +34,14 @@ namespace Marks is
     ENTRY: word => 24w
     MOST: word => 170w
 
+    /// The time from one mark of a program's to the next.
+    class SINCE is
+        /// Whether it went back to the start of it.
+        is_undone: bool public
+
+        init() is si
+    si
+
     class MARK(program: PROGRAM) is
         /// Whether the program can go back to it. It can once.
         is_active: bool
@@ -54,6 +62,12 @@ namespace Marks is
         // What was loaded since, which is below `_next`.
         _loaded: Collections.LIST[Programs.PIECE]
 
+        // What it has been told since of calls that it had made, and of ports that it had.
+        _told: Collections.LIST[Messages.EVENT]
+
+        // How many of its calls it didn't know the result of.
+        _unanswered: int
+
         // The latest page of those that say what was written, or 0.
         _written: word
 
@@ -68,6 +82,7 @@ namespace Marks is
             _state = Memory.take_page()
             _removed = Collections.LIST[Programs.PIECE]()
             _loaded = Collections.LIST[Programs.PIECE]()
+            _told = Collections.LIST[Messages.EVENT]()
             program.tables.protect(Programs.STACK_START, Programs.STACK_SIZE)
         si
 
@@ -97,6 +112,8 @@ namespace Marks is
             _until = if milliseconds == 0w then 0w else program.time + milliseconds * 1000w fi
             Machine.copy(program.state, _state, Memory.PAGE)
             program.handles.mark()
+            program.since = SINCE()
+            _unanswered = program.unanswered
             is_active = true
         si
 
@@ -107,7 +124,23 @@ namespace Marks is
                 program.handles.keep()
                 _drop_copies()
                 _give_back_removed()
+                _drop_told()
             fi
+        si
+
+        /// Takes note of something that the program has to be told again if it goes back.
+        was_told(event: Messages.EVENT) is _told.add(event) si
+
+        _drop_told() is
+            for event in _told do
+                if event.kind == Messages.ANSWERED then
+                    program.held = program.held - event.body.cost
+                fi
+
+                event.drop()
+            od
+
+            _told.clear()
         si
 
         /// Takes note of pieces of memory with an executable that the program has loaded beside itself.
@@ -156,7 +189,9 @@ namespace Marks is
             _removed.clear()
             _end_written(true)
             program.handles.go_back()
-            program.forget_calls()
+            program.go_back(_told)
+            _told.clear()
+            program.unanswered = _unanswered
             program.buffer = 0w
             program.ready_at = 0w
             program.null_handler = _null_handler
@@ -298,6 +333,7 @@ namespace Marks is
             is_active = false
             _drop_copies()
             _give_back_removed()
+            _drop_told()
 
             while _written != 0w do
                 let next = read[word](_written, 0)
@@ -345,10 +381,10 @@ namespace Marks is
         true
     si
 
-    /// Whether a program, which isn't running, can mark: MARKED, or why not. It can't while something is to come that it would
-    /// have to be told of again after going back, or while it has a device, which writes memory without the processor.
+    /// Whether a program, which isn't running, can mark: MARKED, or why not. It can't while a program that it started runs,
+    /// whose memory comes out of its own, or while it has a device, which writes memory without the processor.
     why_not(program: PROGRAM) -> word =>
-        if program.unanswered != 0 \/ program.events.count != 0 \/ program.handles.has_any(t => _is_busy(t)) then
+        if program.handles.has_any(t => _is_busy(t)) then
             IS_BUSY
         elif Memory.free < Programs.RESERVE then
             NO_MEMORY

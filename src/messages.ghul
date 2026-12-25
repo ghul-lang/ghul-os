@@ -174,13 +174,13 @@ namespace Messages is
     ///
     /// - tag: what the caller knows the answer by, or 0 if it doesn't want one
     class CALL(caller: PROGRAM, tag: word) is
-        // How many times the caller had gone back to its mark.
-        _times_back: int
+        /// Since which mark of the caller's it was made.
+        since: Marks.SINCE
 
-        init(..) is _times_back = caller.times_back si
+        init(..) is since = caller.since si
 
         // Whether the caller doesn't want to know what happens to it, or no longer can.
-        _is_forgotten: bool => tag == 0w \/ caller.ending? \/ _times_back != caller.times_back
+        _is_forgotten: bool => tag == 0w \/ caller.ending? \/ since.is_undone
 
         /// Gives the caller its answer.
         answer(body: BODY, things: Collections.LIST[Thing]) is
@@ -210,10 +210,40 @@ namespace Messages is
         kind: word, call: CALL?, port: PORT?, value: word, body: BODY,
         things: Collections.List[Thing]
     ) is
+        /// Whether a program that goes back to its mark has to be told it again: how a call went that it made before that,
+        /// or that nobody can call one of its ports.
+        is_told_again(program: PROGRAM) -> bool is
+            if !(program.mark? /\ program.mark.is_active) then
+                false
+            elif kind == UNREACHABLE then
+                true
+            elif kind == ANSWERED \/ kind == FAILED then
+                call? /\ call.since != program.since
+            else
+                false
+            fi
+        si
+
+        /// The event to tell it then. What can only be in one place isn't there any more, and then the call has failed.
+        again() -> EVENT is
+            if things |> Ghul.Pipes.any(t => t.is_moved) then
+                return EVENT(FAILED, call, null, CLOSED, BODY(0w, 0w), [])
+            fi
+
+            for thing in things do
+                thing.share()
+            od
+
+            self
+        si
+
         /// Gives up what it has, when nobody will receive it.
         drop() is
             body.release()
+            close_things()
+        si
 
+        close_things() is
             for thing in things do
                 thing.close()
             od
@@ -509,7 +539,15 @@ namespace Messages is
             let count = event.things.count
             let has_room = program.handles.count + count < MOST_HANDLES
             let kind = event.kind
+            let again = if event.is_told_again(program) then event.again() else null fi
             let name mut = 0w
+
+            if again? then
+                program.mark?.was_told(again)
+            fi
+
+            // Then its bytes stay.
+            let is_kept = again == event
 
             if let call = event.call then
                 if kind == CALLED then
@@ -528,12 +566,17 @@ namespace Messages is
                     name = call.tag
                     program.unanswered = program.unanswered - 1
 
-                    if kind == ANSWERED then
+                    if kind == ANSWERED /\ !is_kept then
                         program.held = program.held - event.body.cost
                     fi
 
                     if !has_room /\ count > 0 then
-                        event.drop()
+                        event.close_things()
+
+                        if !is_kept then
+                            event.body.release()
+                        fi
+
                         write(buffer, 0, FAILED)
                         write(buffer, 16, name)
                         write(buffer, 24, TOO_MANY)
@@ -565,7 +608,10 @@ namespace Messages is
             write(buffer, 32, event.body.length)
             write(buffer, 40, word(count))
             Machine.copy(event.body.address, buffer + BYTES, event.body.length)
-            event.body.release()
+
+            if !is_kept then
+                event.body.release()
+            fi
 
             return true
         od

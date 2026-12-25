@@ -119,8 +119,8 @@ namespace Programs is
         /// The reason that it is to go back to its mark, or 0.
         goes_back: word public
 
-        /// How many times it has gone back. A call that it made before the last time isn't answered.
-        times_back: int public
+        /// What it does now is since this.
+        since: Marks.SINCE public
 
         /// How much of the kernel's memory it is answerable for: calls it has made and answers
         /// it has been given, until they are received.
@@ -132,6 +132,7 @@ namespace Programs is
             handles = Messages.HANDLES()
             events = Collections.QUEUE[Messages.EVENT]()
             given = Collections.LIST[(name: string, handle: word)]()
+            since = Marks.SINCE()
         si
 
         /// Gives it a handle, before it runs.
@@ -179,17 +180,35 @@ namespace Programs is
             od
         si
 
-        /// Forgets the calls it has made, whose answers mustn't reach it any more.
-        forget_calls() is
-            times_back = times_back + 1
-            unanswered = 0
+        /// Forgets the calls it has made since it marked, whose answers mustn't reach it any more, and has it told again what
+        /// it was told since then of what was there before.
+        ///
+        /// - told: that, in order
+        go_back(told: Collections.LIST[Messages.EVENT]) is
+            since.is_undone = true
+            since = Marks.SINCE()
 
-            for i in 0..events.count do
+            let left = events.count
+
+            for event in told do
+                if event.kind != Messages.UNREACHABLE then
+                    events.enqueue(event)
+                elif let port = event.port /\ port.owner == self then
+                    port.services = port.services + 1
+                    events.enqueue(event)
+                fi
+            od
+
+            // Those that it hasn't been told of come after.
+            for i in 0..left do
                 let event = events.dequeue()
 
-                if event.kind == Messages.ANSWERED \/ event.kind == Messages.FAILED then
+                if let call = event.call /\ event.kind != Messages.CALLED /\ call.since.is_undone then
+                    if event.kind == Messages.ANSWERED then
+                        held = held - event.body.cost
+                    fi
+
                     event.drop()
-                    held = held - event.body.cost
                 else
                     events.enqueue(event)
                 fi
