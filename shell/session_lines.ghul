@@ -42,8 +42,8 @@ namespace Shell is
         // The lines whose code the program has, which each later one is compiled with.
         _cells: LIST[string]
 
-        // How many lines have had an address.
-        _count: int
+        // The lines that have had an address, each APART from the one before.
+        _placed: LIST[CELL_REQUEST]
         _libraries: string?
 
         init(..) is
@@ -54,6 +54,7 @@ namespace Shell is
             _output = OUTPUT()
             _compiler = COMPILER(tools, SYSTEM)
             _cells = LIST[string]()
+            _placed = LIST[CELL_REQUEST]()
             Concurrency.detach(_compiler.start())
         si
 
@@ -104,6 +105,7 @@ namespace Shell is
                     _cells.add(request.name)
                     _show(source, request, CELL_REPLY(compiled.diagnostics, LOADED_CELL(report!.exports, report!.functions)))
                     _show_replaced(request, report!)
+                    await _show_places(ok.value.places)
                 fi
             esac
 
@@ -117,6 +119,37 @@ namespace Shell is
 
             for line in Ghul.Repl.DIAGNOSTIC_VIEW.lines(outcome.records, label, source, null) do
                 write_line(line)
+            od
+        si
+
+        // Says where an exception was thrown, and the calls from the line that led there.
+        _show_places(all: LIST[long]) -> Future is
+            // What called the line is the session's own.
+            let count = (0..all.count |> Ghul.Pipes.filter(i => all[i] >= long(FIRST)) |> Ghul.Pipes.max() ?? -1) + 1
+            let places = all |> Ghul.Pipes.take(count) |> LIST()
+            let shown = LIST[string?](places |> Ghul.Pipes.map(p => cast string?(null)))
+            let lines = places |> Ghul.Pipes.map(p => if p < long(FIRST) then -1 else int((p - long(FIRST)) / long(APART)) fi) |> LIST()
+
+            for line in Collections.SET[int](lines) do
+                let here = 0..count |> Ghul.Pipes.filter(i => lines[i] == line) |> LIST()
+                let cell = if line < 0 then "" else _placed[line].name fi
+                let label = if line < 0 then "" else Ghul.Repl.cell_label_for(_session.label_of(_placed[line].index)) fi
+                let names = await functions_at(files, _path(if line < 0 then START else cell fi), here |> Ghul.Pipes.map(i => places[i]) |> LIST())
+
+                for i in 0..here.count do
+                    if let name = names[i] then
+                        shown[here[i]] = shown_function(name, cell, label)
+                    fi
+                od
+            od
+
+            let called mut = "thrown at"
+
+            for name in shown do
+                if name? then
+                    write_line("  {called} {name}")
+                    called = "called from"
+                fi
             od
         si
 
@@ -147,9 +180,9 @@ namespace Shell is
                 esac
             fi
 
-            let address = FIRST + word(_count) * APART
+            let address = FIRST + word(_placed.count) * APART
 
-            _count = _count + 1
+            _placed.add(request)
 
             let names = LIST[string]([START])
 

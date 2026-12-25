@@ -1,0 +1,150 @@
+// Names for the places that an exception went through.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// The functions that places are in, from the names that the compiler leaves in an executable, or null for one that
+    /// doesn't have any. If the file can't be read, all are null.
+    functions_at(files: FileSystems.Directory, path: string, places: Collections.List[long]) -> Future[LIST[string?]] is
+        let result = LIST[string?](places |> Ghul.Pipes.map(p => cast string?(null)))
+
+        if places.count == 0 then
+            return result
+        fi
+
+        let failed = await _find(files, path, places, result)
+
+        return result
+    si
+
+    // The names are in a table of 24 bytes for each, with where its text is in another.
+    _find(files: FileSystems.Directory, path: string, places: Collections.List[long], names: LIST[string?]) -> Future[Result[int, Error]] is
+        let header = await _read(files, path, 0L, 64)!
+
+        if header.count < 64 then
+            return Result.OK(0)
+        fi
+
+        let sections = await _read(files, path, _number(header, 40, 8), int(_number(header, 60, 2)) * 64)!
+
+        for at in 0..sections.count / 64 |> Ghul.Pipes.map(i => i * 64) do
+            if _number(sections, at + 4, 4) == 2L then
+                let texts = _number(sections, int(_number(sections, at + 40, 4)) * 64 + 24, 8)
+                let start = _number(sections, at + 24, 8)
+                let count = int(_number(sections, at + 32, 8) / 24L)
+                let each = FileSystems.MOST_BYTES / 24
+                let first mut = 0
+
+                while first < count do
+                    let table = await _read(files, path, start + long(first) * 24L, Ghul.Math.min(each, count - first) * 24)!
+
+                    for entry in 0..table.count / 24 |> Ghul.Pipes.map(i => i * 24) do
+                        // Only functions.
+                        if table[entry + 4] & 15ub == 2ub then
+                            let address = _number(table, entry + 8, 8)
+                            let length = _number(table, entry + 16, 8)
+
+                            for i in 0..places.count do
+                                if places[i] >= address /\ places[i] < address + length then
+                                    let text = await _read(files, path, texts + _number(table, entry, 4), 1000)!
+
+                                    names[i] = Text.Encoding.utf8.get_string(text |> Ghul.Pipes.take_while(b => b != 0ub) |> ARRAY())
+                                fi
+                            od
+                        fi
+                    od
+
+                    first = first + each
+                od
+            fi
+        od
+
+        return Result.OK(0)
+    si
+
+    _read(files: FileSystems.Directory, path: string, start: long, count: int) -> Future[Result[LIST[ubyte], Error]] is
+        let result = LIST[ubyte]()
+
+        while result.count < count do
+            let piece = await files.read(path, start + long(result.count), Ghul.Math.min(count - result.count, FileSystems.MOST_BYTES))!
+
+            if piece.count == 0 then
+                break
+            fi
+
+            result.add_range(piece)
+        od
+
+        return Result.OK(result)
+    si
+
+    _number(bytes: LIST[ubyte], at: int, count: int) -> long is
+        let result mut = 0L
+
+        for i in 0..count do
+            result = result | (long(bytes[at + i]) << i * 8)
+        od
+
+        result
+    si
+
+    /// How a function is shown: its name without the types, or null for one that isn't in the source.
+    ///
+    /// - cell: what the names of a line's own functions start with, or empty
+    /// - label: what the line is called
+    shown_function(name: string, cell: string, label: string) -> string? is
+        let plain = _without_types(name)
+        let is_literal = plain.contains(".$closure")
+        let is_own = cell.length > 0 /\ plain.starts_with("{cell}.")
+        let short mut = if is_own then plain.substring(cell.length + 1) else plain fi
+
+        for mark in [".$closure", ".$async"] do
+            let at = short.index_of(mark)
+
+            if at >= 0 then
+                short = short.substring(0, at)
+            fi
+        od
+
+        if is_own then
+            if short =~ "entry" then
+                if is_literal then "a function in {label}" else label fi
+            elif short =~ "_entry" then
+                null
+            else
+                "{if is_literal then "a function in " else "" fi}{short.replace("$get_", "").replace("$set_", "")} in {label}"
+            fi
+        elif short.starts_with("$AsyncStateMachine") then
+            if cell.length > 0 then "an async function in {label}" else null fi
+        elif short.starts_with("$") \/ short.contains(".$frame") then
+            null
+        else
+            short.replace("$get_", "").replace("$set_", "")
+        fi
+    si
+
+    // Leaves out what is in brackets, and the numbers of parameters.
+    _without_types(name: string) -> string is
+        let result = Text.StringBuilder()
+        let depth mut = 0
+        let is_count mut = false
+
+        for c in name do
+            if c == '[' \/ c == '(' then
+                depth = depth + 1
+            elif c == ']' \/ c == ')' then
+                depth = depth - 1
+            elif depth == 0 then
+                is_count = c == '`' \/ (is_count /\ c >= '0' /\ c <= '9')
+
+                if !is_count then
+                    result.append(c)
+                fi
+            fi
+        od
+
+        result.to_string()
+    si
+si
