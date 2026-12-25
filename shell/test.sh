@@ -2,7 +2,7 @@
 # Starts the shell on the system, types lines of ghūl, and checks what it shows.
 #
 # This isn't one of the tests that ../test.sh runs, because it needs the compiler as a program for the system,
-# which takes minutes and 8 GB of memory to build. It isn't built again if it is in $BUILT (default:
+# which takes minutes and 5 GB of memory to build. It isn't built again if it is in $BUILT (default:
 # ../out/compiler). The rest takes about 2 minutes with KVM=1, and much longer without.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

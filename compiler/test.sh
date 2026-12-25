@@ -3,9 +3,9 @@
 # that uses more memory than it is given at once, and it is started. What the compiler makes there has to be what it makes on Linux.
 #
 # This isn't one of the tests that ../test.sh runs, because building the compiler takes about 4 minutes
-# and 8 GB of memory. The rest takes about 2 minutes. The compiler isn't built again if it is in $OUT.
+# and 5 GB of memory. The rest takes about 2 minutes. The compiler isn't built again if it is in $OUT.
 #
-#   GHUL_SOURCE   a checkout of the compiler (default: the release that build.sh names, fetched)
+#   GHUL_SOURCE   a checkout of the compiler (default: the release that $GHUL_COMPILER is, fetched)
 #   OUT           where to build (default: ../out/compiler)
 #   KVM           1 to use this machine's processor
 set -euo pipefail

@@ -4,7 +4,7 @@
 #   shell/system.sh <image> [<file>...]   puts each file in the top directory, or in `tools` if its name
 #                                         ends with .elf
 #
-# The compiler is built first if it isn't in $BUILT (default: out/compiler), which takes minutes and 8 GB of
+# The compiler is built first if it isn't in $BUILT (default: out/compiler), which takes minutes and 5 GB of
 # memory. The machine needs 2 GB:
 #   SERVICES="first console disk files" PROGRAM=src RTTI=1 RUN=shell ./build.sh
 #   DISK=<image> MEMORY=2048 KEYBOARD=1 ./run.sh

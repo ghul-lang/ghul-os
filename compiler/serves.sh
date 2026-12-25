@@ -3,7 +3,7 @@
 # started for it makes. It shows how long each took, and how much memory the compiler has left.
 #
 # This isn't one of the tests that ../test.sh runs, because it needs the compiler as a program for the system, which takes
-# minutes and 8 GB of memory to build. It isn't built again if it is in $BUILT (default: ../out/compiler).
+# minutes and 5 GB of memory to build. It isn't built again if it is in $BUILT (default: ../out/compiler).
 #
 #   OUT           where to build (default: ../out/serves)
 #   KVM           1 to use this machine's processor. Without it this takes very long
