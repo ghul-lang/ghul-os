@@ -138,8 +138,9 @@ expression. The compiler stays running (`shell/compiler.ghul`). It compiles the 
 after each line. Going back takes about 50 ms.
 
 One program runs all the lines (`shell/cells/start.ghul`). It loads each line into itself, so later lines can use the functions, types and
-variables that a line defined, including open files and functions in variables. `shell/repl/` has parts of ghūl's REPL, which work out what each
-line uses from the earlier ones (`shell/session_lines.ghul`).
+variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line
+uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the library from the
+[ghul-cli repository](https://github.com/ghul-lang/ghul-cli/tree/main/repl) when you build the shell.
 
 If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
 stays, and later lines can use what it defined.

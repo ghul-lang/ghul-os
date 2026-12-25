@@ -71,9 +71,10 @@ export GHUL_COMPILER GHUL_LLVM GHUL_RUNTIME GHUL_LINK
 
 # read_manifest <folder>: sets `sources` to the files that the sources in the folder's
 # ghul-project.json name. An editor reads the same manifests, so what it shows is about what is
-# built.
+# built. Sets `fetched_libraries` to the arguments for the libraries that it depends on from other
+# repositories, except the runtime. `ghul` fetches those.
 read_manifest() {
-    local folder options globs pattern file
+    local folder options globs pattern file line
     folder="$(cd "$1" && pwd)"
     options="$(mktemp)"; globs="$(mktemp)"
 
@@ -88,6 +89,13 @@ read_manifest() {
             sources+=("$(realpath -s "$file")")
         done
     done < "$globs"
+
+    fetched_libraries=()
+    while IFS= read -r line; do
+        line="${line#--library-source }"
+        [[ "$line" == @(ghul-runtime|ghul-os)@*=* || "$line" != *@*=/* ]] && continue
+        mapfile -t -O "${#fetched_libraries[@]}" fetched_libraries < <(echo --library-source; echo "$line"; grep -F "${line#*=}/" "$options")
+    done < <(grep '^--library-source ' "$options")
 
     rm -f "$options" "$globs"
 }
@@ -171,7 +179,7 @@ compile_without_llvm() {
 # HEAP_PERCENT is how much of its memory the program's heap can take before it is collected. Leave
 # it out for one that starts others, because their memory comes out of its own.
 build_program() {
-    local directory="$1" file object given=() all=() assembly=() objects=() sources; shift
+    local directory="$1" file object given=() all=() assembly=() objects=() sources fetched_libraries libraries_given=(); shift
     local machine="$root/machine/x86-64"
     mkdir -p "$directory"
 
@@ -179,6 +187,7 @@ build_program() {
         if [[ -d "$file" ]]; then
             read_manifest "$file" || return 1
             given+=("${sources[@]}")
+            libraries_given+=("${fetched_libraries[@]}")
             mapfile -t -O "${#assembly[@]}" assembly < <(find $(dirname "${sources[@]}" | sort -u) -maxdepth 1 -name '*.s')
         elif [[ "$file" == *.s ]]; then
             assembly+=("$file")
@@ -207,13 +216,13 @@ build_program() {
     done
 
     if [[ -n "${WITHOUT_LLVM:-}" ]]; then
-        LIBRARIES="$libraries" compile_without_llvm "$directory" "${objects[@]}" -- "${all[@]}" "${given[@]}" "${flags[@]}"
+        LIBRARIES="$libraries" compile_without_llvm "$directory" "${objects[@]}" -- "${libraries_given[@]}" "${all[@]}" "${given[@]}" "${flags[@]}"
         return
     fi
 
     NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds" \
     NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
-        compile_object "$directory" "${all[@]}" "${given[@]}" "${flags[@]}"
+        compile_object "$directory" "${libraries_given[@]}" "${all[@]}" "${given[@]}" "${flags[@]}"
 
     "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
 }
@@ -242,11 +251,11 @@ build_additions() {
 # build_linux <file> <folder or source>...: builds a program for this machine. A folder stands for the
 # sources its manifest names.
 build_linux() {
-    local file="$1" runtime library all=() sources item; shift
+    local file="$1" runtime library all=() sources fetched_libraries item; shift
     for item in "$@"; do
         if [[ -d "$item" ]]; then
             read_manifest "$item" || return 1
-            all+=("${sources[@]}")
+            all+=("${fetched_libraries[@]}" "${sources[@]}")
         else
             all+=("$item")
         fi
