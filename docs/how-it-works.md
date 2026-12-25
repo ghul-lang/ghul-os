@@ -191,7 +191,7 @@ A line that is wider than the terminal can be drawn wrongly while you edit it.
 A program can take the keyboard to itself, as an editor does (`take_keys` in `services/console/terminal.ghul`). It then gets every key,
 Ctrl-C included, and nothing that you type is shown unless the program writes it. The console keeps what other programs write until the
 program gives the keyboard back or ends. It also puts the cursor and colors back, and leaves the screen for programs that use all of it. If
-the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it.
+the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it. The shell asks for Ctrl-C to always be a key.
 
 `IO.Keyboard` of the runtime library works this way in a program that has `library/keys/` among its sources.
 
@@ -220,7 +220,13 @@ The console draws at most about 60 times a second, however much a program writes
 
 ## the shell
 
-The shell (`shell/`) reads one line or several. If they are a call of a tool, such as `words("notes.txt", 10)`, it starts the program
+You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor takes the keyboard while you type (`shell/typing.ghul`). You can
+change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
+still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
+is. The up arrow brings back what you typed before, until the shell ends.
+[The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
+
+If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts the program
 `tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool can read every file but can't change any, and it
 has 32 MB and a minute.
 
@@ -233,8 +239,8 @@ after each line. Going back takes about 50 ms.
 
 One program runs all the lines (`shell/cells/start.ghul`). It loads each line into itself, so later lines can use the functions, types and
 variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line
-uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the library from the
-[ghul-cli repository](https://github.com/ghul-lang/ghul-cli/tree/main/repl) when you build the shell.
+uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the library and the editor from the
+[ghul-cli repository](https://github.com/ghul-lang/ghul-cli) when you build the shell.
 
 If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
 stays, and later lines can use what it defined.
