@@ -9,11 +9,22 @@ namespace GridTests is
 
     bytes(text: string) -> ubyte[] => Text.Encoding.utf8.get_bytes(text)
 
-    // The rows with text, one to a line, with ~ for the second half of a wide character.
+    // Stands for a picture, which a grid never looks into.
+    class NO_PIXELS: Terminals.Image is
+        width: int => 0
+        height: int => 0
+
+        init() is si
+        line(y: int) -> word => 0w
+    si
+
+    // A row's text, with ~ for the second half of a wide character.
+    text_of(row: ROW) -> string =>
+        (row.characters |> map(c => if c == ROW.REST then "~" elif c < 0x1_0000 then "{char(c)}" else "?" fi) |> string()).trim_end()
+
+    // The rows with text, one to a line.
     text(grid: GRID) -> string is
-        let lines = [
-            (grid.shown(r).characters |> map(c => if c == ROW.REST then "~" elif c < 0x1_0000 then "{char(c)}" else "?" fi) |> string()).trim_end() for r in 0..grid.count
-        ]
+        let lines = [text_of(grid.shown(r)) for r in 0..grid.count]
 
         (lines |> join("/")).trim_end(['/'])
     si
@@ -65,6 +76,7 @@ namespace GridTests is
         check("grid: a byte at a time", text(grid), "é界~/?~ab")
 
         scrolling(check)
+        pictures(check)
         colors(check)
         joins(check)
         for seed in 0..100 do anything(seed) od
@@ -93,6 +105,50 @@ namespace GridTests is
 
         grid.scroll(GRID.KEPT * 2)
         check("scrolling: the most rows", text(grid), "{GRID.KEPT - 3}/{GRID.KEPT - 2}/{GRID.KEPT - 1}")
+    si
+
+    pictures(check: (string, string, string) -> void) is
+        let grid = GRID(10, 4)
+        let first = NO_PIXELS(), second = NO_PIXELS()
+
+        // Each row as its text, or as the picture and its row.
+        shows(what: string, wanted: string, row: int, column: int) is
+            let rows = [
+                if let part = grid.shown(r).picture then "{if part.picture == first then "first" else "second" fi} {part.row}" else text_of(grid.shown(r)) fi
+                for r in 0..grid.count
+            ]
+
+            check("pictures: {what}", (rows |> join("/")).trim_end(['/']), wanted)
+            check("pictures: {what}: the cursor", "{grid.row},{grid.column}", "{row},{column}")
+        si
+
+        grid.put(bytes("ab"))
+        grid.put(first, 2)
+        shows("below what is written", "ab/first 0/first 1", 3, 0)
+        grid.put(bytes("cd"))
+        grid.put(second, 1)
+        shows("scrolled", "first 1/cd/second 0", 3, 0)
+        grid.scroll(1)
+        shows("scrolled back", "first 0/first 1/cd/second 0", 3, 0)
+        grid.scroll(-1)
+        grid.put(bytes("\u001b[1;4Hx"))
+        shows("written over", "   x/cd/second 0", 0, 4)
+        grid.forget(second)
+        shows("forgotten", "   x/cd", 0, 4)
+        grid.scroll(1)
+        shows("one that isn't", "first 0/   x/cd", 0, 4)
+        grid.forget(first)
+        shows("forgotten above the screen", "/   x/cd", 0, 4)
+        grid.scroll(-1)
+        grid.put(first, 6)
+        shows("more rows than the screen", "first 3/first 4/first 5", 3, 0)
+        grid.put(bytes("\u001b[2J"))
+        shows("cleared", "", 3, 0)
+        grid.put(first, 1)
+        grid.put(bytes("\u001b[?1049h"))
+        shows("the second screen", "", 0, 0)
+        grid.put(bytes("\u001b[?1049l"))
+        shows("the first again", "//first 0", 3, 0)
     si
 
     colors(check: (string, string, string) -> void) is

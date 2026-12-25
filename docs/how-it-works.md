@@ -172,6 +172,14 @@ The display turns the codes from the keyboard into keys, with the layout of a ke
 
 The shell gives the display to the programs in `tools/`, but not to the lines that you type.
 
+## windows
+
+[ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. To use it in a program on the
+system, add `windows/windows.ghul` to your sources, define `without_x11` in the manifest, and call `Windows.use_display()` before you open a
+window. The program needs the service `display`. `tests/windows` is an example.
+
+Each window is a view of its own, in the middle of the screen. Press Alt-F4 to close it.
+
 ## typing at the console
 
 The console service lets you edit the line that you are typing. The left and right arrows, home, end, backspace and delete work as usual, and
@@ -217,6 +225,26 @@ You can type at the keyboard as well as at the serial port. The console turns ea
 screen, you can only type at the serial port.
 
 The console draws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
+
+### pictures among the text
+
+You can draw an image with [ghul-raster](https://github.com/ghul-lang/ghul-raster) and show it among the text. This works at the shell's
+prompt:
+
+```ghul
+let image = Raster.IMAGE(200, 100)
+
+image.clear(255ub, 255ub, 255ub)
+image.line(10.0, 90.0, 190.0, 10.0)
+show(image)
+```
+
+The picture scrolls with the text. If it is wider than the screen, the right side is cut off. It can have at most 4 million pixels, which
+is also the most that the console keeps for all the pictures together. When there are more, the console drops the oldest. On the serial port you
+only see a line with the size of the picture.
+
+To show images from a program of your own, add the sources and the dependency on ghul-raster from `library/pictures/ghul-project.json` to
+your manifest, and write `use Pictures.show`. `show` puts the pixels in shared memory, and calls the console with it.
 
 ## the shell
 

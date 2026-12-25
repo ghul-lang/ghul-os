@@ -21,6 +21,9 @@ namespace Terminals is
         columns: int => screen.width / font.width
         rows: int => screen.height / font.height
 
+        /// How many rows a picture takes.
+        rows_for(picture: Image) -> int => (picture.height + font.height - 1) / font.height
+
         // What was drawn since `paint` began.
         _drawn: Displays.Area?
 
@@ -84,8 +87,13 @@ namespace Terminals is
 
                 if known.row != row \/ known.changes != row.changes \/ known.cursor != cursor \/ known.ligatures != ligatures then
                     _known[r] = (row, row.changes, cursor, ligatures)
-                    _next.lay_out(row, font, ligatures, cursor)
-                    _paint_row(r)
+
+                    if let part = row.picture then
+                        _paint_picture(r, part.picture, part.row * font.height)
+                    else
+                        _next.lay_out(row, font, ligatures, cursor)
+                        _paint_row(r)
+                    fi
                 fi
             od
 
@@ -118,22 +126,50 @@ namespace Terminals is
             let to = (last + 1) * font.width * 4
 
             for y in 0..font.height do
-                let line = _pixels + word(y * _line)
-                let target = screen.address + word(r * font.height + y) * word(screen.line)
-                let at mut = from
-
-                // A cell's width is even, so this is whole pixels.
-                while at < to do
-                    write(target, at, read[word](line, at))
-                    at = at + 8
-                od
+                _copy(_pixels + word(y * _line), r * font.height + y, from, to)
             od
 
-            let area = Displays.Area(first * font.width, r * font.height, (last + 1 - first) * font.width, font.height)
-
-            _drawn = if _drawn? then around(_drawn, area) else area fi
+            _add_drawn(Displays.Area(first * font.width, r * font.height, (last + 1 - first) * font.width, font.height))
             _shown[r] = _next
             _next = shown
+        si
+
+        // Copies the bytes from `from` to `to` of a line to the screen. They are whole cells, whose width is even, so there are 8 at
+        // a time.
+        _copy(line: word, y: int, from: int, to: int) is
+            let target = screen.address + word(y) * word(screen.line)
+            let at mut = from
+
+            while at < to do
+                write(target, at, read[word](line, at))
+                at = at + 8
+            od
+        si
+
+        _add_drawn(area: Displays.Area) is
+            _drawn = if _drawn? then around(_drawn, area) else area fi
+        si
+
+        // Draws the part of a picture that starts at its line `top`.
+        _paint_picture(r: int, picture: Image, top: int) is
+            let paper = _pixel(GRID.PAPER)
+
+            for y in 0..font.height do
+                let width = if top + y < picture.height then min(picture.width, _line / 4) else 0 fi
+
+                for x in 0..width do
+                    write(_pixels, x * 4, _pixel(int(read[uint](picture.line(top + y), x * 4) & 0xFF_FFFFu)))
+                od
+
+                for x in width.._line / 4 do
+                    write(_pixels, x * 4, paper)
+                od
+
+                _copy(_pixels, r * font.height + y, 0, _line)
+            od
+
+            _add_drawn(Displays.Area(0, r * font.height, _line / 4, font.height))
+            _shown[r].clear()
         si
 
         _draw(column: int, cell: int, colors: long) is

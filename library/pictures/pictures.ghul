@@ -1,0 +1,54 @@
+namespace Pictures is
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Interop.write
+    use Ghul.Result
+
+    /// Shows an image on the console, among the text and below what is written already.
+    ///
+    /// Throws an exception if the console can't show it, for instance because it has too many pixels.
+    show(image: Raster.IMAGE) is
+        if let failed: Result.ERROR[int, Error] = send(image).result then
+            throw Ghul.Exception("the picture can't be shown: {failed.error}")
+        fi
+    si
+
+    /// Shows an image on the console, and answers once it has it.
+    send(image: Raster.IMAGE) -> Future[Result[int, Error]] is
+        // What is written before this goes above the picture.
+        Console.flush()
+
+        let connected = await Terminals.connect(Program.service("console"))
+
+        if let failed: Result.ERROR[Terminals.Terminal, Error] = connected then
+            return Result.ERROR(failed.error)
+        fi
+
+        let terminal = connected!
+        let region = Shared.make(word(image.width) * word(image.height) * 4w)
+
+        if !region? then
+            terminal.close()
+            return Result.ERROR(Error.FAILED("the program can't have enough memory for it"))
+        fi
+
+        _copy(image, region.address)
+
+        let result = await terminal.show(Terminals.Picture(image.width, image.height, Messages.SERVICE(region.handle)))
+
+        region.close()
+        terminal.close()
+
+        return result
+    si
+
+    _copy(image: Raster.IMAGE, to: word) is
+        let from = image.pixels
+        let at mut = 0
+
+        for i in 0..image.width * image.height do
+            write(to, i * 4, uint((int(from[at]) << 16) | (int(from[at + 1]) << 8) | int(from[at + 2])))
+            at = at + 3
+        od
+    si
+si

@@ -83,25 +83,60 @@ namespace Terminals is
             fi
         si
 
-        // A line that is being typed is moved below what is written.
         _write(bytes: ubyte[]) is
+            _make_way()
+            _put(bytes)
+
+            if _readers.count > 0 /\ bytes.count > 0 /\ bytes[bytes.count - 1] != 10ub then
+                _put("\n")
+            fi
+
+            _go_on()
+        si
+
+        // A line that is being typed is moved below what is written.
+        _make_way() is
             _clear_left()
 
             if _readers.count > 0 then
                 _put(CLEAR)
-                _put(bytes)
+            fi
+        si
 
-                if bytes.count > 0 /\ bytes[bytes.count - 1] != 10ub then
-                    _put("\n")
-                fi
-
+        _go_on() is
+            if _readers.count > 0 then
                 _put(_readers[0].draft.prompt)
                 _typed.show()
-            else
-                _put(bytes)
             fi
 
             _flush()
+        si
+
+        show(client: CLIENT, picture: Picture) -> Ghul.Result[int, Error] is
+            if let why = _show(client, picture) then
+                return Ghul.Result.ERROR(Error.FAILED(why))
+            fi
+
+            return Ghul.Result.OK(0)
+        si
+
+        _show(client: CLIENT, picture: Picture) -> string? is
+            if let why = problem_with(picture) then
+                return why
+            fi
+
+            if _taken? then
+                write(Text.Encoding.utf8.get_bytes(in_words(picture)), client.opener)
+                return null
+            fi
+
+            _make_way()
+
+            let problems = [output.show(picture) for output in outputs]
+
+            _go_on()
+
+            return problems |> find_map(p => p)
         si
 
         write(client: CLIENT, line: Line) -> int is
@@ -415,6 +450,12 @@ namespace Terminals is
         return Ghul.Result.OK(count)
     si
 
+    // The console has its own way to the memory by then, or doesn't want it.
+    _showed(result: Ghul.Result[int, Error], picture: Picture) -> Future[Ghul.Result[int, Error]] is
+        picture.pixels.handle.close()
+        return result
+    si
+
     run() -> Future is
         // Before it awaits anything, or a call that arrives meanwhile is refused.
         let port = Program.port("port")
@@ -433,6 +474,7 @@ namespace Terminals is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Line, int]("write", (client, line) => _done(terminal.write(client, line)))
+        operations.operation[Picture, int]("show", (client, picture) => _showed(terminal.show(client, picture), picture))
         operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
         operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
         operations.operation[Draft, Typed]("edit_line", (client, draft) => terminal.edit_line(client, draft))
