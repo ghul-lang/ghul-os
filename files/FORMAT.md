@@ -6,7 +6,7 @@ A disk is a series of numbered blocks of 4096 bytes each. A number is stored wit
 
 **A block that is in use is never overwritten.** Changes are written to free blocks. Writing a new header
 then makes all of them take effect at once. If the power goes off before that, the disk still has
-everything as it was before the changes. So the format doesn't need a journal, and you never have to repair
+everything as it was before the changes. The format doesn't use a journal, and you never have to repair
 a disk after a power failure.
 
 ## the header
@@ -43,7 +43,7 @@ checksum.
 
 A block number of 0 stands for zeros that aren't stored.
 
-Every block has a checksum in the block that leads to it, so damage is found when the block is read.
+Every block has a checksum in the block that leads to it, so reading a damaged block fails.
 
 ## a directory
 
@@ -61,7 +61,7 @@ A directory's contents are a series of records, one for each file or directory i
 ## which blocks are free
 
 The disk doesn't have a list of free blocks. Opening a disk finds them by reading all the directories and
-the blocks of pairs, which is about one block for each megabyte of files. So the list can't be wrong.
+the blocks of pairs. There is about one of those for each megabyte of files.
 
 ## what it doesn't have
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Checks each ghul-project.json as an editor uses it: that its sources compile with the libraries it names,
-# and that every source file is in the sources of the nearest one above it. The builds take their sources
-# from the same manifests, but only build some of them.
+# Checks each ghul-project.json in the way that an editor uses it. Its sources have to compile with the libraries that it
+# names, and it has to name every source file that doesn't have a nearer manifest. The builds use the same manifests, but
+# don't build all of them.
 #
-#   GHUL_COMPILER   the native compiler (default: the newest ghul-cli has installed)
+#   GHUL_COMPILER   the native compiler (default: the newest that ghul-cli has installed)
 #   JOBS            how many to check at once (default: 4)
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -31,7 +31,8 @@ check_project() {
     done < <(owned_by "$folder")
 }
 
-# owned_by <folder>: the source files that have no manifest nearer than the folder's.
+# owned_by <folder>: lists the source files that belong to the manifest in the folder, which are those without a
+# nearer one.
 owned_by() {
     local file directory
     while IFS= read -r file; do

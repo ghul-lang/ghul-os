@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Builds the ghūl compiler as a program for the system. There, from a disk, that compiles a program
-# that uses more memory than it is given at once, and it is started. What the compiler makes there has to be what it makes on Linux.
+# Tests the ghūl compiler as a program for the system. It runs from a disk there, and compiles a program that allocates
+# more memory than it can have at once. The test then runs that program. The compiler's output has to be the same as on
+# Linux.
 #
-# This isn't one of the tests that ../test.sh runs, because building the compiler takes about 4 minutes
-# and 5 GB of memory. The rest takes about 2 minutes. The compiler isn't built again if it is in $OUT.
+# ../test.sh doesn't run this test, because building the compiler takes about 4 minutes and 5 GB of memory. If the
+# compiler is already in $OUT, this doesn't build it again. The rest takes about 2 minutes.
 #
-#   GHUL_SOURCE   a checkout of the compiler (default: the release that $GHUL_COMPILER is, fetched)
+#   GHUL_SOURCE   a checkout of the compiler (default: this fetches the source of the release that
+#                 $GHUL_COMPILER is)
 #   OUT           where to build (default: ../out/compiler)
-#   KVM           1 to use this machine's processor
+#   KVM           1 to run on this computer's processor, which is faster
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"

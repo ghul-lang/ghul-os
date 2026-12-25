@@ -1,4 +1,5 @@
-# The names that the compiler has for what server.ghul does. library.s has others that stop the program.
+# The names that the compiler uses for the functions in server.ghul. library.s has versions of these that stop the
+# program.
 .section .text
 
 .macro same name, as

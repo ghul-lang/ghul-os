@@ -27,7 +27,7 @@ settings for which ligatures are drawn:
 
 ## the file
 
-This is version 1 of the format. A number has 4 bytes, with the lowest first, and is never negative. The parts of the file are in this order:
+This is version 1 of the format. A number has 4 bytes, with the lowest byte first, and is never negative. The parts of the file are in this order:
 
 | part | contents |
 |---|---|

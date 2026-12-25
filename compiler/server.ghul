@@ -1,23 +1,25 @@
-// What the compiler needs of the C library to stay running, with --fork-server or --analyse.
+// Functions of the C library that the compiler uses when it stays running, with --fork-server or --analyse.
 //
-// With --fork-server, for each program it calls fork, compiles
-// the program in the new process, and waits for that to end. Here there is one process: fork marks how the compiler is
-// and returns as in the new one, and when that ends, the compiler goes back to its mark and fork returns as in the old one.
+// On Linux, --fork-server makes the compiler call fork for each program. The new process compiles the program, and
+// the old one waits for it to end. Here, there is only one process. fork makes a mark, and returns as it does in the
+// new process. When compiling ends, the compiler goes back to the mark, and fork returns again, as it does in the old
+// process.
 //
-// It is told what to do by lines from the console service, which whoever starts it provides.
+// The compiler reads its commands as lines from the console service that it was started with. The program that starts
+// it provides that service.
 namespace CompilerServer is
     use Ghul.Result
     use Ghul.Interop.write
     use Marks.Return
 
-    // How long one program can take to compile, in milliseconds.
+    // How long compiling one program can take, in milliseconds.
     MOST: word => 120_000w
 
-    // The number that the old process has for the new one, and how that ended, as waitpid gives it.
+    // The process number that fork returns for the new process, and how that ended, in the format of waitpid.
     CHILD: int => 2
     _status: int
 
-    // The signals that a process is ended by for a bad address, and for taking too long.
+    // The signals that Linux ends a process with for using a bad address, and for being stopped.
     BAD_ADDRESS: int => 11
     TOO_LONG: int => 9
 
@@ -47,14 +49,16 @@ namespace CompilerServer is
 
     _terminal: Terminals.Terminal?
 
-    // It says how much memory it has left as the prompt, for a test. Gives the address of a string, or 0 when there is no more to do.
+    // Reads a line. Returns the address of a string, or 0 if there aren't any more lines. The prompt is how much
+    // memory the program can still have, which a test uses.
     @export("host_read_line")
     _read_line() -> word is
         if !_terminal? then
             _terminal = Terminals.connect(Program.service("console")).result!
 
-            // Every program starts from the memory as it is now. If one had to collect what compiling the libraries left,
-            // that would write to nearly all of it, and each page would need a copy.
+            // Collect now, once the libraries are compiled. Compiling each program starts from the memory as it is
+            // here. If a collection ran then, it would write to nearly all of the memory, and each page would have to
+            // be copied.
             Ghul.GC.get_total_memory(true)
         fi
 
@@ -63,8 +67,9 @@ namespace CompilerServer is
         if line? then Memory.address_of(line!) else 0w fi
     si
 
-    // With --analyse, it asks these before it reads a line, and 0 is no. It only gets the next line when it reads, so there is never
-    // one that is here already, and it doesn't wait before it reads.
+    // With --analyse, the compiler calls the next two functions before it reads a line, and 0 means no. The next line
+    // is only sent when the compiler asks for it. So there is never a line waiting, and the compiler doesn't wait
+    // before it reads.
     @export("host_has_line")
     _has_line() -> int => 0
 

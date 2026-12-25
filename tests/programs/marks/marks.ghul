@@ -1,5 +1,5 @@
-// A program goes back to how it was when it marked that, many times and for each reason. Everything has to be
-// as it was: its memory, how much more it can have, and its handles.
+// Goes back to a mark many times, and for each reason that a program can. Everything has to be as it was at the mark:
+// the program's memory, how much more it can have, and its handles.
 // expect: went back 1000 times: 0 wrong
 // expect: ended: Return.EXITED(status = 7)
 // expect: program went back: memory was used that can't be
@@ -54,7 +54,7 @@ class STATE is
         allowed = Calls.any(0x214w, 0w, 0w, 0w)
     si
 
-    // Changes all of it, as `seed` says.
+    // Changes everything that `is_wrong` checks, in a way that depends on `seed`.
     change(seed: int) is
         for i in 0..PAGES do
             if (i + seed) % 7 == 0 then
@@ -74,13 +74,13 @@ class STATE is
         changed = seed
     si
 
-    // Whether anything isn't as it was.
+    // Whether anything is different from when this was made.
     is_wrong: bool =>
         0..PAGES |> any(i => read[int](block + word(i) * Memory.PAGE, 8) != i) \/ read[int](given_back, 0x8000) != 77 \/
         !(objects |> join() =~ "one, two, three") \/ changed != 0 \/ Calls.any(0x214w, 0w, 0w, 0w) != allowed \/
         !_has_service
 
-    // It can still make a call, and answer it.
+    // Whether the program can still make a call to its own service, and receive it.
     _has_service: bool is
         let words = Calls.take_memory(Memory.PAGE)
         let why = Calls.call(service, words)
@@ -122,7 +122,7 @@ entry() is
     try_it("too long", 50w, state, () is do od si)
 
     try_it("too much", 0w, state, () is
-        // All that it can have, and then what needs a copy.
+        // Take all the memory that the program can have, and then write to pages that need a copy.
         for size in [0x10_0000w, Memory.PAGE] do
             while Calls.take_memory(size) != 0w do od
         od
@@ -136,7 +136,7 @@ entry() is
 
     write_line("{if state.is_wrong then 1 else 0 fi} wrong after those")
 
-    // What is kept stays.
+    // Changes that are kept have to stay after going back.
     let first = Marks.mark(0w)
 
     state.change(5)
@@ -144,13 +144,14 @@ entry() is
     Marks.go_back(1)
     write_line("kept: {state.changed == 5}, {read[int](state.block + 2w * Memory.PAGE, 8) == -5}, {!Calls.close(state.service)}")
 
-    // It hasn't been told yet that its service was closed.
+    // The program hasn't been told yet that its service was closed. It has to be told before it goes back, and again
+    // afterwards.
     let buffer = Calls.take_memory(0x1_1000w)
     let closed = Marks.mark(0w)
     let is_told = Calls.wait(buffer, 0w) /\ read[word](buffer, 0) == 4w
 
     if let m: Return.MARKED = closed then
-        // What it learned is in memory that is undone, so this says it now.
+        // Write this now, because going back undoes the variable.
         IO.Std.write("told again that its service was closed: {is_told}, ")
         Console.flush()
         Marks.go_back(0)
@@ -182,7 +183,7 @@ shown(answer: Result[MESSAGE, Messages.Error]) -> string =>
     when failed: Result.ERROR[MESSAGE, Messages.Error] then "{failed.error}"
     esac
 
-// Calls that it made before it marked, and are answered since.
+// Tests calls that were made before a mark and answered after it.
 cross() -> Future is
     let port = Messages.PORT.open()
     let service = port.service(1w)
@@ -201,7 +202,8 @@ cross() -> Future is
     (await port.receive())!.reply([3ub])
     write_line("{shown(await first)}, {shown(await next)}")
 
-    // One that it makes since isn't answered, even if a later one has taken its place.
+    // A call that is made after the mark isn't answered once the program goes back, even if a later call has taken
+    // its place.
     let before = service.call([1ub])
     let asked = (await port.receive())!
 
@@ -217,7 +219,7 @@ cross() -> Future is
     asked.reply([4ub])
     write_line("answered after: {shown(await before)}, {shown(await after)}")
 
-    // A service that it is given with an answer is there again.
+    // After going back, the program has to get the service in this answer again.
     let inner = Messages.PORT.open()
     let giving = service.call([1ub])
     let to_give = (await port.receive())!
@@ -239,7 +241,7 @@ cross() -> Future is
     write_line("{shown(await called)}")
     write_line("60 calls, 100 times: {await many(port, service)} wrong")
 
-    // One that arrives since is refused.
+    // A call that arrives after the mark is refused once the program goes back.
     let late = service.call([7ub])
 
     if let m: Return.MARKED = Marks.mark(0w) then
@@ -250,7 +252,8 @@ cross() -> Future is
     write_line("{shown(await late)}")
 si
 
-// Has many calls answered before and after going back, or keeping what changed.
+// Makes many calls. Some are answered before the program goes back or keeps its changes, and some after. Returns how
+// many had the wrong answer.
 many(port: Messages.PORT, service: Messages.SERVICE) -> Future[int] is
     let wrong mut = 0
 

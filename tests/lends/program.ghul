@@ -1,5 +1,6 @@
-// A program that lends what it was given to those it starts, and those, which are this one too except for
-// the services. What it is started with says which it is. The kernel starts the first from its image.
+// Tests lending handles. The first program lends the serial port and a disk to services and other programs. Except
+// for the services, they are all this program, and the first argument says which it is. The kernel starts the first
+// from its image.
 use default
 use Collections.Iterable
 use Concurrency.Future
@@ -9,7 +10,7 @@ use Messages.SERVICE
 use Programs.FILE
 use Programs.LIMITS
 
-// A range of the disk's registers that a program can have.
+// The number of one of the ranges of the disk's registers.
 REGISTERS: word => 4w
 
 serial() -> word => Program.handle("serial")
@@ -22,11 +23,11 @@ load(name: string) -> Future[FILE] is
     return (await FileSystems.load(files, name))!
 si
 
-/// Starts a program that is lent something, with half of the memory that this one can still have.
+/// Starts this program in another role, and lends it a handle. It can have half of the memory that this one has left.
 lend(file: FILE, role: string, name: string, handle: word, others: Iterable[(name: string, service: SERVICE)]) -> Result[Programs.PROGRAM, Programs.Refusal] =>
     Programs.start(file, [role], LIMITS(Calls.any(0x214w, 0w, 0w, 0w) / 2w, 0w), others, LIST[(name: string, port: PORT)](), [(name = name, handle = handle)])
 
-/// Starts a service, which has what it is lent to itself.
+/// Starts a service, and lends it a handle.
 start(file: FILE, name: string, handle: word) -> (program: Programs.PROGRAM, service: SERVICE) is
     let port = PORT.open()
     let service = port.service(1w)
@@ -37,7 +38,7 @@ start(file: FILE, name: string, handle: word) -> (program: Programs.PROGRAM, ser
     (program, service)
 si
 
-/// Has the console service use the port, and then uses it itself again.
+/// Lends the serial port to a console service, and uses it again after the service ends.
 port_lent(program: FILE) -> Future is
     let page = Calls.take_memory(Memory.PAGE)
 
@@ -57,7 +58,7 @@ port_lent(program: FILE) -> Future is
     when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then write_line("lent again")
     esac
 
-    // Its text has to be on the port before it is stopped.
+    // Give the console time to write this before it is stopped.
     (await terminal.write(Terminals.Line("the console's last line", Terminals.Style.PLAIN, null)))!
     await Concurrency.sleep(100)
     console.stop()
@@ -74,7 +75,8 @@ port_lent(program: FILE) -> Future is
     write_line("typed at the first: {has_arrived}, {Calls.take_bytes(serial(), page, 1w)}, {Ghul.Interop.read[ubyte](page, 0)}")
 si
 
-/// Has a disk service use the disk: writes a block if `value` isn't 0, and gives the start of what is there.
+/// Lends the disk to a disk service. Writes a block of `value` if that isn't 0, and returns the first byte of the
+/// block.
 use_disk(file: FILE, value: ubyte) -> Future[ubyte] is
     let (program, service) = start(file, "device", device())
     let disk = (await Disks.connect(service))!
@@ -92,11 +94,11 @@ use_disk(file: FILE, value: ubyte) -> Future[ubyte] is
 si
 
 device_lent(program: FILE) -> Future is
-    // It can use the disk before and after it lends it.
+    // This program can use the disk before it lends it and after it gets it back.
     write_line("the same registers: {Calls.map_device(device(), REGISTERS) != 0w}, {Calls.map_device(device(), REGISTERS) == Calls.map_device(device(), REGISTERS)}")
     write_line("the same memory: {Calls.take_device_memory(device(), 4096w).address == Calls.take_device_memory(device(), 4096w).address}")
 
-    // What it leaves there isn't for whoever has the device next.
+    // What this writes in the device's memory must not be visible to the next program that has the device.
     Ghul.Interop.write(Calls.take_device_memory(device(), 4096w).address, 0, 1)
 
     let service = await load("disk")
@@ -104,7 +106,7 @@ device_lent(program: FILE) -> Future is
     write_line("one disk service: {await use_disk(service, 77ub)}")
     write_line("another after it: {await use_disk(service, 0ub)}, {has_device()}")
 
-    // Written again, because that service had it since.
+    // Write it again, because the service had the device after the first time.
     Ghul.Interop.write(Calls.take_device_memory(device(), 4096w).address, 0, 1)
 
     for role in ["lends", "closes"] do
@@ -113,8 +115,8 @@ device_lent(program: FILE) -> Future is
         write_line("{role}: {await other.wait()}, {has_device()}")
     od
 
-    // The one it lends it to closes its handle, but has lent it on, so it comes back only after that. The last
-    // one calls this one before it ends.
+    // Lend the disk to a program that lends it to another and then closes its own handle. The disk only comes back
+    // when the last program has finished with it. The last program calls this one before it ends.
     let port = PORT.open()
     let between = lend(program, "between", "device", device(), [(name = "files", service = Program.service("files")), (name = "first", service = port.service(1w))])!
     let call = (await port.receive())!
@@ -168,7 +170,7 @@ entry(args: string[]) -> Future is
         Calls.close(device())
         await Concurrency.sleep(1_000_000)
     when "last" then
-        // After the one that lent it has closed its own.
+        // Wait until the program that lent it has closed its own handle.
         await Concurrency.sleep(100)
         await Program.service("first").call([if has_device() then 1ub else 0ub fi])
     else

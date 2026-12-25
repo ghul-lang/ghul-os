@@ -14,7 +14,8 @@ change_storage:
     addl    $5, %fs:zeroed@tpoff
     ret
 
-# The address at the end of the storage is that place's own.
+# Returns the address of `zeroed`, which has to be a multiple of 64. The kernel makes the word at %fs:0 hold its own
+# address, so adding the variable's offset to that gives the address of the variable.
 .globl aligned_storage
 aligned_storage:
     mov     %fs:0, %rax

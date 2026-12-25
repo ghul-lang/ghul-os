@@ -18,8 +18,9 @@
 1:
 .endm
 
-# int check_all_registers(seed, count): what the program's thread has of its own counts as a register.
-# rdi keeps the seed, and rcx counts.
+# int check_all_registers(seed, count): sets every register to a value that depends on seed, and counts down from count.
+# Returns how many registers then had a different value. A variable that belongs to the program's thread is checked too.
+# rdi keeps the seed, and rcx the count.
 .globl check_all_registers
 check_all_registers:
     push    %rbx
@@ -32,7 +33,7 @@ check_all_registers:
     mov     %esi, %ecx
     imul    $1000003, %rdi, %rdi
 
-    # Bits 13 and 14 say how to round, and the seed decides.
+    # Bits 13 and 14 of mxcsr select how to round. They come from the seed.
     mov     %edi, %eax
     and     $3, %eax
     shl     $13, %eax

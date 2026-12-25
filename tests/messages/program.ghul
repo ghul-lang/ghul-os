@@ -1,12 +1,12 @@
-// The programs of run-messages.ghul: what the kernel started one for says which it is.
+// The programs that tests/kernels/messages runs. The argument says which one this is.
 use default
 use Concurrency.Future
 
 bytes(text: string) -> ubyte[] => Text.Encoding.utf8.get_bytes(text)
 text(bytes: ubyte[]) -> string => Text.Encoding.utf8.get_string(bytes |> ARRAY())
 
-/// Answers three calls in the other order, and then each with its own bytes until its port or
-/// it is closed.
+/// Answers three calls in the opposite order. After that, it answers each call with the bytes that it was sent, until
+/// it is told to end or its port is closed.
 echo() -> Future is
     let port = Program.port("port")
     let waiting = LIST[Messages.CALL]()
@@ -45,7 +45,7 @@ client() -> Future is
     await b
     await c
 
-    // From one byte to as many as there can be.
+    // Every kind of length, from 0 to the longest message.
     for length in [0, 1, 4095, 4096, 4097, 65535, 65536] do
         let sent = [ubyte(i * 7 % 251) for i in 0..length]
         let back = (await service.call(sent))!.bytes
@@ -59,12 +59,12 @@ client() -> Future is
     write_line("not a service: {await Messages.SERVICE(Messages.HANDLE(0x7_0001w)).call([])}")
     write_line("end: {(await service.call(bytes("end")))!.bytes}")
 
-    // It has ended, or is about to.
+    // The service has ended, or is about to.
     await Concurrency.sleep(20)
     write_line("ended: {await service.call([])}")
 si
 
-/// Answers only the last of 64 calls, and ends when it is called again.
+/// Receives 64 calls, but only answers the last. Ends when it is called again.
 silent() -> Future is
     let port = Program.port("port")
 
@@ -76,8 +76,8 @@ silent() -> Future is
     await port.receive()
 si
 
-/// Calls a service that hardly answers more than it can. Its calls count as unanswered until it
-/// waits, so it doesn't matter how fast either is.
+/// Calls a service that hardly ever answers, more times than there can be unanswered calls. The calls count as
+/// unanswered until this program waits, so the result doesn't depend on how fast either program is.
 hopeful() -> Future is
     let service = Program.service("silent")
     let answers = [service.call([1ub]) for i in 0..70]
@@ -97,7 +97,7 @@ hopeful() -> Future is
     od
 si
 
-/// Sends as much as it can to a service that doesn't receive.
+/// Sends as much as it can to a service that never receives it.
 heavy() -> Future is
     let service = Program.service("deaf")
     let answers = [service.call([0ub for i in 0..65536], 50) for i in 0..20]
@@ -112,7 +112,7 @@ heavy() -> Future is
     write_line("too much {refused} times of 20")
 si
 
-/// Sends calls that have no bytes, and that it wants no answer to, to a service that doesn't receive.
+/// Sends calls without any bytes, and without asking for answers, to a service that never receives them.
 empty() is
     let service = Program.service("deaf").handle.value
     let page = Calls.take_memory(4096w)
@@ -125,7 +125,7 @@ empty() is
     write_line("empty calls: {sent}")
 si
 
-/// Uses the kernel's calls directly, with numbers that aren't its handles.
+/// Makes kernel calls directly, with numbers that aren't handles of this program.
 wrong() is
     let service = Program.service("echo").handle.value
     let page = Calls.take_memory(4096w)
@@ -144,7 +144,7 @@ wrong() is
     write_line("not reached")
 si
 
-/// Hands out services of its own, and has another program answer some calls.
+/// Gives other programs handles for services of its own, and passes some calls on to another program to answer.
 front() -> Future is
     let port = Program.port("port")
     let back = Program.service("back")
@@ -159,7 +159,7 @@ front() -> Future is
         if what =~ "open" then
             let made = port.service(last)
 
-            // Two of it, and one more to say which.
+            // Send two handles for the same service, and its number.
             call.reply(Messages.MESSAGE(bytes("{last}"), [made.handle, made.handle]))
             made.close()
             last = last + 1w
@@ -174,7 +174,7 @@ front() -> Future is
         elif what =~ "forward" then
             let passed = back.call(Messages.MESSAGE(bytes("from {call.number}"), [call.handle]))
 
-            // It isn't this program's to answer any more.
+            // This program can't answer the call any more, because it passed it on.
             let late = call.reply([])
 
             write_line("passed: {text((await passed)!.bytes)}, then {late}")
@@ -193,7 +193,7 @@ front() -> Future is
     od
 si
 
-/// Answers the calls it is passed.
+/// Answers the calls that are passed on to it.
 back() -> Future is
     let port = Program.port("port")
 
@@ -209,7 +209,7 @@ ask(service: Messages.SERVICE, what: string) -> Future[string] is
     return text((await service.call(bytes(what)))!.bytes)
 si
 
-/// Uses what front hands out.
+/// Uses the handles that `front` gives it.
 asker() -> Future is
     let front = Program.service("front")
     let first = (await front.call(bytes("open")))!
@@ -227,7 +227,7 @@ asker() -> Future is
     b.close()
     write_line("both closed: gone {await ask(front, "gone")}")
 
-    // Nothing here closes these, but the collector does.
+    // Don't close these, so that the collector has to.
     for i in 0..20 do
         (await front.call(bytes("open")))!
     od
@@ -236,7 +236,7 @@ asker() -> Future is
         let _ = [0L for i in 0..10_000]
     od
 
-    // More than there can be at once, but front is told of each.
+    // Get more handles than there can be at once. `front` has to be told about each one that is closed.
     for i in 0..1100 do
         for handle in (await front.call(bytes("open")))!.handles do
             handle.close()
@@ -248,7 +248,7 @@ asker() -> Future is
     write_line("front {await ask(front, "wrong")}")
 si
 
-/// Passes what it has to a program that never receives it, and ends.
+/// Passes its handles to a program that never receives them, and ends.
 careless() -> Future is
     let front = Program.service("front")
     let deaf = Program.service("deaf")
@@ -258,12 +258,12 @@ careless() -> Future is
     write_line("nobody receives it: {await deaf.call(Messages.MESSAGE([], opened.handles), 20)}")
 si
 
-/// Asks how many are gone, once the others have ended.
+/// Asks how many services nobody has a handle for any more, once the other programs have ended.
 after() -> Future is
     write_line("gone at the end: {await ask(Program.service("front"), "count")}")
 si
 
-/// How long calls take.
+/// Measures how long calls take.
 timed() -> Future is
     let service = Program.service("echo")
     let warm = [service.call([1ub]) for i in 0..3]

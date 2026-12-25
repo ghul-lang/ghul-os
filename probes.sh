@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Tries each feature in probes/, which the kernel doesn't have yet. Prints what
-# happened when it ran, or what is missing if it doesn't link. One that works belongs
-# in tests/works/.
+# Tries the programs in probes/, which use features that the kernel doesn't have yet. Prints what happened when each ran,
+# or what is missing if it doesn't link. When a feature works, move its program to tests/works/.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export here

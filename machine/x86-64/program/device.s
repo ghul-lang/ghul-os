@@ -1,5 +1,5 @@
-# A device's registers. The compiler could leave out or join what it takes for ordinary memory, but
-# not these.
+# Reads and writes the registers of a device. This is in assembly because the compiler could leave out or combine
+# reads and writes that it thinks are of ordinary memory.
 
 .section .text
 
@@ -16,8 +16,8 @@ device_get:
 4:  mov     (%rdi), %eax
     ret
 
-# device_set(address, size, value): writes 1, 2 or 4 bytes. What was written to memory before it is
-# there when the device sees this.
+# device_set(address, size, value): writes 1, 2 or 4 bytes. The device can see everything that was written to memory
+# before this.
 .globl device_set
 device_set:
     mfence

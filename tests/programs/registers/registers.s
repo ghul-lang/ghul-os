@@ -1,4 +1,4 @@
-# Each returns how many registers didn't keep their value.
+# Functions that set every register, do something, and return how many registers didn't keep their value.
 .macro keep
     push    %rbx
     push    %rbp
@@ -20,7 +20,7 @@
     .endr
 .endm
 
-# Counts in eax. rcx is free.
+# Leaves in eax how many registers don't have the value that `set` gave them. This changes rcx.
 .macro count
     xor     %eax, %eax
     .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15

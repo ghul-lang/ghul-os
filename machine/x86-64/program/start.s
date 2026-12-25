@@ -1,5 +1,5 @@
-# Where a program starts, on the stack the kernel gave it, with the address of its arguments in
-# rdi and their length in rsi, and its kernel calls.
+# Where a program starts, and how it makes kernel calls. The kernel gives it a stack, and starts it with the address
+# of its arguments in rdi and their length in rsi.
 
 .section .text
 .globl _start
@@ -21,14 +21,14 @@ machine_stop:
     syscall
     ud2
 
-# $ghul_host_exit(status): ends the program from anywhere in it.
+# $ghul_host_exit(status): ends the program, from any function in it.
 .globl "$ghul_host_exit"
 "$ghul_host_exit":
     mov     %edi, %ebx
     and     $-16, %rsp
     jmp     finish
 
-# word program_kernel_call(number, a, b, c). The instruction overwrites rcx and r11.
+# word program_kernel_call(number, a, b, c): makes a kernel call. The syscall instruction changes rcx and r11.
 .globl program_kernel_call
 program_kernel_call:
     mov     %rdi, %rax
@@ -38,7 +38,7 @@ program_kernel_call:
     syscall
     ret
 
-# int program_call_address(address): calls the code there, which nothing is passed to.
+# int program_call_address(address): calls the code at address, without any arguments.
 .globl program_call_address
 program_call_address:
     jmp     *%rdi
@@ -50,14 +50,15 @@ program_call_address:
     ret
 .endm
 
-# ghul-link defines these. The headers come first and the code after what is only read.
+# Functions that return addresses in the program, from symbols that ghul-link defines. The program starts with its
+# headers. The code comes after the data that can only be read.
 address machine_image_start, __ehdr_start
 address machine_code_start, __ehdr_start
 address machine_code_end, etext
 address machine_call_table, __eh_frame_hdr_start
 address machine_throw_null_reference, null_reference_used
 
-# There is no environment.
+# Programs don't have environment variables, so these return 0.
 .irp name, environment_count, environment_name, environment_lookup
 .globl "$ghul_host_\name"
 "$ghul_host_\name":
@@ -65,14 +66,14 @@ address machine_throw_null_reference, null_reference_used
     xor     %eax, %eax
     ret
 
-# program/program.ghul has these.
+# These are in program/program.ghul.
 .irp name, argument_count, argument
 .globl "$ghul_host_\name"
 "$ghul_host_\name":
     jmp     host_\name
 .endr
 
-# program/events.ghul has these. A name with a $ can't be written there.
+# These are in program/events.ghul, which can't export a name with a $.
 .irp name, condition_wait, sleep
 .globl "$ghul_host_\name"
 "$ghul_host_\name":
@@ -82,7 +83,7 @@ address machine_throw_null_reference, null_reference_used
 "$ghul_host_monotonic_milliseconds":
     jmp     host_milliseconds
 
-# The collector reads the stack up to here. Nothing above it holds a reference.
+# The collector looks for references in the stack, up to this address.
 .globl "$libghul_stack_high"
 "$libghul_stack_high":
     mov     stack_high(%rip), %rax

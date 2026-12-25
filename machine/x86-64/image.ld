@@ -1,10 +1,10 @@
-/* One position-independent image, whose sections objcopy turns into a PE file. */
+/* Lays out the kernel as one position-independent image. objcopy then turns its sections into a PE file. */
 ENTRY(start)
 SECTIONS
 {
     image_base = .;
     . = 0x1000;
-    /* ghul-llvm puts what must not allocate in a section of its own. */
+    /* ghul-llvm puts the functions that must not allocate in a section of their own, ghul_no_allocate. */
     .text : { code_start = .; *(.text .text.* ghul_no_allocate) . = ALIGN(4096); code_end = .; }
     . = ALIGN(4096);
     .data : {
@@ -21,7 +21,7 @@ SECTIONS
         BYTE(0)
     }
 
-    /* This only gives the variables their places. interrupts.s has the memory, which starts as zeros. */
+    /* These only give the thread's variables their offsets. Their memory is in interrupts.s, and starts as zeros. */
     .tdata : { *(.tdata .tdata.*) }
     .tbss : { *(.tbss .tbss.*) }
     ASSERT(SIZEOF(.tdata) == 0 && SIZEOF(.tbss) <= 64, "the kernel's thread needs more storage")
