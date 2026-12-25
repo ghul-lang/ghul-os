@@ -23,7 +23,8 @@ int: 2
 ```
 
 It runs in QEMU, and shows its text on the screen and on a serial port. You type at the keyboard or the
-serial port. So far it hasn't been tried on a real PC. It doesn't have networking or graphics, and it uses one processor.
+serial port. So far it hasn't been tried on a real PC. Programs can show pictures on the screen. It doesn't have
+networking, and it uses one processor.
 
 ## what you need
 
@@ -45,9 +46,11 @@ the other tools that it needs.
 
 ## starting it
 
-To build a small kernel that writes a line and stops, and start it:
+To get the source, build a small kernel that writes a line and stops, and start it:
 
 ```sh
+git clone https://github.com/ghul-lang/ghul-os
+cd ghul-os
 ./build.sh
 ./run.sh
 ```
