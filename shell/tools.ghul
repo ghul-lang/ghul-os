@@ -1,4 +1,4 @@
-// The tools on the disk, and starting programs. How a line that isn't a call of a tool is run has no part in this.
+// Starts the tools on the disk, and other programs. The lines that aren't calls of tools are handled elsewhere.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
@@ -6,47 +6,47 @@ namespace Shell is
     use Ghul.Result
     use Messages.SERVICE
 
-    /// What a program that the shell starts is given.
+    /// What a program can use, when the shell starts it.
     ///
-    /// - directory: where its paths start, as a path of the shell's
-    /// - can_write: whether it can change what is there
-    /// - memory: the most bytes it can have. It gets less if that would leave the shell too little
-    /// - milliseconds: the longest it can run
-    /// - console: the service it writes to
+    /// - directory: the only directory that the program can use. The path starts from the shell's own directory
+    /// - can_write: whether the program can change the files there
+    /// - memory: the most bytes of memory. The program gets less if the shell wouldn't have enough left
+    /// - milliseconds: the longest that the program can run, or 0 if there isn't a limit
+    /// - console: the service that the program writes to
     class USES(directory: string public, can_write: bool public, memory: word public, milliseconds: word public, console: SERVICE public);
 
-    /// Starts programs, and says how they ended.
+    /// Starts programs, and reports how they ended.
     ///
     /// - files: the shell's own files
-    /// - console: what the tools write to
+    /// - console: the service that the tools write to
     /// - others: more services for the tools, with their names
     class TOOLS(files: FileSystems.Directory, console: SERVICE, others: (name: string, service: SERVICE)[] public) is
         DIRECTORY: string static => "tools"
 
-        /// What a tool can use.
+        /// The limits for a tool.
         MEMORY: word static => 0x200_0000w
         MILLISECONDS: word static => 60_000w
 
-        // Those that change the file they are given.
+        // The tools that change the file that you name.
         EDITORS: string[] static => ["edit"]
 
-        /// What one of those can use. It can run for as long as it likes.
+        /// The most memory that one of those tools can use. Its time isn't limited.
         EDITOR_MEMORY: word static => 0x800_0000w
 
-        // What the shell keeps for itself.
+        // How much memory the shell keeps for itself.
         OWN_MEMORY: word static => 0x100_0000w
 
-        // The one that is running.
+        // The program that is running, or null.
         _running: Programs.PROGRAM?
 
         _path_of(name: string) -> string => "{DIRECTORY}/{name}"
 
-        /// What a tool, or the program of a line, is given: all the files, which it can only read unless
-        /// `can_write`.
+        /// What a tool can use: all the files, and the usual limits. It can only change the files if `can_write` is
+        /// true.
         uses(can_write: bool) -> USES => USES("", can_write, MEMORY, MILLISECONDS, console)
 
-        // What a call of a tool is given, and its arguments. One that changes a file has the directory of that file and what is
-        // in it, and nothing else.
+        // Returns the arguments for a tool, and what it can use. A tool that changes a file can only use the
+        // directory of that file.
         _given(call: CALL) -> (arguments: Collections.Iterable[string], uses: USES) is
             if call.arguments.count != 1 \/ !(EDITORS |> Ghul.Pipes.any(name => name =~ call.name)) then
                 return (call.arguments, uses(false))
@@ -65,7 +65,7 @@ namespace Shell is
             return if let ok: Result.OK[FileSystems.Entry, Error] = entry then !ok.value.is_directory else false fi
         si
 
-        /// Runs a tool until it ends, and says so if it went wrong.
+        /// Runs a tool until it ends. Writes a message if it went wrong.
         run(call: CALL) -> Future is
             let (arguments, uses) = _given(call)
 
@@ -74,15 +74,15 @@ namespace Shell is
             fi
         si
 
-        /// Stops the tool that is running, if one is.
+        /// Stops the program that is running, if there is one.
         interrupt() is _running?.stop() si
 
-        /// Runs a program until it ends, and gives what went wrong, or null if nothing did.
+        /// Runs a program until it ends. Returns what went wrong, or null.
         start(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[string?] is
             return await run_program(path, arguments, uses, [])
         si
 
-        /// As `start`, with more services to give the program, with their names.
+        /// Does the same as `start`, and gives the program more services. Each one has a name.
         run_program(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[string?] is
@@ -106,9 +106,9 @@ namespace Shell is
             esac
         si
 
-        /// Starts a program, or says what went wrong.
+        /// Starts a program, but doesn't wait for it to end. Returns the reason if it can't start.
         ///
-        /// - more: services to give it besides the console and the files, with their names
+        /// - more: services to give to the program besides the console and the files, with their names
         begin(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[Result[Programs.PROGRAM, Programs.Refusal]] is
@@ -120,7 +120,7 @@ namespace Shell is
 
             let file = loaded!
 
-            // Closed however this ends, so that its memory comes back.
+            // Always close the file, so that its memory is freed.
             try
                 let shared = await files.share(uses.directory, uses.can_write)
 

@@ -191,13 +191,13 @@ Ctrl-C drops the line that you are typing. Every program that was reading a line
 wait for Ctrl-C with `interrupted`. This is how the shell ends whatever is running.
 
 A program that completes names reads with `edit_line` instead. It can give the line some text to start with, and it gets the line back when
-you press Tab as well as when you press Enter. The program can then write what there is to choose from, and read again with more in the
-line. In other programs, Tab doesn't do anything.
+you press Tab as well as when you press Enter. The program can then write the choices, and read the line again with more text already in
+it. In other programs, Tab doesn't do anything.
 
 A line that is wider than the terminal can be drawn wrongly while you edit it.
 
 A program can take the keyboard to itself, as an editor does (`take_keys` in `services/console/terminal.ghul`). It then gets every key,
-Ctrl-C included, and nothing that you type is shown unless the program writes it. The console keeps what other programs write until the
+Ctrl-C included, and what you type isn't shown unless the program writes it. The console keeps what other programs write until the
 program gives the keyboard back or ends. It also puts the cursor and colors back, and leaves the screen for programs that use all of it. If
 the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it. The shell asks for Ctrl-C to always be a key.
 
@@ -208,7 +208,7 @@ the program gives it a service with the name `input`, the lines come from there 
 ## the console on the screen
 
 If the machine has a screen, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/` that
-leaves 160 columns, or the smallest if none does. It keeps the last 1000 lines that left the top of the screen.
+leaves room for 160 columns, or the smallest if no font does. It keeps the last 1000 lines that left the top of the screen.
 
 Like other terminals, it accepts escape sequences that move the cursor, clear part of the screen, and set colors. It also has a second
 screen for programs that use all of it. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it doesn't know.
@@ -294,8 +294,8 @@ If a line declares a type again, earlier functions and variables go on using the
 
 The commands that start with `:` and the search for names come from the same library, so they are the same as in ghūl's REPL. The shell
 doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
-starts a second compiler (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and answers questions about text
-without compiling it to a program. It can have 768 MB. If there isn't enough memory for it, the shell says so and goes on without it.
+starts a second compiler (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and returns answers to questions
+about text without compiling it to a program. It can have 768 MB. If there isn't enough memory for it, the shell says so and goes on without it.
 If `run` needs that memory to compile a program, the shell stops the second compiler, and starts it again when you next need it.
 
 ## exceptions and faults

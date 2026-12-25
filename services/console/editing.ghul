@@ -1,17 +1,17 @@
-// A line that is being typed, and what is written to the terminal as it changes.
+// Edits the line that someone is typing, and works out what to write to the terminal as it changes.
 namespace Terminals is
     use default
 
-    /// The lines that one program was given, oldest first.
+    /// The lines that one program has read, with the oldest first. The up and down arrows go through these.
     class HISTORY is
-        /// The most lines that are kept.
+        /// The most lines to keep.
         LONGEST: int static => 100
 
         lines: LIST[ubyte[]]
 
         init() is lines = LIST[ubyte[]]() si
 
-        /// Keeps a line, unless it is empty or the same as the last.
+        /// Adds a line, unless it is empty or the same as the last one.
         add(line: ubyte[]) is
             if line.count == 0 \/ (lines.count > 0 /\ lines[lines.count - 1] =~ line) then
                 return
@@ -25,37 +25,39 @@ namespace Terminals is
         si
     si
 
-    /// A line that is being typed. What each key writes assumes that the cursor is where the last one left it, and that the
-    /// line fits in the terminal's width.
+    /// A line that someone is typing. It writes only what each key changes. This works only if nothing else has moved
+    /// the cursor since the last key, and if the line fits in the terminal's width.
     ///
     /// - put: writes to the terminal
     class EDITED_LINE(put: (ubyte[]) -> void) is
-        /// The most bytes in a line.
+        /// The most bytes that a line can have.
         LONGEST: int static => 4096
 
         _typed: LIST[ubyte]
 
-        // Where the cursor is, in bytes. It is never between a character and one that goes on it.
+        // The cursor's place in the line, in bytes. The cursor is never between a character and an accent that goes
+        // on it.
         _at: int
 
         _history: HISTORY
 
-        // Which line of the history it is, or how many there are for a new one.
+        // The place in the history of the line that is shown. For a new line, this is the number of lines in the
+        // history.
         _place: int
 
-        // The new line, while it is one of the history's.
+        // Keeps the new line while a line from the history is shown.
         _draft: LIST[ubyte]
 
-        // The bytes of a character that hasn't all arrived.
+        // The bytes that have arrived of a character that isn't complete yet.
         _part: LIST[ubyte]
 
-        // The last key was a return, so a new line after it belongs to it.
+        // Whether the last byte was a carriage return. If a line feed comes next, it is part of the same key.
         _was_return: bool
 
-        // Where it is in the bytes that an arrow or another such key sends: after ESC, after ESC [, or after ESC O.
+        // How much has arrived of the sequence that an arrow or a similar key sends: ESC, ESC [ or ESC O.
         _escape: int
 
-        // The numbers after ESC [.
+        // The numbers that came after ESC [.
         _numbers: LIST[int]
 
         init(..) is
@@ -66,7 +68,7 @@ namespace Terminals is
             _numbers = LIST[int]()
         si
 
-        /// The line, which is then empty.
+        /// Returns the line, and starts a new one that is empty.
         take() -> ubyte[] is
             let line = _typed
 
@@ -76,13 +78,13 @@ namespace Terminals is
             line
         si
 
-        /// What is before the cursor, and what is after it.
+        /// The text before the cursor, and the text after it.
         parts: (ubyte[], ubyte[]) => (_typed |> take(_at) |> ARRAY(), _typed |> skip(_at) |> ARRAY())
 
-        /// Puts text in it, unless it has some.
+        /// Puts text in the line, unless it already has some.
         ///
-        /// - before: what goes before the cursor
-        /// - after: what goes after it
+        /// - before: the text to put before the cursor
+        /// - after: the text to put after it
         start_with(before: ubyte[], after: ubyte[]) is
             if _typed.count == 0 /\ before.count + after.count <= LONGEST then
                 _typed.add_range(before)
@@ -93,23 +95,24 @@ namespace Terminals is
 
         is_empty: bool => _typed.count == 0
 
-        /// Whether the next byte starts a key, and isn't more of one.
+        /// Whether the next byte starts a new key. If not, it is part of a key that has begun to arrive.
         is_between_keys: bool => _escape == 0 /\ _part.count == 0
 
-        /// Writes the line, with the cursor where it was, for a place where it isn't yet.
+        /// Writes the whole line, and moves the cursor to its place in it. Use this if the line isn't on the screen
+        /// yet.
         show() is
             _put(0, _typed.count)
             _back(_width(_at, _typed.count))
         si
 
-        /// Gives it the lines that the arrows go through. What is typed stays, as a new line.
+        /// Sets the history that the arrows go through. Keeps the text that has been typed, as a new line.
         use_history(history: HISTORY) is
             _history = history
             _place = history.lines.count
             _draft.clear()
         si
 
-        /// Takes one byte of what the keyboard sends. Gives whether it ends the line.
+        /// Handles one byte from the keyboard. Returns whether it ends the line.
         key(value: ubyte) -> bool is
             let follows_return = _was_return
 
@@ -121,7 +124,7 @@ namespace Terminals is
             fi
 
             if value & 0xC0ub == 0x80ub then
-                // The rest of a character. Without a start, it isn't text.
+                // This byte continues a character. Ignore it if no character has started.
                 if _part.count > 0 then
                     _part.add(value)
 
@@ -197,7 +200,8 @@ namespace Terminals is
             fi
         si
 
-        // A key with a name. With another held, such as Control, an arrow goes by words.
+        // Handles an arrow or a similar key. If Control or another such key is held, the left and right arrows move
+        // by a word.
         _special(last: char, number: int, is_with_another: bool) is
             case last
             when 'A' then _recall(_place - 1)
@@ -220,7 +224,7 @@ namespace Terminals is
         _insert(character: ubyte[]) is
             let has_width = _width_of(character) > 0
 
-            // One that goes on the character before it needs one there.
+            // An accent needs a character before it to go on.
             if _typed.count + character.count > LONGEST \/ (!has_width /\ _at == 0) then
                 return
             fi
@@ -234,7 +238,7 @@ namespace Terminals is
             _back(_width(_at, _typed.count))
         si
 
-        // Takes away what is between two places, of which the cursor is at one.
+        // Removes the text between two places. The cursor has to be at one of them.
         _remove(from: int, to: int) is
             if from == to then
                 return
@@ -250,7 +254,7 @@ namespace Terminals is
             _back(gone + _width(from, _typed.count))
         si
 
-        // Shows another line of the history, or the new one again.
+        // Shows a line from the history, or the new line.
         _recall(place: int) is
             if place < 0 \/ place > _history.lines.count then
                 return
@@ -278,7 +282,7 @@ namespace Terminals is
             if to < _at then
                 _back(_width(to, _at))
             else
-                // Writing what is there already moves past it.
+                // To move the cursor right, write the characters that are already there.
                 _put(_at, to)
             fi
 
@@ -297,7 +301,7 @@ namespace Terminals is
 
         _width_of(character: ubyte[]) -> int => Widths.of_character(_number(character, 0))
 
-        // The character that starts at a place.
+        // Returns the Unicode number of the character that starts at `at`.
         _number(bytes: ubyte[], at: int) -> int is
             let length = _length(bytes[at])
             let number mut = if length == 1 then int(bytes[at]) else int(bytes[at]) & (0xFF >> (length + 1)) fi
@@ -309,7 +313,7 @@ namespace Terminals is
             number
         si
 
-        // How many columns the text between two places takes.
+        // Returns how many columns the text between two places takes.
         _width(from: int, to: int) -> int is
             let at mut = from
             let result mut = 0
@@ -342,7 +346,7 @@ namespace Terminals is
             result
         si
 
-        // Letters, digits, _ and everything that isn't ASCII.
+        // Whether the byte at a place is part of a word. That is a letter, a digit, _ or anything that isn't ASCII.
         _is_word(at: int) -> bool is
             let value = _typed[at]
 

@@ -1,6 +1,7 @@
-// The runtime library's keyboard, which `IO.Keyboard` reads, over the console that a program was given.
+// Implements the runtime library's keyboard, which `IO.Keyboard` uses, with the console service that the program was
+// given.
 //
-// If the program has no console, or another program has the keys, its input has ended.
+// If the program doesn't have a console, or another program has taken the keyboard, the input ends at once.
 namespace LibraryKeys is
     use Collections.QUEUE
     use Ghul.Result
@@ -8,17 +9,18 @@ namespace LibraryKeys is
 
     END: int => -1
 
-    // Whether the program reads keys, and not lines.
+    // Whether the program is reading keys. If not, it reads lines.
     _reads_keys: bool
 
     _terminal: Terminal?
     _is_ended: bool
 
-    // The UTF-16 units that haven't been read, and the bytes of a character that isn't complete.
+    // The UTF-16 units that the program hasn't read yet, and the bytes of a character that isn't complete.
     _units: QUEUE[char]?
     _bytes: Collections.LIST[ubyte]?
 
-    /// Gives the keyboard back to the console, until the program reads a key again. What was typed and not read is kept for then.
+    /// Gives the keyboard back to the console, until the program next reads a key. The program can still read the
+    /// keys that were typed before this.
     release() is
         if let terminal = _terminal then
             Console.flush()
@@ -31,11 +33,11 @@ namespace LibraryKeys is
         _is_ended = false
     si
 
-    /// Whether control-C is a key for the program however long it doesn't read any. Without this, the console takes the keyboard
-    /// back for a control-C if the program hasn't read a key for 2 seconds, and the input has ended. Set it before a key is read.
+    /// Whether control-C is always a key for the program. If this is false and the program hasn't read a key for 2
+    /// seconds, control-C takes the keyboard away from it, and its input ends. Set this before you read a key.
     keeps_control_c: bool
 
-    // How many bytes the character has that starts with this one.
+    // Returns how many bytes a character has, from its first byte.
     _length(first: ubyte) -> int =>
         if first < 0x80`ub then 1 elif first < 0xE0`ub then 2 elif first < 0xF0`ub then 3 else 4 fi
 
@@ -55,8 +57,8 @@ namespace LibraryKeys is
         od
     si
 
-    // Waits for a unit to read, for at most a time, or without a limit if that is less than 0. Gives whether there is one, or
-    // the input has ended.
+    // Waits until there is something to read, or until the time is over. If `milliseconds` is less than 0, there
+    // isn't a limit. Returns true if there is something to read, or if the input has ended.
     _wait(milliseconds: int) -> bool is
         if !_terminal? /\ !_is_ended then
             _take()
@@ -67,7 +69,7 @@ namespace LibraryKeys is
         while !_is_ended /\ _units!.count == 0 do
             let left = if milliseconds < 0 then -1 else Ghul.Math.max(0, milliseconds - int(Calls.milliseconds() - start)) fi
 
-            // What was written so far belongs on the screen before a key is waited for.
+            // Show the text that the program has written so far, before waiting for a key.
             Console.flush()
 
             case _terminal!.read_keys(left).result
@@ -101,7 +103,8 @@ namespace LibraryKeys is
         _is_ended = !_terminal?
     si
 
-    /// Called when a program begins to read keys, and when it stops. Gives whether it has a terminal.
+    /// The runtime library calls this when a program starts reading keys, and when it stops. Returns 1 if the program
+    /// has the keyboard.
     @export("host_keys_raw")
     _raw(on: int) -> int is
         _reads_keys = (on & 0xFF) != 0 /\ !LibraryLines.has_input
@@ -122,7 +125,8 @@ namespace LibraryKeys is
     @export("host_keys_pending")
     _pending() -> int => if (if _reads_keys then _wait(0) else LibraryLines.has_line() fi) then 1 else 0 fi
 
-    // No limit if that is 0 or less, as on Linux. For lines this doesn't wait, and the program waits when it reads.
+    // If `milliseconds` is 0 or less, there isn't a limit, as on Linux. If the program reads lines, this returns at
+    // once, and the program waits when it reads one.
     @export("host_keys_wait")
     _wait_for(milliseconds: int) -> int => if !_reads_keys \/ _wait(if milliseconds <= 0 then -1 else milliseconds fi) then 1 else 0 fi
 

@@ -1,5 +1,6 @@
-// Runs each line as a cell of one session. The compiler makes its code, and the program that the session is in loads and
-// runs that. What the lines share, and what each can use, is worked out by the code that `ghul repl` has for it.
+// Runs each line that you type as a cell of one session. The compiler compiles the line, and the session's program
+// loads the result into itself and runs it. The code of `ghul repl` works out what the lines share, and which names
+// each line can use.
 namespace Shell is
     use Collections.LIST
     use Collections.MAP
@@ -18,27 +19,33 @@ namespace Shell is
     use IO.Std.write_line
     use Text.Encoding
 
+    /// Runs the lines of a session.
+    ///
     /// - files: the shell's own files
     class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS): Ghul.Repl.CommandHost is
-        // What the compiler and the libraries are in, and all that the compiler can reach.
+        // The directory with the compiler and the libraries. The compiler can't use anything outside it.
         SYSTEM: string static => "system"
 
-        // Where the cells are in there, and the first of them, which is the program that the session is in.
+        // The directory in SYSTEM that has the cells, and the name of the first cell. That cell is the program that
+        // the session runs in.
         CELLS: string static => "cells"
         START: string static => "start"
 
-        // The arguments for the libraries, and those for a cell.
+        // The files with the compiler's arguments. The first has those for the libraries, and the second those for a
+        // cell.
         LIBRARIES: string static => "library-arguments"
         ARGUMENTS: string static => "cell-arguments"
 
-        // For a compiler that is started for one line, when the one that stays running can't compile it.
+        // The limits for a compiler that is started only for one line. That happens if the compiler that stays
+        // running can't compile the line.
         BUILD_MEMORY: word static => 0x4800_0000w
         BUILD_MILLISECONDS: word static => 120_000w
 
-        // How many names to list that still use a type as it was.
+        // How many names to list, at most, that still use an earlier version of a type.
         MOST_USERS: int static => 5
 
-        // Where the code of the first line goes, and how far apart they are. The program is before that, and its heap after.
+        // The address for the code of the first line, and the distance from each line to the next. The session's
+        // program is below these addresses, and its heap is above them.
         FIRST: word static => 0x80_1000_0000w
         APART: word static => 0x100_0000w
 
@@ -46,30 +53,30 @@ namespace Shell is
         _program: SESSION_PROGRAM
         _output: OUTPUT
 
-        // It needs time before it can compile the first line, so it is started before there is one.
+        // The compiler takes a while before it can compile the first line, so it starts at once.
         _compiler: COMPILER
 
-        // The lines whose code the program has, which each later one is compiled with.
+        // The cells that the session's program has loaded. The compiler needs these for each later line.
         _cells: LIST[string]
 
-        // The lines that have had an address, each APART from the one before.
+        // The lines that have been given an address, including those that failed.
         _placed: LIST[CELL_REQUEST]
         _libraries: string?
         _is_interrupted: bool
 
-        // For questions about text that isn't run.
+        // Answers questions about text that isn't run.
         _analyser: ANALYSER
 
-        // The source of each file that the text can use: the first of the cells, and those in _cells.
+        // The source of each cell that the text can use: the first cell, and those in `_cells`.
         _sources: MAP[string, string]
 
-        // What the user has run, by its number.
+        // The cells that you have run, by their numbers.
         _notebook: NOTEBOOK
 
-        // The number of the cell that the next text replaces.
+        // The number of the cell that the next text replaces, or null.
         _editing: int?
 
-        /// What the commands of the session do.
+        /// Handles the commands of the session, such as `:type`.
         commands: Ghul.Repl.CELL_COMMANDS
 
         init(..) is
@@ -91,16 +98,16 @@ namespace Shell is
         _new_session() -> Ghul.Repl.SESSION is
             let session = Ghul.Repl.SESSION()
 
-            // Functions of one name from several lines are overloads.
+            // If several lines define a function with the same name, they are overloads.
             session.records_steps = true
 
-            // A line can call it without importing it.
+            // Lines can use `show` without a `use`.
             session.bind("show", "use Pictures.show")
 
             session
         si
 
-        /// Ends what is running, if anything is.
+        /// Ends whatever is running.
         interrupt() is
             _is_interrupted = true
             _program.interrupt()
@@ -110,17 +117,17 @@ namespace Shell is
             fi
         si
 
-        /// Stops the analyser if a program that needs this much memory couldn't have it otherwise.
+        /// Stops the analyser if there otherwise isn't enough memory for a program that needs this much.
         make_room(memory: word) -> Future is
             if Memory.allowed() - TOOLS.OWN_MEMORY < memory then
                 await _analyser.close()
             fi
         si
 
-        /// The number of what is typed next: a new cell, or the one that `:edit` chose.
+        /// The number for the next cell that you type. It is a new number, or that of the cell that `:edit` chose.
         next_number: int => _editing ?? _notebook.next_number
 
-        /// Runs what was typed, as a new cell or as the one that `:edit` chose.
+        /// Runs what was typed, as a new cell or in place of the one that `:edit` chose.
         run(source: string) -> Future is
             let number = next_number
 
@@ -130,7 +137,8 @@ namespace Shell is
 
         cells: Collections.List[CELL_RECORD] => _notebook.cells
 
-        // There are no assemblies and packages, and only the state before the last line is kept.
+        // The commands that don't work here. The system doesn't have assemblies and packages, and the session can
+        // only go back to its state before the last line.
         missing: Collections.Iterable[string] => [":ref", ":nuget", ":replay"]
 
         why_no_restore(number: int) -> string? => ":run {number}.. runs the cells again on top of this session"
@@ -149,7 +157,7 @@ namespace Shell is
             _editing = cell.number
         si
 
-        /// The text that `:edit` chose, which goes to be edited.
+        /// The source of the cell that `:edit` chose, to start editing with.
         chosen: string? => if let number = _editing then _notebook.cell(number)?.source else null fi
 
         reset() -> Future is
@@ -174,7 +182,7 @@ namespace Shell is
             return if reply? then ANALYSIS_REQUESTS.signature(reply) else null fi
         si
 
-        // Asks about some text, with all that it can use.
+        // Asks the analyser about some text. The text can use everything that the session has.
         _ask(request: CELL_REQUEST, question: string, kind: string) -> Future[string?] is
             if !_sources.contains_key(START) then
                 case await read_file("{_path(START)}.ghul")
@@ -207,7 +215,7 @@ namespace Shell is
 
         write_file(path: string, text: string) -> Future[string?] => _write(path, text)
 
-        // Runs source as the cell with that number, and shows its value or what went wrong.
+        // Runs source as the cell with that number. Shows its value, or what went wrong.
         _run_as(number: int, source: string) -> Future[CellOutcome] is
             _is_interrupted = false
 
@@ -228,7 +236,8 @@ namespace Shell is
             return ended.status
         si
 
-        // Gives how it ended, and what is wrong with the system, if that is why the line can't run.
+        // Compiles and runs a line. Returns how it ended. If the line couldn't run because something is wrong with
+        // the system, `problem` says what.
         _run_line(source: string, number: int) -> Future[(status: CellStatus, problem: string?)] is
             let request mut = _session.prepare(source, number)
             let compiled mut = await _compile(request)
@@ -252,7 +261,7 @@ namespace Shell is
                 return (status = CellStatus.FAILED, problem = cast string?(failed.error))
             fi
 
-            // The compiler goes on to the end.
+            // Control-C doesn't stop the compiler, so check for it here.
             if _is_interrupted then
                 _show(source, request, CELL_REPLY(LIST[Ghul.Repl.CELL_DIAGNOSTIC](), null))
                 write_line("the line was interrupted")
@@ -287,7 +296,8 @@ namespace Shell is
             esac
         si
 
-        // Has the session take a line, or not if the reply has nothing that was loaded, and shows what the compiler said.
+        // Tells the session about a line, and shows the compiler's errors and warnings. If the line wasn't loaded,
+        // the session doesn't keep it.
         _show(source: string, request: CELL_REQUEST, reply: CELL_REPLY) is
             let outcome = _session.accept(request, reply)
             let label = Ghul.Repl.cell_label_for(_session.label_of(request.index))
@@ -297,9 +307,9 @@ namespace Shell is
             od
         si
 
-        // Says where an exception was thrown, and the calls from the line that led there.
+        // Shows the function that threw an exception, and the functions that called it, up to the line.
         _show_places(all: LIST[long]) -> Future is
-            // What called the line is the session's own.
+            // Leave out the functions that called the line, because those are part of the session's program.
             let count = (0..all.count |> Ghul.Pipes.filter(i => all[i] >= long(FIRST)) |> Ghul.Pipes.max() ?? -1) + 1
             let places = all |> Ghul.Pipes.take(count) |> LIST()
             let shown = LIST[string?](places |> Ghul.Pipes.map(p => cast string?(null)))
@@ -328,10 +338,10 @@ namespace Shell is
             od
         si
 
-        // Says what still uses a type as it was before the line declared it again.
+        // If the line declared a type again, lists what still uses the earlier version.
         _show_replaced(report: CELL_REPORT) is
             for each in report.replaced do
-                // A cell's value has a name of its own, which the user didn't write.
+                // Leave out the name that the compiler gives to a cell's value, because the user didn't write it.
                 let users = each.value |> Ghul.Pipes.filter(name => !(name =~ Ghul.Repl.CELL_VALUE_NAME)) |> LIST()
 
                 if users.count > 0 then
@@ -342,7 +352,7 @@ namespace Shell is
             od
         si
 
-        // Starts again with nothing, for a program that has nothing yet.
+        // Forgets all the cells, because the session's program has ended and the next one starts without any.
         _forget() -> Future is
             _session.forget_cells()
             _cells.clear()

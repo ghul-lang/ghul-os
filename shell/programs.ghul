@@ -8,9 +8,9 @@ namespace Shell is
     use Messages.SERVICE
     use Text.Encoding
 
-    /// The lines of a file, for a program to read as its input in place of what is typed.
+    /// A service that gives a program the lines of a file as its input, instead of what is typed.
     class INPUT is
-        /// The service to give the program, with the name "input".
+        /// The service to give to the program, with the name "input".
         service: SERVICE
 
         _lines: string[]
@@ -27,11 +27,11 @@ namespace Shell is
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
         si
 
-        /// Starts again, with another text.
+        /// Starts again with a different text.
         use_text(text: string) is
             let lines = text.replace("\r\n", "\n").split(['\n']) |> LIST()
 
-            // After the end of the last line there isn't another.
+            // If the text ends with a line feed, there isn't another line after it.
             if lines[lines.count - 1].length == 0 then
                 lines.remove_at(lines.count - 1)
             fi
@@ -51,26 +51,28 @@ namespace Shell is
         si
     si
 
-    /// What a call like `run("hello.ghul", "an argument")` does. The compiler makes a program of the file, or of every source
-    /// file in a directory and those in it. The program starts in the directory of the file, and can change what is there.
+    /// Handles calls such as `run("hello.ghul", "an argument")`. Compiles the file, or all the source files in a
+    /// directory and the directories below it, and then runs the program. The program starts in the directory of the
+    /// file, and can change the files there.
     ///
-    /// - make_room: tries to have this much memory free
+    /// - make_room: tries to free this much memory
     class PROGRAMS(files: FileSystems.Directory, tools: TOOLS, make_room: (word) -> Future) is
         RUN: string static => "run"
 
-        /// The same, but the first argument is a file that the program reads as its input.
+        /// Does the same as `RUN`, but the first argument is a file that the program reads as its input.
         RUN_WITH_INPUT: string static => "run_with_input"
 
-        /// The most that a program can use. It can run for as long as it likes, because control-C ends it.
+        /// The most memory that a program can use. Its time isn't limited, because you can stop it with control-C.
         MEMORY: word static => 0x2000_0000w
 
         SYSTEM: string static => "system"
 
-        // The compiler's arguments for the libraries, and those with the program's too.
+        // The files with the compiler's arguments. The first has those for the libraries, and the second those for
+        // the program too.
         LIBRARIES: string static => "program-arguments"
         ARGUMENTS: string static => "run-arguments"
 
-        // Where the source is copied to, because the compiler can only reach what is in SYSTEM.
+        // The directory where the source is copied to. The compiler can only read what is in SYSTEM.
         SOURCES: string static => "program"
         MADE: string static => "made"
 
@@ -86,7 +88,7 @@ namespace Shell is
             _input = INPUT()
         si
 
-        /// Whether a call is for this.
+        /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT
 
         run(call: CALL) -> Future is
@@ -151,7 +153,8 @@ namespace Shell is
 
         _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi
 
-        // Adds the source files that are below `directory` in `below`, as paths from `directory`. Gives why it can't, or null.
+        // Adds the source files in `directory` and the directories below it to `names`. Their paths start from
+        // `directory`. `below` is the part that this call looks in. Returns the reason if it can't, or null.
         _find(directory: string, below: string, names: LIST[string]) -> Future[string?] is
             let after mut = ""
 
@@ -182,7 +185,7 @@ namespace Shell is
             od
         si
 
-        // Removes a directory with what is in it, if it is there.
+        // Removes a directory and everything in it, if it exists.
         _remove(path: string) -> Future is
             do
                 let some = await files.list(path, "")
@@ -203,7 +206,8 @@ namespace Shell is
             await files.remove(path)
         si
 
-        // Compiles the files, which are in `directory`, and shows what the compiler says. Gives why there is no program, or null.
+        // Compiles the files in `directory`, and shows what the compiler reports. Returns the reason if there isn't a
+        // program afterwards, or null.
         _build(directory: string, names: LIST[string]) -> Future[string?] is
             let copies = "{SYSTEM}/{SOURCES}"
 
@@ -211,7 +215,7 @@ namespace Shell is
             await files.make_directory(copies)
 
             for name in names do
-                // Those that are there already give an error that doesn't matter.
+                // Ignore the error if a directory exists already.
                 let slash mut = name.index_of('/')
 
                 while slash >= 0 do
@@ -246,7 +250,7 @@ namespace Shell is
                 "{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, 0w, _output.service))
 
             for line in (await _output.take()).split(['\n']) do
-                // The paths are those of the copies.
+                // The compiler reports the paths of the copies, so show the original ones.
                 let shown = if line.starts_with("{SOURCES}/") then line.substring(SOURCES.length + 1) else line fi
 
                 if shown.length > 0 /\ !shown.starts_with("*** ") /\ !shown.starts_with("!!! ") then
@@ -258,9 +262,9 @@ namespace Shell is
         si
     si
 
-    /// Replaces a file. Gives why it can't, or null.
+    /// Writes a file, and replaces the one that was there. Returns the reason if it can't, or null.
     write_all(files: FileSystems.Directory, path: string, bytes: LIST[ubyte]) -> Future[string?] is
-        // The first time it isn't there, which is an error that doesn't matter.
+        // Ignore the error if the file doesn't exist yet.
         await files.remove(path)
 
         let at mut = 0

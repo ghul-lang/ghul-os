@@ -1,5 +1,6 @@
-# What a terminal has on it, after all that was written to it, as lines without colors. It never scrolls anything away.
-# It knows the sequences that the shell's editor and the console write.
+# Prints the lines that a terminal would show after everything in the input was written to it. It leaves out the
+# colors, and never scrolls lines away. It handles the control sequences that the shell's editor and the console
+# write.
 BEGIN { RS = "\001"; row = 1; column = 1; last = 1 }
 {
     count = split($0, part, "\033")

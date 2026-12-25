@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Starts the shell on the system, types lines of ghūl, and checks what it shows.
 #
-# This isn't one of the tests that ../test.sh runs, because it needs the compiler as a program for the system,
-# which takes minutes and 5 GB of memory to build. It isn't built again if it is in $BUILT (default:
-# ../out/compiler). The rest takes about 2 minutes with KVM=1, and much longer without.
+# ../test.sh doesn't run this test, because it needs the compiler as a program for the system, and building that takes
+# minutes and 5 GB of memory. If the compiler is already in $BUILT (default: ../out/compiler), it isn't built again.
+# The rest takes about 2 minutes with KVM=1, and much longer without.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$here/.."
@@ -15,7 +15,8 @@ mkdir -p "$out"
 OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
-# run.sh keeps all that was written in serial. What the editor leaves on the terminal is compared, not each step of the typing.
+# run.sh writes the whole output to `serial`. Compare only the lines that are left on the terminal, not each step of
+# the typing.
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log" 2>&1 || true
 
 LC_ALL=C awk -f "$here/shown.awk" "$out/log" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' > "$out/shown"

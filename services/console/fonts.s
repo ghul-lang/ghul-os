@@ -1,5 +1,5 @@
-# The fonts for the screen, the largest first. For each there is where it is, how long that is and how many
-# pixels wide a cell is, and after the last a 0.
+# The list of fonts for the screen, with the largest first. Each entry has the address of the font's file, the file's
+# length in bytes, and the width of a character in pixels. A 0 ends the list.
 .macro font width, height
     .section .rodata.fonts, "a"
     .balign 8
@@ -20,7 +20,7 @@ fonts:
 .section .data.rel.ro.fonts, "aw"
     .quad   0
 
-# console_fonts(): where that starts.
+# console_fonts(): returns the address of the list.
 .section .text
 .globl console_fonts
 console_fonts:
