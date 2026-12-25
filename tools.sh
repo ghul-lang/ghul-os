@@ -32,6 +32,12 @@ fetched() {
     echo "$directory"
 }
 
+# is_release <directory> <version>: whether it has that release checked out, without changes. The version that its files have
+# doesn't tell, because later commits keep it.
+is_release() {
+    [[ -d "$1" ]] && git -C "$1" tag --points-at HEAD 2> /dev/null | grep -qxF "v$2" && [[ -z "$(git -C "$1" status --porcelain)" ]]
+}
+
 find_compiler() { newest "$HOME"/.cache/ghul-cli/compilers/llvm/*/ghul-compiler; }
 find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/*/*/bin/ghul-llvm; }
 
@@ -59,7 +65,7 @@ fi
 
 if [[ -z "${GHUL_RUNTIME:-}" ]]; then
     GHUL_RUNTIME="$root/../ghul-runtime"
-    [[ -d "$GHUL_RUNTIME" && "$(cat "$GHUL_RUNTIME/VERSION")" == "$RUNTIME_VERSION" ]] || GHUL_RUNTIME="$(fetched ghul-runtime "$RUNTIME_VERSION")"
+    is_release "$GHUL_RUNTIME" "$RUNTIME_VERSION" || GHUL_RUNTIME="$(fetched ghul-runtime "$RUNTIME_VERSION")"
 fi
 
 if [[ -z "${GHUL_LINK:-}" ]]; then
