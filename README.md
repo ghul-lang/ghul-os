@@ -91,7 +91,7 @@ Press Tab to complete a name. If several names fit, the shell lists them. Lines 
 `:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
 cells in a file.
 
-`edit("notes.txt")` opens a file in a text editor.
+`edit("notes.txt")` opens a file in a text editor, and `run("hello.ghul")` compiles a program and runs it.
 
 Type `exit()` or `:quit` to stop the system, or press Ctrl-A and then X to turn the machine off. What you save stays in `out/shell.img`.
 

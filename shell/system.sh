@@ -5,8 +5,8 @@
 #                                         ends with .elf
 #
 # The compiler is built first if it isn't in $BUILT (default: out/compiler), which takes minutes and 5 GB of
-# memory. The machine needs 2 GB:
-#   SERVICES="first display console disk files" PROGRAM=src RTTI=1 RUN=shell ./build.sh
+# memory. Then:
+#   SERVICES="first display console disk files" PROGRAM=src RTTI=1 ./build.sh
 #   DISK=<image> MEMORY=3072 KEYBOARD=1 ./run.sh
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
