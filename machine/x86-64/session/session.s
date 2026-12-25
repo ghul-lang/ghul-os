@@ -76,6 +76,7 @@ lacks posix_spawnp
 lacks pthread_sigmask
 lacks read
 lacks recv
+lacks rename
 lacks send
 lacks setsockopt
 lacks shutdown
