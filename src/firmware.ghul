@@ -7,6 +7,7 @@ namespace Firmware is
     BOOT_SERVICES: int => 96
     GET_MEMORY_MAP: int => 56
     EXIT_BOOT_SERVICES: int => 232
+    LOCATE_PROTOCOL: int => 320
 
     // Offsets in the workspace: four values, then the memory map.
     MAP_SIZE: int => 0
@@ -17,6 +18,73 @@ namespace Firmware is
     MAP_CAPACITY: int => 16384 - MAP
 
     ATTEMPTS: int => 4
+
+    // Offsets in what the firmware has about its graphics, in the mode that is set, and in what describes that.
+    MODE: int => 24
+    MODE_ABOUT: int => 8
+    MODE_ADDRESS: int => 24
+    MODE_LENGTH: int => 32
+    ABOUT_WIDTH: int => 4
+    ABOUT_HEIGHT: int => 8
+    ABOUT_FORMAT: int => 12
+    ABOUT_LINE: int => 32
+
+    /// The physical address of the screen's pixels, four bytes each, or 0 if the machine doesn't have a screen that
+    /// can be drawn on.
+    screen: word
+
+    /// How many bytes the screen has, which can be more than its lines take.
+    screen_length: word
+
+    /// The screen's size in pixels.
+    screen_width: int
+    screen_height: int
+
+    /// How many bytes there are from one line of the screen to the next.
+    screen_line: int
+
+    /// Whether a pixel's first byte is red. Otherwise that is blue. Then green comes, and the other of the two.
+    screen_has_red_first: bool
+
+    /// Finds the screen, which only the firmware knows how to. It stays as it is after `leave`.
+    find_screen(system_table: word) is
+        let services = read[word](system_table, BOOT_SERVICES)
+        let space = Machine.workspace()
+
+        // The number of the firmware's graphics, 9042a9de-23dc-4a38-96fb-7aded080516a, and where it says it is.
+        write(space, 0, 0x4A38_23DC_9042_A9DEw)
+        write(space, 8, 0x6A51_80D0_DE7A_FB96w)
+        write(space, 16, 0w)
+
+        if Machine.firmware_call(read[word](services, LOCATE_PROTOCOL), space, 0w, space + 16w, 0w, 0w) != 0w \/ read[word](space, 16) == 0w then
+            return
+        fi
+
+        let mode = read[word](read[word](space, 16), MODE)
+        let about = read[word](mode, MODE_ABOUT)
+        let address = read[word](mode, MODE_ADDRESS)
+        let length = read[word](mode, MODE_LENGTH)
+        let width = read[int](about, ABOUT_WIDTH)
+        let height = read[int](about, ABOUT_HEIGHT)
+        let line = read[int](about, ABOUT_LINE)
+        let format = read[int](about, ABOUT_FORMAT)
+
+        // Any other format has its pixels some other way, or can only be drawn on by asking the firmware.
+        if format < 0 \/ format > 1 \/ width <= 0 \/ height <= 0 \/ line < width \/ line > 0x1_0000 then
+            return
+        fi
+
+        if address <= 0w \/ address % 4096w != 0w \/ length < word(line) * 4w * word(height) \/ length > 0x1000_0000w then
+            return
+        fi
+
+        screen = address
+        screen_length = length
+        screen_width = width
+        screen_height = height
+        screen_line = line * 4
+        screen_has_red_first = format == 0
+    si
 
     /// Ends the firmware's boot services. True if the kernel now has the machine to
     /// itself. The map can change between the two calls, and then both are repeated.

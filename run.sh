@@ -7,8 +7,8 @@
 #                stops the machine
 #   DISK=<file> a disk for the machine, which the file has every byte of, and DISK2 a second
 #   MEMORY=<number>  megabytes of memory, 256 if this isn't given
-#   TYPE=<file>  type what the file says. Each line is what to wait for, => and what to type then,
-#                with \n and the like as printf has them
+#   TYPE=<file>  type what the file says. Each line is what to wait for, if anything, => and what to type then,
+#                with \n and the like as printf has them. @name takes a picture of the screen, out/name.ppm
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${OUT:-$here/out}"
@@ -29,7 +29,12 @@ disk=()
 [[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,aio=$way,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
 [[ -n "${DISK2:-}" ]] && disk+=(-drive "if=none,id=disk2,format=raw,aio=$way,file=$DISK2" -device virtio-blk-pci,drive=disk2,disable-legacy=on)
 
+# QEMU's own commands come from a pipe, for the pictures.
 serial=(-serial stdio -monitor none)
+if [[ -n "${TYPE:-}" ]]; then
+    rm -f "$out"/monitor.{in,out}; mkfifo "$out"/monitor.{in,out}
+    serial=(-serial stdio -chardev "pipe,id=monitor,path=$out/monitor" -mon chardev=monitor)
+fi
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
 
 # The kernel is loaded from a virtio disk because the firmware can wait for ever for one on the
@@ -45,18 +50,33 @@ machine() {
         "${disk[@]}" "${serial[@]}"
 }
 
+# The start of the file says how much there is of it, three bytes to a pixel.
+take_picture() {
+    local kind width height most i
+    rm -f "$1"
+    echo "screendump $1" > "$out/monitor.in"
+    for ((i = 0; i < 100; i++)); do
+        sleep 0.1
+        [[ -s "$1" ]] || continue
+        { read -r kind; read -r width height; read -r most; } < "$1"
+        [[ "$(stat -c %s "$1")" == $((${#kind} + ${#width} + ${#height} + ${#most} + 4 + width * height * 3)) ]] && return
+    done
+    echo "run: no picture of the screen" >&2
+}
+
 # Types each text once what it waits for is on the serial port, after where the last was.
 type_from() {
     local line wait text at=0 found
     while IFS= read -r line; do
         wait="${line%%=>*}"; text="${line#*=>}"
-        for ((i = 0; i < 1800; i++)); do
+        found=0
+        [[ -n "$wait" ]] && for ((i = 0; i < 1800; i++)); do
             found="$(tail -c +$((at + 1)) "$out/serial" | LC_ALL=C grep -abo -F -m1 -- "$wait" | head -1)"
             [[ -n "$found" ]] && break
             sleep 0.1
         done
         at=$((at + ${found%%:*} + ${#wait}))
-        printf "$text"
+        if [[ "$text" == @* ]]; then take_picture "$out/${text#@}.ppm"; else printf "$text"; fi
     done < "$1"
 
     # Until the machine stops, since the end of its input may mean something.

@@ -25,6 +25,7 @@
 # - shell-source: how the shell takes what is typed apart, on Linux
 # - image: a program with a view of the executables in the kernel's image
 # - additions: a program that loads others into itself, which share its types, values and exceptions
+# - screen: programs that lend each other the screen and draw on it, and a picture of what they drew
 # - system: the whole system, which the kernel starts one program of
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
@@ -80,6 +81,16 @@ take_apart() (
     "$1/calls" && "$1/statements"
 )
 export -f take_apart
+
+# draw_quarters: the picture that tests/screen should make.
+draw_quarters() {
+    local row
+    printf 'P6\n1280 800\n255\n'
+    row() { printf "$1%.0s" {1..640}; printf "$2%.0s" {1..640}; }
+    for ((row = 0; row < 400; row++)); do row '\xff\0\0' '\0\xff\0'; done
+    for ((row = 0; row < 400; row++)); do row '\0\0\xff' '\x10\x20\x30'; done
+}
+export -f draw_quarters
 
 check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory= additions=
@@ -153,6 +164,8 @@ check() {
                  mapfile -t expected < "$here/tests/lends/expected" ;;
         image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
+        screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
+                 mapfile -t expected < "$here/tests/screen/expected" ;;
         additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
                  additions="$(printf "$here/tests/additions/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
                  mapfile -t expected < "$here/tests/additions/expected" ;;
@@ -230,6 +243,11 @@ check() {
         return 1
     fi
 
+    if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm"; }; then
+        echo "failed: $name: the picture isn't what was drawn"
+        return 1
+    fi
+
     # The linker makes the same on both systems.
     if [[ "$name" == links ]] && ! { "$here/files/image.sh" "$disk" get made "$out/made" && cmp "$out/made" "$out/same"; }; then
         echo "failed: $name: it isn't what ghul-link makes on Linux"
@@ -243,7 +261,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint fonts volume hello damaged several messages console files starts lends image additions system shell shell-source library links)
+    names=(projects format bigint fonts volume hello damaged several messages console files starts lends image screen additions system shell shell-source library links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

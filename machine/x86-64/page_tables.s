@@ -19,3 +19,15 @@ page_tables_activate:
 page_tables_forget:
     invlpg  (%rdi)
     ret
+
+# page_tables_join_writes(): makes the second of the eight kinds of memory that an entry can
+# name "write combining" (1), in place of "write through" (4), which nothing uses. The rest stay
+# as the processor starts with them.
+.globl page_tables_join_writes
+page_tables_join_writes:
+    mov     $0x277, %ecx
+    mov     $0x00070406, %edx
+    mov     $0x00070106, %eax
+    wbinvd
+    wrmsr
+    ret

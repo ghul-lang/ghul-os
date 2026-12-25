@@ -90,6 +90,11 @@ handle. So the first program can start the service for each device, and start a 
 A device can write to any memory, so a program that has one could change any other program or the kernel. Processors have a part that
 limits what a device can write to, which the kernel doesn't use yet.
 
+The kernel gets the screen from the firmware, as an area of memory with four bytes for each pixel. It keeps the size that the firmware
+chose. A program can be lent the screen in the same way as the serial port, and then draws by writing to that memory (`src/screen.ghul`,
+`program/screen.ghul`). Some machines don't have a screen that works like this, and then there is no handle for one. No service uses the
+screen yet.
+
 ## files
 
 The disk is a virtio disk, which QEMU and other virtual machines provide. `services/disk` drives it, and `services/files` keeps files on
@@ -104,8 +109,8 @@ was at one save, and never only part of a save. Every block has a checksum, so i
 
 ## starting the system
 
-The kernel starts one program, `services/first` (`src/system/system.ghul`). It gives that program the serial port, every device that it
-found, and a view of the executables in the kernel's image. The first program:
+The kernel starts one program, `services/first` (`src/system/system.ghul`). It gives that program the serial port, the screen, every
+device that it found, and a view of the executables in the kernel's image. The first program:
 
 1. starts the console, the disk and the files from the image, and lends them their devices
 2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces
