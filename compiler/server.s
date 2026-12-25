@@ -10,3 +10,5 @@
 same fork, host_fork
 same waitpid, host_wait_for_process
 same $ghul_host_stdin_read_line, host_read_line
+same $ghul_host_stdin_pending, host_has_line
+same $ghul_host_stdin_wait, host_wait_for_line

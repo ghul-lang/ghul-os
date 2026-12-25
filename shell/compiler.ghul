@@ -1,8 +1,6 @@
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
-    use Connections.CLIENT
-    use Connections.Error
     use Ghul.Result
     use Text.Encoding
 
@@ -23,7 +21,7 @@ namespace Shell is
         // The most that is kept of what it writes about one program.
         MOST: int static => 0x4_0000
 
-        _service: Messages.SERVICE
+        _feed: FEED
         _bytes: LIST[ubyte]
 
         // Null unless it is running or being started. It gives why it couldn't be.
@@ -31,23 +29,14 @@ namespace Shell is
         _program: Programs.PROGRAM?
 
         /// How many bytes it could still have when it last asked for a request, which is what it gives as its prompt.
-        left: string
+        left: string => _feed.prompt
 
-        // What it waits for, and who waits for it: null is that it has ended.
-        _wants: Future[Result[string, Error]]?
-        _request: string?
+        // Who waits for what it was asked. Null is that it has ended.
         _answer: Future[string?]?
 
         init(..) is
-            let port = Messages.PORT.open()
-            let operations = Connections.OPERATIONS()
-
-            operations.operation[string, string]("read_line", (client, prompt) => (left = prompt; _next()))
-            _service = port.service(1w)
+            _feed = FEED((text: ubyte[]) is _wrote(text) si)
             _bytes = LIST[ubyte]()
-            left = ""
-
-            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is _wrote(text) si).serve())
         si
 
         /// Starts it, if it isn't running. Gives why it can't, or null.
@@ -60,7 +49,7 @@ namespace Shell is
         si
 
         _start() -> Future[string?] is
-            let result = await tools.begin("{directory}/compiler-server", ["--fork-server", ARGUMENTS], USES(directory, true, MEMORY, 0w, _service), [])
+            let result = await tools.begin("{directory}/compiler-server", ["--fork-server", ARGUMENTS], USES(directory, true, MEMORY, 0w, _feed.service), [])
 
             if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = result then
                 return failed.error.why
@@ -77,8 +66,7 @@ namespace Shell is
 
             _program = null
             _started = null
-            _wants = null
-            _request = null
+            _feed.clear()
             _finish(null)
         si
 
@@ -90,23 +78,6 @@ namespace Shell is
             fi
 
             _started = null
-        si
-
-        _next() -> Future[Result[string, Error]] is
-            let line = Future[Result[string, Error]]()
-
-            _wants = line
-            _send()
-
-            return await line
-        si
-
-        _send() is
-            if let request = _request, wants = _wants then
-                _request = null
-                _wants = null
-                wants.set_result(Result.OK(request))
-            fi
         si
 
         _finish(result: string?) is
@@ -146,8 +117,7 @@ namespace Shell is
 
             _answer = answer
             _bytes.clear()
-            _request = arguments
-            _send()
+            _feed.give(arguments)
 
             let report = await answer
 

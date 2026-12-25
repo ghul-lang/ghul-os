@@ -1,0 +1,136 @@
+// What is typed at the shell: a line, or several while something in them is open, with names that Tab completes.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Repl.COMPLETION_QUERY
+    use Ghul.Result
+    use Terminals.Draft
+    use Terminals.Typed
+
+    /// - commands: what completes names
+    class TYPING(terminal: Terminals.Terminal, commands: Ghul.Repl.CELL_COMMANDS) is
+        // The width that the names to choose from are laid out in, and the most rows of them.
+        WIDTH: int static => 78
+        ROWS: int static => 6
+
+        // Control-C was typed since the last line was asked for.
+        _is_interrupted: bool
+
+        /// Has control-C drop what is typed also while names are looked for.
+        interrupt() is
+            _is_interrupted = true
+        si
+
+        /// Gives the source that is typed, or an empty string if control-C was typed. An empty line ends it as it is.
+        ///
+        /// - text: what it is to start with. Each line of it is asked for again, with what it has already there to change, and an
+        ///   empty one is left out
+        read(text: string) -> Future[string] is
+            let source = LIST[string]()
+            let given = LIST[string](text.trim_end(['\n']).split(['\n']))
+
+            do
+                let line = await _read_line(source, if given.count > 0 then given[0] else "" fi)
+
+                if !line? then
+                    return ""
+                fi
+
+                if given.count > 0 then
+                    given.remove_at(0)
+                fi
+
+                if line.trim().length > 0 then
+                    source.add(line)
+                elif given.count == 0 then
+                    break
+                fi
+
+                let is_more = given.count > 0 \/ STATEMENTS.is_open(source |> Ghul.Pipes.join("\n"))
+
+                if !is_more \/ (source.count == 1 /\ Ghul.Repl.CELL_COMMANDS.is_command(source[0])) then
+                    break
+                fi
+            od
+
+            return source |> Ghul.Pipes.join("\n")
+        si
+
+        // Reads a line that comes after others, or gives null if control-C was typed.
+        _read_line(earlier: LIST[string], text: string) -> Future[string?] is
+            let draft mut = Draft(if earlier.count == 0 then "> " else ". " fi, text, "")
+
+            _is_interrupted = false
+
+            do
+                let result = await terminal.edit_line(draft)
+
+                if let failed: Result.ERROR[Typed, Error] = result /\ failed.error =~ Terminals.INTERRUPTED then
+                    return null
+                fi
+
+                let typed = result!
+
+                if typed.is_entered then
+                    return "{typed.before}{typed.after}"
+                fi
+
+                let more = await _more(earlier, typed.before)
+
+                if _is_interrupted then
+                    return null
+                fi
+
+                draft = Draft(draft.prompt, "{typed.before}{more}", typed.after)
+            od
+        si
+
+        // What Tab adds before the cursor. If there is more than one name, it is what they share, and they are written out.
+        _more(earlier: LIST[string], before: string) -> Future[string] is
+            if before.trim().length == 0 then
+                return "    "
+            fi
+
+            let offered = await _names(earlier, before)
+
+            if !offered? then
+                return ""
+            fi
+
+            // Operators have names too, which nothing that is typed here starts.
+            let names = offered |> Ghul.Pipes.filter(name => name[0].is_letter \/ name[0] == '_') |> LIST()
+
+            if names.count == 0 then
+                return ""
+            fi
+
+            if names.count > 1 then
+                for line in COMPLETION_QUERY.columns(names, WIDTH, ROWS) do
+                    IO.Std.write_line(line)
+                od
+            fi
+
+            return COMPLETION_QUERY.extension(COMPLETION_QUERY.prefix(before, before.length), names)
+        si
+
+        _names(earlier: LIST[string], before: string) -> Future[Collections.List[string]?] is
+            if earlier.count > 0 \/ !Ghul.Repl.CELL_COMMANDS.is_command(before) then
+                let text = "{earlier |> Ghul.Pipes.map(line => "{line}\n") |> string()}{before}"
+
+                return await commands.names(text, earlier.count + 1, before.length + 1)
+            fi
+
+            // What a command is given can have names, and so can the start of the command.
+            let space = before.index_of(' ')
+
+            if space >= 0 then
+                let argument = before.substring(space + 1)
+
+                return await commands.names(argument, 1, argument.length + 1)
+            fi
+
+            return COMPLETION_QUERY.narrow(commands.help() |> Ghul.Pipes.map(line => line.split([' '])[0].substring(1)), before.trim().substring(1))
+        si
+    si
+si

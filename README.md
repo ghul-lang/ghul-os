@@ -61,8 +61,8 @@ shell/system.sh out/shell.img tests/shell/notes.txt
 # build the kernel with the services it starts
 SERVICES="first console disk files" PROGRAM=src RTTI=1 ./build.sh
 
-# start it, with 2 GB of memory
-DISK=out/shell.img MEMORY=2048 KEYBOARD=1 KVM=1 ./run.sh
+# start it, with 3 GB of memory
+DISK=out/shell.img MEMORY=3072 KEYBOARD=1 KVM=1 ./run.sh
 ```
 
 The first command takes several minutes, because it builds the ghūl compiler as a program for the system. That needs about 5 GB of
@@ -76,7 +76,11 @@ Then type some ghūl:
 IO.File.read_all_text("notes.txt")
 ```
 
-Type `exit()` to stop the system, or press Ctrl-A and then X to turn the machine off. What you save stays in `out/shell.img`.
+Press Tab to complete a name. If several names fit, the shell lists them. Lines that start with `:` are commands: `:help` lists them all,
+`:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
+cells in a file.
+
+Type `exit()` or `:quit` to stop the system, or press Ctrl-A and then X to turn the machine off. What you save stays in `out/shell.img`.
 
 ## running your own program
 
@@ -104,7 +108,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh                      # build and start the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
-files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/ and services/console/ have one too
+files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
 ```

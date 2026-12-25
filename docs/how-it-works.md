@@ -147,6 +147,10 @@ doesn't keep it.
 Ctrl-C drops the line that you are typing. Every program that was reading a line gets the error `Terminals.INTERRUPTED`. A program can also
 wait for Ctrl-C with `interrupted`. This is how the shell ends whatever is running.
 
+A program that completes names reads with `edit_line` instead. It can give the line some text to start with, and it gets the line back when
+you press Tab as well as when you press Enter. The program can then write what there is to choose from, and read again with more in the
+line. In other programs, Tab doesn't do anything.
+
 A line that is wider than the terminal can be drawn wrongly while you edit it.
 
 ## the console on the screen
@@ -195,6 +199,11 @@ minute, or you press Ctrl-C, the program goes back to the mark. The variables th
 lines can't use what the line defined. Changes that it made to files on the disk stay.
 
 If a line declares a type again, earlier functions and variables go on using the type as it was. The shell lists those that do.
+
+The commands that start with `:` and the search for names come from the same library, so they are the same as in ghūl's REPL. The shell
+doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
+starts a second compiler (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and answers questions about text
+without compiling it to a program. It can have 768 MB. If there isn't enough memory for it, the shell says so and goes on without it.
 
 ## exceptions and faults
 

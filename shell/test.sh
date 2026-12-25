@@ -16,7 +16,7 @@ OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first console disk files" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
 # Each line with the time since the start, which is only for whoever reads it.
-OUT="$out" DISK="$out/disk.img" MEMORY=2048 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" 2>&1 \
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" 2>&1 \
     | tr -d '\r' | while IFS= read -r line; do echo "$EPOCHREALTIME $line"; done > "$out/timed" || true
 
 sed 's/^[^ ]* //' "$out/timed" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' > "$out/shown"

@@ -2,17 +2,24 @@
 // runs that. What the lines share, and what each can use, is worked out by the code that `ghul repl` has for it.
 namespace Shell is
     use Collections.LIST
+    use Collections.MAP
     use Concurrency.Future
     use Connections.Error
+    use Ghul.Repl.ANALYSIS_COMPLETION
+    use Ghul.Repl.ANALYSIS_REQUESTS
     use Ghul.Repl.CELL_REPLY
     use Ghul.Repl.CELL_REQUEST
+    use Ghul.Repl.CellOutcome
+    use Ghul.Repl.Host.CELL_RECORD
+    use Ghul.Repl.Host.CellStatus
+    use Ghul.Repl.Host.NOTEBOOK
     use Ghul.Repl.LOADED_CELL
     use Ghul.Result
     use IO.Std.write_line
     use Text.Encoding
 
     /// - files: the shell's own files
-    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS): Runner is
+    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS): Ghul.Repl.CommandHost is
         // What the compiler and the libraries are in, and all that the compiler can reach.
         SYSTEM: string static => "system"
 
@@ -50,10 +57,27 @@ namespace Shell is
         _libraries: string?
         _is_interrupted: bool
 
+        // For questions about text that isn't run.
+        _analyser: ANALYSER
+
+        // The source of each file that the text can use: the first of the cells, and those in _cells.
+        _sources: MAP[string, string]
+
+        // What the user has run, by its number.
+        _notebook: NOTEBOOK
+
+        // The number of the cell that the next text replaces.
+        _editing: int?
+
+        /// What the commands of the session do.
+        commands: Ghul.Repl.CELL_COMMANDS
+
         init(..) is
-            _session = Ghul.Repl.SESSION()
-            // Functions of one name from several lines are overloads.
-            _session.records_steps = true
+            _session = _new_session()
+            _notebook = NOTEBOOK()
+            _analyser = ANALYSER(tools, SYSTEM)
+            _sources = MAP[string, string]()
+            commands = Ghul.Repl.CELL_COMMANDS(self)
             _program = SESSION_PROGRAM(tools, "{SYSTEM}/{CELLS}/{START}")
             _output = OUTPUT()
             _compiler = COMPILER(tools, SYSTEM)
@@ -64,68 +88,189 @@ namespace Shell is
 
         _path(name: string) -> string => "{SYSTEM}/{CELLS}/{name}"
 
+        _new_session() -> Ghul.Repl.SESSION is
+            let session = Ghul.Repl.SESSION()
+
+            // Functions of one name from several lines are overloads.
+            session.records_steps = true
+            session
+        si
+
+        /// Ends what is running, if anything is.
         interrupt() is
             _is_interrupted = true
             _program.interrupt()
-        si
 
-        run(source: string) -> Future is
-            _is_interrupted = false
-
-            if let why = await _run(source) then
-                write_line("the line can't be run: {why}")
+            if _analyser.is_asked then
+                _analyser.stop()
             fi
         si
 
-        // Gives what is wrong with the system, if that is why the line can't run.
-        _run(source: string) -> Future[string?] is
-            let request mut = _session.prepare(source)
+        /// Runs what was typed, as a new cell or as the one that `:edit` chose.
+        run(source: string) -> Future is
+            let number = _editing ?? _notebook.next_number
+
+            _editing = null
+            await _run_as(number, source)
+        si
+
+        cells: Collections.List[CELL_RECORD] => _notebook.cells
+
+        // There are no assemblies and packages, and only the state before the last line is kept.
+        missing: Collections.Iterable[string] => [":ref", ":nuget", ":replay"]
+
+        why_no_restore(number: int) -> string? => ":run {number}.. runs the cells again on top of this session"
+
+        restore_before(number: int) -> Future[int?] is return null si
+
+        is_analysis_available: bool => _analyser.is_available
+
+        write(line: string) is write_line(line) si
+
+        submit(source: string) -> Future[CellOutcome] => _run_as(_notebook.next_number, source)
+
+        rerun(cell: CELL_RECORD) -> Future[CellOutcome] => _run_as(cell.number, cell.source)
+
+        begin_edit(cell: CELL_RECORD) is
+            _editing = cell.number
+        si
+
+        /// The text that `:edit` chose, which goes to be edited.
+        chosen: string? => if let number = _editing then _notebook.cell(number)?.source else null fi
+
+        reset() -> Future is
+            await _program.stop()
+            _session = _new_session()
+            _notebook = NOTEBOOK()
+            _cells.clear()
+            _placed.clear()
+        si
+
+        complete(text: string, line: int, column: int) -> Future[Collections.List[ANALYSIS_COMPLETION]?] is
+            let request = _session.prepare(text)
+            let reply = await _ask(request, ANALYSIS_REQUESTS.complete(ANALYSER.PATH, request, line, column), "completion")
+
+            return if reply? then ANALYSIS_REQUESTS.completions(reply, text, line, column) else null fi
+        si
+
+        hover(text: string, line: int, column: int) -> Future[string?] is
+            let request = _session.prepare(text)
+            let reply = await _ask(request, ANALYSIS_REQUESTS.hover(ANALYSER.PATH, request, line, column), "hover")
+
+            return if reply? then ANALYSIS_REQUESTS.signature(reply) else null fi
+        si
+
+        // Asks about some text, with all that it can use.
+        _ask(request: CELL_REQUEST, question: string, kind: string) -> Future[string?] is
+            if !_sources.contains_key(START) then
+                case await read_file("{_path(START)}.ghul")
+                when ok: Result.OK[string, string] then _sources[START] = ok.value
+                when failed: Result.ERROR[string, string] then return null
+                esac
+            fi
+
+            let texts = LIST[(path: string, source: string)]([(path = "{CELLS}/{START}.ghul", source = _sources[START])])
+
+            for name in _cells do
+                texts.add((path = "{CELLS}/{name}.ghul", source = _sources[name]))
+            od
+
+            texts.add((path = ANALYSER.PATH, source = request.source))
+
+            if !(await _analyser.ask(ANALYSIS_REQUESTS.edit(texts), "diagnostics"))? then
+                return null
+            fi
+
+            return await _analyser.ask(question, kind)
+        si
+
+        read_file(path: string) -> Future[Result[string, string]] is
+            return case await FileSystems.read_all(files, path, 0x10_0000)
+            when ok: Result.OK[LIST[ubyte], Error] then Result.OK(Encoding.utf8.get_string(ok.value |> ARRAY()))
+            when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("{failed.error}")
+            esac
+        si
+
+        write_file(path: string, text: string) -> Future[string?] => _write(path, text)
+
+        // Runs source as the cell with that number, and shows its value or what went wrong.
+        _run_as(number: int, source: string) -> Future[CellOutcome] is
+            _is_interrupted = false
+
+            let status = await _run(source, number)
+
+            _notebook.record(number, source, status)
+
+            return if status == CellStatus.OK then CellOutcome.COMPLETED else CellOutcome.STOPPED fi
+        si
+
+        _run(source: string, number: int) -> Future[CellStatus] is
+            let ended = await _run_line(source, number)
+
+            if let why = ended.problem then
+                write_line("the line can't be run: {why}")
+            fi
+
+            return ended.status
+        si
+
+        // Gives how it ended, and what is wrong with the system, if that is why the line can't run.
+        _run_line(source: string, number: int) -> Future[(status: CellStatus, problem: string?)] is
+            let request mut = _session.prepare(source, number)
             let compiled mut = await _compile(request)
 
             if !compiled.is_made /\ _session.drop_failed_imports(request, compiled.diagnostics).count > 0 then
-                request = _session.prepare(source)
+                request = _session.prepare(source, number)
                 compiled = await _compile(request)
             fi
 
             if !compiled.is_made then
                 _show(source, request, CELL_REPLY(compiled.diagnostics, null))
 
-                return if compiled.diagnostics.count == 0 then compiled.problem ?? "the compiler doesn't say why" else compiled.problem fi
+                return (
+                    status = CellStatus.FAILED,
+                    problem = if compiled.diagnostics.count == 0 then compiled.problem ?? "the compiler doesn't say why" else compiled.problem fi)
             fi
 
             let report = await _report(request.name)
 
             if let failed: Result.ERROR[CELL_REPORT, string] = report then
-                return failed.error
+                return (status = CellStatus.FAILED, problem = cast string?(failed.error))
             fi
 
             // The compiler goes on to the end.
             if _is_interrupted then
                 _show(source, request, CELL_REPLY(LIST[Ghul.Repl.CELL_DIAGNOSTIC](), null))
                 write_line("the line was interrupted")
-                return null
+                return (status = CellStatus.INTERRUPTED, problem = null)
             fi
 
-            let ran = await _program.run(Steps.Step(_path(request.name), report!.value_type ?? ""))
+            let ran = await _program.run(Steps.Step(_path(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi))
+            let undone = if _is_interrupted then CellStatus.INTERRUPTED else CellStatus.THREW fi
 
             case ran
             when ended: Result.ERROR[Steps.Outcome, string] then
                 await _forget()
                 write_line("the session {ended.error}, and what it had is gone")
+
+                return (status = undone, problem = null)
             when ok: Result.OK[Steps.Outcome, string] then
                 if !ok.value.is_kept then
                     _show(source, request, CELL_REPLY(compiled.diagnostics, null))
 
                     write_line("{if ok.value.problem.length > 0 then ok.value.problem else "the line went wrong" fi}, and what it did was undone")
+
+                    return (status = undone, problem = null)
                 else
                     _cells.add(request.name)
+                    _sources[request.name] = request.source
                     _show(source, request, CELL_REPLY(compiled.diagnostics, LOADED_CELL(report!.exports, report!.functions, null)))
                     _show_replaced(report!)
                     await _show_places(ok.value.places)
+
+                    return (status = if ok.value.places.count > 0 then CellStatus.THREW else CellStatus.OK fi, problem = null)
                 fi
             esac
-
-            return null
         si
 
         // Has the session take a line, or not if the reply has nothing that was loaded, and shows what the compiler said.
@@ -172,7 +317,8 @@ namespace Shell is
         // Says what still uses a type as it was before the line declared it again.
         _show_replaced(report: CELL_REPORT) is
             for each in report.replaced do
-                let users = each.value
+                // A cell's value has a name of its own, which the user didn't write.
+                let users = each.value |> Ghul.Pipes.filter(name => !(name =~ Ghul.Repl.CELL_VALUE_NAME)) |> LIST()
 
                 if users.count > 0 then
                     let more = if users.count > MOST_USERS then " and {users.count - MOST_USERS} more" else "" fi

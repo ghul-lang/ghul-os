@@ -2,44 +2,12 @@
 use default
 use Concurrency.Future
 
-// Reads a line, or gives null if control-C was typed.
-read_line(terminal: Terminals.Terminal, prompt: string) -> Future[string?] is
-    let line = await terminal.read_line(prompt)
-
-    if let failed: Ghul.Result.ERROR[string, Connections.Error] = line /\ failed.error =~ Terminals.INTERRUPTED then
-        return null
-    fi
-
-    return line!
-si
-
-/// Reads a line, and those after it for as long as something in it is open. An empty line ends it as it is, and control-C
-/// drops it.
-read_source(terminal: Terminals.Terminal) -> Future[string] is
-    let source mut = await read_line(terminal, "> ") ?? ""
-
-    while Shell.STATEMENTS.is_open(source) do
-        let more = await read_line(terminal, ". ")
-
-        if !more? then
-            return ""
-        fi
-
-        if more.trim().length == 0 then
-            break
-        fi
-
-        source = "{source}\n{more}"
-    od
-
-    return source
-si
-
 // Has control-C end what is running.
-watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, runner: Shell.Runner) -> Future is
+watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, session: Shell.SESSION_LINES, typing: Shell.TYPING) -> Future is
     while (await terminal.interrupted())? do
         tools.interrupt()
-        runner.interrupt()
+        session.interrupt()
+        typing.interrupt()
     od
 si
 
@@ -48,14 +16,26 @@ entry() -> Future is
     let terminal = (await Terminals.connect(console))!
     let files = (await FileSystems.connect(Program.service("files")))!
     let tools = Shell.TOOLS(files, console)
-    let runner: Shell.Runner = Shell.SESSION_LINES(files, tools)
+    let session = Shell.SESSION_LINES(files, tools)
+    let typing = Shell.TYPING(terminal, session.commands)
 
-    Concurrency.detach(watch(terminal, tools, runner))
+    Concurrency.detach(watch(terminal, tools, session, typing))
 
     do
-        let source = await read_source(terminal)
+        let source = await typing.read(session.chosen ?? "")
 
         if source.trim().length == 0 then
+            continue
+        fi
+
+        if Ghul.Repl.CELL_COMMANDS.is_command(source) then
+            let command = source.trim()
+
+            if command =~ ":quit" \/ command =~ ":q" then
+                return
+            fi
+
+            await session.commands.run(command)
             continue
         fi
 
@@ -68,6 +48,6 @@ entry() -> Future is
             fi
         fi
 
-        await runner.run(source)
+        await session.run(source)
     od
 si

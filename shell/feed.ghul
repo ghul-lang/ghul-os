@@ -1,0 +1,59 @@
+// A console service of the shell's own, for a compiler that stays running and reads a line for each thing it is to do.
+namespace Shell is
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// - on_text: takes what the program writes
+    class FEED(on_text: (ubyte[]) -> void) is
+        /// The service to give the program as its console.
+        service: Messages.SERVICE
+
+        /// What the program gave as the prompt when it last asked for a line.
+        prompt: string
+
+        // What the program waits for, and the line that waits for it.
+        _wants: Future[Result[string, Error]]?
+        _line: string?
+
+        init(..) is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[string, string]("read_line", (client, prompt) => (self.prompt = prompt; _next()))
+            service = port.service(1w)
+            prompt = ""
+
+            Concurrency.detach(Connections.SERVER(port, operations, on_text).serve())
+        si
+
+        _next() -> Future[Result[string, Error]] is
+            let line = Future[Result[string, Error]]()
+
+            _wants = line
+            _send()
+
+            return await line
+        si
+
+        _send() is
+            if let line = _line, wants = _wants then
+                _line = null
+                _wants = null
+                wants.set_result(Result.OK(line))
+            fi
+        si
+
+        /// Gives the program a line, once it asks for one.
+        give(line: string) is
+            _line = line
+            _send()
+        si
+
+        /// Forgets what a program that has ended was waiting for.
+        clear() is
+            _line = null
+            _wants = null
+        si
+    si
+si

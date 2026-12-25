@@ -8,10 +8,11 @@ namespace Terminals is
     /// A program that waits for a line.
     ///
     /// - history: the lines that the arrows go through, which this one is added to
-    class READING(client: CLIENT, prompt: string, history: HISTORY) is
-        line: Future[Ghul.Result[string, Error]]
+    /// - ends_at_tab: whether Tab ends it too
+    class READING(client: CLIENT, draft: Draft, history: HISTORY, ends_at_tab: bool) is
+        line: Future[Ghul.Result[Typed, Error]]
 
-        init(..) is line = Future[Ghul.Result[string, Error]]() si
+        init(..) is line = Future[Ghul.Result[Typed, Error]]() si
     si
 
     /// The terminal that every program shares.
@@ -28,6 +29,9 @@ namespace Terminals is
         // The first gets the next line.
         _readers: LIST[READING]
         _typed: EDITED_LINE
+
+        // The line of a program that was told of Tab is still on the screen.
+        _is_left: bool
 
         // The lines that each program was given.
         _histories: MAP[CLIENT, HISTORY]
@@ -63,6 +67,8 @@ namespace Terminals is
 
         /// Writes what a program wrote. A line that is being typed is moved below it.
         write(bytes: ubyte[]) is
+            _clear_left()
+
             if _readers.count > 0 then
                 _put(CLEAR)
                 _put(bytes)
@@ -71,7 +77,7 @@ namespace Terminals is
                     _put("\n")
                 fi
 
-                _put(_readers[0].prompt)
+                _put(_readers[0].draft.prompt)
                 _typed.show()
             else
                 _put(bytes)
@@ -94,8 +100,24 @@ namespace Terminals is
             indent.length + line.text.length
         si
 
+        _clear_left() is
+            if _is_left then
+                _is_left = false
+                _put(CLEAR)
+            fi
+        si
+
         read_line(client: CLIENT, prompt: string, is_kept: bool) -> Future[Ghul.Result[string, Error]] is
-            let reading = READING(client, prompt, if is_kept then _history_of(client) else HISTORY() fi)
+            return case await _read(READING(client, Draft(prompt, "", ""), if is_kept then _history_of(client) else HISTORY() fi, false))
+            when ok: Ghul.Result.OK[Typed, Error] then Ghul.Result.OK("{ok.value.before}{ok.value.after}")
+            when failed: Ghul.Result.ERROR[Typed, Error] then Ghul.Result.ERROR(failed.error)
+            esac
+        si
+
+        edit_line(client: CLIENT, draft: Draft) -> Future[Ghul.Result[Typed, Error]] => _read(READING(client, draft, _history_of(client), true))
+
+        _read(reading: READING) -> Future[Ghul.Result[Typed, Error]] is
+            let client = reading.client
 
             client.on_closed = () is _forget(client) si
             _readers.add(reading)
@@ -117,8 +139,13 @@ namespace Terminals is
 
         // Shows the first reader's prompt, and what is typed already.
         _ask() is
-            _typed.use_history(_readers[0].history)
-            _put(_readers[0].prompt)
+            let reading = _readers[0]
+            let encoding = Text.Encoding.utf8
+
+            _clear_left()
+            _typed.use_history(reading.history)
+            _typed.start_with(encoding.get_bytes(reading.draft.before), encoding.get_bytes(reading.draft.after))
+            _put(reading.draft.prompt)
             _typed.show()
         si
 
@@ -176,6 +203,7 @@ namespace Terminals is
             let readers = _readers
             let watchers = _watchers
 
+            _is_left = false
             _put("^C\n")
             _typed.take()
             _ahead.clear()
@@ -226,25 +254,34 @@ namespace Terminals is
         si
 
         _key(value: ubyte) is
-            if _typed.key(value) then
-                _finish()
+            if value == 9ub /\ _readers[0].ends_at_tab /\ _typed.is_between_keys then
+                _finish(false)
+            elif _typed.key(value) then
+                _finish(true)
             fi
         si
 
         // Gives the line to the program that asked first.
-        _finish() is
+        _finish(is_entered: bool) is
             let reading = _readers[0]
+            let encoding = Text.Encoding.utf8
+            let (before, after) = _typed.parts
             let line = _typed.take()
 
-            _put("\n")
-            reading.history.add(line)
+            if is_entered then
+                _put("\n")
+                reading.history.add(line)
+            else
+                _is_left = true
+            fi
+
             _readers.remove_at(0)
 
             if _readers.count > 0 then
                 _ask()
             fi
 
-            reading.line.set_result(Ghul.Result.OK(Text.Encoding.utf8.get_string(line |> ARRAY())))
+            reading.line.set_result(Ghul.Result.OK(Typed(encoding.get_string(before |> ARRAY()), encoding.get_string(after |> ARRAY()), is_entered)))
         si
     si
 
@@ -301,6 +338,7 @@ namespace Terminals is
         operations.operation[Line, int]("write", (client, line) => _done(terminal.write(line)))
         operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
         operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
+        operations.operation[Draft, Typed]("edit_line", (client, draft) => terminal.edit_line(client, draft))
         operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
 
         let keys = KEYS(Program.handle("keyboard"), terminal, screen)

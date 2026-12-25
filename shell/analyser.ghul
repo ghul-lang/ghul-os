@@ -1,0 +1,149 @@
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Repl.ANALYSIS_REQUESTS
+    use Ghul.Result
+    use Text.Encoding
+
+    /// A compiler that stays running and answers questions about text that isn't run: what can be written at a place in it, and
+    /// what is there. It is started for the first question.
+    ///
+    /// - directory: what the compiler and the libraries are in, and all that the compiler can reach
+    class ANALYSER(tools: TOOLS, directory: string) is
+        // Its arguments for the libraries.
+        ARGUMENTS: string static => "@library-arguments"
+
+        // The path it has for the text. It isn't one of a cell.
+        NAME: string static => "input"
+        PATH: string static => "input.ghul"
+
+        MEMORY: word static => 0x3000_0000w
+
+        _feed: FEED
+        _program: Programs.PROGRAM?
+
+        // The line that it is writing.
+        _bytes: LIST[ubyte]
+
+        // The first line that it wrote after its last reply, which says why it ended if it did by itself.
+        _said: string
+
+        // Who waits for a reply, and the kind of reply it is. Null is that it has ended.
+        _answer: Future[string?]?
+        _kind: string
+
+        /// Whether it can be asked. It can't once it has failed to start, or ended by itself.
+        is_available: bool
+
+        // It was stopped by `stop`, so it can be started again.
+        _is_stopping: bool
+
+        init(..) is
+            _feed = FEED((text: ubyte[]) is _wrote(text) si)
+            _bytes = LIST[ubyte]()
+            _kind = ""
+            _said = ""
+            is_available = true
+        si
+
+        _start() -> Future is
+            let result = await tools.begin(
+                "{directory}/compiler", ["--analyse", ARGUMENTS, "--submission", NAME, "--analysis-idle-timeout", "0"],
+                USES(directory, false, MEMORY, 0w, _feed.service), [])
+
+            if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = result then
+                _give_up(failed.error.why)
+                return
+            fi
+
+            _is_stopping = false
+            _program = result!
+            Concurrency.detach(_watch(result!))
+        si
+
+        _give_up(why: string) is
+            is_available = false
+            IO.Std.write_line("completion and types aren't available: the compiler for them {why}")
+        si
+
+        _watch(program: Programs.PROGRAM) -> Future is
+            let ending = await program.wait()
+
+            _program = null
+            _bytes.clear()
+            _feed.clear()
+
+            if !_is_stopping then
+                _give_up(case ending
+                    when e: Programs.Ending.EXITED then "ended with {e.status}, after it said: {_said}"
+                    when s: Programs.Ending.STOPPED then "was stopped"
+                    esac)
+            fi
+
+            _finish(null)
+        si
+
+        /// Stops it. The next question starts another.
+        stop() is
+            _is_stopping = true
+            _program?.stop()
+        si
+
+        /// Whether it is working on a question.
+        is_asked: bool => _answer?
+
+        _finish(reply: string?) is
+            if let answer = _answer then
+                _answer = null
+                answer.set_result(reply)
+            fi
+        si
+
+        // Each reply is a line.
+        _wrote(text: ubyte[]) is
+            for value in text do
+                if value != 10ub then
+                    _bytes.add(value)
+                else
+                    let line = Encoding.utf8.get_string(_bytes |> ARRAY())
+
+                    _bytes.clear()
+
+                    let kind = ANALYSIS_REQUESTS.kind_of(line)
+
+                    if !kind? then
+                        _said = if _said.length > 0 then _said else line.trim() fi
+                    else
+                        _said = ""
+
+                        if kind =~ _kind then
+                            _finish(line)
+                        fi
+                    fi
+                fi
+            od
+        si
+
+        /// Asks something, and gives the reply, or null if there is none.
+        ///
+        /// - request: one of `ANALYSIS_REQUESTS`
+        /// - kind: what kind of reply it has
+        ask(request: string, kind: string) -> Future[string?] is
+            if !_program? /\ is_available then
+                await _start()
+            fi
+
+            if !_program? then
+                return null
+            fi
+
+            let answer = Future[string?]()
+
+            _kind = kind
+            _answer = answer
+            _feed.give(request)
+
+            return await answer
+        si
+    si
+si
