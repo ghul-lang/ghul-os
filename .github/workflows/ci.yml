@@ -1,4 +1,6 @@
-# Builds the system and boots it in QEMU, for each pull request. A private
+# Builds the system and boots it in QEMU, for each pull request, and makes a
+# release for each push to main. A push whose files a pull request's run has
+# already tested is released without testing them again. A private
 # repository pays for its minutes, so while this one is private the jobs run
 # only when they are started by hand.
 
@@ -6,9 +8,12 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
-# A newer push to a pull request supersedes the run before it.
+# A newer push to a pull request supersedes the run before it. Pushes to main
+# run one at a time, so that two can't take the same version number.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -21,9 +26,34 @@ env:
   KVM: 1
 
 jobs:
+  # Whether a pull request's run has passed on exactly the files pushed. If the
+  # branch was up to date when it merged, its last commit has the same tree.
+  tested:
+    name: Look for a tested pull request
+    if: ${{ github.event_name == 'push' && !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      tested: ${{ steps.look.outputs.tested }}
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Look for the run
+      id: look
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: scripts/tested.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   tests:
     name: Tests
-    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    needs: tested
+    # `!cancelled()` runs it for a pull request too, for which `tested` is skipped.
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' && (!github.event.repository.private || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     # The dev container's image and packages.
@@ -55,7 +85,9 @@ jobs:
 
   compiler:
     name: Compiler and shell
-    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    needs: tested
+    # `!cancelled()` runs it for a pull request too, for which `tested` is skipped.
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' && (!github.event.repository.private || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     container:
@@ -78,3 +110,34 @@ jobs:
     # It uses the compiler that the step before built.
     - name: Type into the shell
       run: shell/test.sh
+
+  release:
+    name: Create a release
+    needs: [tested, tests, compiler]
+    if: >-
+      ${{ !cancelled() && needs.tested.result == 'success'
+      && (needs.tested.outputs.tested == 'true'
+      || (needs.tests.result == 'success' && needs.compiler.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: '0'
+
+    # The patch bump of the latest vX.Y.Z tag, unless VERSION declares a
+    # higher minor or major version.
+    - name: Determine the version
+      id: version
+      uses: ghul-lang/create-version@v1.0.0
+
+    - name: Create the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ steps.version.outputs.tag }}
+      run: |
+        git log -1 --format="%s%n%n%b" > changelog.txt
+        gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file changelog.txt
