@@ -1,0 +1,142 @@
+// The windows of ghul-gui, for a program that is given the display.
+namespace Windows is
+    use Collections.LIST
+    use Concurrency.Future
+    use Concurrency.SCHEDULER
+    use Ghul.Interop.write
+    use Ghul.Result
+    use Gui.Event
+
+    /// Has `Gui.open_window` open windows on the system's display. The program has to have the service `display`, and to be built with
+    /// `without_x11` defined.
+    use_display() is Gui.open_windows_with((_: string, width: int, height: int) => open(width, height)) si
+
+    /// Opens a window. It has the whole screen when it is in front, and is in the middle of it. Alt-F4 asks for it to close.
+    open(width: int, height: int) -> Result[Gui.Window, IO.Error] is
+        let service = Program.service("display")
+
+        if service.handle.value == 0w then
+            return Result.ERROR(IO.Error.UNSUPPORTED("the program wasn't given a display"))
+        fi
+
+        return case Displays.open(service, Displays.Size(width, height)).result
+        when ok: Result.OK[Displays.View, Connections.Error] then Result.OK(WINDOW(ok.value))
+        when failed: Result.ERROR[Displays.View, Connections.Error] then Result.ERROR(IO.Error.UNSUPPORTED("{failed.error}"))
+        esac
+    si
+
+    class WINDOW(view: Displays.View): Gui.Window is
+        _events: Collections.QUEUE[Event]
+
+        // Those that the display has been asked for.
+        _next: Future[Result[LIST[Displays.Input], Connections.Error]]?
+
+        // What waits for those or for a time, whichever is first.
+        _wait: Future?
+
+        init(..) is _events = Collections.QUEUE[Event]() si
+
+        width: int => view.picture.width
+        height: int => view.picture.height
+
+        present(image: Raster.IMAGE) is
+            if image.width != width \/ image.height != height then
+                throw Ghul.ArgumentException("the image isn't the size of the window")
+            fi
+
+            let picture = view.picture
+            let from = image.pixels
+            let at mut = 0
+
+            for y in 0..height do
+                let line = picture.address + word(y) * word(picture.line)
+
+                for x in 0..width do
+                    write(line, x * 4, picture.pixel(int(from[at]), int(from[at + 1]), int(from[at + 2])))
+                    at = at + 3
+                od
+            od
+
+            // If the display is gone, the next event says so.
+            view.show(Displays.Area(0, 0, width, height)).wait()
+        si
+
+        next_event() -> Event is
+            while _events.count == 0 do
+                let next = _ask()
+
+                next.wait()
+                _take(next)
+            od
+
+            return _events.dequeue()
+        si
+
+        next_event(wait_ms: int) -> Event? is
+            if _events.count == 0 then
+                let next = _ask()
+
+                if wait_ms > 0 /\ !next.is_completed then
+                    let wait = Future(), delay = Future.delay(wait_ms)
+
+                    _wait = wait
+                    delay.state.on_completed(() is if _wait == wait then _wake() fi si)
+                    wait.wait()
+                    SCHEDULER.cancel_delay(delay.state)
+                fi
+
+                if next.is_completed then
+                    _take(next)
+                fi
+            fi
+
+            return if _events.count > 0 then _events.dequeue() else null fi
+        si
+
+        dispose() is view.close() si
+
+        _wake() is
+            if let wait = _wait then
+                _wait = null
+                wait.state.complete()
+            fi
+        si
+
+        _ask() -> Future[Result[LIST[Displays.Input], Connections.Error]] is
+            if let next = _next then
+                return next
+            fi
+
+            let next = view.inputs()
+
+            _next = next
+            next.state.on_completed(() is _wake() si)
+
+            return next
+        si
+
+        _take(next: Future[Result[LIST[Displays.Input], Connections.Error]]) is
+            _next = null
+
+            if let ok: Result.OK[LIST[Displays.Input], Connections.Error] = next.result then
+                for input in ok.value do
+                    _events.enqueue(_event(input))
+                od
+            else
+                _events.enqueue(Event.CLOSE)
+            fi
+        si
+
+        _event(input: Displays.Input) -> Event =>
+            case input
+            when down: Displays.Input.KEY_DOWN then
+                if down.key.alt /\ down.key.code == IO.KeyCode.F4 then Event.CLOSE else Event.KEY_DOWN(_key(down.key)) fi
+            when up: Displays.Input.KEY_UP then Event.KEY_UP(_key(up.key))
+            when move: Displays.Input.POINTER_MOVE then Event.POINTER_MOVE(move.x, move.y)
+            when press: Displays.Input.POINTER_DOWN then Event.POINTER_DOWN(press.x, press.y, press.button)
+            when release: Displays.Input.POINTER_UP then Event.POINTER_UP(release.x, release.y, release.button)
+            esac
+
+        _key(key: Displays.Key) -> IO.Key => IO.Key(key.code, key.character, key.shift, key.control, key.alt)
+    si
+si

@@ -172,6 +172,14 @@ The display turns the codes from the keyboard into keys, with the layout of a ke
 
 The shell gives the display to the programs in `tools/`, but not to the lines that you type.
 
+## windows
+
+[ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. To use it in a program on the
+system, add `windows/windows.ghul` to your sources, define `without_x11` in the manifest, and call `Windows.use_display()` before you open a
+window. The program needs the service `display`. `tests/windows` is an example.
+
+Each window is a view of its own, in the middle of the screen. Press Alt-F4 to close it.
+
 ## typing at the console
 
 The console service lets you edit the line that you are typing. The left and right arrows, home, end, backspace and delete work as usual, and

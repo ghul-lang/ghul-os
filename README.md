@@ -141,6 +141,7 @@ it. Set `KVM=1` to make any of them faster.
 | `connection/`, `format/` | how programs call each other, and the format of what they send |
 | `files/` | the format of files on a disk, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disks |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
+| `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `probes/` | features of ghūl that don't work in the kernel yet. `probes.sh` tries them |
