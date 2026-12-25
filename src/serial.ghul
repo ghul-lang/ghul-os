@@ -1,24 +1,28 @@
-// The serial port, for the programs that are given it.
+// The first serial port, which programs can be given the right to use.
 namespace Serial is
     use Ghul.Interop.read
 
-    /// The right to write to the port, and perhaps to have what arrives.
+    /// The right to write to the serial port, and to read from it if `reads` is true.
     ///
-    /// - reads: whether it is told of what arrives, and can take it
+    /// - lender: the right that this one was borrowed from, or null if the kernel gave it
+    /// - reads: whether the owner gets the bytes that arrive
     class DEVICE(lender: Loans.HOLD?, reads: bool): Arrivals.HOLD is
         super(lender, _bytes, reads)
 
-        /// One that no program has lent.
+        /// Makes a right that isn't borrowed from another program.
         init(reads: bool) is init(null, reads) si
 
         for_borrower() -> Loans.HOLD => DEVICE(self, reads)
     si
 
+    // The bytes that have arrived at the port and that no program has taken.
     _bytes: Arrivals.BYTES
 
+    /// Gets ready to receive bytes. Call this once, before `poll`.
     open() is _bytes = Arrivals.BYTES() si
 
-    /// Called in the timer's interrupt. What there is no room for is left in the port.
+    /// Moves the bytes that have arrived from the port to the kernel's buffer. If the buffer is full, the rest stay
+    /// in the port. The timer's interrupt calls this, so it must not allocate.
     poll() is
         while _bytes.has_room do
             let value = Console.take_byte()
@@ -31,11 +35,14 @@ namespace Serial is
         od
     si
 
-    /// Tells the program that reads if something has arrived.
+    /// Sends an event to the program that reads from the port, if bytes have arrived.
     tell() is _bytes.tell() si
 
-    /// Writes at most `length` bytes from the running program's memory, as many as the port takes
-    /// without waiting, and gives how many.
+    /// Writes bytes from the running program's memory to the port. It stops when the port can't take more without
+    /// waiting, and returns how many bytes it wrote.
+    ///
+    /// - address: where the bytes are. The caller has checked that the program can read them
+    /// - length: the most bytes to write
     put(address: word, length: word) -> word is
         let count mut = 0w
 

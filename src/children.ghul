@@ -1,31 +1,34 @@
-// Programs that programs start. One that is started is given part of what whoever started it may
-// have, so starting others never gets a program more. It runs until it ends, or whoever started
-// it does or closes the handle for it.
+// Programs that are started by other programs. The memory and time that a new program can use are taken from the
+// program that starts it, so a program can't get more by starting others. The new program runs until it ends, until
+// the program that started it ends, or until that program closes its handle.
 namespace Children is
     use Ghul.Interop.read
     use Ghul.Interop.write
     use Programs.PROGRAM
 
-    /// The most bytes in the names of the handles a program is started with.
+    /// The most bytes that the names of a new program's handles can take, with the zero byte after each.
     LONGEST_NAMES: word => 0x400w
 
-    // What `ending` gives.
+    // What the ENDING kernel call returns. EXITED has the exit status in its low 32 bits.
     IS_RUNNING: word => -1w
     EXITED: word => 0x1_0000_0000w
     WAS_STOPPED: word => 0x2_0000_0000w
 
-    /// The right to stop a program, and to know how it ended.
+    /// The right to stop a program, and to find out how it ended.
+    ///
+    /// - program: the program that was started
+    /// - owner: the program that started it
     class CHILD(program: PROGRAM, owner: PROGRAM): Messages.Thing is
         super()
 
-        /// Its owner's handle.
+        /// The handle that the owner has for this.
         handle: word public
 
         _is_closed: bool
 
         can_pass: bool => false
 
-        /// How it ended: IS_RUNNING, WAS_STOPPED, or EXITED and its status.
+        /// How the program ended: IS_RUNNING if it hasn't, WAS_STOPPED, or EXITED combined with its exit status.
         ending: word =>
             if let how = program.ending then
                 case how
@@ -41,7 +44,9 @@ namespace Children is
             Programs.stop_soon(program)
         si
 
-        /// Called when it has ended, and its memory has been given back.
+        /// Called once, when the program has ended and the kernel has freed its memory. It gives the memory, and any
+        /// time that the program didn't use, back to the owner. It then sends the owner an ENDED event, unless the
+        /// owner has closed its handle. If the owner has ended too, this doesn't do anything.
         ended() is
             if owner.ending? then
                 return
@@ -51,6 +56,7 @@ namespace Children is
 
             // What it didn't use of its time.
             if owner.limits.time != 0w then
+                // The time that the program didn't use.
                 let left = program.limits.time * 1000w - program.time
 
                 owner.time = owner.time - (if left > 0w then left else 0w fi)
@@ -62,12 +68,16 @@ namespace Children is
         si
     si
 
-    /// Starts a program for the running one. Gives a handle for it, or says why not.
+    /// Starts a program for the running program. Returns a handle for it, or 0 and the reason that it couldn't be
+    /// started.
     ///
-    /// - what: ten words. The address of the executable and its length; the address of the bytes that the
-    ///   program is started with, and how many; its limits, of memory in bytes and of time in milliseconds; the address of the names of its
-    ///   handles, each with a zero byte after it, and their length; and the address of the handles, and
-    ///   how many there are
+    /// - owner: the running program
+    /// - what: the address of ten words in its memory:
+    ///   - words 0 and 1: the address and length of the executable
+    ///   - words 2 and 3: the address and length of the bytes for the new program's arguments
+    ///   - words 4 and 5: the most memory it can use, in bytes, and the most time, in milliseconds, or 0 for no limit
+    ///   - words 6 and 7: the address and length of the names of its handles, with a zero byte after each name
+    ///   - words 8 and 9: the address of the handles, and how many there are
     start(owner: PROGRAM, what: word) -> (handle: word, why: string) is
         let limits = Programs.LIMITS(read[word](what, 32), read[word](what, 40))
         let names = _names(read[word](what, 48), read[word](what, 56))
@@ -129,6 +139,7 @@ namespace Children is
         yrt
     si
 
+    // Splits the names at the zero bytes.
     _names(address: word, length: word) -> Collections.LIST[string] is
         let result = Collections.LIST[string]()
         let bytes = Collections.LIST[ubyte]()
@@ -147,7 +158,11 @@ namespace Children is
         result
     si
 
-    /// Writes why a program wasn't started at `address`, and gives how many bytes that is.
+    /// Writes the reason that something failed to the running program's memory as UTF-8, and returns how many bytes
+    /// it wrote. It cuts off a reason that is too long.
+    ///
+    /// - address: where to write it
+    /// - length: the most bytes to write
     explain(why: string, address: word, length: word) -> word is
         let bytes = Text.Encoding.utf8.get_bytes(why)
         let count = if word(bytes.count) > length then int(length) else bytes.count fi

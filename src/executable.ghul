@@ -1,22 +1,32 @@
-// Loads an ELF executable for x86-64 that isn't linked with any library, as ghul-link
-// writes. It isn't trusted: every number in it is checked before it is used. A word has a
-// sign, so that includes that it isn't negative.
+// Loads ELF executables for x86-64 that aren't linked with shared libraries, such as those that ghul-link writes. An
+// executable can contain anything, so every number in it is checked before it is used. `word` is signed, so the
+// checks include one for negative numbers.
 namespace Executable is
     use Ghul.Interop.read
 
+    /// Thrown if an executable can't be loaded. `message` is the reason.
     class EXCEPTION(message: string): Ghul.Exception is
         super(message)
     si
 
+    // The size in bytes of the file's header, and of each entry in its table of segments.
     HEADER: word => 64w
     ENTRY: word => 56w
 
-    /// Gives `program` what the executable says to load, and says where it starts.
+    /// Loads an ELF executable into the memory of `program`, which mustn't have started yet. Returns the address to
+    /// start running it at. Throws an `EXCEPTION` if the file isn't a valid executable for x86-64, or if there isn't
+    /// enough memory. Part of it can be loaded by then, so the caller has to release `program`.
     ///
-    /// - file: the address of the executable, `length` bytes long
+    /// - file: the address of the executable's first byte
+    /// - length: its length in bytes
     load(program: Programs.PROGRAM, file: word, length: word) -> word => _load(program, file, length, false)
 
-    /// Does the same for a program that has started, beside what it has. If it can't, the program is as it was.
+    /// Loads an executable into the running program, alongside what it already has. Returns the address that the
+    /// executable starts at. Throws an `EXCEPTION` if it can't be loaded, as `load` does, or if it overlaps something
+    /// that the program has or needs storage for each thread. The program's memory is then as it was before.
+    ///
+    /// - file: the address of the executable's first byte
+    /// - length: its length in bytes
     add(program: Programs.PROGRAM, file: word, length: word) -> word is
         let count = program.pieces.count
 
@@ -32,7 +42,7 @@ namespace Executable is
     si
 
     _load(program: Programs.PROGRAM, file: word, length: word, is_added: bool) -> word is
-        // 64 bits, lowest byte first; an executable; for x86-64.
+        // Check that it is a 64-bit little-endian file, an executable, and for x86-64.
         if
             length < HEADER \/ read[uint](file, 0) != 0x464C_457Fu \/ read[ushort](file, 4) != 0x0102us \/
             read[ushort](file, 16) != 2us \/ read[ushort](file, 18) != 62us \/ word(read[ushort](file, 54)) != ENTRY
@@ -73,8 +83,8 @@ namespace Executable is
         start
     si
 
-    // What each thread has a copy of ends where the processor finds the thread, with the address
-    // of that place there. A program has one thread.
+    // Loads the storage that each thread has a copy of. On x86-64, the thread's address is the end of that storage,
+    // and the word at that address holds the address itself. A program has one thread, so there is one copy.
     _load_thread_storage(program: Programs.PROGRAM, entry: word, file: word, length: word) is
         let offset = read[word](entry, 8)
         let held = read[word](entry, 32)
@@ -96,12 +106,13 @@ namespace Executable is
             throw EXCEPTION("there isn't enough memory")
         fi
 
-        // The linker counts back from the first aligned address after the storage, where it
-        // laid it out, and that needn't start at an aligned one.
+        // Code finds this storage by its distance from the thread's address. The linker measures that distance from
+        // the first aligned address after the storage, as the storage was placed in the file. The storage doesn't
+        // have to start at an aligned address there, so this works the distance out in the same way.
         let skipped = read[word](entry, 16) & (alignment - 1w)
         let distance = (skipped + size + alignment - 1w) / alignment * alignment - skipped
 
-        // At least 8, so that the address after it is at a multiple of 8.
+        // Round to at least 8, so that the word at the thread's address is aligned.
         let rounding = if alignment < 8w then 8w else alignment fi
         let end = (distance + rounding - 1w) / rounding * rounding
         let memory = program.add(program.next, end + 8w, Machine.Access.PROGRAM_READ_WRITE)
@@ -116,6 +127,7 @@ namespace Executable is
         Ghul.Interop.write(memory + end, 0, program.thread)
     si
 
+    // Loads one segment: its bytes from the file, followed by zeros up to its full size.
     _load_part(program: Programs.PROGRAM, entry: word, file: word, length: word) is
         let flags = read[uint](entry, 4)
         let offset = read[word](entry, 8)
@@ -127,7 +139,7 @@ namespace Executable is
             return
         fi
 
-        // Below where the program's heap goes, and so its stack.
+        // Every part of it has to be below the program's heap, which is below its stack.
         if
             offset < 0w \/ held < 0w \/ size < 0w \/ offset > length \/ held > length - offset \/ held > size \/ address < Machine.PROGRAMS_START \/
             address >= Programs.HEAP_START \/ size > Programs.HEAP_START - address
