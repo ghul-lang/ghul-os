@@ -296,6 +296,7 @@ The commands that start with `:` and the search for names come from the same lib
 doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
 starts a second compiler (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and answers questions about text
 without compiling it to a program. It can have 768 MB. If there isn't enough memory for it, the shell says so and goes on without it.
+If `run` needs that memory to compile a program, the shell stops the second compiler, and starts it again when you next need it.
 
 ## exceptions and faults
 
