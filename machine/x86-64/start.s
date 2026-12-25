@@ -1,7 +1,7 @@
-# UEFI entry for x86-64. The firmware calls start in 64-bit mode, with the image
-# handle in rcx and the system table in rdx, at whatever address it loaded the
-# image. This applies the image's relocations, moves to the kernel's own stack and
-# calls the ghūl function kernel_main(image, system_table).
+# Where the kernel starts. The firmware loads the image at any address, and calls start in 64-bit mode, with the
+# image's handle in rcx and the address of the system table in rdx. This adjusts the addresses in the image for where
+# it was loaded (its relocations), changes to the kernel's own stack, and calls kernel_main(image, system_table),
+# which is `Kernel.main`.
 
 .section .text
 .globl start
@@ -34,8 +34,8 @@ start:
 3:  lea     bad_relocation(%rip), %rdi
     jmp     machine_panic
 
-# word firmware_call(function, a, b, c, d, e): calls a UEFI function, which takes its
-# arguments as Windows does. It preserves every register System V code expects kept.
+# word firmware_call(function, a, b, c, d, e): calls a function of the firmware, which takes its arguments as
+# functions on Windows do. The registers that the kernel's code expects a call to keep are kept.
 .globl firmware_call
 firmware_call:
     .cfi_startproc
@@ -56,13 +56,13 @@ firmware_call:
     ret
     .cfi_endproc
 
-# word machine_workspace(): 16 KB of zeroed memory, aligned to 16 bytes.
+# word machine_workspace(): returns the address of 16 KB of zeroed memory, aligned to 16 bytes.
 .globl machine_workspace
 machine_workspace:
     lea     workspace(%rip), %rax
     ret
 
-# The addresses machine.ghul asks for.
+# Functions that return addresses, which are declared in the two files called machine.ghul.
 .macro address name, symbol
 .globl \name
 \name:
@@ -76,13 +76,13 @@ address machine_code_end, code_end
 address machine_stack_guard, stack_guard
 address machine_stack_end, stack_top
 
-# The collector reads the stack up to here.
+# The collector looks for references in the stack, up to this address.
 address "$libghul_stack_high", stack_top
 
 address machine_call_table, call_table
 address machine_throw_null_reference, null_reference_used
 
-# machine_clear(address, length)
+# machine_clear(address, length): sets memory to zero.
 .globl machine_clear
 machine_clear:
     .cfi_startproc
@@ -119,8 +119,8 @@ port_in_long:
     inl     %dx, %eax
     ret
 
-# machine_stop(status): ends QEMU with exit status 2 * status + 1 if it has the
-# isa-debug-exit device. Otherwise the processor halts for good.
+# machine_stop(status): stops the machine. If QEMU has the isa-debug-exit device, it ends with the exit status 2 *
+# status + 1. Otherwise the processor stops for good.
 .globl machine_stop
 machine_stop:
     mov     $0x501, %edx
@@ -130,8 +130,8 @@ machine_stop:
     hlt
     jmp     1b
 
-# machine_panic(text): writes a NUL-terminated message to the first serial port, and
-# stops. It uses no stack and no ghūl code.
+# machine_panic(text): writes text that ends with a zero byte to the first serial port, and stops the machine. It
+# doesn't use the stack or any ghūl code.
 .globl machine_panic
 machine_panic:
     mov     %rdi, %rsi
@@ -164,8 +164,8 @@ stack_guard:
     .skip   262144
 stack_top:
 
-# The firmware refuses an image that has no base relocations and isn't marked as
-# fixed, so this is one empty block. start applies the real ones.
+# The firmware doesn't load an image unless it has a list of base relocations or is marked as one that can't move. So
+# this is a list with one empty block. start applies the real relocations.
 .section .reloc, "a"
     .long   0
     .long   10

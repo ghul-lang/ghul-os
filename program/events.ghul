@@ -1,15 +1,17 @@
-// What the program waits for outside itself. It has one thread, and when nothing in it can
-// carry on, that thread waits here for whichever comes first.
+// Waits for things that happen outside the program: answers, calls, bytes that arrive, interrupts, and programs that
+// end. A program has one thread. When none of its code can continue, the thread waits here for the next event.
 //
-// The library's scheduler does the rest. It was written for a program with several threads,
-// where another thread finishes what this one awaits. Here the kernel does.
+// The runtime library's scheduler runs the program's asynchronous code. It expects another thread to complete the
+// futures that this one awaits. A program here only has one thread, so the scheduler calls `_wait`, which gets an
+// event from the kernel and completes the future that it is for.
 namespace Events is
     use Collections.MAP
     use Concurrency.Future
     use Concurrency.SCHEDULER
     use Ghul.Interop.read
 
-    // The kinds of event, and where its bytes are after it, as the kernel has them.
+    // The kinds of event. HANDLES_AT and BYTES are the offsets of an event's handles and bytes in the buffer. These
+    // are the same as in the kernel's `Messages`.
     CALLED: word => 1w
     ANSWERED: word => 2w
     FAILED: word => 3w
@@ -20,26 +22,33 @@ namespace Events is
     HANDLES_AT: word => 64w
     BYTES: word => 256w
 
-    /// Something that happened. `tag` is what was awaited, or for a call that arrived, its
-    /// handle. `number` is the service that was called or can't be any more, or why a call
-    /// failed.
+    /// Something that happened.
+    ///
+    /// - kind: which kind of event it is, such as ANSWERED
+    /// - tag: which awaited thing it is for. For CALLED, this is the handle to answer the call with
+    /// - number: for CALLED and UNREACHABLE, the number of the service. For FAILED, the reason. For INTERRUPT and
+    ///   ENDED, the handle of the device or program
+    /// - message: the bytes and handles that came with it
     class EVENT(kind: word, tag: word, number: word, message: Messages.MESSAGE)
 
-    // What is awaited, by tag. Each is given its event, or null if its time ran out.
+    // What to call when an awaited thing happens, by its tag. It is passed the event, or null if the time ran out.
     _awaited: MAP[word, (EVENT?) -> void]
     _last_tag: word
 
+    // The program's ports, by their handles.
     _ports: MAP[word, Messages.PORT]
 
-    // What is called when a device has interrupted or a program has ended, by its handle.
+    // What to call when a device has interrupted or a program has ended, by its handle.
     _tells: MAP[word, () -> void]
 
-    /// Called when something has arrived at the serial port or from the keyboard or the mouse, if the program was given it to read.
+    /// Called when bytes have arrived from the serial port, the keyboard or the mouse, if the program was given it.
+    /// This is null if the program doesn't want to know.
     on_arrived: (() -> void)? public
 
-    // Where the kernel writes events.
+    // The address of the buffer that the kernel writes events to.
     _incoming: word
 
+    /// Prepares to wait for events. `Program.start` calls this.
     open() is
         _awaited = MAP[word, (EVENT?) -> void]()
         _ports = MAP[word, Messages.PORT]()
@@ -47,28 +56,31 @@ namespace Events is
         _incoming = Memory.take_needed(BYTES + word(Messages.LONGEST))
     si
 
-    /// Has calls to a port given to it.
+    /// Starts passing a port's calls to its `arrived` method.
     add_port(port: Messages.PORT) is _ports[port.handle] = port si
 
-    /// Has something called when a device that the program was given has interrupted, perhaps more than
-    /// once since the last time.
+    /// Calls `tell` whenever a device that the program was given has interrupted. The device can have interrupted
+    /// more than once since the last call.
     on_interrupt(device: word, tell: () -> void) is _tells[device] = tell si
 
-    /// Has something called when a program that this one started has ended.
+    /// Calls `tell` when a program that this one started has ended.
     on_ended(program: word, tell: () -> void) is _tells[program] = tell si
 
-    /// Has nothing more called for a device or a program.
+    /// Stops the calls that `on_interrupt` or `on_ended` set up.
     forget(handle: word) is _tells.remove(handle) si
 
+    /// Stops passing a port's calls on.
     remove_port(port: Messages.PORT) is _ports.remove(port.handle) si
 
-    // Has the scheduler wait if there is an event to come. Otherwise it only does so if there
-    // are other threads, and throws if nothing can finish what is waited for.
+    // Tells the scheduler whether an event could still complete something. If it couldn't, the scheduler throws an
+    // exception instead of waiting for ever. The scheduler decides that from whether the current thread is one that
+    // the program started.
     _tell_scheduler() is
         Ghul.Internal.THREAD_LOCALS.current.is_started_thread = _awaited.count > 0
     si
 
-    /// Begins to await something, and gives the tag its event has to have.
+    /// Starts to await an event. Returns the tag that the event has to have, and a future that has the event as its
+    /// result.
     expect() -> (tag: word, value: Future[EVENT]) is
         let future = Future[EVENT]()
         let tag = _expect(value => future.set_result(value!))
@@ -76,8 +88,8 @@ namespace Events is
         (tag, future)
     si
 
-    /// Begins to await something for at most a number of milliseconds. After that it is given
-    /// null, and an event that comes later is ignored.
+    /// Starts to await an event for up to `limit` milliseconds. If the time runs out, the result of the future is
+    /// null, and the event is ignored if it comes later.
     expect(limit: int) -> (tag: word, value: Future[EVENT?]) is
         let future = Future[EVENT?]()
         let delay = Future.delay(limit)
@@ -89,6 +101,7 @@ namespace Events is
         (tag, future)
     si
 
+    // Returns a new tag. `finish` for that tag then calls `complete` with the event, through the scheduler.
     _expect(complete: (EVENT?) -> void) -> word is
         let tag = _last_tag + 1w
         let result: EVENT? mut = null
@@ -101,7 +114,8 @@ namespace Events is
         tag
     si
 
-    /// Gives what is awaited under `tag` its event.
+    /// Passes an event to whatever awaits `tag`, and stops awaiting it. The event is null if the time ran out. If
+    /// nothing awaits the tag, this doesn't do anything.
     finish(tag: word, event: EVENT?) is
         if _awaited.contains_key(tag) then
             let complete = _awaited[tag]
@@ -112,8 +126,9 @@ namespace Events is
         fi
     si
 
-    // Waits for the next event, or for the time to pass, and passes the event on. The
-    // scheduler looks again afterwards, so it doesn't matter which it was.
+    // Waits for the next event, for up to a number of milliseconds, and passes the event on. The scheduler calls this
+    // in place of waiting on a condition variable. It checks again afterwards whether it can continue, so it doesn't
+    // need to know what happened.
     @export("host_condition_wait")
     _wait(condition: word, mutex: word, milliseconds: long) -> int is
         Console.flush()
@@ -149,13 +164,15 @@ namespace Events is
         0
     si
 
+    // Stops the program for a number of milliseconds. The runtime library calls this.
     @export("host_sleep")
     _sleep(milliseconds: int) is
         Console.flush()
         Calls.sleep(word(milliseconds))
     si
 
-    // The collector doesn't expect a collection in this one.
+    // Returns how many milliseconds have passed since the kernel started. The runtime library calls this from code
+    // that doesn't expect a collection, so it must not allocate.
     @export("host_milliseconds")
     _milliseconds() -> double => double(Calls.milliseconds())
 si

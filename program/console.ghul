@@ -1,33 +1,37 @@
-// Where the program's text goes: the service it was given as `console`, or the serial port if it
-// was given that, as `serial`. Without either it goes nowhere.
+// Writes the program's text. It goes to the service that the program was given as `console`, or to the serial port if
+// it was only given that, as `serial`. If it wasn't given either, the text is lost.
 //
-// It is kept until the end of a line, or until the program waits or ends, and sent in one piece, so
-// that what two programs write doesn't mix within a line. A line that doesn't fit in a page is sent
-// in several. Nothing here allocates, so it works for a program that
-// has no memory left.
+// Text is kept until the end of a line, or until the program waits or ends, and then sent all together. So two
+// programs' text doesn't mix within a line. A line that doesn't fit in a page is sent in more than one part. Nothing
+// here allocates, so a program that has run out of memory can still write.
 namespace Console is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    // A page, with the words that describe a message to the kernel, and then its bytes. The first
-    // of those is PLAIN.
+    // The address of a page that the text is kept in. It starts with the words that describe a message to the kernel.
+    // The bytes of the message are at TEXT, and the first of those is PLAIN.
     _held: word
     TEXT: word => 64w
     ROOM: int => int(Memory.PAGE - TEXT)
 
-    /// The first byte of a call that is only text, and that nobody waits for an answer to. The first
-    /// call on a connection has a version of the format there, which is never 0.
+    /// The first byte of a message that only has text and that doesn't want an answer. The first message on a
+    /// connection has a version number there instead, which is never 0.
     PLAIN: ubyte => 0ub
 
+    // How many bytes of the message there are so far, with PLAIN.
     _count: int
 
+    // The handle for the console service, or 0.
     _service: word
+
+    // The handle for the serial port, or 0.
     _serial: word
 
-    // What `write_to` was given, which is closed if nothing has it.
+    // The service that was passed to `write_to`. It is kept here because its handle is closed when the object is
+    // collected.
     _given: Messages.SERVICE?
 
-    /// Prepares to write.
+    /// Prepares to write, and finds out where to. `Program.start` calls this first.
     open() is
         _held = Memory.take_page()
         _count = 1
@@ -35,7 +39,7 @@ namespace Console is
         let i mut = 0
 
         while Calls.given(i, _held, Memory.PAGE) do
-            // The handle, the length of its name, and that.
+            // The page has the handle, the length of its name, and then the name.
             if _is_named("console") then
                 _service = read[word](_held, 0)
             elif _is_named("serial") then
@@ -48,14 +52,15 @@ namespace Console is
         write(_held + TEXT, 0, PLAIN)
     si
 
-    /// Has the program's text go to a console service, such as one that it has started, or, with null, to the
-    /// serial port that it was given.
+    /// Sends the program's text to a console service from now on, such as one that it has started. If `service` is
+    /// null, the text goes to the serial port, if the program was given that.
     write_to(service: Messages.SERVICE?) is
         flush()
         _given = service
         _service = if service? then service.handle.value else 0w fi
     si
 
+    // Whether the handle that `Calls.given` described in the page is called `name`.
     _is_named(name: string) -> bool is
         if word(name.length) != read[word](_held, 8) then
             return false
@@ -70,12 +75,13 @@ namespace Console is
         true
     si
 
-    // What a cell of a session writes before the value that it shows.
+    // The byte that a cell of a shell session writes before the value that it shows.
     VALUE_MARK: int => 2
 
-    /// What is written in place of the mark that a cell of a session writes before its value, or null to write the mark.
+    /// The text to write in place of VALUE_MARK, or null to write VALUE_MARK itself.
     value_label: string? public
 
+    /// Writes one byte of UTF-8 text.
     write_byte(value: int) is
         if value == VALUE_MARK then
             if let label = value_label then
@@ -84,7 +90,7 @@ namespace Console is
             fi
         fi
 
-        // The port wants a return too.
+        // A terminal on the serial port needs a carriage return before each new line.
         if value == 10 /\ _service == 0w then
             _put(13)
         fi
@@ -101,8 +107,8 @@ namespace Console is
         _count = _count + 1
     si
 
-    /// Sends what was written. It waits while the console has more of the program's text than
-    /// the kernel keeps.
+    /// Sends the text that is being kept. If the kernel already has as much of the program's text as it allows, this
+    /// waits until the console has received some.
     flush() is
         if _count > 1 then
             if _service != 0w then
@@ -122,13 +128,17 @@ namespace Console is
         write(_held, 24, 0w)
         write(_held, 32, 0w)
 
-        // 3 and 4 are that there is too much on the way, or not enough memory for it now.
+        // Keep trying while the result is TOO_MANY or NO_MEMORY, which are 3 and 4.
         while (let why = Calls.call(_service, _held); why == 3w \/ why == 4w) do
             Calls.sleep(1w)
         od
     si
 
-    /// Writes bytes to the serial port, and waits until it has taken them.
+    /// Writes bytes to the serial port, and waits until it has accepted all of them.
+    ///
+    /// - device: the handle for the serial port
+    /// - address: the address of the bytes
+    /// - length: how many there are
     put_bytes(device: word, address: word, length: word) is
         let at mut = 0w
 
@@ -145,8 +155,12 @@ namespace Console is
         od
     si
 
-    /// Writes what the program writes to standard output or standard error. The library writes a line
-    /// and its end separately.
+    /// Writes the text that the program writes to standard output or standard error. The runtime library calls this,
+    /// once for a line and again for its end.
+    ///
+    /// - units: the address of the text's UTF-16 code units
+    /// - count: how many code units there are
+    /// - stream: which of the two it is for. Both go to the same place
     @export("host_write")
     write_text(units: word, count: int, stream: int) is
         write_units(units, count)
@@ -156,7 +170,7 @@ namespace Console is
         fi
     si
 
-    /// Called when the program ends.
+    /// Sends the rest of the text. The runtime library calls this when the program ends.
     @export("program_end")
     end() is flush() si
 si

@@ -1,25 +1,25 @@
-// Says what stopped the kernel, or a program, and where. Nothing here allocates,
-// since a fault can happen anywhere.
+// Reports what stopped the kernel or a program, and where. A fault can happen anywhere, so nothing here allocates.
 //
-// A place is written as an offset, `image+0x1234` or `program+0x1234`. where.sh
-// replaces it with the name of the function there.
+// A place in the code is written as a distance, such as `image+0x1234` or `program+0x1234`. The script `where.sh`
+// replaces those with the names of functions.
 namespace Faults is
-    // Whether something is already being reported, so that a fault while doing it
-    // doesn't start again.
+    // Whether a report has started. If another fault happens during it, that isn't reported in the same way, which
+    // could repeat for ever.
     _is_reporting: bool
 
-    /// Whether something is already being reported.
+    /// Whether a report has started.
     is_reporting: bool => _is_reporting
 
-    /// How many calls a report shows.
+    /// The most calls that a report shows.
     DEPTH: int => 24
 
-    /// Starts a report.
+    /// Starts a report. `what` says what happened.
     begin(what: string) is
         _begin()
         Console.write_line(what)
     si
 
+    // Writes the start of a report. If one has already started, this stops instead.
     _begin() is
         if _is_reporting then
             Console.write_line("")
@@ -35,13 +35,16 @@ namespace Faults is
         Console.write(" stopped: ")
     si
 
-    /// Ends the report with the calls that led to this one, and stops.
+    /// Ends the report with the calls that led to this one, and stops the kernel or the program.
     stop_here() is
         Machine.write_calls()
         Machine.stop(2)
     si
 
-    /// Writes one place in the code.
+    /// Writes a line for one place in the code.
+    ///
+    /// - label: the text to put before the place
+    /// - place: its address
     write_place(label: string, place: word) is
         Console.write("  ")
         Console.write(label)
@@ -59,12 +62,12 @@ namespace Faults is
         Console.write_line("")
     si
 
+    /// Whether an address is in code that the unwinder knows about.
     is_code(place: word) -> bool => Unwinder.table_for(place) != 0w
 
-    /// Writes the calls that led to a place. The machine's code calls this
-    /// for `Machine.write_calls`.
+    /// Writes the calls that led to a place. `Machine.write_calls` gets the registers, and then calls this.
     ///
-    /// - registers: the registers there, in the order the unwinder expects
+    /// - registers: the address of the registers there, in the order that the unwinder uses
     @export("host_write_calls")
     write_calls(registers: word) is
         if Unwinder.is_open then
@@ -73,12 +76,15 @@ namespace Faults is
         fi
     si
 
-    /// Writes a place where an instruction faulted, and the calls that led there.
+    /// Writes the place where an instruction caused a fault, and the calls that led there.
+    ///
+    /// - registers: the address of the registers there, in the order that the unwinder uses
     write_fault(registers: word) is
         Unwinder.start(registers, false)
         _write_rest("at")
     si
 
+    // Writes the place that the unwinder is at, after `label`, and then the calls that led there.
     _write_rest(label: string) is
         write_place(label, Unwinder.place)
 
@@ -91,11 +97,11 @@ namespace Faults is
         od
     si
 
-    /// Reports that compiled code asked for something that isn't there. The
-    /// machine's runtime calls this.
+    /// Reports that compiled code used a function that isn't available here, and stops. The machine's runtime calls
+    /// this.
     ///
-    /// - what: the address of the text, which ends with a zero byte
-    /// - registers: the registers where it asked
+    /// - what: the address of the text to show, which ends with a zero byte
+    /// - registers: the address of the registers where it was used, in the order that the unwinder uses
     @export("host_refused")
     refused(what: word, registers: word) is
         _begin()

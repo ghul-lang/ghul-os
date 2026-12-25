@@ -1,4 +1,5 @@
-// Calls to other programs, and from them. What the bytes mean is up to the two.
+// Makes calls to other programs, and receives calls from them. This doesn't interpret the bytes of a call. The two
+// programs have to agree on what they mean.
 namespace Messages is
     use Collections.QUEUE
     use Concurrency.Future
@@ -8,22 +9,24 @@ namespace Messages is
     /// The most bytes in a call or a reply.
     LONGEST: int => 0x1_0000
 
-    /// Why there is no answer.
+    /// Why a call wasn't answered.
     union Error: Ghul.Error is
-        /// The program has no such handle, or it doesn't allow this.
+        /// The program doesn't have the handle, or can't use it for this.
         BAD_HANDLE;
+        /// The message has more than LONGEST bytes, or too many handles.
         TOO_LONG;
-        /// The program has too much unanswered or unread, or whoever it called has too many
-        /// handles.
+        /// The program has too many calls waiting for an answer, or too many bytes in messages that haven't been
+        /// received. This is also the reason if the program that receives the message would have too many handles.
         TOO_MANY;
-        /// The kernel doesn't have enough.
+        /// The kernel doesn't have enough memory for the message.
         NO_MEMORY;
-        /// Whoever it called ended, closed the port, or didn't answer.
+        /// The program that was called ended, closed the port, or closed the call without answering it.
         CLOSED;
-        /// The time given for it ran out.
+        /// The answer didn't come in the time that the caller allowed.
         LATE;
     si
 
+    // Returns the error for a number that the kernel uses.
     _error(why: word) -> Error =>
         case why
         when 1w then Error.BAD_HANDLE
@@ -33,22 +36,26 @@ namespace Messages is
         else Error.CLOSED
         esac
 
-    // Where what the kernel is given goes: the words that describe a message, its handles, and
-    // its bytes. The kernel copies them, so it can be used again at once.
+    // The address of the memory that a message is written to before the kernel is told about it. It has the words
+    // that describe the message, then the handles at HANDLES, and the bytes at BYTES. The kernel copies them, so the
+    // memory can be used again at once.
     _outgoing: word
     HANDLES: word => 64w
     BYTES: word => 256w
     MOST_HANDLES: int => 16
 
+    /// Prepares to send messages. `Program.start` calls this.
     open() is _outgoing = Memory.take_needed(BYTES + word(LONGEST)) si
 
-    /// The program's right to something the kernel has. It ends when this is closed or collected,
-    /// or the program does.
+    /// A handle for something that the kernel has. It is closed when you call `close`, when this object is collected,
+    /// or when the program ends.
     class HANDLE is
+        /// The number that the kernel knows the handle by, or 0 once it is closed.
         value: word
 
         init(value: word) is self.value = value si
 
+        /// Closes the handle. If it is already closed, this doesn't do anything.
         close() is
             if value != 0w then
                 Calls.close(value)
@@ -56,16 +63,21 @@ namespace Messages is
             fi
         si
 
-        /// Called when the kernel has closed it.
+        /// Called when the kernel has already closed the handle, or taken it from the program.
         was_closed() is value = 0w si
 
         @finalizer()
         _finalize() is close() si
     si
 
-    /// What a call or its answer carries. A receiver of a handle has to know what it is for.
+    /// What a call or its answer carries.
+    ///
+    /// - bytes: its bytes
+    /// - handles: the handles that it passes. The program that receives them has to know what each one is for
     class MESSAGE(bytes: ubyte[], handles: HANDLE[]) is
-        /// Puts it where the kernel can be told of it. Gives whether it isn't too much.
+        /// Writes the message where the kernel can copy it from. Returns false if it has too many bytes or handles.
+        ///
+        /// - tag: the tag for the call, or 0
         put(tag: word) -> bool is
             if bytes.count > LONGEST \/ handles.count > MOST_HANDLES then
                 return false
@@ -89,9 +101,11 @@ namespace Messages is
         si
     si
 
-    /// The right to call a service. It can be passed on, and the program still has it.
+    /// The right to call a service. If you pass it to another program, this program can still use it.
+    ///
+    /// - handle: the handle for the service
     class SERVICE(handle: HANDLE) is
-        /// Calls it, and gives the answer.
+        /// Calls the service, and returns its answer.
         call(message: MESSAGE) -> Future[Result[MESSAGE, Error]] is
             let (tag, answer) = Events.expect()
 
@@ -100,7 +114,8 @@ namespace Messages is
             return _result(await answer)
         si
 
-        /// Calls it, and gives the answer, or `Error.LATE` after a number of milliseconds.
+        /// Calls the service, and returns its answer. If there isn't an answer within `limit` milliseconds, the
+        /// result is `Error.LATE`.
         call(message: MESSAGE, limit: int) -> Future[Result[MESSAGE, Error]] is
             let (tag, answer) = Events.expect(limit)
 
@@ -113,9 +128,11 @@ namespace Messages is
             return Result.ERROR(Error.LATE)
         si
 
+        /// The same, for a message that doesn't pass any handles.
         call(bytes: ubyte[]) -> Future[Result[MESSAGE, Error]] => call(MESSAGE(bytes, []))
         call(bytes: ubyte[], limit: int) -> Future[Result[MESSAGE, Error]] => call(MESSAGE(bytes, []), limit)
 
+        // Sends a call. If it can't be sent, this completes the answer with the reason.
         _send(tag: word, message: MESSAGE) is
             let why = if message.put(tag) then Calls.call(handle.value, _outgoing) else 2w fi
 
@@ -124,6 +141,7 @@ namespace Messages is
             fi
         si
 
+        // Returns the result of a call from the event for its answer.
         _result(event: Events.EVENT) -> Result[MESSAGE, Error] =>
             if event.kind == Events.ANSWERED then
                 Result.OK(event.message)
@@ -131,16 +149,18 @@ namespace Messages is
                 Result.ERROR(_error(event.number))
             fi
 
+        /// Closes the handle, so that this program can't call the service.
         close() is handle.close() si
     si
 
-    /// A call the program received. It has to be answered or closed, or its handle passed on: then
-    /// only the receiver can answer.
+    /// A call that the program has received. Either answer it, close it, or pass its handle to another program. After
+    /// that, only the other program can answer it.
     ///
+    /// - message: what the caller sent
     /// - number: the number of the service that was called
-    /// - handle: the right to answer it, to pass on
+    /// - handle: the right to answer the call
     class CALL(message: MESSAGE, number: word, handle: HANDLE) is
-        /// Answers it. Gives why it couldn't, or null.
+        /// Answers the call. Returns null, or the reason that it couldn't be answered.
         reply(message: MESSAGE) -> Error? is
             if !message.put(0w) then
                 return Error.TOO_LONG
@@ -156,22 +176,26 @@ namespace Messages is
             return _error(why)
         si
 
+        /// The same, for an answer that doesn't pass any handles.
         reply(bytes: ubyte[]) -> Error? => reply(MESSAGE(bytes, []))
 
-        /// Lets the caller know that there won't be an answer.
+        /// Closes the call without answering it. The caller gets `Error.CLOSED`.
         close() is handle.close() si
     si
 
-    /// Where calls to a service of this program arrive.
+    /// The place that calls to this program's services arrive at.
+    ///
+    /// - handle: the handle for the port
     class PORT(handle: word) is
+        // The calls that have arrived and that `receive` hasn't returned.
         _calls: QUEUE[CALL]
 
-        // The tags of those awaiting a call.
+        // The tags of the calls of `receive` that are waiting.
         _receivers: QUEUE[word]
         _is_closed: bool
 
-        /// Called with a service's number when nobody can call it any more: the last handle for
-        /// it was closed.
+        /// Called with the number of a service when nobody can call it any more, because the last handle for it was
+        /// closed.
         on_unreachable: ((word) -> void)? public
 
         init(..) is
@@ -180,13 +204,14 @@ namespace Messages is
             Events.add_port(self)
         si
 
-        /// A new port.
+        /// Makes a new port.
         open() -> PORT static => PORT(Calls.open_port())
 
-        /// The right to call it. The calls arrive with `number`.
+        /// Returns the right to call this port. The calls arrive with `number`, so that you can tell which service
+        /// was called.
         service(number: word) -> SERVICE => SERVICE(HANDLE(Calls.make_service(handle, number)))
 
-        /// Gives the next call, or null once the port is closed.
+        /// Returns the next call. If there isn't one yet, it waits. Returns null once the port is closed.
         receive() -> Future[CALL?] is
             if _calls.count == 0 /\ !_is_closed then
                 let (tag, arrival) = Events.expect()
@@ -198,7 +223,7 @@ namespace Messages is
             return if _calls.count > 0 then _calls.dequeue() else null fi
         si
 
-        /// Called when the kernel says something about it.
+        /// Called when the kernel sends an event for this port: a call, or a service that nobody can call any more.
         arrived(event: Events.EVENT) is
             if event.kind == Events.CALLED then
                 _calls.enqueue(CALL(event.message, event.number, HANDLE(event.tag)))
@@ -208,19 +233,21 @@ namespace Messages is
             fi
         si
 
+        // Completes the oldest call of `receive` that is waiting, if there is one.
         _wake(event: Events.EVENT) is
             if _receivers.count > 0 then
                 Events.finish(_receivers.dequeue(), event)
             fi
         si
 
-        /// Receives no more calls. Those that weren't received fail.
+        /// Closes the port. Calls that weren't received fail.
         close() is
             Calls.close(handle)
             was_given()
         si
 
-        /// Called when the kernel has given it to another program.
+        /// Called when the port belongs to another program, or is closed. This program doesn't receive any more calls
+        /// from it.
         was_given() is
             _is_closed = true
             Events.remove_port(self)
