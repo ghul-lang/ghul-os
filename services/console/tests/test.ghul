@@ -1,0 +1,285 @@
+// Types lines, and checks both the line and what a terminal would show after every key.
+use default
+use Terminals.EDITED_LINE
+
+// One row of a terminal, which has what was written to it.
+class SCREEN is
+    // What is in each column. The second column of a wide character has nothing of its own.
+    _cells: LIST[string]
+    column: int
+
+    init() is _cells = LIST[string]() si
+
+    text: string => (_cells |> string()).trim_end()
+
+    clear() is
+        _cells.clear()
+        column = 0
+    si
+
+    write(bytes: ubyte[]) is
+        let text = Text.Encoding.utf8.get_string(bytes |> ARRAY())
+
+        for character in characters(text) do
+            if character =~ "\u0008" then
+                assert column > 0 else "it went back past the start"
+                column = column - 1
+            else
+                _put(character)
+            fi
+        od
+    si
+
+    _put(character: string) is
+        let width = Terminals.Widths.of_character(number(character))
+
+        if width == 0 then
+            let at = if _cells[column - 1] =~ "" then column - 2 else column - 1 fi
+
+            // Once more on the same character changes nothing here.
+            _cells[at] = if _cells[at].ends_with(character) then _cells[at] else "{_cells[at]}{character}" fi
+            return
+        fi
+
+        while _cells.count < column + width do _cells.add(" ") od
+
+        // Half of a wide character can't be left.
+        if _cells[column] =~ "" then _cells[column - 1] = " " fi
+
+        let next = column + width
+
+        if next < _cells.count /\ _cells[next] =~ "" then _cells[next] = " " fi
+
+        _cells[column] = character
+
+        if width == 2 then _cells[column + 1] = "" fi
+
+        column = next
+    si
+si
+
+// Each character, where some are two of a string's.
+characters(text: string) -> LIST[string] is
+    let result = LIST[string]()
+    let at mut = 0
+
+    while at < text.length do
+        let length = if int(text[at]) & 0xFC00 == 0xD800 then 2 else 1 fi
+
+        result.add(text.substring(at, length))
+        at = at + length
+    od
+
+    result
+si
+
+number(character: string) -> int =>
+    if character.length == 1 then int(character[0]) else ((int(character[0]) & 0x3FF) << 10) + (int(character[1]) & 0x3FF) + 0x10000 fi
+
+width(text: string) -> int => characters(text) |> map(c => Terminals.Widths.of_character(number(c))) |> sum()
+
+bytes(text: string) -> ubyte[] => Text.Encoding.utf8.get_bytes(text)
+
+shown(text: string) -> string => text.replace("\u0008", "<").replace("\u001b", "^")
+
+let failed mut = 0
+
+check(what: string, had: string, wanted: string) is
+    if !(had =~ wanted) then
+        write_line("failed: {what}: {shown(had)}, not {shown(wanted)}")
+        failed = failed + 1
+    fi
+si
+
+// What typing something writes, and the line it leaves.
+types(what: string, keys: string, wanted_line: string, wanted_bytes: string) is
+    let written = LIST[ubyte]()
+    let line = EDITED_LINE((more: ubyte[]) is written.add_range(more) si)
+
+    for key in bytes(keys) do line.key(key) od
+
+    check("{what}: what is written", Text.Encoding.utf8.get_string(written |> ARRAY()), wanted_bytes)
+    check("{what}: the line", Text.Encoding.utf8.get_string(line.take() |> ARRAY()), wanted_line)
+si
+
+LEFT: string => "\u001b[D"
+RIGHT: string => "\u001b[C"
+HOME: string => "\u001b[H"
+END: string => "\u001b[F"
+DELETE: string => "\u001b[3~"
+BACK: string => "\u007f"
+
+one_by_one() is
+    types("text", "ab", "ab", "ab")
+    types("backspace", "ab{BACK}", "a", "ab\u0008 \u0008")
+    types("backspace with nothing there", "{BACK}a", "a", "a")
+    types("a wide character", "a🙂{BACK}", "a", "a🙂\u0008\u0008  \u0008\u0008")
+    types("insert", "ac{LEFT}b", "abc", "ac\u0008bc\u0008")
+    types("insert before a wide character", "a界{LEFT}b", "ab界", "a界\u0008\u0008b界\u0008\u0008")
+    types("backspace in the middle", "abc{LEFT}{BACK}", "ac", "abc\u0008\u0008c \u0008\u0008")
+    types("delete", "abc{HOME}{DELETE}", "bc", "abc\u0008\u0008\u0008bc \u0008\u0008\u0008")
+    types("delete at the end", "ab{DELETE}", "ab", "ab")
+    types("left at the start and right at the end", "a{LEFT}{LEFT}{RIGHT}{RIGHT}b", "ab", "a\u0008ab")
+    types("home and end", "ab{HOME}{END}c", "abc", "ab\u0008\u0008abc")
+    types("a mark goes with its letter", "xe\u0301{LEFT}{BACK}", "e\u0301", "xe\u0301\u0008\u0008e\u0301 \u0008\u0008")
+    types("a mark without a letter", "\u0301a", "a", "a")
+    types("Control-A, B, D, E, F, H", "abc\u0001\u0004\u0006\u0002\u0005\u0008", "b", "abc\u0008\u0008\u0008bc \u0008\u0008\u0008b\u0008bc\u0008 \u0008")
+    types("Control-K", "abc{LEFT}{LEFT}\u000b", "a", "abc\u0008\u0008  \u0008\u0008")
+    types("Control-U", "abc{LEFT}\u0015", "c", "abc\u0008\u0008\u0008c  \u0008\u0008\u0008")
+    types("Control-W", "ab cd \u0017", "ab ", "ab cd \u0008\u0008\u0008   \u0008\u0008\u0008")
+    types("words", "ab cd\u001b[1;5D\u001b[1;5D\u001b[1;5CX", "abX cd", "ab cd\u0008\u0008\u0008\u0008\u0008abX cd\u0008\u0008\u0008")
+    types("the other codes for home, end and words", "bc\u001bOHa\u001b[4~d\u001b[1~\u001bfe", "abcde", "bc\u0008\u0008abc\u0008\u0008bcd\u0008\u0008\u0008\u0008abcde")
+    types("keys that do nothing", "a\u001b[E\u001b[15~\u001bx\u001bOP\u0009b", "ab", "ab")
+si
+
+// Part of a character that never arrives, and bytes that aren't text.
+broken() is
+    let written = LIST[ubyte]()
+    let line = EDITED_LINE((more: ubyte[]) is written.add_range(more) si)
+
+    for key in [0xC3ub, 97ub, 0xBCub, 0xFFub, 0xF0ub, 0x9Fub, 27ub, 91ub, 68ub, 98ub] do line.key(key) od
+
+    check("broken characters", Text.Encoding.utf8.get_string(line.take() |> ARRAY()), "ba")
+si
+
+longest() is
+    let line = EDITED_LINE((more: ubyte[]) is si)
+
+    for i in 0..EDITED_LINE.LONGEST - 1 do line.key(97ub) od
+    for key in bytes("ü") do line.key(key) od
+
+    check("the longest line", "{line.take().count}", "{EDITED_LINE.LONGEST - 1}")
+si
+
+returns() is
+    let line = EDITED_LINE((more: ubyte[]) is si)
+    let ends = [line.key(key) for key in bytes("a\r\n\nb\r")]
+
+    check("ends of lines", "{ends}", "{[false, true, false, true, false, true]}")
+si
+
+// Goes through three lines, of which one is wide, and back to the new one.
+history() is
+    let screen = SCREEN()
+    let line = EDITED_LINE((more: ubyte[]) is screen.write(more) si)
+    let had = Terminals.HISTORY()
+
+    for text in ["one", "界界界", "", "界界界", "three"] do had.add(bytes(text)) od
+
+    check("what is kept", "{had.lines.count}", "3")
+
+    let after = (what: string, keys: string, wanted: string) is
+        for key in bytes(keys) do line.key(key) od
+        check("history: {what}", screen.text, wanted)
+        check("history: {what}: the cursor", "{screen.column}", "{width(wanted)}")
+    si
+
+    line.use_history(had)
+    after("up", "new{LEFT}\u001b[A", "three")
+    after("up again", "\u001b[A", "界界界")
+    after("up with Control-P", "\u0010", "one")
+    after("up from the first", "\u001b[A", "one")
+    after("a change", "s", "ones")
+    after("down", "\u001bOB", "界界界")
+    after("up to what was changed", "\u001b[A", "one")
+    after("down to the new line", "\u001b[B\u000e\u001b[B", "new")
+    after("down from the new line", "\u001b[B", "new")
+    after("up to add", "\u001b[A!", "three!")
+    check("history: the line", Text.Encoding.utf8.get_string(line.take() |> ARRAY()), "three!")
+    check("history: it hasn't changed", Text.Encoding.utf8.get_string(had.lines[2] |> ARRAY()), "three")
+
+    for i in 0..Terminals.HISTORY.LONGEST do had.add(bytes("{i}")) od
+
+    check("the most that is kept", "{had.lines.count} {had.lines[0] =~ bytes("0")}", "100 true")
+si
+
+// Any keys at all, against a line that is kept as a list of what is between two places the cursor can be.
+any_keys(seed: int) is
+    let random = Ghul.Random(seed)
+    let screen = SCREEN()
+    let line = EDITED_LINE((more: ubyte[]) is screen.write(more) si)
+    let texts = ["a", "b", " ", "_", ".", "ü", "e", "界", "🙂", "\u0301"]
+    let stops = LIST[string]()
+    let at mut = 0
+
+    is_word(text: string) -> bool => text =~ "_" \/ int(text[0]) >= 128 \/ (text[0] >= 'a' /\ text[0] <= 'z')
+
+    let word_before = () -> int is
+        let to mut = at
+        while to > 0 /\ !is_word(stops[to - 1]) do to = to - 1 od
+        while to > 0 /\ is_word(stops[to - 1]) do to = to - 1 od
+        to
+    si
+
+    let word_after = () -> int is
+        let to mut = at
+        while to < stops.count /\ !is_word(stops[to]) do to = to + 1 od
+        while to < stops.count /\ is_word(stops[to]) do to = to + 1 od
+        to
+    si
+
+    let remove = (from: int, to: int) is
+        stops.remove_range(from, to - from)
+        at = from
+    si
+
+    for step in 0..400 do
+        let choice = random.next(30)
+        let keys mut = ""
+
+        if choice < 14 then
+            keys = texts[random.next(texts.count)]
+
+            if width(keys) > 0 then
+                stops.insert(at, keys)
+                at = at + 1
+            elif at > 0 /\ int(stops[at - 1][0]) >= 97 /\ stops[at - 1].length == 1 then
+                stops[at - 1] = "{stops[at - 1]}{keys}"
+            else
+                keys = ""
+            fi
+        else
+            case choice
+            when 14, 15, 16 then keys = LEFT; at = max(at - 1, 0)
+            when 17, 18 then keys = RIGHT; at = min(at + 1, stops.count)
+            when 19 then keys = HOME; at = 0
+            when 20 then keys = END; at = stops.count
+            when 21, 22 then keys = BACK; if at > 0 then remove(at - 1, at) fi
+            when 23, 24 then keys = DELETE; if at < stops.count then remove(at, at + 1) fi
+            when 25 then keys = "\u0017"; remove(word_before(), at)
+            when 26 then keys = "\u001bf"; at = word_after()
+            when 27 then keys = "\u001bb"; at = word_before()
+            when 28 then
+                // Another program writes, so the line is shown again below that.
+                screen.clear()
+                line.show()
+            else
+                if random.next(10) == 0 then keys = "\u000b"; remove(at, stops.count) fi
+            esac
+        fi
+
+        for key in bytes(keys) do line.key(key) od
+
+        let text = stops |> string()
+
+        if !(screen.text =~ text.trim_end()) \/ screen.column != width(stops |> take(at) |> string()) then
+            write_line("failed: seed {seed}, step {step}, {shown(keys)}: it shows [{screen.text}] at {screen.column}, not [{text}] at {width(stops |> take(at) |> string())}")
+            failed = failed + 1
+            return
+        fi
+    od
+
+    check("seed {seed}: the line", Text.Encoding.utf8.get_string(line.take() |> ARRAY()), stops |> string())
+si
+
+one_by_one()
+broken()
+longest()
+returns()
+history()
+
+for seed in 0..200 do any_keys(seed) od
+
+if failed > 0 then throw Ghul.Exception("{failed} failed") fi
+
+write_line("the console's line: all passed")

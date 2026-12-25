@@ -7,16 +7,15 @@ namespace Terminals is
     use Connections.Error
 
     /// A program that waits for a line.
-    class READING(client: CLIENT, prompt: string) is
+    ///
+    /// - history: the lines that the arrows go through, which this one is added to
+    class READING(client: CLIENT, prompt: string, history: HISTORY) is
         line: Future[Ghul.Result[string, Error]]
 
         init(..) is line = Future[Ghul.Result[string, Error]]() si
     si
 
     class SERIAL_TERMINAL(device: word) is
-        // The most bytes in a line that is typed, and of what is typed before a program asks.
-        LONGEST: int static => 4096
-
         // Moves to the start of the line and clears it.
         CLEAR: string static => "\r\u001b[K"
 
@@ -27,20 +26,20 @@ namespace Terminals is
 
         // The first gets the next line.
         _readers: LIST[READING]
-        _typed: LIST[ubyte]
+        _typed: EDITED_LINE
+
+        // The lines that each program was given.
+        _histories: MAP[CLIENT, HISTORY]
+
+        // What is typed before a program asks.
         _ahead: QUEUE[ubyte]
-
-        // The last key was a return, so a new line after it belongs to it.
-        _was_return: bool
-
-        // Where it is in the bytes that an arrow or another such key sends.
-        _escape: int
 
         init(..) is
             _out = Calls.take_memory(Memory.PAGE)
             _in = Calls.take_memory(Memory.PAGE)
             _readers = LIST[READING]()
-            _typed = LIST[ubyte]()
+            _typed = EDITED_LINE((bytes: ubyte[]) is _put(bytes) si)
+            _histories = MAP[CLIENT, HISTORY]()
             _ahead = QUEUE[ubyte]()
         si
 
@@ -81,7 +80,7 @@ namespace Terminals is
                 fi
 
                 _put(_readers[0].prompt)
-                _put(_typed)
+                _typed.show()
             else
                 _put(bytes)
             fi
@@ -103,8 +102,8 @@ namespace Terminals is
             indent.length + line.text.length
         si
 
-        read_line(client: CLIENT, prompt: string) -> Future[Ghul.Result[string, Error]] is
-            let reading = READING(client, prompt)
+        read_line(client: CLIENT, prompt: string, is_kept: bool) -> Future[Ghul.Result[string, Error]] is
+            let reading = READING(client, prompt, if is_kept then _history_of(client) else HISTORY() fi)
 
             client.on_closed = () is _forget(client) si
             _readers.add(reading)
@@ -116,9 +115,24 @@ namespace Terminals is
             return await reading.line
         si
 
+        _history_of(client: CLIENT) -> HISTORY is
+            if !_histories.contains_key(client) then
+                _histories[client] = HISTORY()
+            fi
+
+            _histories[client]
+        si
+
+        // Shows the first reader's prompt, and what is typed already.
+        _ask() is
+            _typed.use_history(_readers[0].history)
+            _put(_readers[0].prompt)
+            _typed.show()
+        si
+
         // Asks for the first reader's line, some of which may be there already.
         _begin() is
-            _put(_readers[0].prompt)
+            _ask()
 
             while _readers.count > 0 /\ _ahead.count > 0 do
                 _key(_ahead.dequeue())
@@ -133,6 +147,7 @@ namespace Terminals is
             let gone = _readers |> filter(r => r.client == client) |> LIST()
 
             _readers = _readers |> filter(r => r.client != client) |> LIST()
+            _histories.remove(client)
 
             for reading in gone do
                 reading.line.set_result(Ghul.Result.ERROR(Error.FAILED("the program has ended")))
@@ -143,14 +158,11 @@ namespace Terminals is
                 _put(CLEAR)
 
                 if _readers.count > 0 then
-                    _put(_readers[0].prompt)
-                    _put(_typed)
+                    _ask()
                 else
-                    for value in _typed do
+                    for value in _typed.take() do
                         _ahead.enqueue(value)
                     od
-
-                    _typed.clear()
                 fi
 
                 _flush()
@@ -169,7 +181,7 @@ namespace Terminals is
 
                     if _readers.count > 0 then
                         _key(value)
-                    elif _ahead.count < LONGEST then
+                    elif _ahead.count < EDITED_LINE.LONGEST then
                         _ahead.enqueue(value)
                     fi
                 od
@@ -179,51 +191,25 @@ namespace Terminals is
         si
 
         _key(value: ubyte) is
-            let follows_return = _was_return
-
-            _was_return = value == 13ub
-
-            if _escape > 0 then
-                // ESC, then a character, or [ and characters up to a letter or ~.
-                _escape = if _escape == 1 then if value == ubyte(int('[')) then 2 else 0 fi elif value >= 0x40ub then 0 else 2 fi
-            elif value == 27ub then
-                _escape = 1
-            elif value == 13ub \/ value == 10ub then
-                if value == 13ub \/ !follows_return then
-                    _finish()
-                fi
-            elif value == 8ub \/ value == 127ub then
-                if _typed.count > 0 then
-                    let last mut = 0x80ub
-
-                    // All the bytes of the last character.
-                    while _typed.count > 0 /\ last & 0xC0ub == 0x80ub do
-                        last = _typed[_typed.count - 1]
-                        _typed.remove_at(_typed.count - 1)
-                    od
-
-                    _put("\u0008 \u0008")
-                fi
-            elif value >= 32ub /\ _typed.count < LONGEST then
-                _typed.add(value)
-                _put(value)
+            if _typed.key(value) then
+                _finish()
             fi
         si
 
         // Gives the line to the program that asked first.
         _finish() is
             let reading = _readers[0]
-            let line = Text.Encoding.utf8.get_string(_typed |> ARRAY())
+            let line = _typed.take()
 
             _put("\n")
-            _typed.clear()
+            reading.history.add(line)
             _readers.remove_at(0)
 
             if _readers.count > 0 then
-                _put(_readers[0].prompt)
+                _ask()
             fi
 
-            reading.line.set_result(Ghul.Result.OK(line))
+            reading.line.set_result(Ghul.Result.OK(Text.Encoding.utf8.get_string(line |> ARRAY())))
         si
     si
 
@@ -236,7 +222,8 @@ namespace Terminals is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Line, int]("write", (client, line) => _done(terminal.write(line)))
-        operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt))
+        operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
+        operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
         Events.on_arrived = () is terminal.arrived() si
 
         await Connections.SERVER(Program.port("port"), operations, (text: ubyte[]) is terminal.write(text) si).serve()

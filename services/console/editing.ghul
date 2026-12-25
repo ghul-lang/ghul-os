@@ -1,0 +1,351 @@
+// A line that is being typed, and what is written to the terminal as it changes.
+namespace Terminals is
+    use default
+
+    /// The lines that one program was given, oldest first.
+    class HISTORY is
+        /// The most lines that are kept.
+        LONGEST: int static => 100
+
+        lines: LIST[ubyte[]]
+
+        init() is lines = LIST[ubyte[]]() si
+
+        /// Keeps a line, unless it is empty or the same as the last.
+        add(line: ubyte[]) is
+            if line.count == 0 \/ (lines.count > 0 /\ lines[lines.count - 1] =~ line) then
+                return
+            fi
+
+            if lines.count == LONGEST then
+                lines.remove_at(0)
+            fi
+
+            lines.add(line)
+        si
+    si
+
+    /// A line that is being typed. What each key writes assumes that the cursor is where the last one left it, and that the
+    /// line fits in the terminal's width.
+    ///
+    /// - put: writes to the terminal
+    class EDITED_LINE(put: (ubyte[]) -> void) is
+        /// The most bytes in a line.
+        LONGEST: int static => 4096
+
+        _typed: LIST[ubyte]
+
+        // Where the cursor is, in bytes. It is never between a character and one that goes on it.
+        _at: int
+
+        _history: HISTORY
+
+        // Which line of the history it is, or how many there are for a new one.
+        _place: int
+
+        // The new line, while it is one of the history's.
+        _draft: LIST[ubyte]
+
+        // The bytes of a character that hasn't all arrived.
+        _part: LIST[ubyte]
+
+        // The last key was a return, so a new line after it belongs to it.
+        _was_return: bool
+
+        // Where it is in the bytes that an arrow or another such key sends: after ESC, after ESC [, or after ESC O.
+        _escape: int
+
+        // The numbers after ESC [.
+        _numbers: LIST[int]
+
+        init(..) is
+            _typed = LIST[ubyte]()
+            _part = LIST[ubyte]()
+            _draft = LIST[ubyte]()
+            _history = HISTORY()
+            _numbers = LIST[int]()
+        si
+
+        /// The line, which is then empty.
+        take() -> ubyte[] is
+            let line = _typed
+
+            _typed = LIST[ubyte]()
+            _part.clear()
+            _at = 0
+            line
+        si
+
+        /// Writes the line, with the cursor where it was, for a place where it isn't yet.
+        show() is
+            _put(0, _typed.count)
+            _back(_width(_at, _typed.count))
+        si
+
+        /// Gives it the lines that the arrows go through. What is typed stays, as a new line.
+        use_history(history: HISTORY) is
+            _history = history
+            _place = history.lines.count
+            _draft.clear()
+        si
+
+        /// Takes one byte of what the keyboard sends. Gives whether it ends the line.
+        key(value: ubyte) -> bool is
+            let follows_return = _was_return
+
+            _was_return = value == 13ub
+
+            if _escape > 0 then
+                _in_escape(value)
+                return false
+            fi
+
+            if value & 0xC0ub == 0x80ub then
+                // The rest of a character. Without a start, it isn't text.
+                if _part.count > 0 then
+                    _part.add(value)
+
+                    if _part.count == _length(_part[0]) then
+                        _insert(_part)
+                        _part.clear()
+                    fi
+                fi
+
+                return false
+            fi
+
+            _part.clear()
+
+            if value >= 0xC2ub /\ value <= 0xF4ub then
+                _part.add(value)
+            elif value >= 32ub /\ value < 127ub then
+                _insert([value])
+            else
+                case value
+                when 13ub then return true
+                when 10ub then return !follows_return
+                when 27ub then _escape = 1
+                when 8ub, 127ub then _remove(_before(_at), _at)
+                when 1ub then _go(0)
+                when 5ub then _go(_typed.count)
+                when 2ub then _go(_before(_at))
+                when 6ub then _go(_after(_at))
+                when 4ub then _remove(_at, _after(_at))
+                when 11ub then _remove(_at, _typed.count)
+                when 14ub then _recall(_place + 1)
+                when 16ub then _recall(_place - 1)
+                when 21ub then _remove(0, _at)
+                when 23ub then _remove(_word_before(), _at)
+                else
+                esac
+            fi
+
+            false
+        si
+
+        _in_escape(value: ubyte) is
+            let state = _escape
+
+            _escape = 0
+
+            if state == 1 then
+                case value
+                when 27ub then _escape = 1
+                when ubyte(int('[')) then
+                    _numbers.clear()
+                    _numbers.add(0)
+                    _escape = 2
+                when ubyte(int('O')) then _escape = 3
+                when ubyte(int('b')) then _go(_word_before())
+                when ubyte(int('f')) then _go(_word_after())
+                when ubyte(int('d')) then _remove(_at, _word_after())
+                when 8ub, 127ub then _remove(_word_before(), _at)
+                else
+                esac
+            elif state == 3 \/ value >= 0x40ub then
+                _special(char(int(value)), if state == 3 then 0 else _numbers[0] fi, state == 2 /\ _numbers.count > 1 /\ _numbers[1] != 1)
+            else
+                if value == ubyte(int(';')) then
+                    _numbers.add(0)
+                elif value >= 48ub /\ value < 58ub then
+                    let last = _numbers.count - 1
+
+                    _numbers[last] = min(_numbers[last] * 10 + int(value) - 48, 1000)
+                fi
+
+                _escape = 2
+            fi
+        si
+
+        // A key with a name. With another held, such as Control, an arrow goes by words.
+        _special(last: char, number: int, is_with_another: bool) is
+            case last
+            when 'A' then _recall(_place - 1)
+            when 'B' then _recall(_place + 1)
+            when 'C' then _go(if is_with_another then _word_after() else _after(_at) fi)
+            when 'D' then _go(if is_with_another then _word_before() else _before(_at) fi)
+            when 'H' then _go(0)
+            when 'F' then _go(_typed.count)
+            when '~' then
+                case number
+                when 1, 7 then _go(0)
+                when 4, 8 then _go(_typed.count)
+                when 3 then _remove(_at, if is_with_another then _word_after() else _after(_at) fi)
+                else
+                esac
+            else
+            esac
+        si
+
+        _insert(character: ubyte[]) is
+            let has_width = _width_of(character) > 0
+
+            // One that goes on the character before it needs one there.
+            if _typed.count + character.count > LONGEST \/ (!has_width /\ _at == 0) then
+                return
+            fi
+
+            _typed.insert_range(_at, character)
+
+            let from = _at
+
+            _at = _at + character.count
+            _put(from, _typed.count)
+            _back(_width(_at, _typed.count))
+        si
+
+        // Takes away what is between two places, of which the cursor is at one.
+        _remove(from: int, to: int) is
+            if from == to then
+                return
+            fi
+
+            let gone = _width(from, to)
+
+            _back(_width(from, _at))
+            _typed.remove_range(from, to - from)
+            _at = from
+            _put(from, _typed.count)
+            put(repeat(32ub, gone) |> LIST())
+            _back(gone + _width(from, _typed.count))
+        si
+
+        // Shows another line of the history, or the new one again.
+        _recall(place: int) is
+            if place < 0 \/ place > _history.lines.count then
+                return
+            fi
+
+            if _place == _history.lines.count then
+                _draft = _typed
+            fi
+
+            let had = _width(0, _typed.count)
+
+            _back(_width(0, _at))
+            _place = place
+            _typed = LIST[ubyte](if place == _history.lines.count then _draft else _history.lines[place] fi)
+            _at = _typed.count
+            _put(0, _at)
+
+            let less = max(had - _width(0, _at), 0)
+
+            put(repeat(32ub, less) |> LIST())
+            _back(less)
+        si
+
+        _go(to: int) is
+            if to < _at then
+                _back(_width(to, _at))
+            else
+                // Writing what is there already moves past it.
+                _put(_at, to)
+            fi
+
+            _at = to
+        si
+
+        _back(columns: int) is
+            put(repeat(8ub, columns) |> LIST())
+        si
+
+        _put(from: int, to: int) is
+            put(_typed |> skip(from) |> take(to - from) |> LIST())
+        si
+
+        _length(first: ubyte) -> int => if first < 0xC0ub then 1 elif first < 0xE0ub then 2 elif first < 0xF0ub then 3 else 4 fi
+
+        _width_of(character: ubyte[]) -> int => Widths.of_character(_number(character, 0))
+
+        // The character that starts at a place.
+        _number(bytes: ubyte[], at: int) -> int is
+            let length = _length(bytes[at])
+            let number mut = if length == 1 then int(bytes[at]) else int(bytes[at]) & (0xFF >> (length + 1)) fi
+
+            for i in 1..length do
+                number = (number << 6) + (int(bytes[at + i]) & 0x3F)
+            od
+
+            number
+        si
+
+        // How many columns the text between two places takes.
+        _width(from: int, to: int) -> int is
+            let at mut = from
+            let result mut = 0
+
+            while at < to do
+                result = result + Widths.of_character(_number(_typed, at))
+                at = at + _length(_typed[at])
+            od
+
+            result
+        si
+
+        // Whether the cursor can be at a place.
+        _is_stop(at: int) -> bool =>
+            at <= 0 \/ at >= _typed.count \/ (_typed[at] & 0xC0ub != 0x80ub /\ Widths.of_character(_number(_typed, at)) > 0)
+
+        _before(at: int) -> int is
+            let result mut = max(at - 1, 0)
+
+            while !_is_stop(result) do result = result - 1 od
+
+            result
+        si
+
+        _after(at: int) -> int is
+            let result mut = min(at + 1, _typed.count)
+
+            while !_is_stop(result) do result = result + 1 od
+
+            result
+        si
+
+        // Letters, digits, _ and everything that isn't ASCII.
+        _is_word(at: int) -> bool is
+            let value = _typed[at]
+
+            value >= 128ub \/ value == 95ub \/ (value >= 48ub /\ value < 58ub) \/ (value >= 65ub /\ value < 91ub) \/ (value >= 97ub /\ value < 123ub)
+        si
+
+        _word_before() -> int is
+            let at mut = _at
+
+            while at > 0 /\ !_is_word(at - 1) do at = at - 1 od
+            while at > 0 /\ _is_word(at - 1) do at = at - 1 od
+            while !_is_stop(at) do at = at - 1 od
+
+            at
+        si
+
+        _word_after() -> int is
+            let at mut = _at
+
+            while at < _typed.count /\ !_is_word(at) do at = at + 1 od
+            while at < _typed.count /\ _is_word(at) do at = at + 1 od
+
+            at
+        si
+    si
+si
