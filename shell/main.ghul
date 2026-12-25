@@ -2,12 +2,28 @@
 use default
 use Concurrency.Future
 
-/// Reads a line, and those after it for as long as something in it is open. An empty line ends it as it is.
+// Reads a line, or gives null if control-C was typed.
+read_line(terminal: Terminals.Terminal, prompt: string) -> Future[string?] is
+    let line = await terminal.read_line(prompt)
+
+    if let failed: Ghul.Result.ERROR[string, Connections.Error] = line /\ failed.error =~ Terminals.INTERRUPTED then
+        return null
+    fi
+
+    return line!
+si
+
+/// Reads a line, and those after it for as long as something in it is open. An empty line ends it as it is, and control-C
+/// drops it.
 read_source(terminal: Terminals.Terminal) -> Future[string] is
-    let source mut = (await terminal.read_line("> "))!
+    let source mut = await read_line(terminal, "> ") ?? ""
 
     while Shell.STATEMENTS.is_open(source) do
-        let more = (await terminal.read_line(". "))!
+        let more = await read_line(terminal, ". ")
+
+        if !more? then
+            return ""
+        fi
 
         if more.trim().length == 0 then
             break
@@ -19,12 +35,22 @@ read_source(terminal: Terminals.Terminal) -> Future[string] is
     return source
 si
 
+// Has control-C end what is running.
+watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, runner: Shell.Runner) -> Future is
+    while (await terminal.interrupted())? do
+        tools.interrupt()
+        runner.interrupt()
+    od
+si
+
 entry() -> Future is
     let console = Program.service("console")
     let terminal = (await Terminals.connect(console))!
     let files = (await FileSystems.connect(Program.service("files")))!
     let tools = Shell.TOOLS(files, console)
     let runner: Shell.Runner = Shell.SESSION_LINES(files, tools)
+
+    Concurrency.detach(watch(terminal, tools, runner))
 
     do
         let source = await read_source(terminal)

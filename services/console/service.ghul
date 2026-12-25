@@ -31,6 +31,9 @@ namespace Terminals is
         // The lines that each program was given.
         _histories: MAP[CLIENT, HISTORY]
 
+        // The programs that wait for control-C.
+        _watchers: LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]
+
         // What is typed before a program asks.
         _ahead: QUEUE[ubyte]
 
@@ -41,6 +44,7 @@ namespace Terminals is
             _typed = EDITED_LINE((bytes: ubyte[]) is _put(bytes) si)
             _histories = MAP[CLIENT, HISTORY]()
             _ahead = QUEUE[ubyte]()
+            _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
         si
 
         _put(value: ubyte) is
@@ -147,6 +151,7 @@ namespace Terminals is
             let gone = _readers |> filter(r => r.client == client) |> LIST()
 
             _readers = _readers |> filter(r => r.client != client) |> LIST()
+            _watchers = _watchers |> filter(w => w.client != client) |> LIST()
             _histories.remove(client)
 
             for reading in gone do
@@ -169,6 +174,35 @@ namespace Terminals is
             fi
         si
 
+        interrupted(client: CLIENT) -> Future[Ghul.Result[int, Error]] is
+            let told = Future[Ghul.Result[int, Error]]()
+
+            client.on_closed = () is _forget(client) si
+            _watchers.add((client, told))
+
+            return await told
+        si
+
+        // Drops what is typed, and tells those that read a line or wait for this.
+        _interrupt() is
+            let readers = _readers
+            let watchers = _watchers
+
+            _put("^C\n")
+            _typed.take()
+            _ahead.clear()
+            _readers = LIST[READING]()
+            _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
+
+            for watcher in watchers do
+                watcher.told.set_result(Ghul.Result.OK(watchers.count))
+            od
+
+            for reading in readers do
+                reading.line.set_result(Ghul.Result.ERROR(INTERRUPTED))
+            od
+        si
+
         /// Takes what has been typed.
         arrived() is
             let count mut = Memory.PAGE
@@ -179,7 +213,9 @@ namespace Terminals is
                 for i in 0..int(count) do
                     let value = Ghul.Interop.read[ubyte](_in, i)
 
-                    if _readers.count > 0 then
+                    if value == 3ub then
+                        _interrupt()
+                    elif _readers.count > 0 then
                         _key(value)
                     elif _ahead.count < EDITED_LINE.LONGEST then
                         _ahead.enqueue(value)
@@ -224,6 +260,7 @@ namespace Terminals is
         operations.operation[Line, int]("write", (client, line) => _done(terminal.write(line)))
         operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
         operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
+        operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
         Events.on_arrived = () is terminal.arrived() si
 
         await Connections.SERVER(Program.port("port"), operations, (text: ubyte[]) is terminal.write(text) si).serve()

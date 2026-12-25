@@ -27,7 +27,13 @@ namespace Shell is
 
         // Who waits to be told how a line went.
         _ran: Future[Result[Outcome, string]]?
-        _is_late: bool
+
+        // Why the line is being ended, if it is.
+        _why: string?
+
+        // How long to try to have the program go back, before it is stopped. It can't in the moments before a line starts and
+        // after it ends.
+        PATIENCE: int static => 1000
 
         init(..) is
             let port = Messages.PORT.open()
@@ -64,7 +70,7 @@ namespace Shell is
                 Result.ERROR(
                     case ending
                     when e: Programs.Ending.EXITED then "ended with {e.status}"
-                    when s: Programs.Ending.STOPPED then if _is_late then "was stopped: the line took too long" else "was stopped" fi
+                    when s: Programs.Ending.STOPPED then if let why = _why then "was stopped: {why}" else "was stopped" fi
                     esac))
         si
 
@@ -84,7 +90,7 @@ namespace Shell is
             if _step? then
                 _send()
             else
-                _finish(Result.OK(outcome))
+                _finish(Result.OK(if outcome.is_kept \/ outcome.problem.length > 0 then outcome else Outcome(false, _why ?? "", outcome.places) fi))
             fi
 
             return await step
@@ -100,11 +106,33 @@ namespace Shell is
 
         _stop_late(ran: Future[Result[Outcome, string]]) -> Future is
             await Concurrency.sleep(MILLISECONDS)
+            await _end_line(ran, "the line took too long")
+        si
 
-            // It goes back to before the line. If it can't, it ends.
-            if let program = _program /\ _ran? /\ _ran == ran /\ !program.send_back() then
-                _is_late = true
-                program.stop()
+        // Has the program go back to before the line. If it can't, it is stopped.
+        _end_line(ran: Future[Result[Outcome, string]], why: string) -> Future is
+            let until = Calls.milliseconds() + word(PATIENCE)
+
+            while let program = _program /\ _ran? /\ _ran == ran do
+                _why = why
+
+                if program.send_back() then
+                    return
+                fi
+
+                if Calls.milliseconds() >= until then
+                    program.stop()
+                    return
+                fi
+
+                await Concurrency.sleep(5)
+            od
+        si
+
+        /// Ends the line that is running, if one is.
+        interrupt() is
+            if let ran = _ran then
+                Concurrency.detach(_end_line(ran, "the line was interrupted"))
             fi
         si
 
@@ -119,7 +147,7 @@ namespace Shell is
             let ran = Future[Result[Outcome, string]]()
 
             _ran = ran
-            _is_late = false
+            _why = null
             _step = step
             _send()
             Concurrency.detach(_stop_late(ran))

@@ -28,6 +28,9 @@ namespace Shell is
         BUILD_MEMORY: word static => 0x4800_0000w
         BUILD_MILLISECONDS: word static => 120_000w
 
+        // How many names to list that still use a type as it was.
+        MOST_USERS: int static => 5
+
         // Where the code of the first line goes, and how far apart they are. The program is before that, and its heap after.
         FIRST: word static => 0x80_1000_0000w
         APART: word static => 0x100_0000w
@@ -45,6 +48,7 @@ namespace Shell is
         // The lines that have had an address, each APART from the one before.
         _placed: LIST[CELL_REQUEST]
         _libraries: string?
+        _is_interrupted: bool
 
         init(..) is
             _session = Ghul.Repl.SESSION()
@@ -60,7 +64,14 @@ namespace Shell is
 
         _path(name: string) -> string => "{SYSTEM}/{CELLS}/{name}"
 
+        interrupt() is
+            _is_interrupted = true
+            _program.interrupt()
+        si
+
         run(source: string) -> Future is
+            _is_interrupted = false
+
             if let why = await _run(source) then
                 write_line("the line can't be run: {why}")
             fi
@@ -88,6 +99,13 @@ namespace Shell is
                 return failed.error
             fi
 
+            // The compiler goes on to the end.
+            if _is_interrupted then
+                _show(source, request, CELL_REPLY(LIST[Ghul.Repl.CELL_DIAGNOSTIC](), null))
+                write_line("the line was interrupted")
+                return null
+            fi
+
             let ran = await _program.run(Steps.Step(_path(request.name), report!.value_type ?? ""))
 
             case ran
@@ -98,13 +116,11 @@ namespace Shell is
                 if !ok.value.is_kept then
                     _show(source, request, CELL_REPLY(compiled.diagnostics, null))
 
-                    if ok.value.problem.length > 0 then
-                        write_line(ok.value.problem)
-                    fi
+                    write_line("{if ok.value.problem.length > 0 then ok.value.problem else "the line went wrong" fi}, and what it did was undone")
                 else
                     _cells.add(request.name)
                     _show(source, request, CELL_REPLY(compiled.diagnostics, LOADED_CELL(report!.exports, report!.functions)))
-                    _show_replaced(request, report!)
+                    _show_replaced(report!)
                     await _show_places(ok.value.places)
                 fi
             esac
@@ -154,10 +170,14 @@ namespace Shell is
         si
 
         // Says what still uses a type as it was before the line declared it again.
-        _show_replaced(request: CELL_REQUEST, report: CELL_REPORT) is
-            for name in request.carried_names do
-                if report.replaced.contains_key(name) /\ report.replaced[name].count > 0 then
-                    write_line("still using previous {name}: {report.replaced[name] |> Ghul.Pipes.join(", ")}")
+        _show_replaced(report: CELL_REPORT) is
+            for each in report.replaced do
+                let users = each.value
+
+                if users.count > 0 then
+                    let more = if users.count > MOST_USERS then " and {users.count - MOST_USERS} more" else "" fi
+
+                    write_line("still using previous {each.key}: {users |> Ghul.Pipes.take(MOST_USERS) |> Ghul.Pipes.join(", ")}{more}")
                 fi
             od
         si

@@ -29,6 +29,9 @@ namespace Shell is
         // What the shell keeps for itself.
         OWN_MEMORY: word static => 0x100_0000w
 
+        // The one that is running.
+        _running: Programs.PROGRAM?
+
         _path_of(name: string) -> string => "{DIRECTORY}/{name}"
 
         /// What a tool, or the program of a line, is given: all the files, which it can only read unless
@@ -49,15 +52,28 @@ namespace Shell is
             fi
         si
 
+        /// Stops the tool that is running, if one is.
+        interrupt() is _running?.stop() si
+
         /// Runs a program until it ends, and gives what went wrong, or null if nothing did.
         start(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[string?] is
             return case await begin(path, arguments, uses, [])
             when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then failed.error.why
             when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then
-                case await ok.value.wait()
-                when e: Programs.Ending.EXITED then if e.status == 0 then null else "ended with {e.status}" fi
-                when s: Programs.Ending.STOPPED then "was stopped"
-                esac
+                await _wait(ok.value)
+            esac
+        si
+
+        _wait(program: Programs.PROGRAM) -> Future[string?] is
+            _running = program
+
+            let ending = await program.wait()
+
+            _running = null
+
+            return case ending
+            when e: Programs.Ending.EXITED then if e.status == 0 then null else "ended with {e.status}" fi
+            when s: Programs.Ending.STOPPED then "was stopped"
             esac
         si
 
