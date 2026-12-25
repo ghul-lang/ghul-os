@@ -1,4 +1,5 @@
-# Builds the system and boots it in QEMU, for each pull request. A private
+# Builds the system and boots it in QEMU, for each pull request, and makes a
+# release for each push to main, as ghul's own workflow does. A private
 # repository pays for its minutes, so while this one is private the jobs run
 # only when they are started by hand.
 
@@ -6,9 +7,12 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
-# A newer push to a pull request supersedes the run before it.
+# A newer push to a pull request supersedes the run before it. Pushes to main
+# run one at a time, so that two can't take the same version number.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -21,9 +25,83 @@ env:
   KVM: 1
 
 jobs:
+  version:
+    name: Create a version number
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      build: ${{ steps.tested.outputs.build }}
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: '0'
+
+    # The patch bump of the latest vX.Y.Z tag, unless VERSION declares a
+    # higher minor or major version.
+    - name: Determine the version
+      id: version
+      uses: ghul-lang/create-version@v1.0.0
+      with:
+        prerelease: ${{ github.event_name == 'pull_request' && format('beta.{0}', github.run_number) || '' }}
+
+    # `build` says whether this run runs the tests. A pull request's run always
+    # does, and records the tree it tested, which is the request merged with
+    # main. On a push to main, the run of the pull request that was merged is
+    # found by its head. When that run passed on this very tree, nothing is
+    # tested again. When main moved under the pull request after its run, or
+    # no run is found, as for a direct push, the tests run here.
+    - name: Look for a run that tested this tree
+      id: tested
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        build=true
+        tree=$(git rev-parse 'HEAD^{tree}')
+        if [ "${{ github.event_name }}" = push ]; then
+          # The lookup can briefly miss a just-merged request, so it retries
+          # for a minute before falling back to testing here.
+          pr=""
+          for _ in $(seq 1 6); do
+            pr=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+                   --jq 'first(.[] | select(.merged_at != null and .head.repo.fork == false) | .number) // empty' 2>/dev/null || true)
+            [ -n "${pr}" ] && break
+            sleep 10
+          done
+          head_sha=$([ -n "${pr}" ] && gh api "repos/${{ github.repository }}/pulls/${pr}" --jq .head.sha 2>/dev/null || true)
+          run=$([ -n "${head_sha}" ] && gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=${head_sha}&event=pull_request&status=success&per_page=5" \
+                  --jq 'first(.workflow_runs[] | .id) // empty' 2>/dev/null || true)
+          if [ -n "${run}" ] \
+             && gh run download "${run}" -n tested-tree -D carried 2>/dev/null \
+             && [ "$(tr -d '[:space:]' < carried/tested-tree.txt 2>/dev/null)" = "${tree}" ]; then
+            build=false
+            echo "Tests: passed on this tree in pull request #${pr}'s run ${run}; nothing tested here" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::no successful pull request run tested tree ${tree} (pull request ${pr:-not found}, run ${run:-not found}); testing here"
+          fi
+        fi
+        echo "build=${build}" >> "$GITHUB_OUTPUT"
+        mkdir -p artifact
+        echo "${tree}" > artifact/tested-tree.txt
+
+    - name: Record the tree this run tests
+      uses: actions/upload-artifact@v7
+      with:
+        name: tested-tree
+        path: artifact/tested-tree.txt
+
   tests:
     name: Tests
-    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    needs: version
+    # Runs even if `version` fails: branch protection takes a skipped job as passed.
+    if: ${{ !cancelled() && needs.version.result != 'skipped' && needs.version.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     # The dev container's image and packages.
@@ -55,7 +133,8 @@ jobs:
 
   compiler:
     name: Compiler and shell
-    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    needs: version
+    if: ${{ !cancelled() && needs.version.result != 'skipped' && needs.version.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     container:
@@ -78,3 +157,52 @@ jobs:
     # It uses the compiler that the step before built.
     - name: Type into the shell
       run: shell/test.sh
+
+  # Every test job ran and passed, or, on a push to main whose tree a pull
+  # request's run has tested, none ran.
+  gate:
+    needs: [version, tests, compiler]
+    name: Gate
+    if: ${{ always() && needs.version.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+    - name: Check every required job passed
+      env:
+        BUILD: ${{ needs.version.outputs.build }}
+        VERSION: ${{ needs.version.result }}
+        TESTS: ${{ needs.tests.result }}
+        COMPILER: ${{ needs.compiler.result }}
+      run: |
+        echo "build: $BUILD, version: $VERSION, tests: $TESTS, compiler: $COMPILER"
+        [ "$VERSION" = success ] || exit 1
+        for result in "$TESTS" "$COMPILER"; do
+          [ "$result" = success ] || { [ "$result" = skipped ] && [ "$BUILD" = false ]; } || exit 1
+        done
+
+  # `!cancelled()` because a job's default condition is false when any job
+  # upstream of it was skipped; the gate's result stands in for it.
+  create_release:
+    needs: [version, gate]
+    name: Create release
+    if: ${{ !cancelled() && needs.gate.result == 'success' && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Create changelog
+      run: git log -1 --format="%s%n%n%b%n%n" >changelog.txt
+
+    - name: Create a release
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        gh release create "${{ needs.version.outputs.tag }}" \
+          --target "${{ github.sha }}" \
+          --title "${{ needs.version.outputs.tag }}" \
+          --notes-file changelog.txt
