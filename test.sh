@@ -32,6 +32,7 @@
 # - system: the whole system, which the kernel starts one program of
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
+# - calls: a program starts a service from the disk and calls it
 # - links: ghul-link, as a program on the system, links another, which is then started
 # - without-llvm-: a test of a program, which the compiler builds without LLVM, with its own code
 #   generator
@@ -61,6 +62,18 @@ put_linker() (
     "$here/files/image.sh" "$2" put steps "$here/tests/links/steps"
 )
 export -f put_linker
+
+# put_counter <directory> <disk>: puts the program that calls on the disk, for the system to start, and the service.
+put_counter() (
+    set -e
+    source "$here/tools.sh"
+    RTTI=1 build_program "$1/counter" "$here/tests/calls/counter"
+    echo asker > "$1/start"
+    "$here/files/image.sh" "$2" put start "$1/start"
+    "$here/files/image.sh" "$2" put asker "$1/program/program.elf"
+    "$here/files/image.sh" "$2" put counter "$1/counter/program.elf"
+)
+export -f put_counter
 
 # put_tools <directory> <disk>: puts the shell on the disk, for the system to start, and a tool for it to run.
 put_tools() (
@@ -202,6 +215,9 @@ check() {
         edit)    file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/edit/typed"; memory=512
                  run="$here/shell"
                  mapfile -t expected < "$here/tests/edit/expected" ;;
+        calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
+                 run="$here/tests/calls/asker"
+                 expected=('the: 2' 'cat: 1' 'and: 1' 'hat: 1' 'first: asker ended with 0') ;;
         links)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/links"
                  mapfile -t expected < "$here/tests/links/expected" ;;
@@ -233,6 +249,8 @@ check() {
                 "$here/files/image.sh" "$disk" put "$file" "$out/$file/program.elf" || return 1
             done
             disk2="$out/disk2.img"; truncate -s 0 "$disk2"; truncate -s 16M "$disk2"
+        elif [[ "$name" == calls ]]; then
+            put_counter "$out" "$disk" > "$out/counter.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/counter.log"; return 1; }
         elif [[ "$name" == links ]]; then
             put_linker "$out" "$disk" > "$out/linker.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/linker.log"; return 1; }
         elif [[ "$name" == files ]]; then
@@ -297,7 +315,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown additions system shell shell-source edit library links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown additions system shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
