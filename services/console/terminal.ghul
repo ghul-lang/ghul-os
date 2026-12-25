@@ -1,5 +1,6 @@
 // What the console service does, for it and for the programs that use it.
 namespace Terminals is
+    use Collections.LIST
     use Concurrency.Future
     use Connections.Error
     use Ghul.Result
@@ -22,6 +23,14 @@ namespace Terminals is
     /// How a line is when Tab is pressed, or when it is entered.
     @reflected()
     struct Typed(before: string public, after: string public, is_entered: bool public);
+
+    /// The size of the screen, in characters.
+    @reflected()
+    struct Size(columns: int public, rows: int public);
+
+    /// What was typed, as a terminal sends it in UTF-8.
+    @reflected()
+    struct TypedKeys(bytes: LIST[ubyte] public);
 
     /// The error of a program that was reading a line when control-C was typed.
     INTERRUPTED: Error => Error.FAILED("control-C was typed")
@@ -47,6 +56,22 @@ namespace Terminals is
 
         /// Waits until control-C is typed, and gives how many waited for that.
         interrupted() -> Future[Result[int, Error]];
+
+        /// Has all that is typed go to this program as it is, without being shown, until it ends or gives the keys back.
+        /// Only one program can have them. What others write is shown after that. Control-C comes as a key too, unless the
+        /// program hasn't read any for 2 seconds: then the keys are taken from it, and control-C does what it otherwise does.
+        take_keys() -> Future[Result[int, Error]];
+
+        /// Gives what was typed since the last time, as a terminal sends it, for a program that has the keys. The bytes of one
+        /// key come together. Gives nothing if none came in time.
+        ///
+        /// - milliseconds: the longest to wait, or less than 0 to wait until there is a key
+        read_keys(milliseconds: int) -> Future[Result[TypedKeys, Error]];
+
+        give_back_keys() -> Future[Result[int, Error]];
+
+        /// The size of the screen, or an error if there is only a serial port, whose terminal can have any.
+        size() -> Future[Result[Size, Error]];
     si
 
     /// The console service, for a program that was given it.
@@ -56,6 +81,10 @@ namespace Terminals is
         read_line_once(prompt: string) -> Future[Result[string, Error]] => connection.call[string, string]("read_line_once", prompt)
         edit_line(draft: Draft) -> Future[Result[Typed, Error]] => connection.call[Draft, Typed]("edit_line", draft)
         interrupted() -> Future[Result[int, Error]] => connection.call[int, int]("interrupted", 0)
+        take_keys() -> Future[Result[int, Error]] => connection.call[int, int]("take_keys", 0)
+        read_keys(milliseconds: int) -> Future[Result[TypedKeys, Error]] => connection.call[int, TypedKeys]("read_keys", milliseconds)
+        give_back_keys() -> Future[Result[int, Error]] => connection.call[int, int]("give_back_keys", 0)
+        size() -> Future[Result[Size, Error]] => connection.call[int, Size]("size", 0)
     si
 
     connect(service: Messages.SERVICE) -> Future[Result[Terminal, Error]] is
@@ -66,6 +95,10 @@ namespace Terminals is
         operations.operation[string, string]("read_line_once")
         operations.operation[Draft, Typed]("edit_line")
         operations.operation[int, int]("interrupted")
+        operations.operation[int, int]("take_keys")
+        operations.operation[int, TypedKeys]("read_keys")
+        operations.operation[int, int]("give_back_keys")
+        operations.operation[int, Size]("size")
 
         return case await Connections.connect(service, operations)
         when ok: Result.OK[Connections.CONNECTION, Error] then Result.OK[Terminal, Error](REMOTE(ok.value))

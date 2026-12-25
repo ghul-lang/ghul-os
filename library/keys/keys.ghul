@@ -1,0 +1,123 @@
+// The runtime library's keyboard, which `IO.Keyboard` reads, over the console that a program was given.
+//
+// If the program has no console, or another program has the keys, its input has ended.
+namespace LibraryKeys is
+    use Collections.QUEUE
+    use Ghul.Result
+    use Terminals.Terminal
+
+    END: int => -1
+
+    _terminal: Terminal?
+    _is_ended: bool
+
+    // The UTF-16 units that haven't been read, and the bytes of a character that isn't complete.
+    _units: QUEUE[char]?
+    _bytes: Collections.LIST[ubyte]?
+
+    // How many bytes the character has that starts with this one.
+    _length(first: ubyte) -> int =>
+        if first < 0x80`ub then 1 elif first < 0xE0`ub then 2 elif first < 0xF0`ub then 3 else 4 fi
+
+    _add(more: Collections.LIST[ubyte]) is
+        let bytes = _bytes!
+
+        bytes.add_range(more)
+
+        while bytes.count > 0 /\ _length(bytes[0]) <= bytes.count do
+            let length = _length(bytes[0])
+
+            for unit in Text.Encoding.utf8.get_string(bytes.get_range(0, length) |> ARRAY()) do
+                _units!.enqueue(unit)
+            od
+
+            bytes.remove_range(0, length)
+        od
+    si
+
+    // Waits for a unit to read, for at most a time, or without a limit if that is less than 0. Gives whether there is one, or
+    // the input has ended.
+    _wait(milliseconds: int) -> bool is
+        if !_terminal? /\ !_is_ended then
+            _take()
+        fi
+
+        let start = Calls.milliseconds()
+
+        while !_is_ended /\ _units!.count == 0 do
+            let left = if milliseconds < 0 then -1 else Ghul.Math.max(0, milliseconds - int(Calls.milliseconds() - start)) fi
+
+            // What was written so far belongs on the screen before a key is waited for.
+            Console.flush()
+
+            case _terminal!.read_keys(left).result
+            when ok: Result.OK[Terminals.TypedKeys, Connections.Error] then _add(ok.value.bytes)
+            when failed: Result.ERROR[Terminals.TypedKeys, Connections.Error] then _is_ended = true
+            esac
+
+            if left == 0 then
+                break
+            fi
+        od
+
+        return _is_ended \/ _units!.count > 0
+    si
+
+    _take() is
+        _units = QUEUE[char]()
+        _bytes = Collections.LIST[ubyte]()
+
+        try
+            let terminal = Terminals.connect(Program.service("console")).result
+
+            if terminal? /\ terminal!.take_keys().result? then
+                _terminal = terminal!
+            fi
+        catch e: Ghul.Exception
+        yrt
+
+        _is_ended = !_terminal?
+    si
+
+    /// Called when a program begins to read keys, and when it stops. Gives whether it has a terminal.
+    @export("host_keys_raw")
+    _raw(on: int) -> int is
+        if (on & 0xFF) == 0 then
+            if let terminal = _terminal then
+                Console.flush()
+                let _ = terminal.give_back_keys().result
+
+                _terminal = null
+            fi
+
+            return 0
+        fi
+
+        if !_terminal? then
+            _take()
+        fi
+
+        return if _terminal? then 1 else 0 fi
+    si
+
+    @export("host_keys_pending")
+    _pending() -> int => if _wait(0) then 1 else 0 fi
+
+    // No limit if that is 0 or less, as on Linux.
+    @export("host_keys_wait")
+    _wait_for(milliseconds: int) -> int => if _wait(if milliseconds <= 0 then -1 else milliseconds fi) then 1 else 0 fi
+
+    @export("host_keys_read")
+    _read() -> int is
+        _wait(-1)
+
+        return if _units!.count > 0 then int(_units!.dequeue()) else END fi
+    si
+
+    @export("host_keys_peek")
+    _peek() -> int is
+        _wait(-1)
+
+        return if _units!.count > 0 then int(_units!.peek()) else END fi
+    si
+si

@@ -184,6 +184,13 @@ line. In other programs, Tab doesn't do anything.
 
 A line that is wider than the terminal can be drawn wrongly while you edit it.
 
+A program can take the keyboard to itself, as an editor does (`take_keys` in `services/console/terminal.ghul`). It then gets every key,
+Ctrl-C included, and nothing that you type is shown unless the program writes it. The console keeps what other programs write until the
+program gives the keyboard back or ends. It also puts the cursor and colors back, and leaves the screen for programs that use all of it. If
+the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it.
+
+`IO.Keyboard` of the runtime library works this way in a program that has `library/keys/` among its sources.
+
 ## the console on the screen
 
 If the machine has a screen, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/` that
@@ -212,6 +219,9 @@ The console draws at most about 60 times a second, however much a program writes
 The shell (`shell/`) reads one line or several. If they are a call of a tool, such as `words("notes.txt", 10)`, it starts the program
 `tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool can read every file but can't change any, and it
 has 32 MB and a minute.
+
+`edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) with the console's screen and keys
+(`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and no limit on its time.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to the mark

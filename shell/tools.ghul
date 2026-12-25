@@ -27,6 +27,12 @@ namespace Shell is
         MEMORY: word static => 0x200_0000w
         MILLISECONDS: word static => 60_000w
 
+        // Those that change the file they are given.
+        EDITORS: string[] static => ["edit"]
+
+        /// What one of those can use. It can run for as long as it likes.
+        EDITOR_MEMORY: word static => 0x800_0000w
+
         // What the shell keeps for itself.
         OWN_MEMORY: word static => 0x100_0000w
 
@@ -39,6 +45,19 @@ namespace Shell is
         /// `can_write`.
         uses(can_write: bool) -> USES => USES("", can_write, MEMORY, MILLISECONDS, console)
 
+        // What a call of a tool is given, and its arguments. One that changes a file has the directory of that file and what is
+        // in it, and nothing else.
+        _given(call: CALL) -> (arguments: Collections.Iterable[string], uses: USES) is
+            if call.arguments.count != 1 \/ !(EDITORS |> Ghul.Pipes.any(name => name =~ call.name)) then
+                return (call.arguments, uses(false))
+            fi
+
+            let path = call.arguments[0]
+            let end = path.last_index_of('/')
+
+            return ([path.substring(end + 1)], USES(if end > 0 then path.substring(0, end) else "" fi, true, EDITOR_MEMORY, 0w, console))
+        si
+
         /// Whether there is a tool with that name.
         has(name: string) -> Future[bool] is
             let entry = await files.about(_path_of(name))
@@ -48,7 +67,9 @@ namespace Shell is
 
         /// Runs a tool until it ends, and says so if it went wrong.
         run(call: CALL) -> Future is
-            if let problem = await _run(_path_of(call.name), call.arguments, uses(false), others) then
+            let (arguments, uses) = _given(call)
+
+            if let problem = await _run(_path_of(call.name), arguments, uses, others) then
                 IO.Std.write_line("{call.name} {problem}")
             fi
         si

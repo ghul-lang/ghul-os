@@ -1,0 +1,129 @@
+// The keyboard while a program has all of it.
+namespace Terminals is
+    use default
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+
+    class TAKEN_KEYS(client: CLIENT) is
+        /// How long a program can go without reading keys before control-C is no longer one for it.
+        PATIENCE: word static => 2000w
+
+        // The most bytes of other programs' text that are kept.
+        MOST_HELD: int static => 0x1_0000
+
+        // The most keys that are kept.
+        MOST_KEYS: int static => 0x1_0000
+
+        _keys: LIST[ubyte]
+        _reading: Future[Ghul.Result[LIST[ubyte], Error]]?
+        _last_read: word
+
+        /// What other programs wrote.
+        held: LIST[ubyte]
+
+        // How many bytes of that there wasn't room for.
+        _lost: int
+
+        // The end of what the program wrote last, which can have the start of a sequence.
+        _written: string
+
+        /// Whether the program has gone to the terminal's other screen.
+        is_on_other_screen: bool
+
+        init(..) is
+            _keys = LIST[ubyte]()
+            _last_read = Calls.milliseconds()
+            held = LIST[ubyte]()
+            _written = ""
+        si
+
+        /// Whether the program has stopped reading keys.
+        is_stuck: bool => !_reading? /\ Calls.milliseconds() - _last_read > PATIENCE
+
+        /// Adds a key, or a part of one.
+        add(value: ubyte) is
+            if _keys.count < MOST_KEYS then
+                _keys.add(value)
+            fi
+        si
+
+        /// Gives the program the keys that there are, if it is waiting for them.
+        give() is
+            if let reading = _reading /\ _keys.count > 0 then
+                _reading = null
+                reading.set_result(Ghul.Result.OK(take()))
+            fi
+        si
+
+        /// Takes the keys that the program hasn't read.
+        take() -> LIST[ubyte] is
+            let result = _keys
+
+            _keys = LIST[ubyte]()
+            _last_read = Calls.milliseconds()
+
+            return result
+        si
+
+        read(milliseconds: int) -> Future[Ghul.Result[LIST[ubyte], Error]] is
+            if _reading? then
+                return Ghul.Result.ERROR(Error.FAILED("the program is reading keys already"))
+            elif _keys.count > 0 \/ milliseconds == 0 then
+                return Ghul.Result.OK(take())
+            fi
+
+            let reading = Future[Ghul.Result[LIST[ubyte], Error]]()
+
+            _reading = reading
+
+            if milliseconds > 0 then
+                Concurrency.detach(_end(reading, milliseconds))
+            fi
+
+            return await reading
+        si
+
+        _end(reading: Future[Ghul.Result[LIST[ubyte], Error]], milliseconds: int) -> Future is
+            await Concurrency.sleep(milliseconds)
+
+            if _reading == reading then
+                _reading = null
+                reading.set_result(Ghul.Result.OK(take()))
+            fi
+        si
+
+        /// Has the program stop waiting, because it no longer has the keys.
+        close() is
+            if let reading = _reading then
+                _reading = null
+                reading.set_result(Ghul.Result.ERROR(Error.FAILED("the keys were given back")))
+            fi
+        si
+
+        /// Looks at what the program writes, for which screen it is on.
+        wrote(bytes: ubyte[]) is
+            let text = "{_written}{string([char(int(b)) for b in bytes])}"
+            let on = text.last_index_of("\u001b[?1049h")
+            let off = text.last_index_of("\u001b[?1049l")
+
+            if on != off then
+                is_on_other_screen = on > off
+            fi
+
+            _written = text.substring(max(0, text.length - 7))
+        si
+
+        /// Keeps what another program wrote.
+        hold(bytes: ubyte[]) is
+            if held.count + bytes.count <= MOST_HELD then
+                held.add_range(bytes)
+            else
+                _lost = _lost + bytes.count
+            fi
+        si
+
+        /// What is said about text that wasn't kept, or null if all was.
+        loss: string? => if _lost > 0 then "[{_lost} bytes that programs wrote meanwhile were left out]\n" else null fi
+    si
+si

@@ -75,6 +75,20 @@ put_tools() (
 )
 export -f put_tools
 
+# put_editor <directory> <image>: puts the shell, the editor and a directory with a file on the disk.
+put_editor() (
+    set -e
+    source "$here/tools.sh"
+    RTTI=1 build_program "$1/edit" "$here/tools/edit"
+    mkdir -p "$1/tools"
+    cp "$1/edit/program.elf" "$1/tools/edit"
+    "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
+    "$here/files/image.sh" "$2" put tools "$1/tools"
+    "$here/files/image.sh" "$2" put start "$here/tests/shell/start"
+    "$here/files/image.sh" "$2" put notes "$here/tests/edit/notes"
+)
+export -f put_editor
+
 # take_apart <directory>: runs the tests of the shell's source that need no system.
 take_apart() (
     set -e
@@ -185,6 +199,9 @@ check() {
         shell)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
                  run="$here/shell"
                  mapfile -t expected < "$here/tests/shell/expected" ;;
+        edit)    file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/edit/typed"; memory=512
+                 run="$here/shell"
+                 mapfile -t expected < "$here/tests/edit/expected" ;;
         links)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/links"
                  mapfile -t expected < "$here/tests/links/expected" ;;
@@ -209,6 +226,8 @@ check() {
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
         elif [[ "$name" == shell ]]; then
             put_tools "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
+        elif [[ "$name" == edit ]]; then
+            put_editor "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == lends ]]; then
             for file in program console disk; do
                 "$here/files/image.sh" "$disk" put "$file" "$out/$file/program.elf" || return 1
@@ -250,6 +269,11 @@ check() {
         return 1
     fi
 
+    if [[ "$name" == edit ]] && ! { "$here/files/image.sh" "$disk" get notes/a.txt "$out/saved" && diff "$here/tests/edit/saved" "$out/saved"; }; then
+        echo "failed: $name: the file isn't what the editor should have saved"
+        return 1
+    fi
+
     if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm"; }; then
         echo "failed: $name: the picture isn't what was drawn"
         return 1
@@ -273,7 +297,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown additions system shell shell-source library links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown additions system shell shell-source edit library links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
