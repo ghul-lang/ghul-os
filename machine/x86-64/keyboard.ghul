@@ -1,4 +1,5 @@
-// The PC's keyboard controller. Virtual machines have one, and many laptops. A USB keyboard needs a driver for USB.
+// The PC's keyboard controller, which has the mouse too. Virtual machines have one, and many laptops. A USB keyboard or mouse needs a
+// driver for USB.
 namespace Machine.X86_64.KeyboardController is
     DATA: int => 0x60
     CONTROL: int => 0x64
@@ -12,6 +13,8 @@ namespace Machine.X86_64.KeyboardController is
     READ_SETTINGS: int => 0x20
     WRITE_SETTINGS: int => 0x60
     MOUSE_OFF: int => 0xA7
+    MOUSE_ON: int => 0xA8
+    TO_MOUSE: int => 0xD4
     KEYBOARD_OFF: int => 0xAD
     KEYBOARD_ON: int => 0xAE
 
@@ -20,8 +23,12 @@ namespace Machine.X86_64.KeyboardController is
     BOTH_OFF: int => 0x30
     OLDER_CODES: int => 0x40
 
-    // To the keyboard, and its answer.
-    SEND_KEYS: int => 0xF4
+    // What the mouse's part is when it is off.
+    MOUSE_IS_OFF: int => 0x20
+
+    // To the keyboard or the mouse, and the answer.
+    SEND: int => 0xF4
+    USE_DEFAULTS: int => 0xF6
     DONE: int => 0xFA
 
     // How often to look before giving up. Looking once takes about a microsecond.
@@ -50,6 +57,9 @@ namespace Machine.X86_64.KeyboardController is
     // The next byte, or -1 if none comes.
     _take() -> int => if _wait_for(HAS_ARRIVED, true) then Ports.`in(DATA) else -1 fi
 
+    // The settings, with both on.
+    _settings: int
+
     start() -> bool is
         // What a port gives if nothing is there.
         if Ports.`in(CONTROL) == 0xFF \/ !_put(CONTROL, KEYBOARD_OFF) \/ !_put(CONTROL, MOUSE_OFF) then
@@ -67,14 +77,19 @@ namespace Machine.X86_64.KeyboardController is
             return false
         fi
 
-        let settings = _take()
+        _settings = _take()
+
+        if _settings < 0 then
+            return false
+        fi
+
+        _settings = (_settings & \(INTERRUPTS | BOTH_OFF)) | OLDER_CODES
 
         if
-            settings < 0 \/
             !_put(CONTROL, WRITE_SETTINGS) \/
-            !_put(DATA, ((settings & \(INTERRUPTS | BOTH_OFF)) | OLDER_CODES) | 0x20) \/
+            !_put(DATA, _settings | MOUSE_IS_OFF) \/
             !_put(CONTROL, KEYBOARD_ON) \/
-            !_put(DATA, SEND_KEYS)
+            !_put(DATA, SEND)
         then
             return false
         fi
@@ -91,20 +106,51 @@ namespace Machine.X86_64.KeyboardController is
         false
     si
 
-    take_byte() -> int is
-        do
-            let status = Ports.`in(CONTROL)
+    /// Has the mouse send what it does, once `start` has worked. Gives whether there is one.
+    start_mouse() -> bool is
+        if
+            _put(CONTROL, MOUSE_ON) /\ _put(CONTROL, WRITE_SETTINGS) /\ _put(DATA, _settings) /\
+            _tell_mouse(USE_DEFAULTS) /\ _tell_mouse(SEND)
+        then
+            return true
+        fi
 
-            if status & HAS_ARRIVED == 0 then
-                return -1
+        _put(CONTROL, MOUSE_OFF)
+        false
+    si
+
+    // Gives whether the mouse answered that it did it.
+    _tell_mouse(what: int) -> bool is
+        if !_put(CONTROL, TO_MOUSE) \/ !_put(DATA, what) then
+            return false
+        fi
+
+        // A key can come before the answer.
+        for i in 0..10 do
+            if !_wait_for(HAS_ARRIVED, true) then
+                return false
             fi
 
-            let value = Ports.`in(DATA)
+            let value = take_byte()
 
-            if status & IS_MOUSE == 0 then
-                return value
+            if value & Machine.FROM_MOUSE != 0 then
+                return value & 0xFF == DONE
             fi
         od
+
+        false
+    si
+
+    take_byte() -> int is
+        let status = Ports.`in(CONTROL)
+
+        if status & HAS_ARRIVED == 0 then
+            return -1
+        fi
+
+        let value = Ports.`in(DATA)
+
+        if status & IS_MOUSE != 0 then value | Machine.FROM_MOUSE else value fi
     si
 si
 
@@ -112,6 +158,12 @@ namespace Machine is
     /// Gets the keyboard ready, and gives whether there is one.
     start_keyboard() -> bool => X86_64.KeyboardController.start()
 
-    /// Gives the next byte that the keyboard sent, or -1.
-    take_key_byte() -> int => X86_64.KeyboardController.take_byte()
+    /// Gets the mouse ready, once the keyboard is, and gives whether there is one.
+    start_mouse() -> bool => X86_64.KeyboardController.start_mouse()
+
+    /// What `take_input_byte` adds to a byte from the mouse.
+    FROM_MOUSE: int => 0x100
+
+    /// Gives the next byte that the keyboard or the mouse sent, or -1.
+    take_input_byte() -> int => X86_64.KeyboardController.take_byte()
 si
