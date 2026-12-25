@@ -26,6 +26,7 @@
 # - image: a program with a view of the executables in the kernel's image
 # - additions: a program that loads others into itself, which share its types, values and exceptions
 # - screen: programs that lend each other the screen and draw on it, and a picture of what they drew
+# - shown: the console on the screen, compared with sums of pictures that were right
 # - system: the whole system, which the kernel starts one program of
 # - library: a program that uses files as one for Linux does, through the runtime library. What it
 #   says is what it says there
@@ -166,6 +167,8 @@ check() {
                  mapfile -t expected < "$here/tests/image/expected" ;;
         screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
                  mapfile -t expected < "$here/tests/screen/expected" ;;
+        shown)   file="$here/tests/kernels/shown"; rtti=1; services=console; run="$here/tests/shown"; type="$here/tests/shown/typed"
+                 mapfile -t expected < "$here/tests/shown/expected" ;;
         additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
                  additions="$(printf "$here/tests/additions/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
                  mapfile -t expected < "$here/tests/additions/expected" ;;
@@ -248,6 +251,11 @@ check() {
         return 1
     fi
 
+    if [[ "$name" == shown ]] && ! (cd "$out" && sha256sum --check --quiet "$here/tests/shown/pictures"); then
+        echo "failed: $name: a picture has changed. Look at those in $out, and if they are right, put their sums in tests/shown/pictures"
+        return 1
+    fi
+
     # The linker makes the same on both systems.
     if [[ "$name" == links ]] && ! { "$here/files/image.sh" "$disk" get made "$out/made" && cmp "$out/made" "$out/same"; }; then
         echo "failed: $name: it isn't what ghul-link makes on Linux"
@@ -261,7 +269,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint fonts volume hello damaged several messages console files starts lends image screen additions system shell shell-source library links)
+    names=(projects format bigint fonts volume hello damaged several messages console files starts lends image screen shown additions system shell shell-source library links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

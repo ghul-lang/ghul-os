@@ -1,0 +1,440 @@
+// What is on a screen of characters. It takes what a terminal takes, and doesn't draw anything.
+namespace Terminals is
+    use default
+
+    /// One line of the screen. A character that is two cells wide has `REST` in the second.
+    class ROW is
+        /// In place of a character.
+        REST: int static => -1
+
+        BLANK: int static => 32
+
+        /// Each cell's character, and its colors: the character's in the low 24 bits, and what is behind it in the next.
+        characters: VECTOR[int]
+        colors: VECTOR[long]
+
+        /// Goes up when something in the row changes.
+        changes: int
+
+        init(columns: int, colors: long) is
+            characters = repeat(BLANK) |> VECTOR(columns)
+            self.colors = repeat(colors) |> VECTOR(columns)
+        si
+
+        `set(column: int, character: int, color: long) is
+            // Half of a wide character can't be left.
+            if characters[column] == REST /\ column > 0 then
+                characters[column - 1] = BLANK
+            fi
+
+            if column + 1 < characters.count /\ characters[column + 1] == REST then
+                characters[column + 1] = BLANK
+            fi
+
+            characters[column] = character
+            colors[column] = color
+            changes = changes + 1
+        si
+
+        clear(from: int, to: int, color: long) is
+            for column in from..to do
+                `set(column, BLANK, color)
+            od
+        si
+    si
+
+    /// Rows of cells, a cursor, and the colors that the next character has.
+    ///
+    /// It knows these sequences, and skips the others: moving the cursor (`ESC[` with A to D, G, H, f and d), clearing (J and K),
+    /// colors, bold and reversed (m), showing and hiding the cursor (`?25`), and a second screen (`?1049`). Two are its own:
+    /// `ESC[?9100l` stops drawing runs of characters joined, and `ESC[?9101h` joins more of them. `h` and `l` undo each.
+    class GRID(columns: int, count: int) is
+        columns: int
+        count: int
+
+        rows: LIST[ROW]
+
+        /// Where the next character goes. When the last column has just been written the cursor stays there, and the next
+        /// character starts a row.
+        row: int
+        column: int
+        is_cursor_shown: bool
+
+        /// Whether runs of characters are drawn joined, and whether the ones that look much unlike what was typed are too.
+        is_joined: bool
+        is_all_joined: bool
+
+        /// The most rows that are kept after they leave the top.
+        KEPT: int static => 1000
+
+        _above: LIST[ROW]
+
+        /// How many rows back it is scrolled. Writing doesn't change which rows that shows.
+        back: int
+
+        _is_past_end: bool
+
+        // The first screen, while the second is shown.
+        _others: LIST[ROW]?
+        _other_place: (row: int, column: int)
+
+        _ink: int
+        _paper: int
+        _is_bold: bool
+        _is_reversed: bool
+
+        // Where it is in a sequence.
+        _state: int
+        _numbers: LIST[int]
+        _is_private: bool
+
+        TEXT: int static => 0
+        ESCAPE: int static => 1
+        NUMBERS: int static => 2
+        // Skips text for the terminal itself, such as a title.
+        COMMAND: int static => 3
+        COMMAND_ESCAPE: int static => 4
+        ONE_MORE: int static => 5
+
+        // What has arrived of a character, and how many more bytes it has.
+        _character: int
+        _left: int
+
+        INK: int static => 0xDCDCDC
+        PAPER: int static => 0x181818
+
+        init(..) is
+            _numbers = LIST[int]()
+            _above = LIST[ROW]()
+            is_joined = true
+            _reset_style()
+            is_cursor_shown = true
+            rows = _blank_rows()
+        si
+
+        // As these are on other terminals. The second eight are brighter.
+        SIXTEEN: int[] static => [
+            0x2E3436, 0xE05A52, 0x7CBF4C, 0xD9A835, 0x5C9BE0, 0xB283C6, 0x3FB5B5, 0xD3D7CF,
+            0x7F8580, 0xFF7B72, 0x9BE564, 0xFCE94F, 0x8AB8F5, 0xD7A6E8, 0x66E0E0, 0xFFFFFF
+        ]
+
+        _reset_style() is
+            _ink = INK
+            _paper = PAPER
+            _is_bold = false
+            _is_reversed = false
+        si
+
+        _pair(ink: int, paper: int) -> long static => long(ink) | (long(paper) << 24)
+
+        _colors: long is
+            // The font has one weight, so bold is half way to white.
+            let ink = if _is_bold then ((_ink & 0xFEFEFE) / 2) + 0x7F7F7F else _ink fi
+
+            return if _is_reversed then _pair(_paper, ink) else _pair(ink, _paper) fi
+        si
+
+        // What is cleared has the color behind the text, as on other terminals.
+        _blank: long => _pair(_ink, _paper)
+
+        _blank_rows() -> LIST[ROW] => [ROW(columns, _blank) for _ in 0..count] |> LIST()
+
+        /// The row that is shown at a place on the screen, which isn't the one written there while it is scrolled back.
+        shown(at: int) -> ROW => if at < back then _above[_above.count - back + at] else rows[at - back] fi
+
+        /// Scrolls back, or forward if `distance` is negative.
+        scroll(distance: int) is back = if _others? then 0 else max(0, min(_above.count, back + distance)) fi si
+
+        put(bytes: ubyte[]) is
+            for value in bytes do
+                _put(int(value))
+            od
+        si
+
+        _put(value: int) is
+            if _state != TEXT then
+                _in_sequence(value)
+            elif value >= 0x80 then
+                _part(value)
+            elif value >= 32 /\ value != 127 then
+                _left = 0
+                _show(value)
+            else
+                _left = 0
+
+                case value
+                when 8 then _go(row, column - 1)
+                when 9 then _go(row, (column / 8 + 1) * 8)
+                when 10 then
+                    _next_row()
+                    column = 0
+                when 13 then _go(row, 0)
+                when 27 then _state = ESCAPE
+                else
+                esac
+            fi
+        si
+
+        // A part of a character that takes more than one byte.
+        _part(value: int) is
+            if value & 0xC0 == 0x80 then
+                if _left > 0 then
+                    _character = (_character << 6) | (value & 0x3F)
+                    _left = _left - 1
+
+                    if _left == 0 then
+                        _show(_character)
+                    fi
+                fi
+            elif value >= 0xF0 then
+                _character = value & 7
+                _left = 3
+            elif value >= 0xE0 then
+                _character = value & 15
+                _left = 2
+            else
+                _character = value & 31
+                _left = 1
+            fi
+        si
+
+        _show(character: int) is
+            let width = Widths.of_character(character)
+
+            // One that goes on the character before it isn't shown, nor one that has no room at all.
+            if width == 0 \/ width > columns then
+                return
+            fi
+
+            if _is_past_end \/ column + width > columns then
+                _next_row()
+                column = 0
+            fi
+
+            rows[row].set(column, character, _colors)
+
+            if width == 2 then
+                rows[row].set(column + 1, ROW.BLANK, _colors)
+                rows[row].characters[column + 1] = ROW.REST
+            fi
+
+            if column + width >= columns then
+                column = columns - 1
+                _is_past_end = true
+            else
+                column = column + width
+            fi
+        si
+
+        // Goes down, and moves everything up if this is the last.
+        _next_row() is
+            _is_past_end = false
+
+            if row < count - 1 then
+                row = row + 1
+            else
+                // What leaves the second screen isn't kept.
+                if !_others? then
+                    _above.add(rows[0])
+
+                    if back > 0 then
+                        back = min(back + 1, KEPT)
+                    fi
+
+                    if _above.count > KEPT then
+                        _above.remove_at(0)
+                    fi
+                fi
+
+                rows.remove_at(0)
+                rows.add(ROW(columns, _blank))
+            fi
+        si
+
+        _go(row: int, column: int) is
+            self.row = max(0, min(count - 1, row))
+            self.column = max(0, min(columns - 1, column))
+            _is_past_end = false
+        si
+
+        _in_sequence(value: int) is
+            if value == 27 /\ _state != COMMAND then
+                _state = ESCAPE
+                return
+            fi
+
+            case _state
+            when ESCAPE then
+                case value
+                when int('[') then
+                    _state = NUMBERS
+                    _numbers.clear()
+                    _numbers.add(-1)
+                    _is_private = false
+                when int(']'), int('P'), int('_'), int('^') then _state = COMMAND
+                when int('('), int(')'), int('#') then _state = ONE_MORE
+                else _state = TEXT
+                esac
+            when NUMBERS then
+                let last = _numbers.count - 1
+
+                if value >= int('0') /\ value <= int('9') then
+                    _numbers[last] = min(0x1_0000, max(0, _numbers[last]) * 10 + value - int('0'))
+                elif value == int(';') \/ value == int(':') then
+                    if _numbers.count < 32 then
+                        _numbers.add(-1)
+                    fi
+                elif value == int('?') then
+                    _is_private = true
+                elif value >= 0x40 then
+                    _state = TEXT
+                    _end(value)
+                elif value == 24 \/ value == 26 then
+                    _state = TEXT
+                fi
+            when COMMAND then
+                if value == 7 then _state = TEXT elif value == 27 then _state = COMMAND_ESCAPE fi
+            else
+                _state = TEXT
+            esac
+        si
+
+        // One of the numbers, or what it is if it was left out.
+        _number(index: int, otherwise: int) -> int =>
+            if index < _numbers.count /\ _numbers[index] >= 0 then _numbers[index] else otherwise fi
+
+        // How far to go, which is at least 1.
+        _distance: int => max(1, _number(0, 1))
+
+        _end(value: int) is
+            if _is_private then
+                if value == int('h') \/ value == int('l') then
+                    for number in _numbers do
+                        _set_mode(number, value == int('h'))
+                    od
+                fi
+
+                return
+            fi
+
+            case value
+            when int('A') then _go(row - _distance, column)
+            when int('B') then _go(row + _distance, column)
+            when int('C') then _go(row, column + _distance)
+            when int('D') then _go(row, column - _distance)
+            when int('G') then _go(row, _distance - 1)
+            when int('d') then _go(_distance - 1, column)
+            when int('H'), int('f') then _go(_distance - 1, max(1, _number(1, 1)) - 1)
+            when int('J') then
+                let what = _number(0, 0)
+
+                if what == 0 then
+                    _clear(row, column, count - 1, columns)
+                elif what == 1 then
+                    _clear(0, 0, row, column + 1)
+                else
+                    _clear(0, 0, count - 1, columns)
+                fi
+            when int('K') then
+                let what = _number(0, 0)
+
+                rows[row].clear(if what == 0 then column else 0 fi, if what == 1 then column + 1 else columns fi, _blank)
+            when int('m') then _set_style()
+            else
+            esac
+        si
+
+        // From one place to just before another, by way of the rows between.
+        _clear(first: int, from: int, last: int, to: int) is
+            for r in first::last do
+                rows[r].clear(if r == first then from else 0 fi, if r == last then to else columns fi, _blank)
+            od
+        si
+
+        _set_mode(number: int, is_on: bool) is
+            if number == 25 then
+                is_cursor_shown = is_on
+            elif number == 9100 then
+                is_joined = is_on
+            elif number == 9101 then
+                is_all_joined = is_on
+            elif number == 1049 /\ is_on /\ !_others? then
+                back = 0
+                _others = rows
+                _other_place = (row, column)
+                rows = _blank_rows()
+                _go(0, 0)
+            elif number == 1049 /\ !is_on then
+                if let others = _others then
+                    rows = others
+                    _others = null
+                    _go(_other_place.row, _other_place.column)
+                fi
+            fi
+        si
+
+        _set_style() is
+            let at mut = 0
+
+            while at < _numbers.count do
+                let number = _number(at, 0)
+
+                at = at + 1
+
+                if number == 0 then
+                    _reset_style()
+                elif number == 1 then
+                    _is_bold = true
+                elif number == 22 then
+                    _is_bold = false
+                elif number == 7 then
+                    _is_reversed = true
+                elif number == 27 then
+                    _is_reversed = false
+                elif number >= 30 /\ number < 38 then
+                    _ink = SIXTEEN[number - 30]
+                elif number == 39 then
+                    _ink = INK
+                elif number >= 40 /\ number < 48 then
+                    _paper = SIXTEEN[number - 40]
+                elif number == 49 then
+                    _paper = PAPER
+                elif number >= 90 /\ number < 98 then
+                    _ink = SIXTEEN[number - 82]
+                elif number >= 100 /\ number < 108 then
+                    _paper = SIXTEEN[number - 92]
+                elif number == 38 \/ number == 48 then
+                    let kind = _number(at, 0)
+                    let color =
+                        if kind == 2 then
+                            (_part_of_color(at + 1) << 16) | (_part_of_color(at + 2) << 8) | _part_of_color(at + 3)
+                        elif kind == 5 then
+                            _of_256(_part_of_color(at + 1))
+                        else
+                            return
+                        fi
+
+                    at = at + (if kind == 2 then 4 else 2 fi)
+
+                    if number == 38 then _ink = color else _paper = color fi
+                fi
+            od
+        si
+
+        _part_of_color(index: int) -> int => min(255, _number(index, 0))
+
+        // The sixteen, then six levels of each of red, green and blue, then greys.
+        _of_256(number: int) -> int static is
+            if number < 16 then
+                return SIXTEEN[number]
+            elif number >= 232 then
+                return (8 + (number - 232) * 10) * 0x010101
+            fi
+
+            let level = (n: int) => if n == 0 then 0 else 55 + n * 40 fi
+            let rest = number - 16
+
+            (level(rest / 36) << 16) | (level(rest / 6 % 6) << 8) | level(rest % 6)
+        si
+    si
+si

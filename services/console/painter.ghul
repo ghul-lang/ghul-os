@@ -1,0 +1,151 @@
+// Draws a grid on the screen.
+namespace Terminals is
+    use default
+    use Fonts.FONT
+    use Fonts.Ligatures
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// Draws a grid on the screen, and only what has changed since it last did.
+    ///
+    /// - screen: where to draw
+    /// - font: the font, whose file is also at `address`
+    class PAINTER(screen: Machine.Screen, font: FONT, address: word) is
+        columns: int => screen.width / font.width
+        rows: int => screen.height / font.height
+
+        // What each row of the screen shows, and what one will.
+        _shown: LIST[LAID_OUT]
+        _next: LAID_OUT
+
+        // The row of the grid that each shows, and how many changes it had, to know without laying it out that it is the same.
+        _known: LIST[(row: ROW?, changes: int, cursor: int, ligatures: Ligatures)]
+
+        // One row of cells in ordinary memory. The screen's is too slow to draw each cell in.
+        _pixels: word
+        _line: int => columns * font.width * 4
+
+        // The pixels for the 16 levels between two colors, and which colors those are.
+        _levels: word
+        _level_colors: long
+
+        init(..) is
+            _shown = [LAID_OUT(columns) for _ in 0..rows] |> LIST()
+            _next = LAID_OUT(columns)
+            _known = LIST[(row: ROW?, changes: int, cursor: int, ligatures: Ligatures)]()
+            for _ in 0..rows do _known.add((null, 0, -1, Ligatures.OFF)) od
+            _pixels = Calls.take_memory(word(_line * font.height))
+            _levels = Calls.take_memory(Memory.PAGE)
+            _level_colors = -1L
+            _clear()
+        si
+
+        // The whole screen, with what is outside the grid.
+        _clear() is
+            let pixel = word(_pixel(GRID.PAPER))
+            let two = pixel | (pixel << 32)
+
+            for y in 0..screen.height do
+                let line = screen.address + word(y) * word(screen.line)
+                let at mut = 0
+
+                while at + 8 <= screen.width * 4 do
+                    write(line, at, two)
+                    at = at + 8
+                od
+
+                if at < screen.width * 4 then
+                    write(line, at, uint(pixel))
+                fi
+            od
+        si
+
+        _pixel(color: int) -> uint => screen.pixel((color >> 16) & 255, (color >> 8) & 255, color & 255)
+
+        paint(grid: GRID) is
+            let ligatures = if !grid.is_joined then Ligatures.OFF elif grid.is_all_joined then Ligatures.ALL else Ligatures.USUAL fi
+
+            for r in 0..rows do
+                let row = grid.shown(r)
+                let cursor = if grid.is_cursor_shown /\ grid.row + grid.back == r then grid.column else -1 fi
+                let known = _known[r]
+
+                if known.row != row \/ known.changes != row.changes \/ known.cursor != cursor \/ known.ligatures != ligatures then
+                    _known[r] = (row, row.changes, cursor, ligatures)
+                    _next.lay_out(row, font, ligatures, cursor)
+                    _paint_row(r)
+                fi
+            od
+        si
+
+        // Draws from the first cell that has changed to the last.
+        _paint_row(r: int) is
+            let shown = _shown[r]
+            let is_same = (c: int) => _next.cells[c] == shown.cells[c] /\ _next.colors[c] == shown.colors[c]
+            let first mut = 0
+            let last mut = columns - 1
+
+            while first < columns /\ is_same(first) do first = first + 1 od
+
+            if first == columns then
+                return
+            fi
+
+            while is_same(last) do last = last - 1 od
+
+            for c in first::last do
+                _draw(c, _next.cells[c], _next.colors[c])
+            od
+
+            let from = first * font.width * 4
+            let to = (last + 1) * font.width * 4
+
+            for y in 0..font.height do
+                let line = _pixels + word(y * _line)
+                let target = screen.address + word(r * font.height + y) * word(screen.line)
+                let at mut = from
+
+                // A cell's width is even, so this is whole pixels.
+                while at < to do
+                    write(target, at, read[word](line, at))
+                    at = at + 8
+                od
+            od
+
+            _shown[r] = _next
+            _next = shown
+        si
+
+        _draw(column: int, cell: int, colors: long) is
+            if colors != _level_colors then
+                _set_levels(colors)
+            fi
+
+            let from mut = address + word(font.cells_at + cell * font.cell_size)
+            let to mut = _pixels + word(column * font.width * 4)
+
+            for y in 0..font.height do
+                for x in 0..font.width / 2 do
+                    let pair = int(read[ubyte](from, x))
+
+                    write(to, x * 8, read[uint](_levels, (pair >> 4) * 4))
+                    write(to, x * 8 + 4, read[uint](_levels, (pair & 15) * 4))
+                od
+
+                from = from + word(font.width / 2)
+                to = to + word(_line)
+            od
+        si
+
+        _set_levels(colors: long) is
+            let ink = int(colors & 0xFFFFFFL), paper = int(colors >> 24)
+            let between = (shift: int, level: int) => (((ink >> shift) & 255) * level + ((paper >> shift) & 255) * (15 - level) + 7) / 15
+
+            for level in 0..16 do
+                write(_levels, level * 4, screen.pixel(between(16, level), between(8, level), between(0, level)))
+            od
+
+            _level_colors = colors
+        si
+    si
+si

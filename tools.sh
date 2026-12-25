@@ -211,7 +211,7 @@ build_program() {
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"
-        as --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym HEAP_PERCENT="${HEAP_PERCENT:-0}" "$file" -o "$object"
+        as -I "$root" --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym HEAP_PERCENT="${HEAP_PERCENT:-0}" "$file" -o "$object"
         objects+=("$object")
     done
 

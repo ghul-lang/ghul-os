@@ -1,0 +1,77 @@
+// Shows the console's text on the screen.
+namespace Terminals is
+    use default
+    use Fonts.FONT
+
+    // Where the fonts are in this program, as fonts.s has them.
+    @extern("", "console_fonts")
+    _fonts() -> word
+
+    /// The fewest columns that a font leaves, if there is one small enough.
+    COLUMNS: int => 160
+
+    /// Gives the largest font that leaves `COLUMNS` on a screen, or the smallest, and where it is.
+    choose_font(width: int) -> (font: FONT, address: word) is
+        use_font(at: word) -> (font: FONT, address: word) is
+            let address = Ghul.Interop.read[word](at, 0), length = int(Ghul.Interop.read[word](at, 8))
+            let bytes = [Ghul.Interop.read[ubyte](address, i) for i in 0..length] |> ARRAY()
+
+            return (FONT(bytes), address)
+        si
+
+        // The largest is first.
+        let at mut = _fonts()
+
+        while Ghul.Interop.read[word](at, 24) != 0w /\ int(Ghul.Interop.read[word](at, 16)) * COLUMNS > width do
+            at = at + 24w
+        od
+
+        use_font(at)
+    si
+
+    class SCREEN_OUTPUT(screen: Machine.Screen): Output is
+        // The fewest milliseconds between two times that it draws, so that a program that writes much isn't kept waiting.
+        BETWEEN: word static => 16w
+
+        _painter: PAINTER
+        _grid: GRID
+        _last: word
+        _is_waiting: bool
+
+        init(..) is
+            let (font, address) = choose_font(screen.width)
+
+            _painter = PAINTER(screen, font, address)
+            _grid = GRID(_painter.columns, _painter.rows)
+            _paint()
+        si
+
+        put(bytes: ubyte[]) is _grid.put(bytes) si
+
+        flush() is
+            if _is_waiting then
+                return
+            fi
+
+            let passed = Calls.milliseconds() - _last
+
+            if passed >= BETWEEN then
+                _paint()
+            else
+                _is_waiting = true
+                Concurrency.detach(_paint_later(int(BETWEEN - passed)))
+            fi
+        si
+
+        _paint_later(milliseconds: int) -> Concurrency.Future is
+            await Concurrency.sleep(milliseconds)
+            _is_waiting = false
+            _paint()
+        si
+
+        _paint() is
+            _painter.paint(_grid)
+            _last = Calls.milliseconds()
+        si
+    si
+si

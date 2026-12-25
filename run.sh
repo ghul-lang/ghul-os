@@ -50,8 +50,22 @@ machine() {
         "${disk[@]}" "${serial[@]}"
 }
 
-# The start of the file says how much there is of it, three bytes to a pixel.
+# take_picture <file>: once two that follow each other are the same, because the screen can be drawn on a little
+# after the text is on the serial port.
 take_picture() {
+    local i
+    rm -f "$1.before"
+    for ((i = 0; i < 50; i++)); do
+        take_one_picture "$1" || return
+        cmp -s "$1" "$1.before" && break
+        mv "$1" "$1.before"
+        sleep 0.3
+    done
+    rm -f "$1.before"
+}
+
+# The start of the file says how much there is of it, three bytes to a pixel.
+take_one_picture() {
     local kind width height most i
     rm -f "$1"
     echo "screendump $1" > "$out/monitor.in"
@@ -62,6 +76,7 @@ take_picture() {
         [[ "$(stat -c %s "$1")" == $((${#kind} + ${#width} + ${#height} + ${#most} + 4 + width * height * 3)) ]] && return
     done
     echo "run: no picture of the screen" >&2
+    return 1
 }
 
 # Types each text once what it waits for is on the serial port, after where the last was.

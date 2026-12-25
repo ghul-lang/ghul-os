@@ -92,8 +92,8 @@ limits what a device can write to, which the kernel doesn't use yet.
 
 The kernel gets the screen from the firmware, as an area of memory with four bytes for each pixel. It keeps the size that the firmware
 chose. A program can be lent the screen in the same way as the serial port, and then draws by writing to that memory (`src/screen.ghul`,
-`program/screen.ghul`). Some machines don't have a screen that works like this, and then there is no handle for one. No service uses the
-screen yet.
+`program/screen.ghul`). Some machines don't have a screen that works like this, and then there is no handle for one. The console
+service draws text on it.
 
 ## files
 
@@ -131,6 +131,25 @@ Ctrl-C drops the line that you are typing. Every program that was reading a line
 wait for Ctrl-C with `interrupted`. This is how the shell ends whatever is running.
 
 A line that is wider than the terminal can be drawn wrongly while you edit it.
+
+## the console on the screen
+
+If the machine has a screen, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/` that
+leaves 160 columns, or the smallest if none does. It keeps the last 1000 lines that left the top of the screen.
+
+Like other terminals, it takes escape sequences to move the cursor, clear part of the screen, and set colors, and a second screen
+for programs that use all of it. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it doesn't know.
+
+Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol, unless the cursor is in them. A program can write these to change that:
+
+| Sequence | What it does |
+| --- | --- |
+| `ESC[?9100l` | draws every character by itself |
+| `ESC[?9100h` | joins them again |
+| `ESC[?9101h` | also draws `=~`, `/\` and `\/` as ≈, ∧ and ∨ |
+| `ESC[?9101l` | stops that |
+
+The console draws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
 
 ## the shell
 

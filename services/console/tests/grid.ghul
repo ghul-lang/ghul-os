@@ -1,0 +1,168 @@
+// Writes text and sequences to a grid, and checks what it shows.
+namespace GridTests is
+    use default
+    use Fonts.FONT
+    use Fonts.Ligatures
+    use Terminals.GRID
+    use Terminals.LAID_OUT
+    use Terminals.ROW
+
+    bytes(text: string) -> ubyte[] => Text.Encoding.utf8.get_bytes(text)
+
+    // The rows with text, one to a line, with ~ for the second half of a wide character.
+    text(grid: GRID) -> string is
+        let lines = [
+            (grid.shown(r).characters |> map(c => if c == ROW.REST then "~" elif c < 0x1_0000 then "{char(c)}" else "?" fi) |> string()).trim_end() for r in 0..grid.count
+        ]
+
+        (lines |> join("/")).trim_end(['/'])
+    si
+
+    run(check: (string, string, string) -> void) is
+        let grid mut = GRID(10, 4)
+
+        shows(what: string, written: string, wanted: string, row: int, column: int) is
+            grid = GRID(10, 4)
+            grid.put(bytes(written))
+            check("grid: {what}", text(grid), wanted)
+            check("grid: {what}: the cursor", "{grid.row},{grid.column}", "{row},{column}")
+        si
+
+        shows("text", "ab\ncd", "ab/cd", 1, 2)
+        shows("return and backspace", "abc\rx\u0008\u0008y", "ybc", 0, 1)
+        shows("tab", "a\tb\tc", "a       bc", 0, 9)
+        shows("a full row doesn't start the next", "0123456789", "0123456789", 0, 9)
+        shows("the next character does", "0123456789a", "0123456789/a", 1, 1)
+        shows("a new line after a full row", "0123456789\na", "0123456789/a", 1, 1)
+        shows("a return after a full row", "0123456789\ra", "a123456789", 0, 1)
+        shows("moving after a full row", "0123456789\u001b[Da", "01234567a9", 0, 9)
+        shows("scrolling", "1\n2\n3\n4\n5\n6", "3/4/5/6", 3, 1)
+        shows("a wide character", "a界b", "a界~b", 0, 4)
+        shows("a wide character at the end", "012345678界", "012345678/界~", 1, 2)
+        shows("over half of a wide one", "界\ra", "a", 0, 1)
+        shows("over the other half", "界\u0008a", " a", 0, 2)
+        shows("a mark isn't shown", "e\u0301x", "ex", 0, 2)
+        shows("one past 16 bits", "🙂", "?~", 0, 2)
+
+        shows("to a place", "\u001b[2;3Hx\u001b[Hy", "y/  x", 0, 1)
+        shows("to a place that isn't there", "\u001b[99;99Hx", "///         x", 3, 9)
+        shows("moving", "\u001b[B\u001b[2Ca\u001b[A\u001b[3Db\u001b[4Gc\u001b[3dd", "b  c/  a/    d", 2, 5)
+        shows("clearing to the end of the row", "abcd\u001b[2D\u001b[K", "ab", 0, 2)
+        shows("clearing to the start of it", "abcd\u001b[2D\u001b[1K", "   d", 0, 2)
+        shows("clearing below", "ab\ncd\nef\u001b[2;2H\u001b[J", "ab/c", 1, 1)
+        shows("clearing above", "ab\ncd\nef\u001b[2;1H\u001b[1J", "/ d/ef", 1, 0)
+        shows("clearing all", "ab\ncd\u001b[2J", "", 1, 2)
+        shows("the second screen", "ab\u001b[?1049hcd\nef\u001b[?1049lg", "abg", 0, 3)
+        shows("the second screen twice", "ab\u001b[?1049h\u001b[?1049hcd\u001b[?1049l\u001b[?1049lg", "abg", 0, 3)
+        shows("sequences it doesn't know", "a\u001b[5;6r\u001b[?7h\u001b=\u001b(Bb\u001b]0;title\u0007c\u001b]8;;x\u001b\\d\u001b[>0qe", "abcde", 0, 5)
+        shows("a sequence in a sequence", "\u001b[3\u001b[2Cx", "  x", 0, 3)
+        shows("an enormous number", "\u001b[99999999999999999999Cx", "         x", 0, 9)
+
+        // Each byte by itself, and characters that are cut off.
+        grid = GRID(10, 4)
+        for value in bytes("é界\u001b[2;1H🙂") do grid.put([value]) od
+        grid.put([0xC3ub, 97ub, 0xFFub, 98ub])
+        check("grid: a byte at a time", text(grid), "é界~/?~ab")
+
+        scrolling(check)
+        colors(check)
+        joins(check)
+        for seed in 0..100 do anything(seed) od
+    si
+
+    scrolling(check: (string, string, string) -> void) is
+        let grid = GRID(10, 3)
+
+        after(what: string, distance: int, written: string, wanted: string) is
+            grid.scroll(distance)
+            grid.put(bytes(written))
+            check("scrolling: {what}", text(grid), wanted)
+        si
+
+        after("none yet", 5, "1\n2\n3\n4\n5", "3/4/5")
+        after("back", 1, "", "2/3/4")
+        after("writing while it is back", 0, "\n6", "2/3/4")
+        after("too far", 99, "", "1/2/3")
+        after("forward", -2, "", "3/4/5")
+        after("the second screen", 0, "\u001b[?1049ha\nb\nc\nd", "b/c/d")
+        after("the second screen doesn't scroll", 1, "", "b/c/d")
+        after("back to the first", 0, "\u001b[?1049l", "4/5/6")
+        after("which kept what it had", 1, "", "3/4/5")
+
+        for i in 0..GRID.KEPT * 2 do grid.put(bytes("\n{i}")) od
+
+        grid.scroll(GRID.KEPT * 2)
+        check("scrolling: the most rows", text(grid), "{GRID.KEPT - 3}/{GRID.KEPT - 2}/{GRID.KEPT - 1}")
+    si
+
+    colors(check: (string, string, string) -> void) is
+        has(what: string, sequence: string, ink: int, paper: int) is
+            let grid = GRID(10, 2)
+
+            grid.put(bytes("{sequence}x"))
+            check("colors: {what}", "{grid.rows[0].colors[0]:X}", "{long(ink) | (long(paper) << 24):X}")
+        si
+
+        has("none", "", GRID.INK, GRID.PAPER)
+        has("24 bits", "\u001b[38;2;1;2;3m", 0x010203, GRID.PAPER)
+        has("24 bits behind", "\u001b[48;2;1;2;3m", GRID.INK, 0x010203)
+        has("reset", "\u001b[31;42m\u001b[m", GRID.INK, GRID.PAPER)
+        has("reset with 0", "\u001b[31;42m\u001b[0m", GRID.INK, GRID.PAPER)
+        has("sixteen", "\u001b[31;44m", GRID.SIXTEEN[1], GRID.SIXTEEN[4])
+        has("bright", "\u001b[91;104m", GRID.SIXTEEN[9], GRID.SIXTEEN[12])
+        has("256", "\u001b[38;5;196;48;5;232m", 0xFF0000, 0x080808)
+        has("reversed", "\u001b[7m", GRID.PAPER, GRID.INK)
+        has("reversed and not", "\u001b[7;27m", GRID.INK, GRID.PAPER)
+        has("bold", "\u001b[1m", 0xEDEDED, GRID.PAPER)
+        has("bold and not", "\u001b[1;22m", GRID.INK, GRID.PAPER)
+        has("numbers that aren't there", "\u001b[38;2m\u001b[38m\u001b[31m", GRID.SIXTEEN[1], GRID.PAPER)
+    si
+
+    joins(check: (string, string, string) -> void) is
+        let font = FONT(IO.File.read_all_bytes("fonts/fira-code-8x16.font"))
+
+        // Which characters of the row are joined, as one letter for each run.
+        joined(what: string, written: string, cursor: int, ligatures: Ligatures, wanted: string) is
+            let grid = GRID(12, 1), laid_out = LAID_OUT(12)
+
+            grid.put(bytes(written))
+            laid_out.lay_out(grid.rows[0], font, ligatures, cursor)
+
+            let result = [
+                if cell != font.cell(max(0, grid.rows[0].characters[c])) then 'j' else '.' fi for (c, cell) in laid_out.cells |> index()
+            ] |> string()
+
+            check("joins: {what}", result, wanted)
+        si
+
+        joined("a pipe", "a |> b", -1, Ligatures.USUAL, "..jj........")
+        joined("off", "a |> b", -1, Ligatures.OFF, "............")
+        joined("one at the end", "0123456789->", -1, Ligatures.USUAL, "..........jj")
+        joined("the cursor is in it", "a |> ->", 3, Ligatures.USUAL, ".....jj.....")
+        joined("the cursor is after it", "a |> b", 4, Ligatures.USUAL, "..jj........")
+        joined("the usual ones", "=~ /\\ ->", -1, Ligatures.USUAL, "......jj....")
+        joined("all", "=~ /\\ ->", -1, Ligatures.ALL, "jj.jj.jj....")
+        joined("two colors", "|\u001b[31m> ->", -1, Ligatures.USUAL, "...jj.......")
+        joined("a wide one has the empty box", "界", -1, Ligatures.USUAL, "jj..........")
+    si
+
+    // Whatever arrives, it carries on, and the cursor is on the screen.
+    anything(seed: int) is
+        let random = Ghul.Random(seed)
+        let grid = GRID(1 + random.next(12), 1 + random.next(5))
+        let parts = ["\u001b[", "\u001b", ";", "?", "1049", "h", "l", "5", "m", "38", "2", "H", "J", "K", "界", "a", "\n", "\t", "\u0008", "A", "B", "C", "D"]
+
+        for i in 0..2000 do
+            if random.next(4) == 0 then
+                grid.put([ubyte(random.next(256))])
+            else
+                grid.put(bytes(parts[random.next(parts.count)]))
+            fi
+
+            assert grid.row >= 0 /\ grid.row < grid.count /\ grid.column >= 0 /\ grid.column < grid.columns else "seed {seed}, step {i}"
+            grid.scroll(random.next(9) - 4)
+            for r in 0..grid.count do assert grid.shown(r).characters.count == grid.columns od
+            assert grid.rows.count == grid.count
+        od
+    si
+si
