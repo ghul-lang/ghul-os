@@ -1,0 +1,164 @@
+# how ghul-os works
+
+The kernel, in `src/`, takes the machine over from the UEFI firmware. It maps memory with its own page tables, takes timer interrupts,
+and runs programs. It is ordinary ghūl, with ghūl's garbage collector and an unwinder of its own for exceptions. If something goes
+wrong in the kernel, it writes what went wrong and where to the first serial port, and stops.
+
+## programs
+
+Each program has its own memory, heap and collector, and runs without the kernel's privileges. Programs take turns of 10 ms.
+
+If a program does something that it isn't allowed to, or runs for longer than its limit, the kernel stops it, reports why, and carries
+on. The first programs are held in the kernel's image. Programs can start others from files.
+
+### starting a program
+
+A program starts another with `Programs.start` (`program/programs.ghul`). `FileSystems.load` reads the executable from a file. The
+program that starts it decides:
+
+- its arguments, a list of strings of at most 64 KB in all. The new program reads them from `Program.arguments`
+- which services it can call, and which ports it receives calls at
+- which devices it is lent
+- how much memory and time it can have
+
+The memory and time are taken from the program that starts it until the new one ends, so a program can't get more by starting others.
+
+The kernel tells a program how each one that it started ended. A program can stop those that it started, and the kernel stops any that
+are still running when it ends.
+
+### going back
+
+A program can mark its state and later go back to it (`program/marks.ghul`, and `src/marks.ghul` in the kernel). Its memory and registers
+are then as they were at the mark, and `Marks.mark` returns a second time, with the reason. A program goes back when:
+
+- it asks to
+- it ends, or the kernel would have stopped it for a fault
+- the time that it set has passed
+- the program that started it asks for that
+
+A program can also keep its changes, and then it can't go back.
+
+Going back only undoes changes to the program itself. If it wrote a file, the file stays written. The kernel closes handles that the
+program was given after the mark, and opens again those that it closed. The program doesn't get the answers to calls that it made after
+the mark. It can't make a mark while it has a device, or while it waits for an answer or for a program that it started.
+
+The kernel copies a page the first time that the program writes to it after a mark. The copies count towards the program's memory.
+`tests/time-marks` measures how long marking and going back take.
+
+## calls
+
+### from a program to the kernel
+
+A program puts a number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and runs the `syscall` instruction. The kernel
+returns the result in `rax`. The number is 256 times the version of the calls, which is 2, plus the number of the call. `src/calls.ghul` lists
+them.
+
+### from one program to another
+
+A program calls another through a handle that it was given when it was started. The call and its answer are ghūl values. `connection/` and
+`format/` turn them into bytes and back, together with descriptions of their types, so programs that were built with different versions of
+a type can still call each other. The kernel copies the bytes and doesn't read them. The kernel's part is in `src/messages.ghul`. The
+program's part is in `program/messages.ghul`, and gives the answer as a future.
+
+A program can have 32 connections to a service (`Connections.MOST_CONNECTIONS`), unless the service sets another limit, so one program
+can't use up the connections that others need. The service counts connections by the handle that they were made through. If a program
+passes its own handle on, the two share its 32.
+
+## devices
+
+The kernel finds the devices on the PCI bus, but doesn't have drivers for them. A program that starts another can lend it a device. The
+new program can then use the device's registers, and a piece of memory that the device can use too, and the kernel tells it when the device
+interrupts (`src/devices.ghul`).
+
+While a device or the serial port is lent, the program that lent it can't use it. It gets it back when the other program ends or closes its
+handle. So the first program can start the service for each device, and start a service again if it fails (`src/loans.ghul`).
+
+A device can write to any memory, so a program that has one could change any other program or the kernel. Processors have a part that
+limits what a device can write to, which the kernel doesn't use yet.
+
+## files
+
+The disk is a virtio disk, which QEMU and other virtual machines provide. `services/disk` drives it, and `services/files` keeps files on
+it.
+
+A program is given a directory, as a handle to the file service. It can use what is in that directory, and can't use anything above it. It
+can pass on a directory inside its own, either to read or to change.
+
+Changes are written to the disk after `save`, or about a second later without it. If the machine loses power, the disk has everything as it
+was at one save, and never only part of a save. Every block has a checksum, so if the disk returns wrong data, the program gets an error.
+[files/FORMAT.md](../files/FORMAT.md) describes the format.
+
+## starting the system
+
+The kernel starts one program, `services/first` (`src/system/system.ghul`). It gives that program the serial port, every device that it
+found, and a view of the executables in the kernel's image. The first program:
+
+1. starts the console, the disk and the files from the image, and lends them their devices
+2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces
+3. starts that program with the services `console` and `files`, and the memory that is left
+4. saves the disk and ends when that program ends. The machine then stops
+
+Most tests don't start the system like this. In those, the kernel starts the programs itself, so that it can check what happens to them, and
+that it has all its memory back afterwards.
+
+## typing at the console
+
+The console service lets you edit the line that you are typing. The left and right arrows, home, end, backspace and delete work as usual, and
+so do Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows go through the lines that you gave the program before. The console
+keeps them in memory, separately for each program, until the program ends. If a program reads a line with `read_line_once`, the console
+doesn't keep it.
+
+A line that is wider than the terminal can be drawn wrongly while you edit it.
+
+## the shell
+
+The shell (`shell/`) reads one line or several. If they are a call of a tool, such as `words("notes.txt", 10)`, it starts the program
+`tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool can read every file but can't change any, and it
+has 32 MB and a minute.
+
+Anything else is ghūl. The shell makes a program of it, with the compiler in `system/` on the disk, runs the program, and shows the value of
+the last expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to
+the mark after each line. Going back takes about 50 ms.
+
+Later lines can use what a line defined (`shell/session.ghul`):
+
+- **Functions and types** are added to the later programs as source.
+- **Variables** are saved to files, in the format that programs use to call each other, and later programs read them. So a later line gets a
+  copy. The shell doesn't keep a variable that can't be sent, such as a function, and reports that.
+
+If a line fails, the variables keep the values that they had before it. Changes that it made to files on the disk stay.
+
+## exceptions and faults
+
+When an exception isn't caught, the report has the calls that led to it:
+
+```text
+kernel stopped: an exception wasn't caught
+  Exception(message = no, inner_exception = null)
+  thrown at image+0x69ee  Probe.risky
+  called from image+0x5e60  Probe.tidy
+  called from image+0x2f73  kernel_main
+```
+
+`run.sh` adds the names. The kernel finds the calls, and the code that handles an exception, in the tables that the compiler writes for each
+function (`common/unwinder.ghul`). It reports faults from the processor in the same way.
+
+## building
+
+`tools.sh` finds the compiler, ghul-llvm, ghul-link and ghul-runtime, and lists the variables that you can set to use others. It uses
+`../ghul-runtime` if that is the version it needs, and `../ghul-link` if you have built it. Otherwise it downloads the releases that it names to
+`out/fetched`.
+
+A new program needs a folder with a `ghul-project.json`. In folders that hold many programs, such as `tests/programs/`, the manifest above
+them has what they share. `projects.sh` checks that every project compiles, and that every source file is in one. `test.sh` runs it too.
+
+An editor and `projects.sh` can accept a program that a build refuses:
+
+- The root project always includes `format/` and `connection/`, but a build only includes them if you set `RTTI=1`, so that programs that don't
+  use them are smaller. If a program uses them and you build it without `RTTI=1`, it doesn't compile.
+- Some sources are listed in scripts. `test.sh` lists those of ghul-link, which is in another repository, and builds some of `tests/works/` a
+  second time as programs. `compiler/tree.sh` and `shell/system.sh` list what the compiler is given on the system, which doesn't have a `ghul`
+  command to read a manifest.
+
+With `COLLECT_EVERY=1` the collector also overwrites the memory that it frees, so a reference that it missed shows up as a wrong answer.
+`tests/works/collected` allocates 1 GB, and then takes longer than the time a test is given.

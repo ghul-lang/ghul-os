@@ -1,0 +1,78 @@
+# Builds the system and boots it in QEMU, for each pull request. A private
+# repository pays for its minutes, so while this one is private the jobs run
+# only when they are started by hand.
+
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to a pull request supersedes the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  KVM: 1
+
+jobs:
+  tests:
+    name: Tests
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # The dev container's image and packages.
+    container:
+      image: buildpack-deps:trixie-scm
+      options: --device /dev/kvm
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install the tools
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends binutils ovmf qemu-system-x86
+        curl -fsSL --retry 5 https://raw.githubusercontent.com/ghul-lang/ghul-cli/main/install.sh | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Test the parts that run on Linux
+      run: |
+        files/test.sh
+        format/test.sh
+        bigint/test.sh
+        services/console/test.sh
+
+    - name: Boot each test
+      run: ./test.sh
+
+  compiler:
+    name: Compiler and shell
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: buildpack-deps:trixie-scm
+      options: --device /dev/kvm
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install the tools
+      run: |
+        apt-get update
+        apt-get install -y --no-install-recommends binutils ovmf qemu-system-x86
+        curl -fsSL --retry 5 https://raw.githubusercontent.com/ghul-lang/ghul-cli/main/install.sh | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Compile a program on the system
+      run: compiler/test.sh
+
+    # It uses the compiler that the step before built.
+    - name: Type into the shell
+      run: shell/test.sh
