@@ -44,11 +44,11 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # Choose each tool. If its variable is set, use that. Otherwise use what this computer has, if it is new enough, or
 # else install it with `ghul` or download the release below.
 LINK_VERSION=0.1.3
-# The oldest compiler that can link the lines of a session without LLVM.
-COMPILER_VERSION=97.21.0
+# The oldest compiler that compiles the lines of a session correctly with the runtime below. An older one leaves out some casts.
+COMPILER_VERSION=97.22.10
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
-RUNTIME_VERSION=64.6.0
+RUNTIME_VERSION=64.6.3
 
 # The address where every program starts. It has to be the same as in src/programs.ghul.
 PROGRAM_BASE=0x8000000000

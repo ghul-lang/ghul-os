@@ -7,17 +7,33 @@ namespace Shell is
     use Ghul.Result
     use Text.StringBuilder
 
-    class FILE_NAMES(files: FileSystems.Directory) is
-        // The calls whose arguments can be files, and which argument is a program's source.
-        CALLS: Collections.Iterable[(name: string, program: int)] static =>
-            [(name = PROGRAMS.RUN, program = 0), (name = PROGRAMS.RUN_WITH_INPUT, program = 1), (name = "edit", program = -1)]
+    /// What an argument of a call can be.
+    enum Wanted is
+        ANYTHING,
+        PROGRAM,
+        DIRECTORY,
+    si
 
-        /// Finds the path that the cursor is in, or gives null if it isn't in an argument that can be one. `start` is where the
-        /// path starts in the line. `is_program` is whether it has to be a program's source.
+    /// Completes paths.
+    class FILE_NAMES(files: FileSystems.Directory) is
+        // What an argument, counted from 0, of a call can be, or null if it isn't a path.
+        _wanted(name: string, argument: int) -> Wanted? static =>
+            case (name, argument)
+            when ("run", 0) then Wanted.PROGRAM
+            when ("run", _) then Wanted.ANYTHING
+            when ("run_with_input", 1) then Wanted.PROGRAM
+            when ("run_with_input", _) then Wanted.ANYTHING
+            when ("edit", 0) then Wanted.ANYTHING
+            when ("list", 0) then Wanted.DIRECTORY
+            else null
+            esac
+
+        /// Finds the path that the cursor is in. Returns where it starts in the line and what it can be, or null if the cursor
+        /// isn't in an argument that can be a path.
         ///
         /// - line: the line
         /// - column: the cursor's column, from 0
-        path_at(line: string, column: int) -> (start: int, is_program: bool)? static is
+        path_at(line: string, column: int) -> (start: int, wanted: Wanted)? static is
             let before = line.substring(0, column)
             let open = before.index_of('(')
 
@@ -50,16 +66,10 @@ namespace Shell is
                 return null
             fi
 
-            for call in CALLS do
-                if call.name =~ name then
-                    return (start = start, is_program = argument == call.program)
-                fi
-            od
-
-            return null
+            return if let wanted = _wanted(name, argument) then (start = start, wanted = wanted) else null fi
         si
 
-        /// Finds where the part of a path that Tab completes starts, which is after its last slash. Gives null if the cursor isn't
+        /// Returns where the part of a path that Tab completes starts, which is after its last slash, or null if the cursor isn't
         /// in a path.
         ///
         /// - line: the line
@@ -71,8 +81,8 @@ namespace Shell is
                 null
             fi
 
-        /// Gives what the part of a path before the cursor can be, as it is written in a ghūl text. A directory ends with a slash.
-        /// Only directories and ghūl files are offered for a program's source. Gives null if the cursor isn't in a path.
+        /// Returns the names that the part of a path before the cursor can be, as they are written in a string literal, or null if
+        /// the cursor isn't in a path. A directory's name ends with a slash.
         ///
         /// - line: the line
         /// - column: the cursor's column, from 0
@@ -97,7 +107,7 @@ namespace Shell is
                     for entry in ok.value do
                         if entry.is_directory then
                             result.add("{_escaped(entry.name)}/")
-                        elif !path.is_program \/ entry.name.ends_with(".ghul") then
+                        elif path.wanted == Wanted.ANYTHING \/ (path.wanted == Wanted.PROGRAM /\ entry.name.ends_with(".ghul")) then
                             result.add(_escaped(entry.name))
                         fi
                     od
@@ -111,7 +121,7 @@ namespace Shell is
             return COMPLETION_QUERY.narrow(result, typed.substring(slash + 1))
         si
 
-        // As it is written in a ghūl text.
+        // Writes a name as it is in a string literal.
         _escaped(name: string) -> string static is
             let result = StringBuilder()
 
@@ -128,7 +138,7 @@ namespace Shell is
             return result.to_string()
         si
 
-        // What a text that _escaped wrote, or the user, is.
+        // Reads what is between the quotes of a string literal.
         _unescaped(text: string) -> string static =>
             if let call = call_from("f(\"{text}\")") then call.arguments[0] else text fi
     si
