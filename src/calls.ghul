@@ -1,10 +1,11 @@
-// What programs ask the kernel for.
+// The kernel calls: what a program can ask the kernel to do. `Calls.call` describes the arguments and result of each
+// one beside the code for it.
 namespace Calls is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    // The kernel calls. A number is the version of the calls, 256 times, and which it is.
-    // A change that a program built before it would notice needs a new version.
+    // The number of each call. The low 8 bits say which call it is, and the rest is the version of the calls. A
+    // change that would break programs that are already built needs a new version.
     EXIT: word => 0x202w
     TAKE_MEMORY: word => 0x203w
     GIVE_BACK_MEMORY: word => 0x204w
@@ -27,7 +28,7 @@ namespace Calls is
     ENDING: word => 0x216w
     STOP: word => 0x217w
 
-    // 0x215 started a program with one number.
+    // 0x215 isn't used any more. It was an earlier way to start a program.
     START: word => 0x218w
     VIEW_IMAGE: word => 0x219w
     MARK: word => 0x21Aw
@@ -39,17 +40,20 @@ namespace Calls is
     MAKE_SHARED: word => 0x220w
     MAP_SHARED: word => 0x221w
 
-    // How many bytes a program has for why it couldn't load something.
+    // The length in bytes of the buffer that LOAD writes an error message to.
     WHY: word => 0x100w
 
-    /// Why a program can't write to its own memory.
+    /// The reason that the kernel reports when a program writes to a page that has to be copied for its mark, and
+    /// there isn't enough memory for the copy.
     NO_COPY: string => "there isn't enough memory to keep what it changes"
 
-    /// Does what the running program asks. Nothing it passes is trusted. A word has a sign,
-    /// so a check that a number isn't too large has to check that it isn't negative too.
-    /// interrupts.s calls this, with interrupts on.
+    /// Handles a kernel call from the running program, and returns the call's result. The assembly in `interrupts.s`
+    /// calls this, with interrupts enabled. The arguments can be any values at all, so check each one before using
+    /// it. `word` is signed, so a check for the largest value allowed also needs a check for negative numbers.
     ///
-    /// - place: where in the program the call returns to
+    /// - number: which call it is, one of the constants above
+    /// - a, b, c: the call's arguments. What they mean depends on the call
+    /// - place: the address in the program that the call returns to, for reporting errors
     @export("kernel_call")
     call(number: word, a: word, b: word, c: word, place: word) -> word is
         let program = Programs.current
@@ -57,7 +61,8 @@ namespace Calls is
         if number == EXIT then
             Programs.end(int(a))
         elif number == TAKE_MEMORY then
-            // At least `a` bytes, zeroed. Gives their address, or 0 if there aren't enough.
+            // Gives the program `a` bytes of zeroed memory, rounded up to whole pages. Returns the address, or 0 if
+            // there isn't enough memory.
             let address = program.next
 
             if a <= 0w \/ a > Programs.STACK_START - 0x1_0000w - address \/ program.add(address, a, Machine.Access.PROGRAM_READ_WRITE) == 0w then
@@ -68,26 +73,27 @@ namespace Calls is
 
             return address
         elif number == GIVE_BACK_MEMORY then
-            // All of what one TAKE_MEMORY, MAKE_SHARED or MAP_SHARED gave. Gives 1 if it was that, or 0.
+            // Frees memory from TAKE_MEMORY, MAKE_SHARED or MAP_SHARED. `a` is the address and `b` is the length,
+            // which has to be all of it. Returns 1, or 0 if the program doesn't have memory like that.
             return if a >= Programs.HEAP_START /\ a < program.next /\ program.remove(a, b) then 1w else 0w fi
         elif number == THROW_FOR_NULL then
-            // Where to carry on when a null reference is used, as if the code that used it
-            // had called there.
+            // Sets the address of the code that runs when the program uses a null reference. It runs as if the code
+            // that used the reference had called it.
             if !_allows(a, 1w, false, place) then
                 return 0w
             fi
 
             Programs.null_handler = a
         elif number == SLEEP then
-            // At least `a` milliseconds. Other programs run meanwhile.
+            // Stops the program for at least `a` milliseconds. Other programs run meanwhile.
             if a > 0w then
                 Programs.pause(a)
             fi
         elif number == MILLISECONDS then
             return Clock.milliseconds
         elif number == WAIT then
-            // Until there is an event, or for `b` milliseconds if that isn't negative. The
-            // event goes in the buffer at `a`. Gives 1 if there was one, or 0.
+            // Waits for an event, for up to `b` milliseconds, or for as long as it takes if `b` is negative. Writes
+            // the event to the buffer at `a`. Returns 1, or 0 if there wasn't one in time.
             if !_allows(a, Messages.BUFFER, true, place) then
                 return 0w
             fi
@@ -101,23 +107,24 @@ namespace Calls is
                 Programs.pause(b)
             fi
         elif number == CALL then
-            // Calls a service, with the words at `b`: a tag, and then where the bytes are, how
-            // many, where the handles are, and how many. Gives why it couldn't, or 0.
+            // Calls the service that `a` is a handle for. The five words at `b` are the tag, the address and length
+            // of the bytes, and the address and number of the handles. Returns 0, or the reason that the call
+            // couldn't be made.
             return if _allows_message(b, place) then
                 Messages.send(program, a, read[word](b, 0), read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
             else
                 0w
             fi
         elif number == REPLY then
-            // Answers the call whose handle is `a`, with the same words at `b`. The tag isn't
-            // used.
+            // Answers the call that `a` is a handle for. `b` is the same as for CALL, but the tag isn't used. Returns
+            // 0, or the reason that the call couldn't be answered.
             return if _allows_message(b, place) then
                 Messages.reply(program, a, read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
             else
                 0w
             fi
         elif number == OPEN_PORT then
-            // Gives a handle, or 0 if there are too many.
+            // Makes a port. Returns a handle for it, or 0 if the program has too many handles.
             let port = Messages.PORT()
             let handle = program.handles.add(port)
 
@@ -128,8 +135,8 @@ namespace Calls is
 
             return handle
         elif number == MAKE_SERVICE then
-            // Gives a handle for calling the port `a`, or 0. Its calls arrive with the number
-            // `b`.
+            // Makes a service for the port that `a` is a handle for. Each call to the service arrives with the number
+            // `b`. Returns a handle for the service, or 0.
             if let port: Messages.PORT = program.handles.find(a) then
                 if port.services < Messages.MOST_HANDLES then
                     let service = Messages.SERVICE(port, b)
@@ -143,12 +150,12 @@ namespace Calls is
                 fi
             fi
         elif number == CLOSE then
-            // Gives 1 if there was such a handle, or 0.
+            // Closes the handle `a`. Returns 1, or 0 if the program doesn't have it.
             return if program.handles.close(a) then 1w else 0w fi
         elif number == GIVEN then
-            // Writes the program's handle number `a`, of those it was started with, at `b`: the
-            // handle, how many bytes its name has, and those, which are at most `c`. Gives 1,
-            // or 0 if there is no such handle or the name is longer.
+            // Describes one of the handles that the program was started with. `a` is its index, from 0. At `b`, this
+            // writes the handle, the length of its name in bytes, and then the name. `c` is the length of the buffer
+            // at `b`. Returns 1, or 0 if there isn't a handle with that index or the buffer is too short.
             if !_allows(b, c, true, place) \/ c < 16w \/ a < 0w \/ a >= word(program.given.count) then
                 return 0w
             fi
@@ -169,44 +176,44 @@ namespace Calls is
 
             return 1w
         elif number == PUT_BYTES then
-            // Writes `c` bytes from `b` to the serial port, for which `a` is a handle. Gives how
-            // many it took without waiting, or -1 if there is no such handle.
+            // Writes the `c` bytes at `b` to the serial port, which `a` is a handle for. Returns how many it accepted
+            // without waiting, or -1 if the program can't use the handle.
             if !_allows(b, c, false, place) then
                 return 0w
             fi
 
             return if _serial(program, a)? then Serial.put(b, c) else -1w fi
         elif number == TAKE_BYTES then
-            // Moves what has arrived at the serial port or from the keyboard or the mouse, for which `a` is a handle, to `b`: at most
-            // `c` bytes. Gives how many, or -1 if there is no such handle. If that is less than
-            // `c`, there is an event when there is more.
+            // Takes bytes that have arrived from the serial port, the keyboard or the mouse, which `a` is a handle
+            // for. Writes at most `c` of them at `b`. Returns how many it wrote, or -1 if the program can't use the
+            // handle. If that is less than `c`, the program gets an ARRIVED event when more bytes arrive.
             if !_allows(b, c, true, place) then
                 return 0w
             fi
 
             return if let hold = _arriving(program, a) then hold.bytes.take(hold, b, c) else -1w fi
         elif number == READ_DEVICE then
-            // Four bytes, at `b`, of what the device whose handle is `a` says about itself, or -1.
+            // Returns four bytes of the description that the device `a` has of itself, starting at offset `b`, or -1.
             return if let device = _device(program, a) /\ b >= 0w /\ b < 256w then device.device.hardware.config(int(b)) else -1w fi
         elif number == MAP_DEVICE then
-            // Gives the address of the device's range of registers number `b`, or 0.
+            // Lets the program use range `b` of the registers of the device `a`. Returns the address, or 0.
             return if let device = _device(program, a) then device.map_registers(program, b) else 0w fi
         elif number == TAKE_DEVICE_MEMORY then
-            // Zeroed memory that the device `a` can use, `b` bytes of it together. Gives its address,
-            // or 0, and at `c` where the device finds it. A device has one such piece, and
-            // keeps it.
+            // Gives the program `b` bytes of zeroed memory that the device `a` can use too. Returns the address in
+            // the program, or 0, and writes the address that the device uses at `c`. A device only gets one block of
+            // memory, and keeps it.
             if !_allows(c, 8w, true, place) then
                 return 0w
             fi
 
             return if let device = _device(program, a) then device.take_memory(program, b, c) else 0w fi
         elif number == MEMORY_ALLOWED then
-            // Gives how many more bytes the program can have.
+            // Returns how many more bytes of memory the program is allowed to have.
             return program.limits.memory - program.used
         elif number == START then
-            // Starts a program, which the words at `a` describe as `Children.start` has them. Gives a
-            // handle for it, or, if it can't, how many bytes there are at `b` of why, negated. They are at
-            // most `c`.
+            // Starts a program. `Children.start` describes the ten words at `a`. Returns a handle for the new
+            // program. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
+            // bytes, and returns the length of the text as a negative number.
             if
                 !_allows(a, 80w, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
                 !_allows(read[word](a, 16), read[word](a, 24), false, place) \/ !_allows(read[word](a, 48), read[word](a, 56), false, place)
@@ -229,21 +236,22 @@ namespace Calls is
 
             return if handle != 0w then handle else -Children.explain(why, b, c) fi
         elif number == ENDING then
-            // How the program that `a` is a handle for ended, as `Children` has it.
+            // Returns how the program that `a` is a handle for ended. `Children` has the values.
             return if let child: Children.CHILD = program.handles.find(a) then child.ending else Children.IS_RUNNING fi
         elif number == STOP then
-            // Stops the program that `a` is a handle for.
+            // Ends the program that `a` is a handle for.
             if let child: Children.CHILD = program.handles.find(a) then
                 Programs.stop_soon(child.program)
             fi
         elif number == VIEW_IMAGE then
-            // Gives the address of the executables in the kernel's image, for which `a` is a handle, or 0. They
-            // can only be read, and are as `Images` has them.
+            // Lets the program read the executables in the kernel's image, which `a` is a handle for. Returns their
+            // address, or 0. `Images` describes their format.
             return if let view: Images.VIEW = program.handles.find(a) then view.map(program) else 0w fi
         elif number == MARK then
-            // Marks how the program is, to go back to for a fault, when it ends, when it asks to or after `a` milliseconds
-            // of running, unless that is 0. If it had a mark, it keeps what has changed since. This call gives what `Marks`
-            // has, and again when it goes back.
+            // Marks the program's state. It goes back to that state if it causes a fault, ends, or asks to go back,
+            // or after it has run for `a` milliseconds if `a` isn't 0. If it already had a mark, it keeps the changes
+            // that it made since. The call returns one of the values in `Marks`, and returns again when the program
+            // goes back.
             if a < 0w \/ a > 0x7FFF_FFFFw then
                 Programs.stop_for("a kernel call was given a time that it can't have", place)
                 return 0w
@@ -253,15 +261,16 @@ namespace Calls is
             program.asked_for = a
             Machine.leave_program()
         elif number == KEEP then
-            // Keeps what has changed since the program marked, so that it can't go back.
+            // Keeps the changes that the program has made since its mark, so that it can't go back.
             program.mark?.keep()
         elif number == GO_BACK then
-            // Goes back to the mark, where the program is given the low 32 bits of `a`. Gives 0 if it can't.
+            // Goes back to the mark. MARK then returns ASKED with the low 32 bits of `a`. If the program can't go
+            // back, this returns 0.
             if Programs.can_go_back then
                 Programs.go_back(Marks.ASKED | (a & 0xFFFF_FFFFw))
             fi
         elif number == SEND_BACK then
-            // Has the program that `a` is a handle for go back to its mark. Gives 1, or 0 if it has none.
+            // Makes the program that `a` is a handle for go back to its mark. Returns 1, or 0 if it can't go back.
             if let child: Children.CHILD = program.handles.find(a) then
                 if !child.program.ending? /\ child.program.mark? /\ child.program.mark.is_active then
                     child.program.mark.go_back(Marks.SENT_BACK)
@@ -269,8 +278,10 @@ namespace Calls is
                 fi
             fi
         elif number == LOAD then
-            // Loads the executable at `a`, `b` bytes long, into the program, beside what it has. Gives where it starts, or, if it
-            // can't, how many bytes there are at `c` of why, negated.
+            // Loads an executable into the running program, beside the code that it already has. `a` is the
+            // executable's address and `b` is its length. Returns the address that it starts at. If it can't be
+            // loaded, this writes the reason as text to the buffer at `c`, which has WHY bytes, and returns the
+            // length of the text as a negative number.
             if !_allows(a, b, false, place) \/ !_allows(c, WHY, true, place) then
                 return 0w
             fi
@@ -281,8 +292,9 @@ namespace Calls is
                 return -Children.explain(e.message, c, WHY)
             yrt
         elif number == MAP_SCREEN then
-            // Gives the address of the screen's pixels, for which `a` is a handle, or 0. Four words go at `b`: the width and
-            // height in pixels, how many bytes from one line to the next, and 1 if a pixel starts with red or 0 for blue.
+            // Lets the program draw on the screen, which `a` is a handle for. Returns the address of the pixels, or
+            // 0. Writes four words at `b`: the width and height in pixels, how many bytes there are from one line to
+            // the next, and 1 if a pixel's bytes start with red or 0 if they start with blue.
             if !_allows(b, 32w, true, place) then
                 return 0w
             fi
@@ -296,8 +308,9 @@ namespace Calls is
                 return device.map(program)
             fi
         elif number == MAKE_SHARED then
-            // At least `a` bytes, zeroed, that the program can share. Gives a handle, or 0 if there isn't enough memory or
-            // there are too many handles, and at `b` the address.
+            // Makes a region of `a` bytes of zeroed memory, rounded up to whole pages, that the program can share.
+            // Returns a handle for it, and writes its address at `b`. Returns 0 if there isn't enough memory or the
+            // program has too many handles.
             if !_allows(b, 8w, true, place) \/ !program.handles.has_room then
                 return 0w
             fi
@@ -308,8 +321,9 @@ namespace Calls is
                 return program.handles.add(region)
             fi
         elif number == MAP_SHARED then
-            // Has the program use the region whose handle is `a` too. Gives the address, and at `b` how many bytes it has, or 0
-            // if there is no such handle, there isn't enough memory, or no program has the region any more.
+            // Lets the program use the region that `a` is a handle for. Returns its address, and writes its length in
+            // bytes at `b`. Returns 0 if the program doesn't have the handle, if there isn't enough memory, or if
+            // every program that used the region has closed it or ended.
             if !_allows(b, 8w, true, place) then
                 return 0w
             fi
@@ -326,7 +340,8 @@ namespace Calls is
         return 0w
     si
 
-    // What a handle names, if the program can use it now: one that is lent is as if there were none.
+    // These return what a handle refers to, or null if the program can't use it now. A program can't use something
+    // while it is lent to another program.
     _serial(program: Programs.PROGRAM, handle: word) -> Serial.DEVICE? is
         if let device: Serial.DEVICE = program.handles.find(handle) /\ device.is_usable then
             return device
@@ -351,7 +366,11 @@ namespace Calls is
         return null
     si
 
-    // The same for the words that describe a message, and what they name.
+    // Checks a CALL or REPLY's five words, and the bytes and handles that they give the addresses of. Returns whether
+    // the running program can use all of them. If it can't, this stops the program.
+    //
+    // - what: the address of the five words
+    // - place: the address in the program that the call returns to
     _allows_message(what: word, place: word) -> bool is
         if !_allows(what, 40w, false, place) \/ !_allows(read[word](what, 8), read[word](what, 16), false, place) then
             return false
@@ -367,7 +386,13 @@ namespace Calls is
         _allows(read[word](what, 24), count * 8w, false, place)
     si
 
-    // Whether the running program can use memory it named. If it can't, it is stopped.
+    // Returns whether the running program can use a range of memory that it passed to a kernel call. If it can't,
+    // this stops the program.
+    //
+    // - address: the start of the range
+    // - length: its length in bytes
+    // - is_writing: whether the kernel is going to write to it
+    // - place: the address in the program that the call returns to
     _allows(address: word, length: word, is_writing: bool, place: word) -> bool is
         if length == 0w then
             return true

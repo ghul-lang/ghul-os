@@ -1,105 +1,126 @@
-// What the kernel needs from the machine it runs on. machine/<architecture>/
-// supplies the functions, most of them in assembly, and implements the traits.
-// There it also declares, in this namespace:
+// What the kernel needs from the machine that it runs on. The folder `machine/<architecture>/` has the functions
+// declared here, most of them in assembly, and the classes that implement the traits. It also has to declare these in
+// this namespace:
 //
-// - page_tables() -> PageTables: page tables with nothing mapped
-// - PROGRAMS_START, PROGRAMS_END: word: the addresses a program can use, which the kernel
-//   doesn't
-// - find_devices(tables: PageTables) -> LIST[Hardware]: the devices that a program could drive
-// - protected_page(table: word, address: word) -> word: the physical address of the page that has
-//   `address`, if `PageTables.protect` is what keeps a program from writing it, or 0. `table` is
-//   the tables' `root`
-// - allow_writing(table: word, address: word): undoes `protect` for that page, in the tables
-//   that the processor uses. Neither may allocate
-// - start_timer(tables: PageTables) -> Timer: the machine's timer, running
+// - page_tables() -> PageTables: returns page tables with nothing mapped
+// - PROGRAMS_START, PROGRAMS_END: word: the start and end of the addresses that programs can use. The kernel doesn't
+//   use them for itself
+// - find_devices(tables: PageTables) -> LIST[Hardware]: returns the devices that programs could drive
+// - protected_page(table: word, address: word) -> word: returns the physical address of the page at `address` if a
+//   program can't write to it because of `PageTables.protect`, or 0. `table` is the `root` of the page tables. This
+//   must not allocate
+// - allow_writing(table: word, address: word): undoes `protect` for the page at `address`, in the page tables that
+//   the processor is using. This must not allocate
+// - start_timer(tables: PageTables) -> Timer: starts the machine's timer, and returns it
+// - start_keyboard() -> bool: gets the keyboard ready, and returns whether there is one
+// - start_mouse() -> bool: gets the mouse ready, and returns whether there is one. Call it after `start_keyboard`
+// - take_input_byte() -> int: returns the next byte from the keyboard or the mouse, or -1. FROM_MOUSE is added to a
+//   byte from the mouse
 namespace Machine is
-    /// How a page of memory can be used. Only the kernel can use the first three kinds.
+    /// What a page of memory can be used for. Only the kernel can use pages of the first three kinds.
     enum Access is
         READ_WRITE,
         EXECUTE,
-        /// The page isn't memory but a device's registers.
+        /// The page is a device's registers, and not memory.
         DEVICE,
         PROGRAM_READ,
         PROGRAM_READ_WRITE,
         PROGRAM_EXECUTE,
         /// The page is a device's registers.
         PROGRAM_DEVICE,
-        /// The page is part of the screen. Writes can be held for a while and joined, which makes drawing much faster, and reads
-        /// are very slow.
+        /// The page is part of the screen. The processor can delay writes and combine them, which makes drawing much
+        /// faster. Reads are very slow.
         PROGRAM_SCREEN,
     si
 
-    /// The mapping from the addresses the kernel and one program use to physical memory.
+    /// Page tables, which map the addresses that the kernel and one program use to physical memory.
     trait PageTables is
-        /// Maps `length` bytes of addresses from `address` to the physical memory
-        /// from `physical`. All three are multiples of `Memory.PAGE`. An address
-        /// already mapped is mapped again.
+        /// Maps addresses to physical memory. If an address is already mapped, the new mapping replaces the old one.
+        /// The first three arguments have to be multiples of `Memory.PAGE`.
+        ///
+        /// - address: the first address to map
+        /// - physical: the physical address to map it to
+        /// - length: how many bytes to map
+        /// - access: what the pages can be used for
         map(address: word, physical: word, length: word, access: Access)
 
-        /// Makes any use of the page at `address` a fault.
+        /// Removes the mapping of the page at `address`, so that using it is a fault.
         unmap(address: word)
 
-        /// Has the processor use this mapping.
+        /// Makes the processor use these page tables.
         activate()
 
-        /// Gives page tables with the kernel's memory mapped as it is here, and no
-        /// program's.
+        /// Returns new page tables for a program. They map the kernel's memory as these do, and don't map any memory
+        /// for the program yet.
         for_program() -> PageTables
 
-        /// Whether a program can use every one of `length` bytes from `address`.
+        /// Whether a program can use all of a range of addresses. Pages that `protect` has protected still count as
+        /// writable.
+        ///
+        /// - address: the start of the range
+        /// - length: its length in bytes
+        /// - is_writing: whether the program has to be able to write there, and not only read
         allows_program(address: word, length: word, is_writing: bool) -> bool
 
-        /// What `protected_page` and `allow_writing` know them by.
+        /// What identifies these page tables to `protected_page` and `allow_writing`.
         root: word
 
-        /// Makes a write a fault in each page of `length` bytes from `address` that a program can write. `allows_program`
-        /// still says that it can. The processor may not notice until the tables are next activated.
+        /// Makes writing to a range of addresses a fault, in the pages that a program can write to. The processor
+        /// might not notice until the page tables are next activated.
+        ///
+        /// - address: the start of the range
+        /// - length: its length in bytes
         protect(address: word, length: word)
 
-        /// Makes any use of `length` bytes from `address` a fault, once the tables are next activated. Not all of them have to be mapped.
+        /// Removes the mappings in a range of addresses. Some of the addresses can be unmapped already. The processor
+        /// might not notice until the page tables are next activated.
+        ///
+        /// - address: the start of the range
+        /// - length: its length in bytes
         clear(address: word, length: word)
 
-        /// Gives back the memory of tables that `for_program` gave. The processor must not
-        /// be using them.
+        /// Frees the memory of page tables that `for_program` returned. The processor must not be using them.
         release()
     si
 
     /// A device that a program could drive.
     trait Hardware is
-        /// Which device it is, as its maker numbered it.
+        /// Which device it is: the numbers that its maker gave it.
         kind: word
 
-        /// Four bytes of what the device says about itself.
+        /// Returns four bytes of the device's description of itself, starting at `offset`.
         config(offset: int) -> word
 
-        /// Where its registers are, if it has a range of them with that number and a program can have
-        /// it, or a length of 0.
+        /// Returns the physical address and length of one of the device's ranges of registers. The length is 0 if the
+        /// device doesn't have a range with that number, or if programs can't use it.
         registers(range: int) -> (address: word, length: word)
 
-        /// Lets it use memory and interrupt. Its interrupts call `Devices.interrupted(index)`.
+        /// Lets the device use memory and interrupt the processor.
+        ///
+        /// - index: the number to pass to `Devices.interrupted` when it interrupts
         start(index: int)
 
-        /// Keeps it from both.
+        /// Stops the device from using memory and from interrupting.
         stop()
     si
 
-    /// What keeps the time. It interrupts the processor `Clock.RATE` times a second,
-    /// and calls `Clock.tick` each time.
+    /// A timer that measures time, and also interrupts the processor `Clock.RATE` times a second and calls
+    /// `Clock.tick` each time.
     trait Timer is
         /// How many microseconds have passed since the timer started.
         microseconds: word
     si
 
-    /// Lets the processor take interrupts. A handler can run between any two
-    /// instructions, so it must not allocate.
+    /// Lets the processor accept interrupts. An interrupt's handler can then run between any two instructions, so
+    /// handlers must not allocate.
     @extern("", "interrupts_on")
     interrupts_on()
 
-    /// Lets the processor take interrupts, and stops it until it has taken one.
+    /// Lets the processor accept interrupts, and waits until it has handled one.
     @extern("", "interrupts_wait")
     wait()
 
-    /// Stops the processor from taking interrupts.
+    /// Stops the processor from accepting interrupts.
     @extern("", "interrupts_off")
     interrupts_off()
 
@@ -107,59 +128,65 @@ namespace Machine is
     @extern("", "machine_clear")
     clear(address: word, length: word)
 
-    /// Has the processor accept kernel calls, and hand them to `Calls.call`.
+    /// Lets programs make kernel calls, which `Calls.call` handles.
     @extern("", "calls_on")
     calls_on()
 
-    /// Where the programs held in the kernel's image are, as `Images` has them. They have whole pages to themselves.
+    /// Returns the address of the executables in the kernel's image. `Images` describes their format. They don't
+    /// share a page with anything else.
     @extern("", "machine_programs")
     programs() -> word
 
-    /// Where the last of those pages ends.
+    /// Returns the address after the last page of the executables in the kernel's image.
     @extern("", "machine_programs_end")
     programs_end() -> word
 
-    /// Prepares to run a program from `start`, with the address and length of its arguments for its code to find.
+    /// Prepares a program to run.
     ///
-    /// - state: a page of zeroed memory, where what the processor holds for the program is
-    ///   kept while it isn't running
-    /// - thread: where its thread's own storage ends, or 0
+    /// - state: the address of a zeroed page. The program's registers are kept there while it isn't running
+    /// - start: the address to start running it at
+    /// - stack: the address that its stack grows down from
+    /// - arguments: the address of the program's arguments, which its code gets in a register
+    /// - length: their length in bytes
+    /// - thread: the end of the storage for its thread, or 0 if it doesn't have any
     @extern("", "program_state_new")
     new_program_state(state: word, start: word, stack: word, arguments: word, length: word, thread: word)
 
-    /// Runs a program from where it was, without the kernel's privileges, until
+    /// Runs a program from where it last stopped, without the kernel's privileges. Returns after something calls
     /// `leave_program`.
     @extern("", "program_enter")
     enter_program(state: word)
 
-    /// Leaves the running program once the kernel has done what it asked for, or has dealt
-    /// with its fault or the interrupt. Then `enter_program` returns.
+    /// Stops the running program once the kernel has finished what it is doing for it: a kernel call, a fault or an
+    /// interrupt. `enter_program` then returns. This itself returns at once.
     @extern("", "program_leave")
     leave_program()
 
-    /// Sets what the kernel call that a program waits in gives it.
+    /// Sets the result of the kernel call that a program is waiting in. `state` is the page that has its registers.
     set_program_result(state: word, value: word) is Ghul.Interop.write(state, RESULT * 8, value) si
 
-    /// Where a program that isn't running was.
+    /// Returns the address of the instruction that a program will run next. The program mustn't be running.
     program_place(state: word) -> word => Ghul.Interop.read[word](state, PLACE * 8)
 
-    /// Has every fault reported, from now on, by `Faults`.
+    /// Makes the processor report faults through `Faults`.
     @extern("", "faults_on")
     faults_on()
 
-    /// The address of 16 KB of zeroed memory.
+    /// Returns the address of 16 KB of zeroed memory, which is part of the kernel's image. The kernel uses it before
+    /// it has any other memory.
     @extern("", "machine_workspace")
     workspace() -> word
 
-    /// Calls a firmware function with up to five arguments, and gives its status.
+    /// Calls a function of the firmware with up to five arguments, and returns its status. 0 means that it worked.
     @extern("", "firmware_call")
     firmware_call(function: word, a: word, b: word, c: word, d: word, e: word) -> word
 
-    /// The page below the kernel's stack, which is left unmapped.
+    /// Returns the address of the page below the kernel's stack. The page isn't mapped, so a stack that grows too
+    /// large causes a fault.
     @extern("", "machine_stack_guard")
     stack_guard() -> word
 
-    /// The end of the kernel's stack, which grows down from it.
+    /// Returns the address that the kernel's stack grows down from.
     @extern("", "machine_stack_end")
     stack_end() -> word
 si
