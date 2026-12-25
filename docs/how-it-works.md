@@ -40,10 +40,24 @@ A program can also keep its changes, and then it can't go back.
 
 Going back only undoes changes to the program itself. If it wrote a file, the file stays written. The kernel closes handles that the
 program was given after the mark, and opens again those that it closed. The program doesn't get the answers to calls that it made after
-the mark. It can't make a mark while it has a device, or while it waits for an answer or for a program that it started.
+the mark. If the answer to an earlier call arrived after the mark, the kernel delivers it again. A program can't make a mark while it has a
+device, or while a program that it started is running.
 
 The kernel copies a page the first time that the program writes to it after a mark. The copies count towards the program's memory.
 `tests/time-marks` measures how long marking and going back take.
+
+### loading into a program
+
+A program can load an executable into its own memory with `Additions.load` (`program/additions.ghul`), and run it. The compiler has to make
+both as cells of one session, with the program as the first cell. `build_additions` in `tools.sh` does that. The code that is loaded uses
+the program's memory, collector, types and variables, and those of the code that was loaded before it. An exception can pass from one to the
+other.
+
+The compiler makes each executable for an address of its own. If there is already something at that address, the kernel refuses to load it, and
+the program stays as it was. A program can't unload code, but going back to a mark removes what it loaded after the mark.
+
+The first cell includes more of the runtime library than other programs do, because later cells can use any of it. Some of that library calls
+functions that this system doesn't have, such as those for sockets. If a program calls one, it stops (`machine/x86-64/session/session.s`).
 
 ## calls
 
@@ -116,17 +130,17 @@ The shell (`shell/`) reads one line or several. If they are a call of a tool, su
 `tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool can read every file but can't change any, and it
 has 32 MB and a minute.
 
-Anything else is ghūl. The shell makes a program of it, with the compiler in `system/` on the disk, runs the program, and shows the value of
-the last expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to
-the mark after each line. Going back takes about 50 ms.
+Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
+expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to the mark
+after each line. Going back takes about 50 ms.
 
-Later lines can use what a line defined (`shell/session.ghul`):
+One program runs all the lines (`shell/cells/start.ghul`). It loads each line into itself, so later lines can use the functions, types and
+variables that a line defined, including open files and functions in variables. `shell/repl/` has parts of ghūl's REPL, which work out what each
+line uses from the earlier ones (`shell/session_lines.ghul`).
 
-- **Functions and types** are added to the later programs as source.
-- **Variables** are saved to files, in the format that programs use to call each other, and later programs read them. So a later line gets a
-  copy. The shell doesn't keep a variable that can't be sent, such as a function, and reports that.
-
-If a line fails, the variables keep the values that they had before it. Changes that it made to files on the disk stay.
+The program marks its state before each line. If the line throws an exception, causes a fault, runs out of memory or takes longer than a
+minute, the program goes back to the mark. The variables then have the values that they had before the line, and later lines can't use what
+the line defined. Changes that it made to files on the disk stay.
 
 ## exceptions and faults
 

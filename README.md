@@ -8,17 +8,17 @@ also runs on the system, compiles each line:
 
 ```text
 > 6 * 7
-42
+int: 42
 > struct POINT(x: int public, y: int public)
 > double(n: int) -> int => n * 2
 > let points = [POINT(1, 2)] |> LIST(), count mut = double(20)
 > points.add(POINT(count, 4)); count = count + 1
 > "{points} {count}"
-[POINT(x = 1, y = 2), POINT(x = 40, y = 4)] 41
-> while true do od
-
-program stopped: it ran for longer than it is allowed to
-the line was stopped
+string: [POINT(x = 1, y = 2), POINT(x = 40, y = 4)] 41
+> points.clear(); while true do od
+the line took too long
+> points.count
+int: 2
 ```
 
 It runs in QEMU, and uses a serial port for the screen and the keyboard. So far it hasn't been tried on a real PC. It doesn't
