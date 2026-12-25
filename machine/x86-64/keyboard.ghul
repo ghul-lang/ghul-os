@@ -1,0 +1,117 @@
+// The PC's keyboard controller. Virtual machines have one, and many laptops. A USB keyboard needs a driver for USB.
+namespace Machine.X86_64.KeyboardController is
+    DATA: int => 0x60
+    CONTROL: int => 0x64
+
+    // In what CONTROL gives.
+    HAS_ARRIVED: int => 1
+    IS_FULL: int => 2
+    IS_MOUSE: int => 0x20
+
+    // Commands to the controller.
+    READ_SETTINGS: int => 0x20
+    WRITE_SETTINGS: int => 0x60
+    MOUSE_OFF: int => 0xA7
+    KEYBOARD_OFF: int => 0xAD
+    KEYBOARD_ON: int => 0xAE
+
+    // Settings: it interrupts, for each of the two, the two are off, and it gives the older codes for the keys.
+    INTERRUPTS: int => 3
+    BOTH_OFF: int => 0x30
+    OLDER_CODES: int => 0x40
+
+    // To the keyboard, and its answer.
+    SEND_KEYS: int => 0xF4
+    DONE: int => 0xFA
+
+    // How often to look before giving up. Looking once takes about a microsecond.
+    LONGEST: int => 100_000
+
+    // Gives whether a bit of the status became what it should be in time.
+    _wait_for(bit: int, is_set: bool) -> bool is
+        for i in 0..LONGEST do
+            if (Ports.`in(CONTROL) & bit != 0) == is_set then
+                return true
+            fi
+        od
+
+        false
+    si
+
+    _put(port: int, value: int) -> bool is
+        if !_wait_for(IS_FULL, false) then
+            return false
+        fi
+
+        Ports.out(port, value)
+        true
+    si
+
+    // The next byte, or -1 if none comes.
+    _take() -> int => if _wait_for(HAS_ARRIVED, true) then Ports.`in(DATA) else -1 fi
+
+    start() -> bool is
+        // What a port gives if nothing is there.
+        if Ports.`in(CONTROL) == 0xFF \/ !_put(CONTROL, KEYBOARD_OFF) \/ !_put(CONTROL, MOUSE_OFF) then
+            return false
+        fi
+
+        // What the firmware didn't take.
+        for i in 0..100 do
+            if Ports.`in(CONTROL) & HAS_ARRIVED != 0 then
+                Ports.`in(DATA)
+            fi
+        od
+
+        if !_put(CONTROL, READ_SETTINGS) then
+            return false
+        fi
+
+        let settings = _take()
+
+        if
+            settings < 0 \/
+            !_put(CONTROL, WRITE_SETTINGS) \/
+            !_put(DATA, ((settings & \(INTERRUPTS | BOTH_OFF)) | OLDER_CODES) | 0x20) \/
+            !_put(CONTROL, KEYBOARD_ON) \/
+            !_put(DATA, SEND_KEYS)
+        then
+            return false
+        fi
+
+        // A key can come before the answer.
+        for i in 0..10 do
+            let value = _take()
+
+            if value == DONE \/ value < 0 then
+                return value == DONE
+            fi
+        od
+
+        false
+    si
+
+    take_byte() -> int is
+        do
+            let status = Ports.`in(CONTROL)
+
+            if status & HAS_ARRIVED == 0 then
+                return -1
+            fi
+
+            let value = Ports.`in(DATA)
+
+            if status & IS_MOUSE == 0 then
+                return value
+            fi
+        od
+    si
+si
+
+namespace Machine is
+    /// Gets the keyboard ready, and gives whether there is one.
+    start_keyboard() -> bool => X86_64.KeyboardController.start()
+
+    /// Gives the next byte that the keyboard sent, or -1.
+    take_key_byte() -> int => X86_64.KeyboardController.take_byte()
+si

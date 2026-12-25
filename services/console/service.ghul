@@ -199,19 +199,30 @@ namespace Terminals is
                 count = Calls.take_bytes(device, _in, Memory.PAGE)
 
                 for i in 0..int(count) do
-                    let value = Ghul.Interop.read[ubyte](_in, i)
-
-                    if value == 3ub then
-                        _interrupt()
-                    elif _readers.count > 0 then
-                        _key(value)
-                    elif _ahead.count < EDITED_LINE.LONGEST then
-                        _ahead.enqueue(value)
-                    fi
+                    _typed_one(Ghul.Interop.read[ubyte](_in, i))
                 od
             od
 
             _flush()
+        si
+
+        /// Takes what has been typed somewhere else than at the serial port.
+        arrived(bytes: ubyte[]) is
+            for value in bytes do
+                _typed_one(value)
+            od
+
+            _flush()
+        si
+
+        _typed_one(value: ubyte) is
+            if value == 3ub then
+                _interrupt()
+            elif _readers.count > 0 then
+                _key(value)
+            elif _ahead.count < EDITED_LINE.LONGEST then
+                _ahead.enqueue(value)
+            fi
         si
 
         _key(value: ubyte) is
@@ -237,6 +248,39 @@ namespace Terminals is
         si
     si
 
+    /// Types what the keyboard sends.
+    ///
+    /// - device: the handle for the keyboard, or 0 if there is none
+    class KEYS(device: word, terminal: SHARED_TERMINAL, screen: SCREEN_OUTPUT?) is
+        _in: word
+        _keyboard: KEYBOARD
+
+        init(..) is
+            _in = Calls.take_memory(Memory.PAGE)
+            _keyboard = KEYBOARD(
+                LAYOUT.US,
+                (bytes: ubyte[]) is
+                    screen?.show_end()
+                    terminal.arrived(bytes)
+                si,
+                (count: int) is screen?.scroll(count) si
+            )
+        si
+
+        /// Takes what has arrived.
+        arrived() is
+            let count mut = if device == 0w then 0w else Memory.PAGE fi
+
+            while count == Memory.PAGE do
+                count = Calls.take_bytes(device, _in, Memory.PAGE)
+
+                for i in 0..int(count) do
+                    _keyboard.code(Ghul.Interop.read[ubyte](_in, i))
+                od
+            od
+        si
+    si
+
     _done(count: int) -> Future[Ghul.Result[int, Error]] is
         return Ghul.Result.OK(count)
     si
@@ -245,8 +289,10 @@ namespace Terminals is
         let serial = Program.handle("serial")
         let outputs = LIST[Output]([SERIAL_OUTPUT(serial)])
 
-        if let screen = Machine.screen(Program.handle("screen")) then
-            outputs.add(SCREEN_OUTPUT(screen))
+        let screen = if let screen = Machine.screen(Program.handle("screen")) then SCREEN_OUTPUT(screen) else null fi
+
+        if screen? then
+            outputs.add(screen)
         fi
 
         let terminal = SHARED_TERMINAL(serial, outputs)
@@ -256,7 +302,13 @@ namespace Terminals is
         operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
         operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
         operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
-        Events.on_arrived = () is terminal.arrived() si
+
+        let keys = KEYS(Program.handle("keyboard"), terminal, screen)
+
+        Events.on_arrived = () is
+            terminal.arrived()
+            keys.arrived()
+        si
 
         await Connections.SERVER(Program.port("port"), operations, (text: ubyte[]) is terminal.write(text) si).serve()
     si

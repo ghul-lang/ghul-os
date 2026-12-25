@@ -8,7 +8,10 @@
 #   DISK=<file> a disk for the machine, which the file has every byte of, and DISK2 a second
 #   MEMORY=<number>  megabytes of memory, 256 if this isn't given
 #   TYPE=<file>  type what the file says. Each line is what to wait for, if anything, => and what to type then,
-#                with \n and the like as printf has them. @name takes a picture of the screen, out/name.ppm
+#                with \n and the like as printf has them. @name takes a picture of the screen, out/name.ppm,
+#                and `@ a shift-b ctrl-c` presses those keys, named as QEMU's sendkey has them
+#   SCREEN=<display>  show the screen in a window, with QEMU's name for how, such as gtk or vnc=:1. Type in the window, or
+#                with KEYBOARD=1 at the serial port too
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${OUT:-$here/out}"
@@ -42,7 +45,7 @@ fi
 # with disable-legacy=off has another number.
 machine() {
     timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
-        -machine "q35,accel=$accelerator" -m "${MEMORY:-256}" -display none -net none -no-reboot \
+        -machine "q35,accel=$accelerator" -m "${MEMORY:-256}" -display "${SCREEN:-none}" -net none -no-reboot \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \
@@ -79,6 +82,12 @@ take_one_picture() {
     return 1
 }
 
+# press <key>...
+press() {
+    local key
+    for key in "$@"; do echo "sendkey $key 20" > "$out/monitor.in"; sleep 0.1; done
+}
+
 # Types each text once what it waits for is on the serial port, after where the last was.
 type_from() {
     local line wait text at=0 found
@@ -91,14 +100,14 @@ type_from() {
             sleep 0.1
         done
         at=$((at + ${found%%:*} + ${#wait}))
-        if [[ "$text" == @* ]]; then take_picture "$out/${text#@}.ppm"; else printf "$text"; fi
+        if [[ "$text" == "@ "* ]]; then press ${text#@ }; elif [[ "$text" == @* ]]; then take_picture "$out/${text#@}.ppm"; else printf "$text"; fi
     done < "$1"
 
     # Until the machine stops, since the end of its input may mean something.
     while [[ -e "$out/typing" ]]; do sleep 0.1; done
 }
 
-if [[ "${KEYBOARD:-}" == 1 ]]; then
+if [[ "${KEYBOARD:-}" == 1 || ( -n "${SCREEN:-}" && -z "${TYPE:-}" ) ]]; then
     machine 0
     status=$?
 elif [[ -n "${TYPE:-}" ]]; then

@@ -92,8 +92,11 @@ limits what a device can write to, which the kernel doesn't use yet.
 
 The kernel gets the screen from the firmware, as an area of memory with four bytes for each pixel. It keeps the size that the firmware
 chose. A program can be lent the screen in the same way as the serial port, and then draws by writing to that memory (`src/screen.ghul`,
-`program/screen.ghul`). Some machines don't have a screen that works like this, and then there is no handle for one. The console
-service draws text on it.
+`program/screen.ghul`). Some machines don't have a screen that works like this, and on those the program can't get a handle for
+one. The console service draws text on it.
+
+The kernel looks for a PC's keyboard controller, which virtual machines and many laptops have. A program that is lent the keyboard gets the
+codes of the keys that are pressed and released (`src/keyboard.ghul`). The kernel can't use a USB keyboard.
 
 ## files
 
@@ -109,8 +112,8 @@ was at one save, and never only part of a save. Every block has a checksum, so i
 
 ## starting the system
 
-The kernel starts one program, `services/first` (`src/system/system.ghul`). It gives that program the serial port, the screen, every
-device that it found, and a view of the executables in the kernel's image. The first program:
+The kernel starts one program, `services/first` (`src/system/system.ghul`). It gives that program the serial port, the screen, the
+keyboard, every device that it found, and a view of the executables in the kernel's image. The first program:
 
 1. starts the console, the disk and the files from the image, and lends them their devices
 2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces
@@ -137,8 +140,8 @@ A line that is wider than the terminal can be drawn wrongly while you edit it.
 If the machine has a screen, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/` that
 leaves 160 columns, or the smallest if none does. It keeps the last 1000 lines that left the top of the screen.
 
-Like other terminals, it takes escape sequences to move the cursor, clear part of the screen, and set colors, and a second screen
-for programs that use all of it. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it doesn't know.
+Like other terminals, it accepts escape sequences that move the cursor, clear part of the screen, and set colors. It also has a second
+screen for programs that use all of it. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it doesn't know.
 
 Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol, unless the cursor is in them. A program can write these to change that:
 
@@ -148,6 +151,10 @@ Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol, unless t
 | `ESC[?9100h` | joins them again |
 | `ESC[?9101h` | also draws `=~`, `/\` and `\/` as ≈, ∧ and ∨ |
 | `ESC[?9101l` | stops that |
+
+You can type at the keyboard as well as at the serial port. The console turns each key into the bytes that a terminal sends for it
+(`services/console/keyboard.ghul`), with the layout of a keyboard from the United States. Shift with page up or page down scrolls half a
+screen.
 
 The console draws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
 

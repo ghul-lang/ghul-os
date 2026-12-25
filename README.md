@@ -22,8 +22,8 @@ the line was interrupted, and what it did was undone
 int: 2
 ```
 
-It runs in QEMU, and shows its text on the screen and on a serial port. You type at the serial port. So
-far it hasn't been tried on a real PC. It doesn't have networking or graphics, and it uses one processor.
+It runs in QEMU, and shows its text on the screen and on a serial port. You type at the keyboard or the
+serial port. So far it hasn't been tried on a real PC. It doesn't have networking or graphics, and it uses one processor.
 
 ## what you need
 
@@ -67,6 +67,8 @@ DISK=out/shell.img MEMORY=2048 KEYBOARD=1 KVM=1 ./run.sh
 
 The first command takes several minutes, because it builds the ghūl compiler as a program for the system. That needs about 5 GB of
 memory. If you don't have access to `/dev/kvm`, leave out `KVM=1`.
+
+To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
 Then type some ghūl:
 

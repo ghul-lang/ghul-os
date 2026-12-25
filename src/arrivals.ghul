@@ -1,0 +1,89 @@
+// Bytes that arrive at the machine by themselves, such as what is typed. They come in the timer's interrupt, and are kept
+// here until a program takes them. The kernel only passes them on.
+namespace Arrivals is
+    use Ghul.Internal.ATOMICS
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Programs.PROGRAM
+
+    /// The right to use something that bytes arrive from.
+    ///
+    /// - reads: whether the owner is told of what arrives, and can take it
+    class HOLD(lender: Loans.HOLD?, bytes: BYTES, reads: bool): Loans.HOLD abstract is
+        super(lender)
+
+        /// What arrives.
+        bytes: BYTES
+
+        // Whether the owner has been told of what has arrived since it last took everything.
+        is_told: bool public
+
+        begin() is
+            is_told = false
+
+            if reads then
+                bytes.reader = self
+            fi
+        si
+
+        end() is
+            if bytes.reader == self then
+                bytes.reader = null
+            fi
+        si
+    si
+
+    /// What has arrived from one place and hasn't been taken.
+    class BYTES is
+        // A page that is used round and round. The interrupt only moves `_end`, and what takes it only `_start`.
+        _held: word
+        _start: word field
+        _end: word field
+
+        /// The one whose program is told of what arrives: the last to begin that reads.
+        reader: HOLD? public
+
+        init() is _held = Memory.take_page() si
+
+        /// Whether there is room for another.
+        has_room: bool => _end - ATOMICS.load(_start ref) < Memory.PAGE
+
+        /// Keeps a byte. Called in the timer's interrupt, and only if there is room.
+        add(value: int) is
+            write(_held + _end % Memory.PAGE, 0, ubyte(value))
+            ATOMICS.store(_end ref, _end + 1w)
+        si
+
+        /// Tells the program that reads if something has arrived.
+        tell() is
+            if let hold = reader then
+                if !hold.is_told /\ ATOMICS.load(_end ref) != _start then
+                    hold.is_told = true
+                    hold.owner?.tell(Messages.EVENT(Messages.ARRIVED, null, null, 0w, Messages.BODY(0w, 0w), []))
+                fi
+            fi
+        si
+
+        /// Moves at most `length` bytes of what has arrived to memory of the running program, and gives
+        /// how many. If that is less than `length`, the program is told when there is more.
+        take(hold: HOLD, address: word, length: word) -> word is
+            let count mut = 0w
+
+            if reader != hold then
+                return 0w
+            fi
+
+            while count < length /\ ATOMICS.load(_end ref) != _start do
+                write(address + count, 0, read[ubyte](_held + _start % Memory.PAGE, 0))
+                ATOMICS.store(_start ref, _start + 1w)
+                count = count + 1w
+            od
+
+            if count < length then
+                hold.is_told = false
+            fi
+
+            count
+        si
+    si
+si

@@ -1,0 +1,52 @@
+// Gives the keyboard's codes to what turns them into bytes, and checks those.
+namespace KeyboardTests is
+    use default
+    use Terminals.KEYBOARD
+    use Terminals.LAYOUT
+
+    run(check: (string, string, string) -> void) is
+        // `+` before a code is for a key that is held, `-` for one that is let go, and `*` for one that is after 0xE0.
+        types(what: string, codes: string, wanted: string) is
+            let typed = LIST[ubyte]()
+            let keyboard = KEYBOARD(LAYOUT.US, (bytes: ubyte[]) is typed.add_range(bytes) si, (count: int) is typed.add_range(Text.Encoding.utf8.get_bytes("<{count}>")) si)
+
+            for part in codes.split([' ']) do
+                let is_second = part.starts_with("*")
+                let rest = if is_second then part.substring(1) else part fi
+                let code = ubyte(rest.trim_start(['+', '-']) |> reduce(0, (sum, digit) => sum * 16 + "0123456789ABCDEF".index_of(digit)))
+
+                let send = (value: ubyte) is
+                    if is_second then keyboard.code(0xE0ub) fi
+                    keyboard.code(value)
+                si
+
+                if !rest.starts_with("-") then send(code) fi
+                if !rest.starts_with("+") then send(code | 0x80ub) fi
+            od
+
+            check("keyboard: {what}", Text.Encoding.utf8.get_string(typed |> ARRAY()), wanted)
+        si
+
+        types("letters", "1E 30 2E", "abc")
+        types("Shift", "+2A 1E 02 1A 1B 28 -2A 1E", "A!{{}}\"a")
+        types("the right Shift", "+36 2B 35 -36 2B 35", "|?\\/")
+        types("both Shifts", "+2A +36 -2A 1E -36 1E", "Aa")
+        types("capitals", "3A 1E 02 +2A 1E 02 -2A 3A 1E", "A1a!a")
+        types("Control", "+1D 1E 2E 1A 0C -1D 1E", "\u0001\u0003\u001b\u001fa")
+        types("Control with nothing for it", "+1D 02 33 -1D", "")
+        types("the right Control", "*+1D 2E *-1D 2E", "\u0003c")
+        types("Alt", "+38 30 0E -38", "\u001bb\u001b\u007f")
+        types("the right Alt, which US keyboards don't use", "*+38 30 *-38 30", "b")
+        types("Return, Tab, Backspace and Escape", "1C 0F +2A 0F -2A 0E +1D 0E -1D 01", "\r\t\u001b[Z\u007f\u0017\u001b")
+        types("arrows", "*48 *50 *4D *4B *47 *4F", "\u001b[A\u001b[B\u001b[C\u001b[D\u001b[H\u001b[F")
+        types("arrows with others", "+1D *4B *4D -1D +2A *48 -2A", "\u001b[1;5D\u001b[1;5C\u001b[1;2A")
+        types("what a keyboard sends for an arrow while Shift is held", "+2A *-2A *48 *+2A -2A 1E", "\u001b[1;2Aa")
+        types("named keys", "*52 *53 *49 *51 +1D *53 -1D", "\u001b[2~\u001b[3~\u001b[5~\u001b[6~\u001b[3;5~")
+        types("scrolling", "+2A *49 *51 -2A", "<1><-1>")
+        types("function keys", "3B 3E 3F 44 57 58 +2A 3B 3F -2A", "\u001bOP\u001bOS\u001b[15~\u001b[21~\u001b[23~\u001b[24~\u001b[1;2P\u001b[15;2~")
+        types("numbers on the right", "47 4C 52 53 *35 37 4A 4E *1C", "750./*-+\r")
+        types("numbers on the right that move", "45 47 4B 53 45 47", "\u001b[H\u001b[D\u001b[3~7")
+        types("Pause", "+E1 +1D +45 +E1 +9D +C5 1E", "a")
+        types("keys it doesn't know", "*5B 46 *5D 70 1E", "a")
+    si
+si
