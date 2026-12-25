@@ -1,19 +1,26 @@
-// Lets a program mark how it is, and go back to that. Until then nobody can write to its pages without the
-// kernel, which first keeps a copy of each one. Going back puts the copies back, takes away what the program
-// was given since, and has it carry on from where it marked, with the reason.
+// Lets a program mark its state, and later go back to it.
 //
-// What it did outside itself isn't undone: files, text, and calls that it made. Those calls aren't answered
-// any more. What is in memory that it shares stays as it is, because others use that too. It is told again how a call went that it had made before it marked. A handle that it passed on for good stays gone.
+// After a program makes a mark, its pages are write-protected. The first write to a page is a fault. The kernel
+// handles it by keeping a copy of the page and then letting the program write to it. To go back, the kernel restores
+// the copies, takes away memory and handles that the program was given after the mark, and restores its registers.
+// The program then continues from the kernel call that made the mark, which returns the reason for going back.
 //
-// After going back, the kernel still keeps track of which pages are written, but keeps no copies. So a program
-// that marks again soon has only those to visit, and not all that it has.
+// Only the program itself goes back. Files that it wrote, text that it printed and calls that it made stay as they
+// are, and it doesn't get the answers to calls that it made after the mark. If it received the answer to an earlier
+// call after the mark, it receives that answer again. Memory that it shares isn't restored, because other programs
+// use it too. A handle that it passed on, and no longer had, isn't returned.
+//
+// After a program goes back, or keeps its changes, the kernel still records which pages the program writes, but
+// doesn't copy them. The next mark then only has to protect those pages, and not every page that the program has.
 namespace Marks is
     use Ghul.Interop.read
     use Ghul.Interop.write
     use Programs.PROGRAM
 
-    // What marking gives a program: MARKED, or NO_MEMORY or IS_BUSY if it can't mark. When it goes back it is given
-    // one of the others, which is why. EXITED and ASKED have a number in their low 32 bits.
+    // What the MARK kernel call returns. When a program makes a mark, the call returns MARKED, or NO_MEMORY or
+    // IS_BUSY if it couldn't. When the program goes back, the call returns again with one of the others, which is the
+    // reason. EXITED and ASKED have a number in their low 32 bits: the exit status, or the number that the program
+    // chose.
     MARKED: word => 0w
     NO_MEMORY: word => -1w
     IS_BUSY: word => -2w
@@ -23,59 +30,72 @@ namespace Marks is
     OUT_OF_TIME: word => 0x4_0000_0000w
     SENT_BACK: word => 0x5_0000_0000w
 
-    // What a program has asked for that is done once it isn't running.
+    // What a program has asked for that the kernel can only do once the program isn't running.
     NOTHING: int => 0
     MARK_IT: int => 1
 
-    // A page that says which pages were written starts with the address of the next such page, and how many
-    // are in this one. Then it has three words for each: its address in the program, where it is, and where the
-    // copy is, or 0 if there is none.
+    // The kernel keeps its record of the pages that were written in pages of its own. The first word of each is the
+    // address of the next one, and the second is how many entries it has. From FIRST there are up to MOST entries, of
+    // ENTRY bytes each. An entry has three words: the page's address in the program, its physical address, and the
+    // physical address of its copy, or 0 if there isn't a copy.
     FIRST: word => 16w
     ENTRY: word => 24w
     MOST: word => 170w
 
-    /// The time from one mark of a program's to the next.
+    /// Identifies a period in a program's life. A new period starts when the program makes a mark and when it goes
+    /// back to one. Each call to a service records the period that it was made in, so the kernel can tell whether the
+    /// program has since gone back to before the call.
     class SINCE is
-        /// Whether it went back to the start of it.
+        /// Whether the program went back to the start of this period.
         is_undone: bool public
 
         init() is si
     si
 
+    /// A program's mark, and what the kernel needs to go back to it. A program has at most one, and uses it again for
+    /// each new mark.
+    ///
+    /// - program: the program
     class MARK(program: PROGRAM) is
-        /// Whether the program can go back to it. It can once.
+        /// Whether the program can go back to the mark. After it goes back once, or keeps its changes, it has to make
+        /// a new mark.
         is_active: bool
 
-        // What the machine knows the program's tables by.
+        // The `root` of the program's page tables.
         _tables: word
 
-        // The registers, in a page.
+        // The address of a page with a copy of the program's registers at the mark.
         _state: word
+
+        // Where the program handled null references at the mark, or 0.
         _null_handler: word
 
-        // Memory from here to the stack was given since.
+        // The address that the program's next memory was going to have at the mark. Memory from here up to the stack
+        // was added after it.
         _next: word
 
-        // What the program gave back since.
+        // Memory that the program had at the mark and has given back since. It can't be freed while the program can
+        // go back.
         _removed: Collections.LIST[Programs.PIECE]
         _removed_views: Collections.LIST[Shared.VIEW]
 
-        // What was loaded since, which is below `_next`.
+        // Memory for executables that the program has loaded since the mark. It is at the addresses that the
+        // executables ask for, which are below `_next`.
         _loaded: Collections.LIST[Programs.PIECE]
 
-        // What it has been told since of calls that it had made, and of ports that it had.
+        // Events that the program has received since the mark, and has to receive again if it goes back.
         _told: Collections.LIST[Messages.EVENT]
 
-        // How many of its calls it didn't know the result of.
+        // How many of the program's calls were still waiting for a result at the mark.
         _unanswered: int
 
-        // The latest page of those that say what was written, or 0.
+        // The address of the newest page of the record of written pages, or 0 if there isn't one.
         _written: word
 
-        // When it goes back, by the program's own time, or 0.
+        // When the program has to go back, in microseconds of its own running time, or 0 if it doesn't have a limit.
         _until: word
 
-        /// Whether a page couldn't be written because there was no memory for its copy.
+        /// Whether a write failed because there wasn't enough memory for the page's copy or for the record of it.
         is_refused: bool
 
         init(..) is
@@ -88,12 +108,13 @@ namespace Marks is
             program.tables.protect(Programs.STACK_START, Programs.STACK_SIZE)
         si
 
-        /// Whether it has run for longer than it was to before going back.
+        /// Whether the program has run for longer than the time that it set when it made the mark.
         is_late: bool => is_active /\ _until != 0w /\ program.time > _until
 
-        /// Marks how the program is now, which isn't running. If there was a mark, what has changed since is kept.
+        /// Marks the program's state as it is now. If the program could go back to an earlier mark, it keeps its
+        /// changes since then. The program mustn't be running.
         ///
-        /// - milliseconds: how long the program can run before it goes back, or 0 for as long as it likes
+        /// - milliseconds: how long the program can run before it goes back, or 0 for no limit
         renew(milliseconds: word) is
             keep()
             _end_written(false)
@@ -119,7 +140,8 @@ namespace Marks is
             is_active = true
         si
 
-        /// Keeps what has changed, so that the program can't go back.
+        /// Keeps the program's changes since the mark, so that it can't go back. The kernel frees the copies, and the
+        /// memory that the program has given back.
         keep() is
             if is_active then
                 is_active = false
@@ -130,9 +152,10 @@ namespace Marks is
             fi
         si
 
-        /// Takes note of something that the program has to be told again if it goes back.
+        /// Records an event that the program has to receive again if it goes back.
         was_told(event: Messages.EVENT) is _told.add(event) si
 
+        // Drops the events that were recorded for the program to receive again.
         _drop_told() is
             for event in _told do
                 if event.kind == Messages.ANSWERED then
@@ -145,14 +168,20 @@ namespace Marks is
             _told.clear()
         si
 
-        /// Takes note of pieces of memory with an executable that the program has loaded beside itself.
+        /// Records the memory for an executable that the program has loaded.
         was_loaded(pieces: Collections.Iterable[Programs.PIECE]) is
             _loaded.add_range(pieces)
         si
 
+        // Whether the memory is for an executable that the program has loaded since the mark.
         _was_loaded(piece: Programs.PIECE) -> bool => _loaded |> Ghul.Pipes.any(p => p.address == piece.address)
 
-        /// Has the program, which isn't running, be as it was, but for `reason` as what marking gives it.
+        /// Puts the program's memory, registers and handles back to how they were at the mark. The program mustn't be
+        /// running. When it next runs, it continues from the kernel call that made the mark, which returns `reason`
+        /// this time. A program can go back to a mark only once.
+        ///
+        /// - reason: why it went back: ASKED or EXITED, with a number in the low 32 bits, or FAULTED, OUT_OF_TIME or
+        ///   SENT_BACK
         go_back(reason: word) is
             is_active = false
 
@@ -221,8 +250,9 @@ namespace Marks is
             Machine.set_program_result(program.state, reason)
         si
 
-        /// Has memory that the program gives back stay its own until the changes are kept, if it had it when it marked.
-        /// Gives whether it does.
+        /// Called when the program gives back memory. If the program had the memory at the mark and can still go
+        /// back, this keeps the memory for it and returns true. Otherwise it returns false, and the caller has to
+        /// free the memory.
         holds(piece: Programs.PIECE) -> bool is
             if !is_active \/ piece.address >= _next \/ _was_loaded(piece) then
                 return false
@@ -232,7 +262,7 @@ namespace Marks is
             true
         si
 
-        /// The same for a region that the program shares.
+        /// The same, for a shared region that the program closes.
         holds(view: Shared.VIEW) -> bool is
             if !is_active \/ view.address >= _next then
                 return false
@@ -242,8 +272,10 @@ namespace Marks is
             true
         si
 
-        /// Lets the program write a page, whose address this has, if marking is what stopped it. The program's tables are in use.
-        /// It is called for a fault, so it must not allocate.
+        /// Lets the program write to the page at `address`, after recording the page and copying it if the program
+        /// can go back. Returns whether the program can write there now. If it returns false, either the mark isn't
+        /// why the page is protected, or there isn't enough memory and `is_refused` is true. The program's page
+        /// tables must be in use. The fault handler calls this, so it must not allocate.
         allow(address: word) -> bool is
             let physical = Machine.protected_page(_tables, address)
 
@@ -287,7 +319,8 @@ namespace Marks is
             true
         si
 
-        // A page for a copy, or 0. The copies count as the program's memory.
+        // Returns the address of a page for a copy, or 0 if there isn't enough memory. The copies count towards the
+        // program's memory limit.
         _take() -> word is
             let result = if program.used + Memory.PAGE > program.limits.memory \/ Memory.free < Programs.RESERVE then 0w else Memory.take_unset_page() fi
 
@@ -300,12 +333,15 @@ namespace Marks is
             result
         si
 
+        // Frees a copy.
         _give_back(page: word) is
             Memory.give_back_run(page, Memory.PAGE)
             program.used = program.used - Memory.PAGE
         si
 
-        // Has a write to any page that was written be noticed again, and forgets which they were.
+        // Protects every written page again, and frees the copies and the record.
+        //
+        // - is_undone: whether to restore the pages from their copies first
         _end_written(is_undone: bool) is
             while _written != 0w do
                 let next = read[word](_written, 0)
@@ -333,6 +369,7 @@ namespace Marks is
             is_refused = false
         si
 
+        // Frees the copies. The record of which pages were written stays.
         _drop_copies() is
             let page mut = _written
 
@@ -351,6 +388,7 @@ namespace Marks is
             od
         si
 
+        // Frees the memory that the program has given back since the mark.
         _give_back_removed() is
             for piece in _removed do
                 Memory.give_back_run(piece.physical, piece.length)
@@ -366,7 +404,7 @@ namespace Marks is
             _removed_views.clear()
         si
 
-        /// Gives back its memory, when the program has ended.
+        /// Frees everything that the mark has. Called when the program has ended.
         release() is
             is_active = false
             _drop_copies()
@@ -384,11 +422,14 @@ namespace Marks is
         si
     si
 
-    // The running program's mark, or null. It is here for what deals with a fault.
+    // The mark of the running program, or null if it hasn't made one. It is here, and not only in the program,
+    // because the fault handler uses it.
     running: MARK? public
 
-    /// Lets the running program write a page that it has marked, whose address this is, and gives whether it can now.
-    /// interrupts.s calls this for a fault, on a stack of its own, so it must not allocate.
+    /// Handles a fault from the running program writing to a protected page. Returns 1 if the program can write there
+    /// now, or 0. The assembly in `interrupts.s` calls this on a separate stack, so it must not allocate.
+    ///
+    /// - address: the address that the program wrote to
     @export("marks_allow")
     _allow(address: word) -> int is
         if let mark = running then
@@ -398,11 +439,15 @@ namespace Marks is
         fi
     si
 
-    /// Whether the running program couldn't write a page because there was no memory for its copy.
+    /// Whether the running program couldn't write to a page because there wasn't enough memory for its copy.
     is_refused: bool => if let mark = running then mark.is_refused else false fi
 
-    /// Has the kernel be able to write to memory of the running program, which it is allowed to. Gives whether there was
-    /// enough memory for the copies.
+    /// Called before the kernel writes to the running program's memory. It copies the protected pages there and lets
+    /// them be written, as if the program had written to them. Returns false if there isn't enough memory for the
+    /// copies. The caller has already checked that the program can write to the memory.
+    ///
+    /// - address: the address of the memory
+    /// - length: its length in bytes
     prepare(address: word, length: word) -> bool is
         if let mark = running then
             let page mut = address / Memory.PAGE * Memory.PAGE
@@ -419,8 +464,10 @@ namespace Marks is
         true
     si
 
-    /// Whether a program, which isn't running, can mark: MARKED, or why not. It can't while a program that it started runs,
-    /// whose memory comes out of its own, or while it has a device, which writes memory without the processor.
+    /// Whether a program can make a mark now. Returns MARKED if it can, or the reason that it can't. A program can't
+    /// make one while a program that it started is running, because that program's memory is part of its own. It also
+    /// can't while it has a device, because a device writes to memory without causing a fault. The program mustn't be
+    /// running.
     why_not(program: PROGRAM) -> word =>
         if program.handles.has_any(t => _is_busy(t)) then
             IS_BUSY
@@ -430,6 +477,7 @@ namespace Marks is
             MARKED
         fi
 
+    // Whether a program that has this handle can't make a mark.
     _is_busy(thing: Messages.Thing) -> bool =>
         if let child: Children.CHILD = thing then
             !child.program.ending?
@@ -439,7 +487,11 @@ namespace Marks is
             false
         fi
 
-    /// Marks a program, which isn't running, and gives it MARKED, or why it can't be.
+    /// Makes a mark for a program that has asked for one, and sets the result of its kernel call: MARKED, or the
+    /// reason that it couldn't make one. The program mustn't be running.
+    ///
+    /// - program: the program
+    /// - milliseconds: how long the program can run before it goes back, or 0 for no limit
     mark(program: PROGRAM, milliseconds: word) is
         let why = why_not(program)
 
