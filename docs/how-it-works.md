@@ -191,7 +191,7 @@ A line that is wider than the terminal can be drawn wrongly while you edit it.
 A program can take the keyboard to itself, as an editor does (`take_keys` in `services/console/terminal.ghul`). It then gets every key,
 Ctrl-C included, and nothing that you type is shown unless the program writes it. The console keeps what other programs write until the
 program gives the keyboard back or ends. It also puts the cursor and colors back, and leaves the screen for programs that use all of it. If
-the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it.
+the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it. The shell asks for Ctrl-C to always be a key.
 
 `IO.Keyboard` of the runtime library works this way in a program that has `library/keys/` among its sources.
 

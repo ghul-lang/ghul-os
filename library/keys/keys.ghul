@@ -28,24 +28,9 @@ namespace LibraryKeys is
         _is_ended = false
     si
 
-    /// Called if the console takes the keyboard back, which it does for a control-C if the program hasn't read a key for a while.
-    /// If this gives true, the program gets the keyboard again, with control-C as the next key. Without it the input has ended, and
-    /// `IO.Keyboard` can't read any more.
-    on_lost: (() -> bool)?
-
-    // Goes on after the console took the keyboard back, or ends the input. What was typed before control-C is dropped.
-    _lost() is
-        _terminal = null
-
-        if let goes_on = on_lost /\ goes_on() then
-            _units!.clear()
-            _bytes!.clear()
-            _take()
-            _units!.enqueue('\u0003')
-        else
-            _is_ended = true
-        fi
-    si
+    /// Whether control-C is a key for the program however long it doesn't read any. Without this, the console takes the keyboard
+    /// back for a control-C if the program hasn't read a key for 2 seconds, and the input has ended. Set it before a key is read.
+    keeps_control_c: bool
 
     // How many bytes the character has that starts with this one.
     _length(first: ubyte) -> int =>
@@ -84,7 +69,7 @@ namespace LibraryKeys is
 
             case _terminal!.read_keys(left).result
             when ok: Result.OK[Terminals.TypedKeys, Connections.Error] then _add(ok.value.bytes)
-            when failed: Result.ERROR[Terminals.TypedKeys, Connections.Error] then _lost()
+            when failed: Result.ERROR[Terminals.TypedKeys, Connections.Error] then _is_ended = true
             esac
 
             if left == 0 then
@@ -104,7 +89,7 @@ namespace LibraryKeys is
         try
             let terminal = Terminals.connect(Program.service("console")).result
 
-            if terminal? /\ terminal!.take_keys().result? then
+            if terminal? /\ terminal!.take_keys(keeps_control_c).result? then
                 _terminal = terminal!
             fi
         catch e: Ghul.Exception
