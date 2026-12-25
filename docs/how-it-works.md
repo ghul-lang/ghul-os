@@ -261,12 +261,12 @@ If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts
 has 32 MB and a minute.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) with the console's screen and keys
-(`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and no limit on its time.
+(`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and its time isn't limited.
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
-type, and can use the screen. It can change files, but can only use the directory that its source is in. It can have 512 MB, and no limit on
-its time. Press Ctrl-C to stop it, or to stop the compiler. If the program ends with a status other than 0, the shell shows it.
+type, and can use the screen. It can change files, but can only use the directory that its source is in. It can have 512 MB, and its time
+isn't limited. Press Ctrl-C to stop it, or to stop the compiler. If the program ends with a status other than 0, the shell shows it.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
 
@@ -285,9 +285,10 @@ uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the libr
 If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
 stays, and later lines can use what it defined.
 
-The program marks its state before each line. If the line causes a fault, uses all of the stack or memory, calls `exit` or takes longer than a
-minute, with the time that it waits for you to type, or you press Ctrl-C, the program goes back to the mark. The variables then have the values that they had before the line, and later
-lines can't use what the line defined. Changes that it made to files on the disk stay.
+The program marks its state before each line. The program goes back to the mark if the line causes a fault, uses all of the stack or memory,
+calls `exit` or takes longer than a minute, or if you press Ctrl-C. The minute includes the time that the line waits for you to type. The
+variables then have the values that they had before the line, and later lines can't use what the line defined. Changes that it made to files
+on the disk stay.
 
 If a line declares a type again, earlier functions and variables go on using the type as it was. The shell lists those that do.
 
@@ -313,9 +314,9 @@ function (`common/unwinder.ghul`). It reports faults from the processor in the s
 
 ## building
 
-`tools.sh` finds the compiler, ghul-llvm, ghul-link and ghul-runtime, and lists the variables that you can set to use others. It uses
-`../ghul-runtime` if that is an unchanged checkout of the release that it names, and `../ghul-link` if you have built it. Otherwise it
-downloads the releases that it names to `out/fetched`. To use another version of the runtime, set `GHUL_RUNTIME`.
+`tools.sh` finds the compiler, ghul-llvm, ghul-link and ghul-runtime, and lists the variables that you can set to use other versions of
+them. It uses `../ghul-runtime` if that is an unchanged checkout of the release that it names, and `../ghul-link` if you have built it.
+Otherwise it downloads the releases that it names to `out/fetched`.
 
 A new program needs a folder with a `ghul-project.json`. In folders that hold many programs, such as `tests/programs/`, the manifest above
 them has what they share. `projects.sh` checks that every project compiles, and that every source file is in one. `test.sh` runs it too.
