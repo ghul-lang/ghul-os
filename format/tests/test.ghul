@@ -1,4 +1,4 @@
-// Tests of the format. It runs on Linux: see format/test.sh.
+// Tests of the message format. They run on Linux: use format/test.sh.
 namespace Old is
     use Ghul.MAYBE
     use default
@@ -34,10 +34,10 @@ namespace Old is
         numbers: LIST[int?] public, bytes: LIST[ubyte] public, things: LIST[Thing] public
     );
 
-    // Passed beside the bytes.
+    // A handle, which is passed separately from the bytes.
     @reflected()
     class Thing(name: string public);
-    // Only the lists that a described type has can be reflected.
+    // Reflection only knows the LIST types that a type with @reflected() has as members.
     @reflected()
     class Lists(a: LIST[string] public, b: LIST[int] public, c: LIST[Empty] public);
 
@@ -53,7 +53,7 @@ namespace New is
     use Ghul.MAYBE
     use default
 
-    // The order is another one, and there is one the old one doesn't have.
+    // This version has its variants in a different order, and has one more.
     @reflected()
     union Style is
         COLOR(blue: ubyte, green: ubyte, red: ubyte, alpha: ubyte?);
@@ -90,10 +90,11 @@ namespace Tests is
         fi
     si
 
-    // A Thing stands for what the kernel passes beside the bytes.
+    // A Thing is used as the type of a handle.
     types() -> TYPES => TYPES(typeof Old.Thing)
 
-    /// Writes a value as one type, and reads it as another, through descriptions in bytes.
+    /// Writes a value as one type and reads it as another. The description goes through bytes, as it does between
+    /// programs.
     convert(value: object, to: Ghul.Type) -> Ghul.Result[object?, Error] => convert(value, value.get_type(), to)
 
     convert(value: object, by: Ghul.Type, to: Ghul.Type) -> Ghul.Result[object?, Error] is
@@ -137,7 +138,7 @@ namespace Tests is
         same("most", Old.Scalars(true, 127b, 255ub, 32767s, 65535us, 2147483647, 4294967295u, 9223372036854775807L, 18446744073709551615ul, word(9L), uword(18446744073709551615ul), 3.4e38s, 1.0 / 3.0, 'z'))
         same("not a number", Old.Scalars(true, 1b, 1ub, 1s, 1us, 1, 1u, 1L, 1ul, 1w, 1uw, single(0.0 / 0.0), 1.0 / 0.0, 'z'))
 
-        // Text of every length of character, and half of a pair on its own.
+        // Characters of each length in UTF-8, and half of a surrogate pair by itself.
         let half = Text.StringBuilder()
 
         half.append(char(0xD800))
@@ -151,8 +152,8 @@ namespace Tests is
         od
     si
 
-    /// Bytes that aren't UTF-8: a character in more bytes than it needs, one that starts in the
-    /// middle, one that stops early, and ones that are too large.
+    /// Tests bytes that aren't UTF-8: a character with more bytes than it needs, one that starts in the middle, one
+    /// that ends early, and some that are too large.
     not_text() is
         for text in [
             [0xC0ub, 0x80ub], [0xE0ub, 0x80ub, 0x80ub], [0xF0ub, 0x80ub, 0x80ub, 0x80ub], [0x80ub], [0xE2ub, 0x82ub],
@@ -167,8 +168,8 @@ namespace Tests is
     si
 
     differences() is
-        // Fields in another order, one the reader doesn't know, one the writer doesn't, and
-        // variants in another order.
+        // The fields and variants are in a different order. The reader doesn't have one of the fields, and the writer
+        // doesn't have another.
         check("a line", convert(line(), typeof New.Line)!, "Line(title = null, style = Style.COLOR(blue = 3, green = 2, red = 1, alpha = null), text = ghūl 🙂)")
         check("plain", convert(Old.Style.PLAIN, typeof Old.Style, typeof New.Style)!, "Style.PLAIN")
         check("an unknown variant", convert(Old.Style.BLINKING(3), typeof Old.Style, typeof New.Style), failed(Error.UNKNOWN("BLINKING")))
@@ -186,7 +187,7 @@ namespace Tests is
         check("a map", isa Ghul.Result.ERROR[int, Error](t.add(typeof MAP[string, int])), "true")
         check("too deep", "{convert(tree(101), typeof Old.Tree, typeof Old.Tree)}".contains("nested more than"), "true")
 
-        // Nothing says that this could be null.
+        // The type isn't optional, so a null can't be sent.
         let arguments = LIST[object?]()
 
         arguments.add(null)
@@ -196,8 +197,7 @@ namespace Tests is
         check("null", "{convert(nameless, typeof Old.Named)}".contains("it is null"), "true")
     si
 
-    /// Changes every byte in several ways, and leaves out the end. Whatever comes of it has to be a
-    /// value or an error.
+    /// Changes each byte in several ways, and cuts off the end. Reading the result has to return a value or an error.
     damage(what: string, bytes: ubyte[], read: (ubyte[]) -> bool) is
         let good mut = 0
         let bad mut = 0
@@ -233,7 +233,7 @@ namespace Tests is
         damage("a value", bytes, b => plan.read(step, b, handles)?)
         from.operation[Old.Line, int]("write")!
 
-        // What a damaged description says is used as well.
+        // If the damaged description can still be read, use it to read a value.
         damage("a description", from.description.to_bytes(), b => (
             let got = DESCRIPTION.from_bytes(b)
 
@@ -250,11 +250,11 @@ namespace Tests is
         ))
     si
 
-    /// A few bytes that ask for a lot.
+    /// Tests short messages that ask for a very large amount of data.
     hostile() is
         let to = WRITER()
 
-        // Four billion empty records.
+        // A list of four billion empty records.
         let from = types()
         let number = from.add(typeof LIST[Old.Empty])!
         let plan = PLAN(from.description, types())
@@ -263,7 +263,7 @@ namespace Tests is
         to.put(0xFFFF_FFFFul, 4)
         check("many of nothing", "{plan.read(step, to.bytes, [])}".contains("too many values"), "true")
 
-        // A record that has itself in it twice, and takes no bytes, as something to skip.
+        // A record that contains itself twice and doesn't take any bytes, in a field that has to be skipped.
         let theirs = DESCRIPTION()
         let twice = LIST[FIELD]()
 
@@ -281,7 +281,7 @@ namespace Tests is
 
         check("itself twice", isa Ghul.Result.ERROR[object?, Error](other.read(by, [], [])), "true")
 
-        // Types inside each other, further than ours go.
+        // Types that are more levels deep than the format allows.
         let chain = DESCRIPTION()
 
         for i in 0..5000 do

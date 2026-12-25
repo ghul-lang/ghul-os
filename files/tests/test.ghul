@@ -1,5 +1,5 @@
-// Tests of files on a disk, on Linux: what is kept, what is left when the power goes off at any
-// moment, and what is made of damage.
+// Tests of the file system, on Linux: what is kept, what is left if the power goes off at any moment, and what
+// happens if the disk is damaged.
 use default
 use Concurrency.Future
 use Files.BLOCK
@@ -20,9 +20,9 @@ check(what: string, is_right: bool) is
     fi
 si
 
-/// Remembers what was written and when it was flushed.
+/// A disk in memory that keeps a log of what was written, and of each flush.
 class RECORDER(under: Files.MEMORY_BLOCKS): Files.Blocks is
-    /// A flush has no bytes.
+    /// The log. A flush is an entry without any bytes.
     log: LIST[(start: long, bytes: LIST[ubyte])]
 
     init(..) is log = LIST[(start: long, bytes: LIST[ubyte])]() si
@@ -32,7 +32,7 @@ class RECORDER(under: Files.MEMORY_BLOCKS): Files.Blocks is
     read(start: long, count: int) -> Future[Result[LIST[ubyte], Files.Error]] => under.read(start, count)
 
     write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Files.Error]] is
-        // One block at a time, since the power can go off between two.
+        // Log each block separately, because the power can go off between two.
         for i in 0..bytes.count / BLOCK do
             log.add((start + long(i), bytes.get_range(i * BLOCK, BLOCK)))
         od
@@ -46,7 +46,7 @@ class RECORDER(under: Files.MEMORY_BLOCKS): Files.Blocks is
     si
 si
 
-/// What there should be: a file's bytes, or null for a directory, by path.
+/// What the files should be, by path: the bytes of a file, or null for a directory.
 class MODEL is
     files: MAP[string, LIST[ubyte]?]
 
@@ -67,7 +67,7 @@ si
 
 empty(blocks: int) -> LIST[ubyte] => repeat(0ub, blocks * BLOCK) |> LIST()
 
-/// Gives how a volume differs from what there should be, or null.
+/// Returns how a volume is different from what it should be, or null if it isn't.
 difference(volume: VOLUME, model: MODEL) -> Future[string?] is
     let seen mut = 0
     let waiting = LIST[ENTRY]([volume.root])
@@ -115,13 +115,14 @@ difference(volume: VOLUME, model: MODEL) -> Future[string?] is
     return if seen == model.files.count then null else "{model.files.count - seen} things are missing" fi
 si
 
-/// Whether something wasn't done because the disk is full.
+/// Whether an operation failed because the disk is full.
 is_full[T](result: Result[T, Files.Error]) -> bool =>
     if let failed: Result.ERROR[T, Files.Error] = result then isa Files.Error.FULL(failed.error) else false fi
 
-/// Does something at random to both, and gives what differs in how it went, or null.
+/// Does the same random operation to a volume and to the model of it. Returns how the results are different, or null
+/// if they aren't.
 ///
-/// - longest: how far into a file it writes
+/// - longest: how far into a file to write
 change(volume: VOLUME, model: MODEL, random: Ghul.Random, longest: int) -> Future[string?] is
     let some = model.files.keys |> LIST()
     let old = if some.count == 0 then "/none" else some[random.next(some.count)] fi
@@ -238,7 +239,7 @@ change(volume: VOLUME, model: MODEL, random: Ghul.Random, longest: int) -> Futur
     null
 si
 
-/// Many changes, and now and then the disk is opened again.
+/// Makes many random changes, and opens the disk again from time to time.
 random_changes(seed: int, blocks: int, count: int, longest: int) -> Future is
     let random = Ghul.Random(seed)
     let disk = Files.MEMORY_BLOCKS(empty(blocks))
@@ -260,7 +261,7 @@ random_changes(seed: int, blocks: int, count: int, longest: int) -> Future is
         if random.next(40) == 0 then
             let room = volume.room
 
-            // Sometimes without a save, and then what the last one saved is there.
+            // Sometimes don't save first. The disk then has to have what was there at the last save.
             if random.next(2) == 0 then
                 (await volume.save())!
                 saved = model.copy()
@@ -282,7 +283,7 @@ random_changes(seed: int, blocks: int, count: int, longest: int) -> Future is
 
     check("{seed}, at the end: {why}", !why?)
 
-    // Everything can be removed, and then nearly all of the disk is free.
+    // Removing everything has to work, and make nearly all of the disk free.
     while model.files.count > 0 do
         for path in model.files.keys |> LIST() do
             if model.under(path).count == 0 then
@@ -300,16 +301,16 @@ random_changes(seed: int, blocks: int, count: int, longest: int) -> Future is
     check("{seed}: the same when opened", (await VOLUME.open(disk))!.room == empty.room)
 si
 
-/// Turns the power off after every write, with some of those that weren't flushed lost.
+/// Tests turning the power off after every write. Some of the writes since the last flush are then lost.
 power(seed: int) -> Future is
     let random = Ghul.Random(seed)
-    // On the small ones blocks are soon used again.
+    // On a small disk, blocks are soon used again.
     let blocks = [256, 100, 80][seed % 3]
     let disk = RECORDER(Files.MEMORY_BLOCKS(empty(blocks)))
     let volume = (await VOLUME.create(disk))!
     let model = MODEL()
 
-    // How long the log was when each was saved.
+    // How long the log was after each save.
     let saved = LIST[(at: int, model: MODEL)]([(disk.log.count, model.copy())])
 
     for i in 0..12 do
@@ -345,7 +346,7 @@ power(seed: int) -> Future is
 
             for w in since do
                 if random.next(3) > 0 then
-                    // Perhaps only its beginning.
+                    // Sometimes only the start of the block was written.
                     put(left, w.start, if random.next(4) == 0 then w.bytes.get_range(0, 512 * random.next(8)) else w.bytes fi)
                 fi
             od
@@ -371,7 +372,7 @@ put(to: LIST[ubyte], start: long, bytes: LIST[ubyte]) is
     od
 si
 
-/// Damages a disk in one place at a time. Whatever is read is right or an error.
+/// Damages a disk in one place at a time. Reading a file then has to return the right bytes or an error.
 damage() -> Future is
     let random = Ghul.Random(5)
     let disk = Files.MEMORY_BLOCKS(empty(400))
@@ -402,7 +403,7 @@ damage() -> Future is
                 let different = await difference(found.value, model)
 
                 if let why = different then
-                    // The header before, or something that couldn't be read.
+                    // This is allowed if the disk opened with its previous header, or if it says that something is damaged.
                     if why.contains("DAMAGED") \/ found.value.why_read_only? \/ i < 2 then "noticed" else "wrong: {why}" fi
                 else
                     "as it was"
@@ -419,7 +420,7 @@ damage() -> Future is
     check("damage was noticed", results.contains_key("noticed"))
 si
 
-/// A disk that is full, and other things that can't be done.
+/// Tests a full disk, and other operations that have to fail.
 limits() -> Future is
     let disk = Files.MEMORY_BLOCKS(empty(300))
     let volume = (await VOLUME.create(disk))!
@@ -441,7 +442,7 @@ limits() -> Future is
     check("{written} bytes fit", written > long(230 * BLOCK))
     (await volume.save())!
 
-    // Rewriting needs free blocks, but removing always works.
+    // Writing over a file needs free blocks, but removing one always works.
     check("removed when full", (await volume.remove(volume.root, "big"))?)
     check("not free before a save", volume.room < 100_000L)
     (await volume.save())!
@@ -468,7 +469,7 @@ limits() -> Future is
     check("a long name", again.make(again.root, "{repeat('é', 127) |> string()}x", false)?)
     check("a bad range", !(await again.read(found, -1L, 5))? /\ !(await again.write(found, 0x7FFF_FFFF_FFFF_FFFFL, piece))?)
 
-    // Another version.
+    // Test a disk from another version of the format.
     for (at, what) in [(12, "nothing"), (16, "read")] do
         let bytes = LIST(disk.bytes)
 
@@ -489,7 +490,7 @@ limits() -> Future is
     check("no files", "{await VOLUME.open(Files.MEMORY_BLOCKS(empty(100)))}".contains("DAMAGED"))
 si
 
-/// What was saved isn't written over before the next save, however little room there is.
+/// Tests that the blocks of the last save aren't written over before the next one, even if there is very little room.
 overwritten() -> Future is
     let disk = Files.MEMORY_BLOCKS(empty(400))
     let volume = (await VOLUME.create(disk))!
@@ -513,7 +514,7 @@ si
 
 cant_be_written(volume: VOLUME) -> bool => !volume.make(volume.root, "new", false)? /\ VOLUME.find(volume.root, "sparse")?
 
-/// How fast it is, without a disk.
+/// Measures how fast the file system is, with a disk in memory.
 timed() -> Future is
     let volume = (await VOLUME.create(Files.MEMORY_BLOCKS(empty(8192))))!
     let file = volume.make(volume.root, "file", false)!

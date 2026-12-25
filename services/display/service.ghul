@@ -1,4 +1,4 @@
-// The display service. It has the screen, and the keyboard and the mouse go to what is in front.
+// The display service. It shares the screen between programs, and sends what the user does to the view in front.
 namespace Displays is
     use default
     use Concurrency.Future
@@ -7,35 +7,43 @@ namespace Displays is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// The most views at once. Each takes as much memory as its picture.
+    /// How many views there can be. Each takes as much memory as its picture.
     MOST_VIEWS: int => 4
 
-    /// The most that is kept for a program that doesn't ask for its input. What comes after that is dropped.
+    /// How many inputs to keep for a program that doesn't ask for them. Later ones are dropped.
     MOST_INPUTS: int => 256
 
+    /// Returns a result that is ready.
     done[T](value: T) -> Future[Ghul.Result[T, Error]] is
         return Ghul.Result.OK(value)
     si
 
+    /// Returns an error.
     fail[T](why: string) -> Future[Ghul.Result[T, Error]] is
         return Ghul.Result.ERROR(Error.FAILED(why))
     si
 
-    /// What one program shows.
+    /// A view, in the service.
     ///
-    /// - x, y: where on the screen it is
+    /// - client: the connection that opened it
+    /// - region: the memory that its picture is in
+    /// - x, y: where its top left corner is on the screen
     class SHOWN(client: CLIENT, region: Shared.REGION, size: Size, x: int, y: int) is
+        /// How many bytes there are from the start of one line of the picture to the next.
         line: int => size.width * 4
 
         _inputs: LIST[Input]
+
+        // The call that is waiting for input, or null.
         _waiting: Future[Ghul.Result[Inputs, Error]]?
 
         init(..) is _inputs = LIST[Input]() si
 
+        /// Adds something that the user did.
         add(input: Input) is
             let last = if _inputs.count > 0 then _inputs[_inputs.count - 1] else null fi
 
-            // Only where the pointer is now matters.
+            // If the pointer moves several times, only its last position matters.
             if last? /\ isa Input.POINTER_MOVE(last) /\ isa Input.POINTER_MOVE(input) then
                 _inputs[_inputs.count - 1] = input
             elif _inputs.count < MOST_INPUTS then
@@ -45,7 +53,7 @@ namespace Displays is
             _give()
         si
 
-        // Gives what there is to whoever waits for it.
+        // Answers the call that is waiting, if there is input for it.
         _give() is
             if let waiting = _waiting /\ _inputs.count > 0 then
                 let inputs = _inputs
@@ -56,6 +64,7 @@ namespace Displays is
             fi
         si
 
+        /// Waits for input. Only one call can wait at a time.
         inputs() -> Future[Ghul.Result[Inputs, Error]] is
             if _waiting? then
                 return Ghul.Result.ERROR(Error.FAILED("the program waits for input already"))
@@ -70,15 +79,18 @@ namespace Displays is
         si
     si
 
+    /// The screen, and the views on it.
     class SHARED_DISPLAY(screen: Machine.Screen) is
-        // In the order in which they were opened.
+        // The views, in the order that they were opened, and the one in front.
         _views: LIST[SHOWN]
         _front: SHOWN?
 
-        // It is shown once the mouse has moved, until a key is pressed.
+        // The mouse's pointer. It appears when the user moves the mouse or presses a button, and disappears when they
+        // press a key.
         _pointer: POINTER
 
-        // What was in front when each key or button that is held was pressed.
+        // For each key or button that is held, the view that was in front when it was pressed. A button has a
+        // negative number.
         _pressed_in: MAP[int, SHOWN]
 
         init(..) is
@@ -88,6 +100,7 @@ namespace Displays is
             _clear()
         si
 
+        // Makes the whole screen black.
         _clear() is
             for y in 0..screen.height do
                 let line = screen.address + word(y) * word(screen.line)
@@ -98,7 +111,7 @@ namespace Displays is
             od
         si
 
-        // Copies part of a view to the screen.
+        // Copies part of a view to the screen, without the parts of `area` that are outside its picture.
         _copy(view: SHOWN, area: Area) is
             let left = max(area.x, 0), right = min(area.x + min(area.width, view.size.width), view.size.width)
             let top = max(area.y, 0), bottom = min(area.y + min(area.height, view.size.height), view.size.height)
@@ -128,6 +141,7 @@ namespace Displays is
             fi
         si
 
+        // Brings a view to the front. If it is null, there isn't a view, and the screen is black.
         _bring(view: SHOWN?) is
             if view == _front then
                 return
@@ -151,8 +165,10 @@ namespace Displays is
             fi
         si
 
+        // Returns the view that a connection opened, or null.
         _of(client: CLIENT) -> SHOWN? => _views |> find(v => v.client == client)
 
+        /// Opens a view, for the "open" operation. A width or height of 0 is that of the screen.
         open(client: CLIENT, size: Size) -> Future[Ghul.Result[Opened, Error]] is
             let width = if size.width == 0 then screen.width else size.width fi
             let height = if size.height == 0 then screen.height else size.height fi
@@ -180,6 +196,7 @@ namespace Displays is
             return Ghul.Result.OK(Opened(width, height, view.line, screen.has_red_first, Messages.SERVICE(region.handle)))
         si
 
+        // Removes a view whose connection has ended.
         _close(view: SHOWN) is
             _views.remove(view)
             view.region.close()
@@ -189,6 +206,7 @@ namespace Displays is
             fi
         si
 
+        /// Shows part of a view, for the "show" operation.
         show(client: CLIENT, area: Area) -> Future[Ghul.Result[int, Error]] is
             let view = _of(client)
 
@@ -203,13 +221,14 @@ namespace Displays is
             return Ghul.Result.OK(0)
         si
 
+        /// Waits for input, for the "inputs" operation.
         inputs(client: CLIENT) -> Future[Ghul.Result[Inputs, Error]] is
             let view = _of(client)
 
             return if view? then await view.inputs() else await fail[Inputs]("the connection has no view") fi
         si
 
-        /// Takes a key that was pressed or released.
+        /// Handles a key that was pressed or released.
         ///
         /// - number: which key of the keyboard it is
         add(input: Input, number: int) is
@@ -235,6 +254,7 @@ namespace Displays is
             _pressed(number, _ => input)
         si
 
+        // Sends something that was pressed to the view in front, and remembers which view that was.
         _pressed(number: int, input: (SHOWN) -> Input) is
             if let front = _front then
                 _pressed_in[number] = front
@@ -242,8 +262,10 @@ namespace Displays is
             fi
         si
 
+        // Sends a release to the view that was in front when the key or button was pressed. Another view can be in
+        // front now.
         _released(number: int, input: (SHOWN) -> Input) is
-            // Something else can be in front by now.
+            // There isn't a view here if none was open when the key or button was pressed.
             if _pressed_in.contains_key(number) then
                 let view = _pressed_in[number]
 
@@ -252,7 +274,7 @@ namespace Displays is
             fi
         si
 
-        /// Takes how far the mouse moved.
+        /// Handles a movement of the mouse.
         move(right: int, down: int) is
             _pointer.move(right, down)
 
@@ -261,9 +283,9 @@ namespace Displays is
             fi
         si
 
-        /// Takes a button that was pressed or released.
+        /// Handles a button that was pressed or released.
         press(button: int, is_down: bool) is
-            // Keys have positive numbers.
+            // Use a negative number, so that it isn't the same as a key's.
             if is_down then
                 _pointer.show()
                 _pressed(-button, view => Input.POINTER_DOWN(_pointer.x - view.x, _pointer.y - view.y, button))
@@ -273,13 +295,14 @@ namespace Displays is
         si
     si
 
+    /// Shares the screen that the program was given as "screen", and answers calls until its port is closed.
     run() -> Future is
         let display = SHARED_DISPLAY(Machine.screen(Program.handle("screen"))!)
         let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.add(input, number))
         let mouse = MOUSE((right, down) => display.move(right, down), (button, is_down) => display.press(button, is_down))
         let page = Calls.take_memory(Memory.PAGE)
 
-        // Gives each byte that has arrived to `use_it`.
+        // Calls `use_it` with each byte that has arrived from a device.
         take(device: word, use_it: (ubyte) -> void) is
             let count mut = Memory.PAGE
 
