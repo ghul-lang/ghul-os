@@ -16,7 +16,8 @@ int: 42
 > "{points} {count}"
 string: [POINT(x = 1, y = 2), POINT(x = 40, y = 4)] 41
 > points.clear(); while true do od
-the line took too long
+^C
+the line was interrupted, and what it did was undone
 > points.count
 int: 2
 ```

@@ -122,6 +122,9 @@ so do Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows go throu
 keeps them in memory, separately for each program, until the program ends. If a program reads a line with `read_line_once`, the console
 doesn't keep it.
 
+Ctrl-C drops the line that you are typing. Every program that was reading a line gets the error `Terminals.INTERRUPTED`. A program can also
+wait for Ctrl-C with `interrupted`. This is how the shell ends whatever is running.
+
 A line that is wider than the terminal can be drawn wrongly while you edit it.
 
 ## the shell
@@ -138,9 +141,14 @@ One program runs all the lines (`shell/cells/start.ghul`). It loads each line in
 variables that a line defined, including open files and functions in variables. `shell/repl/` has parts of ghūl's REPL, which work out what each
 line uses from the earlier ones (`shell/session_lines.ghul`).
 
-The program marks its state before each line. If the line throws an exception, causes a fault, runs out of memory or takes longer than a
-minute, the program goes back to the mark. The variables then have the values that they had before the line, and later lines can't use what
-the line defined. Changes that it made to files on the disk stay.
+If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
+stays, and later lines can use what it defined.
+
+The program marks its state before each line. If the line causes a fault, uses all of the stack or memory, calls `exit` or takes longer than a
+minute, or you press Ctrl-C, the program goes back to the mark. The variables then have the values that they had before the line, and later
+lines can't use what the line defined. Changes that it made to files on the disk stay.
+
+If a line declares a type again, earlier functions and variables go on using the type as it was. The shell lists those that do.
 
 ## exceptions and faults
 
