@@ -15,11 +15,10 @@ mkdir -p "$out"
 OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
-# Each line with the time since the start, which is only for whoever reads it.
-OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" 2>&1 \
-    | tr -d '\r' | while IFS= read -r line; do echo "$EPOCHREALTIME $line"; done > "$out/timed" || true
+# run.sh keeps all that was written in serial. What the editor leaves on the terminal is compared, not each step of the typing.
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log" 2>&1 || true
 
-sed 's/^[^ ]* //' "$out/timed" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' > "$out/shown"
+LC_ALL=C awk -f "$here/shown.awk" "$out/log" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' > "$out/shown"
 diff "$root/tests/shell/lines-expected" "$out/shown" || { echo "failed: shell/test.sh"; exit 1; }
 "$root/files/image.sh" "$out/disk.img" check
 echo "passed: shell/test.sh"

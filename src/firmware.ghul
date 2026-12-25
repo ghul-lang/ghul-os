@@ -1,15 +1,16 @@
-// The part of UEFI the kernel uses, to take the machine over from the firmware.
+// The parts of UEFI that the kernel uses while it takes the machine over from the firmware.
 namespace Firmware is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    // Offsets in the system table and in the table of boot services.
+    // Offsets in UEFI's tables. BOOT_SERVICES is in the system table, and the others are in the table of boot
+    // services.
     BOOT_SERVICES: int => 96
     GET_MEMORY_MAP: int => 56
     EXIT_BOOT_SERVICES: int => 232
     LOCATE_PROTOCOL: int => 320
 
-    // Offsets in the workspace: four values, then the memory map.
+    // Offsets in `Machine.workspace`, where `leave` keeps four values and then the memory map.
     MAP_SIZE: int => 0
     MAP_KEY: int => 8
     ENTRY_SIZE: int => 16
@@ -17,9 +18,11 @@ namespace Firmware is
     MAP: int => 32
     MAP_CAPACITY: int => 16384 - MAP
 
+    // How many times `leave` tries.
     ATTEMPTS: int => 4
 
-    // Offsets in what the firmware has about its graphics, in the mode that is set, and in what describes that.
+    // Offsets in UEFI's structures for graphics. MODE is in the graphics protocol, MODE_ABOUT, MODE_ADDRESS and
+    // MODE_LENGTH are in its mode structure, and the rest are in the information about the mode.
     MODE: int => 24
     MODE_ABOUT: int => 8
     MODE_ADDRESS: int => 24
@@ -29,29 +32,36 @@ namespace Firmware is
     ABOUT_FORMAT: int => 12
     ABOUT_LINE: int => 32
 
-    /// The physical address of the screen's pixels, four bytes each, or 0 if the machine doesn't have a screen that
-    /// can be drawn on.
+    /// The physical address of the screen's pixels, with four bytes for each, or 0 if the machine doesn't have a
+    /// screen that can be drawn on.
     screen: word
 
-    /// How many bytes the screen has, which can be more than its lines take.
+    /// How many bytes of memory the screen has. This can be more than its lines take.
     screen_length: word
 
-    /// The screen's size in pixels.
+    /// The width of the screen in pixels.
     screen_width: int
+
+    /// The height of the screen in pixels.
     screen_height: int
 
-    /// How many bytes there are from one line of the screen to the next.
+    /// How many bytes there are from the start of one line of pixels to the start of the next.
     screen_line: int
 
-    /// Whether a pixel's first byte is red. Otherwise that is blue. Then green comes, and the other of the two.
+    /// The order of the bytes in a pixel: red, green and blue if this is true, or blue, green and red if it is false.
+    /// The fourth byte isn't used.
     screen_has_red_first: bool
 
-    /// Finds the screen, which only the firmware knows how to. It stays as it is after `leave`.
+    /// Finds the screen, and sets the `screen` properties. If the machine doesn't have a screen that can be drawn on,
+    /// they stay 0. Call this before `leave`, because it asks the firmware. The screen goes on working after that.
+    ///
+    /// - system_table: the address of the UEFI system table
     find_screen(system_table: word) is
         let services = read[word](system_table, BOOT_SERVICES)
         let space = Machine.workspace()
 
-        // The number of the firmware's graphics, 9042a9de-23dc-4a38-96fb-7aded080516a, and where it says it is.
+        // UEFI's identifier for its graphics protocol, 9042a9de-23dc-4a38-96fb-7aded080516a, and then a place for the
+        // firmware to write the protocol's address.
         write(space, 0, 0x4A38_23DC_9042_A9DEw)
         write(space, 8, 0x6A51_80D0_DE7A_FB96w)
         write(space, 16, 0w)
@@ -69,7 +79,8 @@ namespace Firmware is
         let line = read[int](about, ABOUT_LINE)
         let format = read[int](about, ABOUT_FORMAT)
 
-        // Any other format has its pixels some other way, or can only be drawn on by asking the firmware.
+        // In the other formats, the colors are at other bits of the pixel, or the pixels can only be changed by
+        // calling the firmware.
         if format < 0 \/ format > 1 \/ width <= 0 \/ height <= 0 \/ line < width \/ line > 0x1_0000 then
             return
         fi
@@ -86,8 +97,12 @@ namespace Firmware is
         screen_has_red_first = format == 0
     si
 
-    /// Ends the firmware's boot services. True if the kernel now has the machine to
-    /// itself. The map can change between the two calls, and then both are repeated.
+    /// Ends the firmware's control of the machine, and returns whether that worked. After it has, the kernel can't
+    /// call the firmware's boot services. The firmware only accepts this from a caller that has its latest memory
+    /// map. The map can change after the kernel reads it, so this tries a few times.
+    ///
+    /// - image: the handle that the firmware gave the kernel's image
+    /// - system_table: the address of the UEFI system table
     leave(image: word, system_table: word) -> bool is
         let services = read[word](system_table, BOOT_SERVICES)
         let space = Machine.workspace()
@@ -120,22 +135,25 @@ namespace Firmware is
     START: int => 8
     PAGES: int => 24
 
-    /// The kind of memory that nothing uses.
+    /// The kind of a range of memory that isn't used for anything.
     FREE: int => 7
 
-    /// How many ranges of memory the firmware's map has.
+    /// How many ranges are in the memory map that `leave` read.
     range_count: int => int(read[word](Machine.workspace(), MAP_SIZE) / read[word](Machine.workspace(), ENTRY_SIZE))
 
     _range(index: int) -> word => Machine.workspace() + word(MAP) + word(index) * read[word](Machine.workspace(), ENTRY_SIZE)
 
-    /// What the range at `index` is used for, as UEFI numbers it.
+    /// What the range at `index` is used for, as one of UEFI's memory types.
     range_kind(index: int) -> int => read[int](_range(index), KIND)
 
+    /// The physical address that the range at `index` starts at.
     range_start(index: int) -> word => read[word](_range(index), START)
 
+    /// The length in bytes of the range at `index`.
     range_length(index: int) -> word => read[word](_range(index), PAGES) * 4096w
 
-    /// Whether the range at `index` is ordinary memory that the kernel can use once
-    /// the firmware is gone: free, or what the firmware and the kernel were loaded in.
+    /// Whether the range at `index` is ordinary memory that the kernel can use after `leave`. That is free memory,
+    /// and the memory that held the firmware's boot services and the kernel itself. Types 5 and 6 are the firmware's
+    /// runtime services, which stay in use.
     is_memory(index: int) -> bool => (let kind = range_kind(index); kind >= 1 /\ kind <= FREE /\ kind != 5 /\ kind != 6)
 si

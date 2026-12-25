@@ -1,21 +1,25 @@
-// Bytes that arrive at the machine by themselves, such as what is typed. They come in the timer's interrupt, and are kept
-// here until a program takes them. The kernel only passes them on.
+// Bytes that arrive from outside the machine, such as what someone types. The timer's interrupt collects them here,
+// and they stay here until a program takes them. The kernel doesn't interpret them.
 namespace Arrivals is
     use Ghul.Internal.ATOMICS
     use Ghul.Interop.read
     use Ghul.Interop.write
     use Programs.PROGRAM
 
-    /// The right to use something that bytes arrive from.
+    /// The right to use a source of bytes, such as the serial port or the keyboard.
     ///
-    /// - reads: whether the owner is told of what arrives, and can take it
+    /// - lender: the right that this one was borrowed from, or null if the kernel gave it
+    /// - bytes: the bytes that arrive from the source
+    /// - reads: whether the owner gets those bytes. If not, it can only use the source in other ways, such as writing
+    ///   to the serial port
     class HOLD(lender: Loans.HOLD?, bytes: BYTES, reads: bool): Loans.HOLD abstract is
         super(lender)
 
-        /// What arrives.
+        /// The bytes that arrive from the source.
         bytes: BYTES
 
-        // Whether the owner has been told of what has arrived since it last took everything.
+        // Whether the owner has been sent an ARRIVED event since it last took every byte. It is only sent one event
+        // until it does.
         is_told: bool public
 
         begin() is
@@ -33,28 +37,32 @@ namespace Arrivals is
         si
     si
 
-    /// What has arrived from one place and hasn't been taken.
+    /// The bytes that have arrived from one source and that no program has taken yet. There is room for one page of
+    /// them.
     class BYTES is
-        // A page that is used round and round. The interrupt only moves `_end`, and what takes it only `_start`.
+        // The page is a ring buffer. `_start` and `_end` count every byte ever taken and added, so their remainders
+        // give the places in the page. Only the interrupt changes `_end`, and only `take` changes `_start`, so
+        // neither needs a lock.
         _held: word
         _start: word field
         _end: word field
 
-        /// The one whose program is told of what arrives: the last to begin that reads.
+        /// The right whose owner gets the bytes, or null if no program does. If several can read, it is the one that
+        /// most recently became usable.
         reader: HOLD? public
 
         init() is _held = Memory.take_page() si
 
-        /// Whether there is room for another.
+        /// Whether there is room for another byte.
         has_room: bool => _end - ATOMICS.load(_start ref) < Memory.PAGE
 
-        /// Keeps a byte. Called in the timer's interrupt, and only if there is room.
+        /// Adds a byte. The timer's interrupt calls this, so it must not allocate. Check `has_room` first.
         add(value: int) is
             write(_held + _end % Memory.PAGE, 0, ubyte(value))
             ATOMICS.store(_end ref, _end + 1w)
         si
 
-        /// Tells the program that reads if something has arrived.
+        /// Sends the reader an ARRIVED event if there are bytes that it hasn't been told of.
         tell() is
             if let hold = reader then
                 if !hold.is_told /\ ATOMICS.load(_end ref) != _start then
@@ -64,8 +72,12 @@ namespace Arrivals is
             fi
         si
 
-        /// Moves at most `length` bytes of what has arrived to memory of the running program, and gives
-        /// how many. If that is less than `length`, the program is told when there is more.
+        /// Moves bytes to the running program's memory, and returns how many it moved. If that is fewer than
+        /// `length`, the program gets an event when more arrive. Returns 0 if `hold` isn't the current reader.
+        ///
+        /// - hold: the right that the running program is reading with
+        /// - address: where to put the bytes. The caller has checked that the program can write there
+        /// - length: the most bytes to move
         take(hold: HOLD, address: word, length: word) -> word is
             let count mut = 0w
 

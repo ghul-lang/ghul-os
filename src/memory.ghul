@@ -1,32 +1,35 @@
-// The machine's memory: the ranges the firmware left free, in runs of pages. The
-// kernel's collector, page tables and programs are given runs from it, and give them back.
-// The kernel's collector keeps the pages it puts objects in and uses them again, so all it
-// gives back is its own tables, as they grow.
+// The machine's free memory, in runs of whole pages. The kernel's garbage collector, page tables and programs take
+// runs from here and give them back.
+//
+// The collector reuses the pages that it puts objects in, and doesn't give them back. It only gives back the tables
+// that it replaces with larger ones.
 namespace Memory is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
+    /// The size of a page in bytes.
     PAGE: word => 4096w
 
-    // Older hardware has uses for some of what is below this.
+    // The kernel doesn't use memory below this address, because older hardware uses some of it.
     LOWEST: word => 0x10_0000w
 
-    // The free runs, in the order of their addresses: each starts with the address of the
-    // next and its own length. No two touch.
+    // The address of the first free run, or 0. The runs form a list in the order of their addresses. The first two
+    // words of each run are the address of the next one and the run's own length. Runs that touch are always joined.
     _runs: word
 
+    // How many bytes the collector has.
     _used: word
 
-    // What was asked for the last time there wasn't enough.
+    // How many bytes the last request that failed asked for.
     _refused: word
 
-    /// How much memory is free, in bytes.
+    /// How many bytes are free.
     free: word
 
-    /// How much the collector has, in bytes.
+    /// How many bytes the kernel's collector has.
     used: word => _used
 
-    /// Finds the memory to use. Nothing can be allocated before this.
+    /// Finds the free memory in the firmware's memory map. Call this before anything in the kernel allocates.
     start() is
         for i in 0..Firmware.range_count do
             let start = Firmware.range_start(i)
@@ -37,13 +40,14 @@ namespace Memory is
         od
     si
 
+    // Rounds a length up to whole pages.
     _rounded(length: word) -> word => (length + PAGE - 1w) & \(PAGE - 1w)
 
-    /// Gives a run of zeroed pages at least `length` bytes long, or -1 if there isn't
-    /// one. The collector calls this as mmap.
+    /// Returns the address of zeroed pages for the kernel's collector, or -1 if there isn't a free run that is long
+    /// enough. The collector calls this in place of the C function `mmap`, and has the same arguments. It only ever
+    /// asks for private memory that it can read and write, so this ignores all of them except `length`.
     ///
-    /// - address, protection, flags, descriptor, offset: what mmap has. The collector
-    ///   asks for private memory it can read and write, which is all this gives.
+    /// - length: how many bytes. This is rounded up to whole pages
     @export("host_take")
     take(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word is
         let size = _rounded(length)
@@ -60,6 +64,8 @@ namespace Memory is
         result
     si
 
+    // Takes `size` bytes, a multiple of PAGE, from the first run that is long enough. Returns their address, or 0.
+    // The memory isn't cleared.
     _take(size: word) -> word is
         let before mut = 0w
         let run mut = _runs
@@ -81,7 +87,7 @@ namespace Memory is
 
                 return run
             elif length > size then
-                // Its end, so that the run stays where it is.
+                // Take the end of the run, so that its start and its place in the list don't change.
                 write(run, 8, length - size)
 
                 return run + length - size
@@ -94,8 +100,10 @@ namespace Memory is
         0w
     si
 
-    /// Gives a run of zeroed pages at least `length` bytes long, for a program or a page
-    /// table, or 0 if there isn't one. `give_back_run` takes it back.
+    /// Returns the address of zeroed pages, or 0 if there isn't a free run that is long enough. Give them back with
+    /// `give_back_run`.
+    ///
+    /// - length: how many bytes. This is rounded up to whole pages
     take_run(length: word) -> word is
         let result = _take(_rounded(length))
 
@@ -106,15 +114,20 @@ namespace Memory is
         result
     si
 
-    /// Gives a page with anything in it, or 0. `give_back_run` takes it back.
+    /// Returns the address of a page that isn't cleared, or 0 if no memory is free. Give it back with
+    /// `give_back_run`.
     take_unset_page() -> word => _take(PAGE)
 
-    /// Takes back what `take_run` gave.
+    /// Frees memory from `take_run`, `take_page` or `take_unset_page`.
+    ///
+    /// - address: the address that it returned
+    /// - length: the length that it was asked for
     give_back_run(address: word, length: word) is
         _give_back(address, _rounded(length))
     si
 
-    /// Takes a run of pages back. The collector calls this as munmap.
+    /// Frees memory from `take`. The collector calls this in place of the C function `munmap`. Always returns 0,
+    /// which means that it worked.
     @export("host_give_back")
     give_back(address: word, length: word) -> int is
         _give_back(address, _rounded(length))
@@ -123,7 +136,7 @@ namespace Memory is
         0
     si
 
-    // Puts a run among the free ones, and joins it to one that it touches.
+    // Adds a run to the list of free runs, and joins it to the runs that it touches.
     _give_back(address: word, length: word) is
         let before mut = 0w
         let after mut = _runs
@@ -147,7 +160,7 @@ namespace Memory is
         fi
     si
 
-    // Joins a run to the next, if they touch.
+    // Joins a run to the next one in the list, if they touch.
     _join(run: word) is
         let next = read[word](run, 0)
 
@@ -157,7 +170,8 @@ namespace Memory is
         fi
     si
 
-    /// Gives a page of zeroed memory.
+    /// Returns the address of a zeroed page. If no memory is free, it reports that and stops the kernel. Give the
+    /// page back with `give_back_run`.
     take_page() -> word is
         let result = take_run(PAGE)
 
@@ -169,12 +183,12 @@ namespace Memory is
         result
     si
 
-    /// How many bytes the kernel's collector can expect to have. It asks when it starts.
+    /// How many bytes the kernel's collector can expect to get. The collector asks once, when it starts.
     @export("host_memory_allowed")
     allowed() -> word => free
 
-    /// Reports that there is no more memory, and stops. The collector calls this when a
-    /// collection didn't free enough.
+    /// Reports that the kernel has run out of memory, and stops it. The collector calls this if a collection doesn't
+    /// free enough.
     @export("host_out_of_memory")
     run_out() is
         Faults.begin("out of memory")
@@ -186,12 +200,12 @@ namespace Memory is
         Faults.stop_here()
     si
 
-    /// Maps all of the machine's memory at its own address, and has the processor use
-    /// that mapping. Only the kernel's code can be executed, and it can't be written.
-    /// The first page and the one below the stack aren't mapped, so that a null
-    /// reference and a stack that grows too long are faults.
+    /// Maps all of the machine's memory in the kernel's page tables, each address to itself, and starts using them.
+    /// Only the kernel's code can be executed, and it can't be written. Two pages aren't mapped, so that using them
+    /// is a fault: the first, to catch null references, and the one below the kernel's stack, to catch a stack that
+    /// grows too large.
     ///
-    /// - tables: the machine's page tables, with nothing mapped
+    /// - tables: the page tables, with nothing mapped
     protect(tables: Machine.PageTables) is
         for i in 0..Firmware.range_count do
             if Firmware.is_memory(i) then
