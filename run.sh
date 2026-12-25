@@ -18,9 +18,15 @@ cp /usr/share/OVMF/OVMF_VARS_4M.fd "$out/vars.fd"
 accelerator=tcg
 [[ "${KVM:-}" == 1 ]] && accelerator=kvm
 
+# With QEMU's usual way to use a file, the machine can stop for ever if a request to the disk is under way when a program that
+# drives it is stopped. io_uring doesn't have that problem, but a container may not allow it.
+way=threads
+timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial none \
+    -drive "if=none,format=raw,read-only=on,aio=io_uring,file=$out/vars.fd" <<< quit > /dev/null 2>&1 && way=io_uring
+
 disk=()
-[[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
-[[ -n "${DISK2:-}" ]] && disk+=(-drive "if=none,id=disk2,format=raw,file=$DISK2" -device virtio-blk-pci,drive=disk2,disable-legacy=on)
+[[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,aio=$way,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
+[[ -n "${DISK2:-}" ]] && disk+=(-drive "if=none,id=disk2,format=raw,aio=$way,file=$DISK2" -device virtio-blk-pci,drive=disk2,disable-legacy=on)
 
 serial=(-serial stdio -monitor none)
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
