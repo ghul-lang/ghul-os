@@ -143,7 +143,6 @@ it. Set `KVM=1` to make any of them faster.
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `probes/` | features of ghūl that don't work in the kernel yet. `probes.sh` tries them |
-| `scripts/` | what CI runs to decide whether a merge has to be tested again |
 
 Each folder with something to build has a `ghul-project.json` that lists its sources. Both the scripts and the editor support for ghūl read it.
 
