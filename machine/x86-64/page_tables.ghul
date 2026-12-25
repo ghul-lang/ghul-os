@@ -18,12 +18,36 @@ namespace Machine.X86_64 is
     @extern("", "page_tables_forget")
     _forget(address: word)
 
+    /// Where the entry for `address` is in the last of its tables, or 0 if it has none. It doesn't allocate.
+    last_entry(root: word, address: word) -> word is
+        let table mut = root
+        let level mut = 3
+
+        while level > 0 do
+            let entry = read[word](table + (address >> (12 + 9 * level)) % 512w * 8w, 0)
+
+            if entry & PAGE_TABLES.PRESENT == 0w \/ entry & PAGE_TABLES.LARGE != 0w then
+                return 0w
+            fi
+
+            table = entry & PAGE_TABLES.ADDRESS
+            level = level - 1
+        od
+
+        table + (address >> 12) % 512w * 8w
+    si
+
     class PAGE_TABLES: PageTables is
         PRESENT: word static => 1w
         WRITABLE: word static => 2w
         NOT_CACHED: word static => 0x10w
         LARGE: word static => 0x80w
         PROGRAMS: word static => 4w
+
+        // The processor leaves this one to the kernel. It says that a program could write the page, and
+        // `protect` keeps it from that.
+        PROTECTED: word static => 0x200w
+
         NOT_EXECUTABLE: word static => 1w << 63
         ADDRESS: word static => 0x000F_FFFF_FFFF_F000w
 
@@ -33,6 +57,8 @@ namespace Machine.X86_64 is
         ROOT_ENTRY: word static => 0x80_0000_0000w
 
         _root: word
+
+        root: word => _root
 
         init() is
             _root = Memory.take_page()
@@ -97,7 +123,10 @@ namespace Machine.X86_64 is
             let page mut = address / Memory.PAGE * Memory.PAGE
 
             while page < address + length do
-                if _flags(page) & needed != needed then
+                let flags = _flags(page)
+                let allowed = if flags & PROTECTED != 0w then flags | WRITABLE else flags fi
+
+                if allowed & needed != needed then
                     return false
                 fi
 
@@ -105,6 +134,74 @@ namespace Machine.X86_64 is
             od
 
             true
+        si
+
+        protect(address: word, length: word) is
+            let end = address + length
+            let page mut = address
+
+            while page < end do
+                // One table at a time.
+                let table = _table(page)
+                let stop = _next_table(page, end)
+
+                if table == 0w then
+                    page = stop
+                fi
+
+                while page < stop do
+                    let slot = _slot(table, page, 0)
+                    let entry = read[word](slot, 0)
+
+                    if entry & WRITABLE != 0w then
+                        write(slot, 0, entry & \WRITABLE | PROTECTED)
+                    fi
+
+                    page = page + Memory.PAGE
+                od
+            od
+        si
+
+        clear(address: word, length: word) is
+            let end = address + length
+            let page mut = address
+
+            while page < end do
+                let table = _table(page)
+                let stop = _next_table(page, end)
+
+                if table == 0w then
+                    page = stop
+                fi
+
+                while page < stop do
+                    write(_slot(table, page, 0), 0, 0w)
+                    page = page + Memory.PAGE
+                od
+            od
+        si
+
+        // The last table for `address`, or 0 if nothing there is mapped. An entry that maps 2 MB is given one.
+        _table(address: word) -> word is
+            let table mut = _root
+
+            for i in 0..3 do
+                let slot = _slot(table, address, 3 - i)
+
+                if read[word](slot, 0) & PRESENT == 0w then
+                    return 0w
+                fi
+
+                table = _table_under(slot, 3 - i)
+            od
+
+            table
+        si
+
+        _next_table(address: word, end: word) -> word is
+            let next = address / LARGE_PAGE * LARGE_PAGE + LARGE_PAGE
+
+            if next < end then next else end fi
         si
 
         // The flags of the entry that maps `address`, or 0. The tables above it allow
@@ -191,6 +288,21 @@ si
 
 namespace Machine is
     page_tables() -> PageTables => X86_64.PAGE_TABLES()
+
+    protected_page(table: word, address: word) -> word is
+        let slot = X86_64.last_entry(table, address)
+        let entry = if slot == 0w then 0w else Ghul.Interop.read[word](slot, 0) fi
+
+        if entry & X86_64.PAGE_TABLES.PROTECTED != 0w then entry & X86_64.PAGE_TABLES.ADDRESS else 0w fi
+    si
+
+    allow_writing(table: word, address: word) is
+        let slot = X86_64.last_entry(table, address)
+        let entry = Ghul.Interop.read[word](slot, 0)
+
+        Ghul.Interop.write(slot, 0, entry & \X86_64.PAGE_TABLES.PROTECTED | X86_64.PAGE_TABLES.WRITABLE)
+        X86_64._forget(address)
+    si
 
     PROGRAMS_START: word => 0x80_0000_0000w
     PROGRAMS_END: word => 0x100_0000_0000w

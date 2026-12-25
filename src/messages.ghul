@@ -174,11 +174,19 @@ namespace Messages is
     ///
     /// - tag: what the caller knows the answer by, or 0 if it doesn't want one
     class CALL(caller: PROGRAM, tag: word) is
+        // How many times the caller had gone back to its mark.
+        _times_back: int
+
+        init(..) is _times_back = caller.times_back si
+
+        // Whether the caller doesn't want to know what happens to it, or no longer can.
+        _is_forgotten: bool => tag == 0w \/ caller.ending? \/ _times_back != caller.times_back
+
         /// Gives the caller its answer.
         answer(body: BODY, things: Collections.LIST[Thing]) is
             let event = EVENT(ANSWERED, self, null, 0w, body, things)
 
-            if caller.ending? \/ tag == 0w then
+            if _is_forgotten then
                 event.drop()
             elif caller.held + body.cost > MOST_BYTES then
                 event.drop()
@@ -190,7 +198,7 @@ namespace Messages is
 
         /// Tells the caller that there won't be one.
         fail(why: word) is
-            if !caller.ending? /\ tag != 0w then
+            if !_is_forgotten then
                 caller.tell(EVENT(FAILED, self, null, why, BODY(0w, 0w), []))
             fi
         si
@@ -220,6 +228,12 @@ namespace Messages is
         // was closed doesn't come to name something else.
         _uses: Collections.LIST[word]
 
+        // For each place, whether the program was given it since it marked how it is, and whether it has closed one that
+        // it had then. That one is only closed once it can't go back.
+        _is_new: Collections.LIST[bool]
+        _is_closed: Collections.LIST[bool]
+        _is_marked: bool
+
         // No place before this one is free.
         _free: int
 
@@ -229,6 +243,8 @@ namespace Messages is
         init() is
             _things = Collections.LIST[Thing?]()
             _uses = Collections.LIST[word]()
+            _is_new = Collections.LIST[bool]()
+            _is_closed = Collections.LIST[bool]()
         si
 
         /// Gives a handle for `thing`, or 0 if there are too many.
@@ -244,8 +260,11 @@ namespace Messages is
 
                 _things.add(null)
                 _uses.add(0w)
+                _is_new.add(false)
+                _is_closed.add(false)
             fi
 
+            _is_new[_free] = true
             _things[_free] = thing
             count = count + 1
 
@@ -256,7 +275,10 @@ namespace Messages is
         _place(handle: word) -> int is
             let place = handle % 0x1_0000w - 1w
 
-            if handle > 0w /\ place >= 0w /\ place < word(_things.count) /\ _uses[int(place)] == handle / 0x1_0000w /\ _things[int(place)]? then
+            if
+                handle > 0w /\ place >= 0w /\ place < word(_things.count) /\ _uses[int(place)] == handle / 0x1_0000w /\ _things[int(place)]? /\
+                !_is_closed[int(place)]
+            then
                 return int(place)
             fi
 
@@ -276,12 +298,14 @@ namespace Messages is
         remove(handle: word) -> Thing? is
             let place = _place(handle)
 
-            if place < 0 then
-                return null
-            fi
+            if place < 0 then null else _take(place) fi
+        si
 
+        // Leaves a place free, and gives what it had.
+        _take(place: int) -> Thing? is
             let thing = _things[place]
 
+            _is_closed[place] = false
             _things[place] = null
             count = count - 1
             _uses[place] = _uses[place] + 1w
@@ -291,6 +315,57 @@ namespace Messages is
             fi
 
             thing
+        si
+
+        /// Closes a handle, and gives whether there was one.
+        close(handle: word) -> bool is
+            let place = _place(handle)
+
+            if place < 0 then
+                return false
+            elif _is_marked /\ !_is_new[place] then
+                _is_closed[place] = true
+            else
+                _take(place)?.close()
+            fi
+
+            true
+        si
+
+        /// Whether one names something that `matches` is true for.
+        has_any(matches: Thing -> bool) -> bool => _things |> Ghul.Pipes.any(t => if let thing = t then matches(thing) else false fi)
+
+        /// Notes which handles there are, to go back to.
+        mark() is
+            for i in 0.._things.count do
+                _is_new[i] = false
+            od
+
+            _is_marked = true
+        si
+
+        /// Closes those that were closed since `mark`.
+        keep() is
+            _is_marked = false
+
+            for i in 0.._things.count do
+                if _is_closed[i] then
+                    _take(i)?.close()
+                fi
+            od
+        si
+
+        /// Closes those that are new since `mark`, and has those that were closed since again. One that was passed on stays gone.
+        go_back() is
+            _is_marked = false
+
+            for i in 0.._things.count do
+                if _is_new[i] then
+                    _take(i)?.close()
+                fi
+
+                _is_closed[i] = false
+            od
         si
 
         close_all() is

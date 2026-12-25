@@ -157,11 +157,32 @@ save:
     cld
     testb   $3, 160(%rbx)                   # whether it was in a program
     jz      1f
-    set_kernel_thread
+
+    # A program that wrote to a page that it could only read may be allowed to now, and then carries
+    # on as if nothing had happened. This doesn't allocate, so it leaves the program's thread in place.
+    cmpl    $14, 136(%rbx)
+    jne     2f
+    mov     144(%rbx), %eax
+    and     $3, %eax
+    cmp     $3, %eax
+    jne     2f
+    sub     $512, %rsp
+    fxsave64 (%rsp)
+    ldmxcsr default_mode(%rip)
+    mov     %cr2, %rdi
+    call    marks_allow
+    fxrstor64 (%rsp)
+    add     $512, %rsp
+    test    %eax, %eax
+    jnz     restore
+
+2:  set_kernel_thread
+    mov     %rbx, %rdi
 1:  call    machine_fault
     testb   $3, 160(%rbx)
     jz      1f
     set_program_thread
+restore:
 1:  mov     %rbx, %rsp
     mov     (%rsp), %rax
     mov     8(%rsp), %rdx

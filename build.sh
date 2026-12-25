@@ -30,8 +30,8 @@ read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 # An interrupt can arrive while the kernel allocates, the collector calls the next two, and
 # what calls the last doesn't expect a collection. What reports a fault mustn't allocate
 # either, but it can't be checked, because LLVM can't tell that reading its text won't throw.
-NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write" \
-NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear model_register model_register_set" \
+NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write Marks._allow" \
+NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear machine_copy page_tables_forget model_register model_register_set" \
     compile_object "$out" "${sources[@]}"
 
 objects=("$out/program.o")

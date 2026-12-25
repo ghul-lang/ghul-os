@@ -30,6 +30,13 @@ namespace Calls is
     // 0x215 started a program with one number.
     START: word => 0x218w
     VIEW_IMAGE: word => 0x219w
+    MARK: word => 0x21Aw
+    KEEP: word => 0x21Bw
+    GO_BACK: word => 0x21Cw
+    SEND_BACK: word => 0x21Dw
+
+    /// Why a program can't write to its own memory.
+    NO_COPY: string => "there isn't enough memory to keep what it changes"
 
     /// Does what the running program asks. Nothing it passes is trusted. A word has a sign,
     /// so a check that a number isn't too large has to check that it isn't negative too.
@@ -130,10 +137,7 @@ namespace Calls is
             fi
         elif number == CLOSE then
             // Gives 1 if there was such a handle, or 0.
-            if let thing = program.handles.remove(a) then
-                thing.close()
-                return 1w
-            fi
+            return if program.handles.close(a) then 1w else 0w fi
         elif number == GIVEN then
             // Writes the program's handle number `a`, of those it was started with, at `b`: the
             // handle, how many bytes its name has, and those, which are at most `c`. Gives 1,
@@ -229,6 +233,34 @@ namespace Calls is
             // Gives the address of the executables in the kernel's image, for which `a` is a handle, or 0. They
             // can only be read, and are as `Images` has them.
             return if let view: Images.VIEW = program.handles.find(a) then view.map(program) else 0w fi
+        elif number == MARK then
+            // Marks how the program is, to go back to for a fault, when it ends, when it asks to or after `a` milliseconds
+            // of running, unless that is 0. If it had a mark, it keeps what has changed since. This call gives what `Marks`
+            // has, and again when it goes back.
+            if a < 0w \/ a > 0x7FFF_FFFFw then
+                Programs.stop_for("a kernel call was given a time that it can't have", place)
+                return 0w
+            fi
+
+            program.asked = Marks.MARK_IT
+            program.asked_for = a
+            Machine.leave_program()
+        elif number == KEEP then
+            // Keeps what has changed since the program marked, so that it can't go back.
+            program.mark?.keep()
+        elif number == GO_BACK then
+            // Goes back to the mark, where the program is given the low 32 bits of `a`. Gives 0 if it can't.
+            if Programs.can_go_back then
+                Programs.go_back(Marks.ASKED | (a & 0xFFFF_FFFFw))
+            fi
+        elif number == SEND_BACK then
+            // Has the program that `a` is a handle for go back to its mark. Gives 1, or 0 if it has none.
+            if let child: Children.CHILD = program.handles.find(a) then
+                if !child.program.ending? /\ child.program.mark? /\ child.program.mark.is_active then
+                    child.program.mark.go_back(Marks.SENT_BACK)
+                    return 1w
+                fi
+            fi
         else
             Programs.stop_for("it made a kernel call that this kernel doesn't have", place)
         fi
@@ -271,7 +303,16 @@ namespace Calls is
 
     // Whether the running program can use memory it named. If it can't, it is stopped.
     _allows(address: word, length: word, is_writing: bool, place: word) -> bool is
-        if length == 0w \/ Programs.current.tables.allows_program(address, length, is_writing) then
+        if length == 0w then
+            return true
+        fi
+
+        if Programs.current.tables.allows_program(address, length, is_writing) then
+            if is_writing /\ !Marks.prepare(address, length) then
+                Programs.stop_for(NO_COPY, place)
+                return false
+            fi
+
             return true
         fi
 

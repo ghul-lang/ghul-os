@@ -1,0 +1,182 @@
+// A program goes back to how it was when it marked that, many times and for each reason. Everything has to be
+// as it was: its memory, how much more it can have, and its handles.
+// expect: went back 1000 times: 0 wrong
+// expect: ended: Return.EXITED(status = 7)
+// expect: program went back: memory was used that can't be
+// expect: faulted: Return.FAULTED
+// expect: program went back: it ran for longer than it was to
+// expect: too long: Return.OUT_OF_TIME
+// expect: program went back: there isn't enough memory to keep what it changes
+// expect: too much: Return.FAULTED
+// expect: a full stack: Return.FAULTED
+// expect: 0 wrong after those
+// expect: kept: true, true, true
+// expect: with an event to receive: Return.REFUSED
+// expect: kept and marked again: 3
+// expect: with an answer to come: Return.REFUSED
+// expect: afterwards: Return.MARKED
+// expect: the program ended with 0
+use default
+use Ghul.Interop.read
+use Ghul.Interop.write
+use Marks.Return
+
+PAGES: int => 512
+LENGTH: word => word(PAGES) * Memory.PAGE
+
+class STATE is
+    block: word public
+    given_back: word public
+    port: word public
+    service: word public
+    objects: LIST[string] public
+    allowed: word public
+    changed: int public
+
+    init() is
+        block = Calls.take_memory(LENGTH)
+        given_back = Calls.take_memory(0x1_0000w)
+        port = Calls.open_port()
+        service = Calls.make_service(port, 1w)
+        objects = ["one", "two", "three"] |> LIST()
+
+        for i in 0..PAGES do
+            write(block + word(i) * Memory.PAGE, 8, i)
+        od
+
+        write(given_back, 0x8000, 77)
+        allowed = Calls.any(0x214w, 0w, 0w, 0w)
+    si
+
+    // Changes all of it, as `seed` says.
+    change(seed: int) is
+        for i in 0..PAGES do
+            if (i + seed) % 7 == 0 then
+                write(block + word(i) * Memory.PAGE, 8, -seed)
+            fi
+        od
+
+        let more = Calls.take_memory(0x2_0000w)
+
+        write(more, 0x1_8000, seed)
+        write(given_back, 0x8000, seed)
+        Calls.give_back_memory(given_back, 0x1_0000w)
+        Calls.make_service(Calls.open_port(), 2w)
+        Calls.close(service)
+        objects.add("{seed}")
+        objects[0] = "changed"
+        changed = seed
+    si
+
+    // Whether anything isn't as it was.
+    is_wrong: bool =>
+        0..PAGES |> any(i => read[int](block + word(i) * Memory.PAGE, 8) != i) \/ read[int](given_back, 0x8000) != 77 \/
+        !(objects |> join() =~ "one, two, three") \/ changed != 0 \/ Calls.any(0x214w, 0w, 0w, 0w) != allowed \/
+        !_has_service
+
+    // It can still make a call, and answer it.
+    _has_service: bool is
+        let words = Calls.take_memory(Memory.PAGE)
+        let why = Calls.call(service, words)
+        let buffer = Calls.take_memory(0x1_1000w)
+        let is_told = Calls.wait(buffer, 0w) /\ read[word](buffer, 0) == 1w
+
+        Calls.close(read[word](buffer, 16))
+        Calls.give_back_memory(buffer, 0x1_1000w)
+        Calls.give_back_memory(words, Memory.PAGE)
+
+        return why == 0w /\ is_told
+    si
+si
+
+fill_stack(depth: int) -> string => if depth < 0 then "" else "{fill_stack(depth + 1)}{depth}" fi
+
+entry() is
+    let state = STATE()
+    let wrong mut = 0
+
+    for i in 1::1000 do
+        case Marks.mark(0w)
+        when m: Return.MARKED then
+            state.change(i)
+            Marks.go_back(i)
+        when asked: Return.ASKED then
+            if asked.value != i \/ state.is_wrong then
+                wrong = wrong + 1
+            fi
+        else
+            wrong = wrong + 1
+        esac
+    od
+
+    write_line("went back 1000 times: {wrong} wrong")
+
+    try_it("ended", 0w, state, () is Machine.stop(7) si)
+    try_it("faulted", 0w, state, () is write(0x10_0000w, 0, 1) si)
+    try_it("too long", 50w, state, () is do od si)
+
+    try_it("too much", 0w, state, () is
+        // All that it can have, and then what needs a copy.
+        for size in [0x10_0000w, Memory.PAGE] do
+            while Calls.take_memory(size) != 0w do od
+        od
+
+        for i in 0..PAGES do
+            write(state.block + word(i) * Memory.PAGE, 16, 1)
+        od
+    si)
+
+    try_it("a full stack", 0w, state, () is fill_stack(1) si)
+
+    write_line("{if state.is_wrong then 1 else 0 fi} wrong after those")
+
+    // What is kept stays.
+    let first = Marks.mark(0w)
+
+    state.change(5)
+    Marks.keep()
+    Marks.go_back(1)
+    write_line("kept: {state.changed == 5}, {read[int](state.block + 2w * Memory.PAGE, 8) == -5}, {!Calls.close(state.service)}")
+
+    // It can't mark before it has been told that its service was closed.
+    let buffer = Calls.take_memory(0x1_1000w)
+
+    write_line("with an event to receive: {Marks.mark(0w)}")
+    while Calls.wait(buffer, 0w) do od
+
+    for i in 1::3 do
+        if let m: Return.MARKED = Marks.mark(0w) then
+            state.changed = i
+        fi
+    od
+
+    if let m: Return.MARKED = Marks.mark(0w) then
+        state.changed = 100
+        Marks.go_back(0)
+    fi
+
+    write_line("kept and marked again: {state.changed}")
+
+    // It can't mark while it waits for an answer.
+    let port = Messages.PORT.open()
+    let answer = port.service(1w).call([1ub])
+
+    write_line("with an answer to come: {Marks.mark(0w)}")
+    port.close()
+    Concurrency.run(answer)
+    write_line("afterwards: {Marks.mark(0w)}")
+    Marks.keep()
+si
+
+try_it(what: string, milliseconds: word, state: STATE, it: () -> void) is
+    let result = Marks.mark(milliseconds)
+
+    if let m: Return.MARKED = result then
+        state.change(3)
+        it()
+        write_line("{what}: it carried on")
+        Marks.go_back(0)
+    fi
+
+    write_line("{what}: {result}")
+si

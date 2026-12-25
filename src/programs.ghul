@@ -109,6 +109,19 @@ namespace Programs is
         /// How many of its calls it doesn't know the result of.
         unanswered: int public
 
+        /// How it was when it last marked that, or null if it never has.
+        mark: Marks.MARK? public
+
+        /// What it has asked for that is done when it isn't running, as `Marks` has it, and the milliseconds that go with that.
+        asked: int public
+        asked_for: word public
+
+        /// The reason that it is to go back to its mark, or 0.
+        goes_back: word public
+
+        /// How many times it has gone back. A call that it made before the last time isn't answered.
+        times_back: int public
+
         /// How much of the kernel's memory it is answerable for: calls it has made and answers
         /// it has been given, until they are received.
         held: word public
@@ -160,6 +173,23 @@ namespace Programs is
 
                 if event.port == port then
                     _refuse(event)
+                else
+                    events.enqueue(event)
+                fi
+            od
+        si
+
+        /// Forgets the calls it has made, whose answers mustn't reach it any more.
+        forget_calls() is
+            times_back = times_back + 1
+            unanswered = 0
+
+            for i in 0..events.count do
+                let event = events.dequeue()
+
+                if event.kind == Messages.ANSWERED \/ event.kind == Messages.FAILED then
+                    event.drop()
+                    held = held - event.body.cost
                 else
                     events.enqueue(event)
                 fi
@@ -231,9 +261,12 @@ namespace Programs is
                         at = at + Memory.PAGE
                     od
 
-                    Memory.give_back_run(piece.physical, piece.length)
-                    used = used - piece.length
                     pieces.remove_at(i)
+
+                    if !(mark? /\ mark.holds(piece)) then
+                        Memory.give_back_run(piece.physical, piece.length)
+                        used = used - piece.length
+                    fi
 
                     return true
                 fi
@@ -250,6 +283,8 @@ namespace Programs is
             while events.count > 0 do
                 events.dequeue().drop()
             od
+
+            mark?.release()
 
             for piece in pieces do
                 Memory.give_back_run(piece.physical, piece.length)
@@ -462,6 +497,7 @@ namespace Programs is
 
         _current = program
         null_handler = program.null_handler
+        Marks.running = program.mark
         _turn = TURN
         program.tables.activate()
 
@@ -475,15 +511,40 @@ namespace Programs is
         Machine.enter_program(program.state)
         kernel_tables.activate()
         _turn = 0w
+        Marks.running = null
         program.null_handler = null_handler
         program.turns = program.turns + 1w
         program.time = program.time + Clock.microseconds - from
 
         if !program.ending? /\ program.limits.time != 0w /\ program.time > program.limits.time * 1000w then
-            stop_for("it ran for longer than it is allowed to", Machine.program_place(program.state))
+            _report("stopped", "it ran for longer than it is allowed to", Machine.program_place(program.state))
+            _end(Ending.STOPPED)
+        elif let mark = program.mark /\ mark.is_late /\ program.goes_back == 0w then
+            _report("went back", "it ran for longer than it was to", Machine.program_place(program.state))
+            program.goes_back = Marks.OUT_OF_TIME
         fi
 
         _current = null
+
+        if !program.ending? then
+            _finish(program)
+        fi
+    si
+
+    // Does what the program asked for that it can't be running for, or has it go back.
+    _finish(program: PROGRAM) is
+        let asked = program.asked
+
+        program.asked = Marks.NOTHING
+
+        if program.goes_back != 0w then
+            let reason = program.goes_back
+
+            program.goes_back = 0w
+            program.mark!.go_back(reason)
+        elif asked == Marks.MARK_IT then
+            Marks.mark(program, program.asked_for)
+        fi
     si
 
     /// Called in the timer's interrupt, so it must not allocate.
@@ -517,12 +578,34 @@ namespace Programs is
 
     is_below_stack(address: word) -> bool => address < STACK_START /\ address >= STACK_START - 0x1_0000w
 
-    /// Ends the running program, once the kernel is done with what it did, and says why.
+    /// Ends the running program, once the kernel is done with what it did, and says why. If it can go back to a mark, it
+    /// does that instead.
     ///
     /// - place: where in the program that was
     stop_for(why: string, place: word) is
+        if can_go_back then
+            _report("went back", why, place)
+            go_back(Marks.FAULTED)
+        else
+            _report("stopped", why, place)
+            _end(Ending.STOPPED)
+        fi
+    si
+
+    /// Whether the running program has a mark that it can go back to.
+    can_go_back: bool => if let mark = Marks.running then mark.is_active else false fi
+
+    /// Has the running program go back to its mark, once the kernel is done with what it did.
+    go_back(reason: word) is
+        _current!.goes_back = reason
+        Machine.leave_program()
+    si
+
+    _report(what: string, why: string, place: word) is
         Console.write_line("")
-        Console.write("program stopped: ")
+        Console.write("program ")
+        Console.write(what)
+        Console.write(": ")
         Console.write_line(why)
         Console.write("  at ")
 
@@ -534,7 +617,6 @@ namespace Programs is
         fi
 
         Console.write_line("")
-        _end(Ending.STOPPED)
     si
 
     _end(ending: Ending) is
@@ -558,6 +640,12 @@ namespace Programs is
     /// The program that is running.
     current: PROGRAM => _current!
 
-    /// Ends the running program, which asked to.
-    end(status: int) is _end(Ending.EXITED(status)) si
+    /// Ends the running program, which asked to, or has it go back to its mark.
+    end(status: int) is
+        if can_go_back then
+            go_back(Marks.EXITED | (word(status) & 0xFFFF_FFFFw))
+        else
+            _end(Ending.EXITED(status))
+        fi
+    si
 si
