@@ -48,10 +48,10 @@ The kernel copies a page the first time that the program writes to it after a ma
 
 ### loading into a program
 
-A program can load an executable into its own memory with `Additions.load` (`program/additions.ghul`), and run it. The compiler has to make
-both as cells of one session, with the program as the first cell. `build_additions` in `tools.sh` does that. The code that is loaded uses
-the program's memory, collector, types and variables, and those of the code that was loaded before it. An exception can pass from one to the
-other.
+A program can load an executable into its own memory with `Additions.load` (`program/additions.ghul`), and run it. The compiler has to build
+the two as cells of one session, which is how ghūl's REPL compiles the lines that you type. The program is the first
+cell. `build_additions` in `tools.sh` does that. The code that is loaded uses the program's memory, collector, types and variables, and those
+of the code that was loaded before it. An exception can pass from one to the other.
 
 The compiler makes each executable for an address of its own. If there is already something at that address, the kernel refuses to load it, and
 the program stays as it was. A program can't unload code, but going back to a mark removes what it loaded after the mark.
@@ -80,15 +80,16 @@ passes its own handle on, the two share its 32.
 
 ### shared memory
 
-A message can have at most 64 KB, and the kernel copies it. For more than that, such as a picture, two programs can use the same memory. One
-makes a region with `Shared.make` (`program/shared.ghul`) and sends its handle in a message. The other opens it with `Shared.open`.
+A message can have at most 64 KB, and the kernel copies it. To share more than that, such as a picture, two programs can use the same
+memory. One makes a region with `Shared.make` (`program/shared.ghul`) and sends its handle in a message. The other opens it with
+`Shared.open`.
 
 - Every program that has the handle can open the region, read and write all of it, and pass the handle on. The kernel doesn't stop two
   programs from writing at the same time, so they have to agree on whose turn it is, for example with a call and its answer.
 - The region counts in full towards the memory of every program that has it open. If that is more than a program is allowed, it can't open the
   region.
-- The region lasts until no program has it open. If the program that made it ends or is stopped, the others keep it. A handle by itself doesn't
-  keep the region.
+- The region lasts until every program that opened it has closed it or ended. If the program that made it ends or is stopped, the others
+  keep it. A handle by itself doesn't keep the region.
 - Going back to a mark doesn't change what is in the region, because other programs use it too. If the program closed the region after
   the mark, the region is open again at the same address. If it opened one after the mark, that one is closed.
 

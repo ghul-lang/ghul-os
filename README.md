@@ -1,10 +1,10 @@
 # ghul-os
 
-A small operating system for x86-64 PCs, written in [ghūl](https://ghul.dev) with a little assembly, for interest.
+ghul-os is a small operating system for x86-64 PCs, written in [ghūl](https://ghul.dev) with a little assembly.
 
-It starts from UEFI, and runs programs side by side, each in memory that the others can't reach. The disk driver, the file
-service, the console and the shell are programs too. You type ghūl at the shell's prompt, and the ghūl compiler, which
-also runs on the system, compiles each line:
+It starts from UEFI firmware and runs several programs at once, each in memory that the others can't reach. The disk driver, the
+file service, the display, the console and the shell are programs too. At the shell's prompt, you type ghūl. The ghūl compiler also
+runs on the system, and compiles each line that you enter:
 
 ```text
 > 6 * 7
@@ -22,9 +22,10 @@ the line was interrupted, and what it did was undone
 int: 2
 ```
 
-It runs in QEMU, and shows its text on the screen and on a serial port. You type at the keyboard or the
-serial port. So far it hasn't been tried on a real PC. Programs can show pictures on the screen. It doesn't have
-networking, and it uses one processor.
+You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
+the serial port. Programs can also show pictures on the screen.
+
+It hasn't been tried on a real PC yet. It doesn't support networking, and it uses only one processor.
 
 ## what you need
 
@@ -83,11 +84,13 @@ Press Tab to complete a name. If several names fit, the shell lists them. Lines 
 `:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
 cells in a file.
 
+`edit("notes.txt")` opens a file in a text editor.
+
 Type `exit()` or `:quit` to stop the system, or press Ctrl-A and then X to turn the machine off. What you save stays in `out/shell.img`.
 
 ## running your own program
 
-A program is ordinary ghūl. This one is `tests/programs/hello`:
+You write a program in ordinary ghūl. This one is `tests/programs/hello`:
 
 ```ghul
 use default
@@ -131,6 +134,7 @@ it. Set `KVM=1` to make any of them faster.
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
 | `services/` | the programs that run the display, the console, the disk and the files, and `first`, which starts them |
 | `shell/` | the shell |
+| `tools/` | programs that you can call from the shell: the text editor |
 | `compiler/` | building the ghūl compiler as a program for the system |
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file service |
 | `connection/`, `format/` | how programs call each other, and the format of what they send |
@@ -140,7 +144,7 @@ it. Set `KVM=1` to make any of them faster.
 | `tests/` | the tests. `test.sh` lists them |
 | `probes/` | features of ghūl that don't work in the kernel yet. `probes.sh` tries them |
 
-Each folder with something to build has a `ghul-project.json` that lists its sources. The scripts and ghūl's editor support both read it.
+Each folder with something to build has a `ghul-project.json` that lists its sources. Both the scripts and the editor support for ghūl read it.
 
 ## license
 
