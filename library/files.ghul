@@ -1,10 +1,11 @@
-// The runtime library's files, such as `IO.File`, over the file service that a program was given as
-// "files". The directory that gives is /, and a program starts there.
+// Implements the runtime library's file functions, such as `IO.File`, with the file service that the program was
+// given as "files". The directory that the service gives is /, and it is the program's current directory when it
+// starts.
 //
-// The library's functions return when they are done, and the service answers with a message. So each of
-// these waits for its answer, and what else the program has to do can go on meanwhile.
+// The library's functions return when they are done, but the service answers with a message. So each function here
+// waits for its answer. The program's other tasks can run while it waits.
 //
-// If the program wasn't given any files, there are none.
+// If the program wasn't given a file service, using a file throws an exception, or finds that nothing exists.
 namespace LibraryFiles is
     use Collections.LIST
     use FileSystems.Directory
@@ -13,7 +14,7 @@ namespace LibraryFiles is
     use Ghul.Pipes
     use Ghul.Result
 
-    // What the library is told: why something failed, and what is at a path.
+    // The runtime library's codes for the result of an operation, and for what a path leads to.
     WORKED: int => 0
     NO_FILE: int => 1
     NO_DIRECTORY: int => 2
@@ -24,7 +25,8 @@ namespace LibraryFiles is
     FILE: int => 1
     DIRECTORY: int => 2
 
-    // The same as the C library has them, for a file that is written.
+    // The C library's error numbers, and its flags for opening a file. The runtime library uses these when it writes
+    // a file.
     C_NO_FILE: int => 2
     C_FAILED: int => 5
     C_BAD_FILE: int => 9
@@ -38,18 +40,25 @@ namespace LibraryFiles is
     WILL_EMPTY: int => 0x200
     WILL_ADD: int => 0x400
 
-    // The first numbers are what is typed and what is shown.
+    // The lowest number for an open file. The numbers below it are standard input, output and error.
     FIRST: int => 3
 
-    // A file that is open. What was read last is kept, since the library asks for a little at a time.
+    // An open file. It keeps the bytes that it last read, because the library asks for a few at a time.
+    //
+    // - path: the file's path, as `_path` returns it
+    // - will_add: whether every write goes at the end of the file
     class OPEN(path: string, will_add: bool) is
+        /// Where the next read or write starts.
         at: long public
+
+        // Where in the file the bytes in `_bytes` start.
         _start: long
         _bytes: LIST[ubyte]
 
         init(..) is _bytes = LIST[ubyte]() si
 
-        /// Gives how many bytes it put at `address`, at most `count`, or -1.
+        /// Reads up to `count` bytes to the memory at `address`. Returns how many it read, which is 0 at the end of
+        /// the file, or -1 if it can't read the file.
         read(address: word, count: int) -> int is
             if at < _start \/ at >= _start + long(_bytes.count) then
                 let piece = files().read(path, at, FileSystems.MOST_BYTES).result
@@ -74,7 +83,8 @@ namespace LibraryFiles is
             result
         si
 
-        /// Gives how many of the bytes at `address` it wrote, or -1.
+        /// Writes up to `count` bytes from the memory at `address`. Returns how many it wrote, which can be fewer
+        /// than `count`, or -1 if it can't write to the file.
         put(address: word, count: int) -> int is
             _bytes.clear()
 
@@ -93,8 +103,10 @@ namespace LibraryFiles is
             written!
         si
 
+        /// The file's length in bytes, or 0 if it can't be found.
         length: long => if let entry = about(path) then entry.length else 0L fi
 
+        /// Makes the file shorter, or longer with zeros. Returns whether that worked.
         set_length(length: long) -> bool is
             _bytes.clear()
 
@@ -102,15 +114,20 @@ namespace LibraryFiles is
         si
     si
 
-    // A file for each number from FIRST, or null.
+    // The open files. The first is number FIRST. An entry is null if its file was closed.
     _open: LIST[OPEN?]
 
     _files: Directory?
     _current: string => _current_directory ?? "/"
     _current_directory: string?
+
+    // The code for why the last file operation failed.
     _failure: int
+
+    // The names that `_host_entries` found last.
     _listed: LIST[string]?
 
+    /// The file service, which this connects to the first time. Throws an exception if the program wasn't given one.
     files() -> Directory is
         if let files = _files then
             return files
@@ -126,9 +143,14 @@ namespace LibraryFiles is
         files!
     si
 
-    // A path as the service has it: from the program's directory, with no / before it.
+    // Returns the path to give to the service: from its top directory, and without a / at the start. A path that
+    // doesn't start with / is from the current directory.
+    //
+    // - units: the address of the path's UTF-16 text
+    // - count: how many UTF-16 units it has
     _path(units: word, count: int) -> string => _path(Memory.text_at(units, count))
 
+    // Does the same for a string.
     _path(text: string) -> string is
         let whole = if text.starts_with('/') then text else "{_current}/{text}" fi
         let result = LIST[string]()
@@ -146,6 +168,7 @@ namespace LibraryFiles is
         result |> join("/")
     si
 
+    /// Returns what the service says about a path, or null if nothing is there.
     about(path: string) -> FileSystems.Entry? is
         try
             let entry = files().about(path).result
@@ -156,6 +179,7 @@ namespace LibraryFiles is
         yrt
     si
 
+    // Returns NOTHING, FILE or DIRECTORY.
     _kind(path: string) -> int =>
         if let entry = about(path) then
             if entry.is_directory then DIRECTORY else FILE fi
@@ -163,11 +187,14 @@ namespace LibraryFiles is
             NOTHING
         fi
 
+    // Returns the path of the directory that `path` is in.
     _above(path: string) -> string => path.substring(0, if path.contains('/') then path.last_index_of('/') else 0 fi)
 
-    // Why there is nothing at a path.
+    // Returns the code for why nothing is at `path`: either only the last part of it is missing, or the directory is
+    // too.
     _missing(path: string) -> int => if _kind(_above(path)) == DIRECTORY then NO_FILE else NO_DIRECTORY fi
 
+    // Adds an open file, and returns its number.
     _add(file: OPEN) -> int is
         if !_open? then
             _open = LIST[OPEN?]()
@@ -184,6 +211,7 @@ namespace LibraryFiles is
         _open.count - 1 + FIRST
     si
 
+    // Returns an open file, or null if `number` isn't one.
     _file(number: int) -> OPEN? => if _open? /\ number >= FIRST /\ number - FIRST < _open.count then _open[number - FIRST] else null fi
 
     @export("host_file_kind")
@@ -219,7 +247,7 @@ namespace LibraryFiles is
         if let file = _file(number) then file.read(address + word(start), count) else -1 fi
     si
 
-    /// Gives the address of an array of the file's bytes, or 0.
+    /// Returns the address of an array of all the file's bytes, or 0 if it can't be read.
     @export("host_file_read")
     _host_read(units: word, count: int) -> word is
         let path = _path(units, count)
@@ -243,6 +271,7 @@ namespace LibraryFiles is
     @export("host_file_close")
     _host_close(number: int) -> int => if _close(number) then WORKED else FAILED fi
 
+    // Closes a file. Returns false if `number` isn't an open file.
     _close(number: int) -> bool is
         if !_file(number)? then
             return false
@@ -302,7 +331,7 @@ namespace LibraryFiles is
         WORKED
     si
 
-    // Everything in a directory, by name.
+    // Returns everything in a directory, in the order of the names, or null if the service can't list it.
     _list(path: string) -> LIST[FileSystems.Entry]? is
         let result = LIST[FileSystems.Entry]()
 
@@ -321,6 +350,7 @@ namespace LibraryFiles is
         od
     si
 
+    // Removes a directory and everything in it. Returns WORKED or FAILED.
     _remove_tree(path: string) -> int is
         let entries = _list(path)
 
@@ -355,7 +385,8 @@ namespace LibraryFiles is
         fi
     si
 
-    /// How many files, or directories, are in one, or why that can't be told, negated. `_host_entry` has the names.
+    /// Finds the files in a directory, or the directories if `directories` isn't 0. Returns how many there are, or an
+    /// error code as a negative number. `_host_entry` returns their names.
     @export("host_directory_entries")
     _host_entries(units: word, count: int, directories: int) -> int is
         let path = _path(units, count)
@@ -393,11 +424,11 @@ namespace LibraryFiles is
         WORKED
     si
 
-    // What follows is what the C library has for a file that is written. Each gives -1 and leaves the
-    // reason if it fails.
+    // Sets the C library's error number.
     @extern("", "library_set_error")
     _set_error(error: int)
 
+    // Sets the error number, and returns -1.
     _fail(error: int) -> int is
         _set_error(error)
         -1
@@ -475,7 +506,7 @@ namespace LibraryFiles is
             _fail(C_BAD_FILE)
         fi
 
-    /// Gives a file another path, in place of a file that is there.
+    /// Renames a file. If a file already has the new path, this replaces it.
     @export("host_replace")
     _c_rename(address: word, new_address: word) -> int is
         let path = _path(Ghul.Interop.read_utf8(address) ?? "")

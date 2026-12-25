@@ -1,28 +1,27 @@
-// The x86-64's four levels of page table. Each is a page of 512 entries, and an
-// entry has the physical address of the next table, or of the memory itself, with
-// flags in its low 12 bits and its top bit. At the third level an entry can map
-// 2 MB at once.
+// The x86-64's page tables, which have four levels. Each table is a page of 512 entries. An entry has the physical
+// address of the next table, or of the memory itself, with flags in its low 12 bits and its top bit. An entry in the
+// third level can map 2 MB at once.
 //
-// Tables are read and written at their physical addresses, so the memory they are
-// in has to be mapped at its own address.
+// The kernel reads and writes the tables at their physical addresses, so the memory that they are in has to be mapped
+// at its own address.
 namespace Machine.X86_64 is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// Has the processor use the table at `root`, and turns on the protection its
-    /// flags ask for.
+    /// Makes the processor use the table at `root`, and turns on the protection that its flags ask for.
     @extern("", "page_tables_activate")
     _activate(root: word)
 
-    /// Has the processor join writes to the pages whose entries have `JOINED`.
+    /// Makes the processor combine writes to the pages whose entries have the JOINED flag.
     @extern("", "page_tables_join_writes")
     _join_writes()
 
-    /// Has the processor forget what it holds of the mapping of one address.
+    /// Makes the processor read the entry for an address again, after it was changed.
     @extern("", "page_tables_forget")
     _forget(address: word)
 
-    /// Where the entry for `address` is in the last of its tables, or 0 if it has none. It doesn't allocate.
+    /// Returns the address of the entry for `address` in the last level of the tables under `root`, or 0 if there
+    /// isn't one. This must not allocate, because the fault handler uses it.
     last_entry(root: word, address: word) -> word is
         let table mut = root
         let level mut = 3
@@ -41,7 +40,10 @@ namespace Machine.X86_64 is
         table + (address >> 12) % 512w * 8w
     si
 
+    /// One set of page tables.
     class PAGE_TABLES: PageTables is
+        // Flags of an entry: it is used, it can be written, the processor doesn't cache it, writes to it are
+        // combined, it maps 2 MB, and programs can use it.
         PRESENT: word static => 1w
         WRITABLE: word static => 2w
         NOT_CACHED: word static => 0x10w
@@ -49,16 +51,18 @@ namespace Machine.X86_64 is
         LARGE: word static => 0x80w
         PROGRAMS: word static => 4w
 
-        // The processor leaves this one to the kernel. It says that a program could write the page, and
-        // `protect` keeps it from that.
+        // The processor ignores this flag. `protect` sets it on a page that a program could write, when it makes
+        // writing there a fault.
         PROTECTED: word static => 0x200w
 
+        // NOT_EXECUTABLE is another flag. ADDRESS is the part of an entry that has the address.
         NOT_EXECUTABLE: word static => 1w << 63
         ADDRESS: word static => 0x000F_FFFF_FFFF_F000w
 
+        // How many bytes an entry in the third level can map.
         LARGE_PAGE: word static => 0x20_0000w
 
-        // How much one entry of the last table maps, and one of the root.
+        // How many bytes an entry in the first level covers.
         ROOT_ENTRY: word static => 0x80_0000_0000w
 
         _root: word
@@ -97,7 +101,8 @@ namespace Machine.X86_64 is
             od
         si
 
-        // Whether the 2 MB that `address` is in are mapped by pages, or were, so that there is a table for them.
+        // Whether there is already a table for the 2 MB that `address` is in. There is one if some of it is mapped as
+        // separate pages, or was.
         _has_table(address: word) -> bool is
             let entry = read[word](_entry(address, 1), 0)
 
@@ -111,8 +116,8 @@ namespace Machine.X86_64 is
 
         activate() is _activate(_root) si
 
-        // A program has one entry of the root to itself. The rest refer to the kernel's
-        // own tables, so what the kernel maps later is mapped here too.
+        // A program's own memory is all under one entry of the first level. The other entries are the kernel's, and
+        // point to the same tables, so what the kernel maps later is mapped for the program too.
         for_program() -> PageTables is
             let result = PAGE_TABLES()
 
@@ -125,6 +130,7 @@ namespace Machine.X86_64 is
             result
         si
 
+        // Which entry of the first level has a program's own memory.
         PROGRAM_SLOT: int static => int(PROGRAMS_START / ROOT_ENTRY)
 
         allows_program(address: word, length: word, is_writing: bool) -> bool is
@@ -154,7 +160,7 @@ namespace Machine.X86_64 is
             let page mut = address
 
             while page < end do
-                // One table at a time.
+                // Find each table of the last level once, and change all of its entries in the range.
                 let table = _table(page)
                 let stop = _next_table(page, end)
 
@@ -194,7 +200,8 @@ namespace Machine.X86_64 is
             od
         si
 
-        // The last table for `address`, or 0 if nothing there is mapped. An entry that maps 2 MB is given one.
+        // Returns the address of the table in the last level for `address`, or 0 if there isn't one. If an entry maps
+        // 2 MB at once, this replaces it with a table that maps the same memory.
         _table(address: word) -> word is
             let table mut = _root
 
@@ -211,14 +218,16 @@ namespace Machine.X86_64 is
             table
         si
 
+        // Returns the first address after `address` that is in a different table of the last level, or `end` if that
+        // is lower.
         _next_table(address: word, end: word) -> word is
             let next = address / LARGE_PAGE * LARGE_PAGE + LARGE_PAGE
 
             if next < end then next else end fi
         si
 
-        // The flags of the entry that maps `address`, or 0. The tables above it allow
-        // everything, so it decides.
+        // Returns the entry that maps `address`, or an entry without PRESENT if it isn't mapped. The entries above it
+        // allow everything, so only its flags matter.
         _flags(address: word) -> word is
             let table mut = _root
             let level mut = 3
@@ -242,8 +251,7 @@ namespace Machine.X86_64 is
             Memory.give_back_run(_root, Memory.PAGE)
         si
 
-        // Gives back the table an entry refers to, and the ones under it. The memory they
-        // map isn't theirs to give back.
+        // Frees the table that an entry points to, and the tables under it, but not the memory that they map.
         _release_under(entry: word, level: int) is
             if level == 0 \/ entry & PRESENT == 0w \/ entry & LARGE != 0w then
                 return
@@ -256,8 +264,8 @@ namespace Machine.X86_64 is
             Memory.give_back_run(entry & ADDRESS, Memory.PAGE)
         si
 
-        // Where the entry for `address` is in the tables `level` levels above the
-        // last, making the tables on the way to it.
+        // Returns the address of the entry for `address`, in the table that is `level` levels above the last one.
+        // Makes any tables that are missing on the way to it.
         _entry(address: word, level: int) -> word is
             let table mut = _root
             let at mut = 3
@@ -270,11 +278,12 @@ namespace Machine.X86_64 is
             _slot(table, address, level)
         si
 
+        // Returns the address of the entry for `address` in `table`, which is `level` levels above the last one.
         _slot(table: word, address: word, level: int) -> word =>
             table + (address >> (12 + 9 * level)) % 512w * 8w
 
-        // The table the entry at `slot` refers to. An entry that has none is given
-        // an empty one, and an entry that maps 2 MB is given one that maps the same.
+        // Returns the address of the table that the entry at `slot` points to. If the entry isn't used, this gives it
+        // an empty table. If it maps 2 MB, this gives it a table that maps the same memory.
         _table_under(slot: word, level: int) -> word is
             let entry = read[word](slot, 0)
 
@@ -290,8 +299,8 @@ namespace Machine.X86_64 is
                 od
             fi
 
-            // The last entry decides what is allowed. A program's flag here gives it
-            // nothing of the kernel's, whose last entries don't have it.
+            // The entry in the last level decides what is allowed. PROGRAMS is set here for all of them. It doesn't
+            // let a program use the kernel's memory, because the kernel's entries in the last level don't have it.
             write(slot, 0, table | PRESENT | WRITABLE | PROGRAMS)
 
             table
@@ -300,12 +309,15 @@ namespace Machine.X86_64 is
 si
 
 namespace Machine is
+    /// Returns page tables with nothing mapped.
     page_tables() -> PageTables is
         X86_64._join_writes()
 
         X86_64.PAGE_TABLES()
     si
 
+    /// Returns the physical address of the page at `address` if a program can't write to it because of
+    /// `PageTables.protect`, or 0. `table` is the `root` of the page tables. This must not allocate.
     protected_page(table: word, address: word) -> word is
         let slot = X86_64.last_entry(table, address)
         let entry = if slot == 0w then 0w else Ghul.Interop.read[word](slot, 0) fi
@@ -313,6 +325,8 @@ namespace Machine is
         if entry & X86_64.PAGE_TABLES.PROTECTED != 0w then entry & X86_64.PAGE_TABLES.ADDRESS else 0w fi
     si
 
+    /// Undoes `protect` for the page at `address`, in the page tables that the processor is using. This must not
+    /// allocate.
     allow_writing(table: word, address: word) is
         let slot = X86_64.last_entry(table, address)
         let entry = Ghul.Interop.read[word](slot, 0)
@@ -321,6 +335,7 @@ namespace Machine is
         X86_64._forget(address)
     si
 
+    /// The start and end of the addresses that programs can use.
     PROGRAMS_START: word => 0x80_0000_0000w
     PROGRAMS_END: word => 0x100_0000_0000w
 si

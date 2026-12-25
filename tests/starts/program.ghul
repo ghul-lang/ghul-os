@@ -1,5 +1,6 @@
-// A program that starts others, and the others, which are all this one: what it is started with
-// says which it is. The kernel starts the first two from its image. The rest are started from the disk.
+// Tests starting programs. The program that starts the others and the programs that it starts are all this one, and
+// the first argument says which it is. The kernel starts "1" and "2" from its image. The rest are started from the
+// disk.
 use default
 use Collections.Iterable
 use Concurrency.Future
@@ -51,7 +52,7 @@ first() -> Future is
     write_line("the endless one {await endless.wait()}")
     endless.stop()
 
-    // One that others call.
+    // A program that answers calls, through a port that this one gives it.
     let port = PORT.open()
     let service = port.service(5w)
     let empty = LIST[(name: string, service: SERVICE)]()
@@ -63,7 +64,7 @@ first() -> Future is
     await answers.wait()
     write_line("then: {await service.call([1ub])}")
 
-    // One that is given a directory.
+    // A program that can use a directory.
     (await files.make_directory("given"))!
     (await files.write("given/x", 0L, [120ub] |> LIST()))!
 
@@ -76,17 +77,17 @@ first() -> Future is
     refusals(file)
     await short_of_memory(file)
 
-    // Started many times, it leaves nothing.
+    // Starting a program many times must not use up any memory.
     for i in 0..20 do
         await start(file, ["15"])!.wait()
     od
 
     write_line("memory: {Calls.any(0x214w, 0w, 0w, 0w) >= had - 0x80_0000w}")
 
-    // A program that starts one that starts another and so on, stopped at the top.
+    // A chain of programs, where each starts the next. Stopping the first has to stop them all.
     let chain = Programs.start(file, ["100"], LIMITS(0x200_0000w, 0w), [console(), files_too()], ports())!
 
-    // The last of them makes this.
+    // The last program in the chain makes this directory.
     while !(await files.about("long chain"))? do
         await Concurrency.sleep(50)
     od
@@ -94,11 +95,12 @@ first() -> Future is
     chain.stop()
     write_line("the chain {await chain.wait()}")
 
-    // This is still running when the program that started it ends.
+    // This program is still running when the one that started it ends.
     start(file, ["12"])!
 si
 
-/// Starts `file` as `Programs.start` does, but with any arguments. Gives what the kernel says of it.
+/// Starts `file` as `Programs.start` does, but passes any bytes as the arguments. Returns why the kernel refused, or
+/// "started".
 start_with(file: Programs.FILE, address: word, length: word) -> string is
     let page = Calls.take_memory(Memory.PAGE)
 
@@ -116,7 +118,8 @@ start_with(file: Programs.FILE, address: word, length: word) -> string is
     fi
 si
 
-/// Has one go back to its mark while it waits for an answer, which then mustn't reach it. And one that has no mark.
+/// Makes a program go back to its mark while it is waiting for an answer. It mustn't get that answer afterwards. Then
+/// tries the same with a program that doesn't have a mark.
 marks(file: Programs.FILE) -> Future is
     let port = PORT.open()
     let marked = Programs.start(file, ["19"], LIMITS(MEMORY, 0w), [console(), (name = "asked", service = port.service(1w))], ports())!
@@ -132,7 +135,7 @@ marks(file: Programs.FILE) -> Future is
     port.close()
 si
 
-/// Asks something, and is sent back while it waits. Gives what it is told when it asks again.
+/// Makes a call, and is sent back to its mark while it waits. Returns the answer to its second call.
 ask() -> Future[int] is
     let asked = Program.service("asked")
     let result = Marks.mark(0w)
@@ -151,18 +154,18 @@ arguments(file: Programs.FILE) -> Future is
     await start(file, ["16", "", "two words", "ghūl 🙂", "a\nb"])!.wait()
     await start(file, ["16"])!.wait()
 
-    // The most there can be, with 4 bytes for the length of each, and one more.
+    // The longest arguments that are allowed, including 4 bytes for the length of each, and then one more argument.
     let most = string('x', Arguments.LONGEST - 10)
 
     write_line("the longest {await start(file, ["17", most])!.wait()}")
     write_line("too long: {why(start(file, ["17", most, ""]))}")
 
-    // The kernel has the same limit, and doesn't mind what the bytes are.
+    // The kernel has the same limit, but doesn't check what the bytes are.
     let run = Calls.take_memory(word(Arguments.LONGEST) + 1w)
 
     write_line("from the kernel: {start_with(file, run, word(Arguments.LONGEST) + 1w)}, {start_with(file, run, word(Arguments.LONGEST))}, {start_with(file, 0w, 0w)}")
 
-    // Lengths that are wrong, and too few bytes for one.
+    // Arguments with wrong lengths, and with too few bytes for a length.
     Arguments.put(LIST[ubyte]([1ub, 0ub, 0ub, 0ub, 65ub, 255ub, 255ub, 255ub, 255ub, 66ub, 67ub]), run)
     write_line("damaged: {[Arguments.decode(run, word(i)).count for i in 0..12]}, {Arguments.decode(run, 11w)}")
     write_line("the one with memory it doesn't have {await start(file, ["18"])!.wait()}")
@@ -191,7 +194,7 @@ refusals(file: Programs.FILE) is
     write_line("closed: {why(start(text, ["10"]))}")
 si
 
-/// Starts one with every amount of memory from too little to load it up to enough.
+/// Starts a program many times with different amounts of memory, from too little to load it to enough to run it.
 short_of_memory(file: Programs.FILE) -> Future is
     let refused mut = 0
     let stopped mut = 0
@@ -213,25 +216,25 @@ short_of_memory(file: Programs.FILE) -> Future is
     write_line("short of memory: {refused > 0}, {stopped > 0}, {worked > 0}")
 si
 
-/// Has a limit on its time.
+/// Tests limits on time, in a program that has one itself.
 second() -> Future is
     let file = (await FileSystems.load(await files(), "program"))!
 
     write_line("no limit: {why(start(file, ["12"]))}")
     write_line("more than it has: {why(Programs.start(file, ["12"], LIMITS(MEMORY, 30_000w), [console()], ports()))}")
 
-    // Together these would have more than it has left.
+    // The two limits add up to more than this program has left.
     let one = Programs.start(file, ["12"], LIMITS(MEMORY, 15_000w), [console()], ports())!
 
     write_line("too much together: {why(Programs.start(file, ["12"], LIMITS(MEMORY, 15_000w), [console()], ports()))}")
     one.stop()
     await one.wait()
 
-    // What that one didn't use came back.
+    // The time that the stopped program didn't use is available again.
     write_line("later {await Programs.start(file, ["10"], LIMITS(MEMORY, 15_000w), [console()], ports())!.wait()}")
 si
 
-/// Starts another that does the same, until there is no more memory.
+/// Starts the next program of the chain, which does the same, until there isn't enough memory for another.
 link() -> Future is
     let files = await files()
     let file = (await FileSystems.load(files, "program"))!
@@ -273,7 +276,7 @@ entry() -> Future[int] is
 
         write_line("given: {(await files.list("", ""))!.count}, {(await files.read("program", 0L, 1))?}")
     when "15" then
-        // Nothing.
+        // This one ends at once.
     when "16" then
         write_line("arguments: {inspect(Program.arguments)}")
     when "17" then

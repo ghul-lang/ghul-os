@@ -1,37 +1,40 @@
-// What a service does, by name, for both of its sides.
+// The operations of a service. Both the service and the programs that call it use this.
 namespace Connections is
     use Collections.LIST
     use Concurrency.Future
     use Ghul.Result
 
-    /// Why an operation has no result.
+    /// Why an operation failed.
     union Error: Ghul.Error is
-        /// There was no answer.
+        /// The kernel couldn't make the call, or the service didn't answer.
         CALL(why: Messages.Error);
-        /// The service won't have the connection, or its types don't fit the program's.
+        /// The service refused the connection, or its types don't fit the program's.
         REFUSED(why: string);
         /// The service doesn't have the operation.
         NO_OPERATION;
-        /// The operation gave an error, or threw an exception. Only its text gets here.
+        /// The operation returned an error, or threw an exception. Only the text of it is sent.
         FAILED(why: string);
-        /// A value can't be sent or read.
+        /// A value couldn't be written or read.
         FORMAT(why: string);
     si
 
-    // The first byte of an answer.
+    // The first byte of an answer, which says what happened.
     DONE: ubyte => 0ub
     WAS_REFUSED: ubyte => 1ub
     HAS_NO_OPERATION: ubyte => 2ub
     HAS_FAILED: ubyte => 3ub
     NOT_READ: ubyte => 4ub
 
-    /// The operations of a service. A handle for another service in what they take or give is a
-    /// `Messages.SERVICE`. One that an operation gives is the client's from then on, and the service's
-    /// own handle for it is closed, so an operation makes it for the client.
+    /// The operations of a service, with the types that they take and return.
+    ///
+    /// A `Messages.SERVICE` in one of these types is a handle for another service. If an operation returns one, the
+    /// service's own handle for it is closed after it is sent. So an operation has to return a handle that the
+    /// service doesn't need any more.
     class OPERATIONS is
+        /// The types that the operations use.
         types: Format.TYPES
 
-        // What each does, or null if this is the caller's side.
+        // The function for each operation, or null in a program that only calls it.
         _handlers: LIST[((CLIENT, object?) -> Future[Result[object?, Error]])?]
 
         init() is
@@ -39,14 +42,14 @@ namespace Connections is
             _handlers = LIST[((CLIENT, object?) -> Future[Result[object?, Error]])?]()
         si
 
-        /// Says that there is an operation that takes an `A` and gives an `R`. It throws if one of
-        /// them can't be sent.
+        /// Adds an operation that takes an `A` and returns an `R`, for a program that calls it. Throws an exception
+        /// if one of the types can't be sent.
         operation[A, R](name: string) is
             _add[A, R](name)
             _handlers.add(null)
         si
 
-        /// The same, with what it does.
+        /// Adds an operation, for the service. `do` is the function that does it.
         operation[A, R](name: string, `do: (CLIENT, A) -> Future[Result[R, Error]]) is
             _add[A, R](name)
             _handlers.add((client, value) => _do[A, R](`do, client, value))
@@ -58,6 +61,7 @@ namespace Connections is
             fi
         si
 
+        // Calls the function of an operation, with the types that it expects.
         _do[A, R](`do: (CLIENT, A) -> Future[Result[R, Error]], client: CLIENT, value: object?) -> Future[Result[object?, Error]] is
             let result = await `do(client, cast A(value))
 
@@ -67,7 +71,7 @@ namespace Connections is
             esac
         si
 
-        /// Gives the number of an operation, or -1.
+        /// Returns the number of an operation, or -1 if there isn't one with that name.
         find(name: string) -> int is
             for i in 0..types.description.operations.count do
                 if types.description.operations[i].name =~ name then
@@ -78,6 +82,7 @@ namespace Connections is
             -1
         si
 
+        /// Runs an operation in the service. The result is `Error.NO_OPERATION` if it was added without a function.
         run(number: int, client: CLIENT, value: object?) -> Future[Result[object?, Error]] is
             if let handler = _handlers[number] then
                 return await handler(client, value)
@@ -87,7 +92,7 @@ namespace Connections is
         si
     si
 
-    // Gives the handles that a message passes, as the format has them.
+    // Returns the handles in a message as services.
     _services(message: Messages.MESSAGE) -> LIST[object] is
         let result = LIST[object]()
 
@@ -98,7 +103,7 @@ namespace Connections is
         result
     si
 
-    // Makes a message of bytes and the services that go with them.
+    // Makes a message from bytes, and the services whose handles go with them.
     _message(bytes: Format.WRITER, services: LIST[object]) -> Messages.MESSAGE is
         let handles = LIST[Messages.HANDLE]()
 

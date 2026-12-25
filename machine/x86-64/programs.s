@@ -1,5 +1,6 @@
-# The programs held in the kernel's image, on pages of their own, so that a program can be given a view
-# of them that has nothing else in it. common/images.ghul reads this. build.sh names them, in programs.inc.
+# The executables in the kernel's image. `common/images.ghul` describes the format. They are on pages of their own, so
+# that a program can be allowed to read them without being able to read anything else of the kernel's. `build.sh`
+# lists them in `programs.inc`.
 .macro program name, file
     .subsection 1
     8: .ascii "\name"
@@ -17,7 +18,8 @@ programs:
 .include "programs.inc"
     .quad   0
 
-# machine_programs(): the address they start at, and machine_programs_end() where the last page ends.
+# machine_programs() returns the address that they start at, and machine_programs_end() returns the end of their last
+# page.
 .section .text
 .globl machine_programs, machine_programs_end
 machine_programs:

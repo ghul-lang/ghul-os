@@ -1,34 +1,37 @@
-// Throwing. An exception goes to the nearest caller with code to handle it, which can be
-// a `finally` that throws it again. The object itself is all that is passed along.
+// Throws exceptions. An exception goes to the nearest caller that has code to handle it. That code can be a
+// `finally`, which throws the exception again.
 namespace Exceptions is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    // What the machine's code saves after the registers.
+    // The offsets of two words that the machine's code puts after the registers: the exception, and the processor's
+    // flags.
     EXCEPTION: int => Machine.REGISTERS * 8
     FLAGS: int => EXCEPTION + 8
 
-    // The last exception thrown, and the calls it has been through, in a page of its own.
+    // The last exception that was thrown, the address of a page with the places in the code that it has passed
+    // through, and how many places there are.
     _thrown: object?
     _trace: word
     _length: int
 
-    /// Prepares for exceptions, once there is memory.
+    /// Prepares for exceptions. Call this once there is memory.
     open() is
         Unwinder.open()
         _trace = Memory.take_page()
     si
 
-    /// Finds the code that handles an exception and goes there. The machine's runtime
-    /// calls this, with interrupts off.
+    /// Finds the code that handles an exception, and continues there. If nothing handles it, this reports the
+    /// exception and stops. The machine's runtime calls this, with interrupts off.
     ///
-    /// - registers: the registers where it was thrown, in the order the unwinder expects,
-    ///   then the exception, and what the machine needs to turn interrupts back on
+    /// - registers: the address of the registers where the exception was thrown, in the order that the unwinder uses.
+    ///   After them are the exception and the processor's flags
     @export("host_throw")
     throw_from(registers: word) is
         let exception = read[object](registers, EXCEPTION)
 
-        // One that is thrown again is thrown by the last function in its trace.
+        // If the same exception is thrown again, it is by the last function in its trace, so don't add that function
+        // twice.
         let skip_first = exception == _thrown
 
         if !skip_first then
@@ -61,6 +64,7 @@ namespace Exceptions is
         report(read[Ghul.Exception](registers, EXCEPTION))
     si
 
+    // Adds a place to the trace, if there is room.
     _record(place: word) is
         if _length < Faults.DEPTH then
             write(_trace, _length * 8, place)
@@ -68,7 +72,7 @@ namespace Exceptions is
         fi
     si
 
-    /// Stops because of an exception nothing handled.
+    /// Reports an exception that nothing handled, and stops.
     report(exception: Ghul.Exception) is
         let text = "  {exception}"
 
@@ -78,7 +82,8 @@ namespace Exceptions is
         Machine.stop(2)
     si
 
-    /// Where the last exception was thrown, and then the calls that led there, as far as the code that handled it.
+    /// The address that the last exception was thrown at, and then the addresses of the calls that led there, up to
+    /// the code that handled it.
     trace: Collections.LIST[long] => Collections.LIST[long]([read[long](_trace, i * 8) for i in 0.._length])
 
     /// Writes where the last exception was thrown, and the calls that led there.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the tests of the line that is typed at the console, and of what the screen shows, as a Linux
-# program, and runs them.
+# Builds the console's tests as a program for Linux, and runs them. They test typing a line, and what the screen
+# shows.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../../tools.sh"
@@ -17,6 +17,6 @@ mapfile -t library < <(find "$runtime/ghul-core/src" "$runtime/ghul-runtime/src"
     --library-source "ghul-runtime@0.0.0=$runtime" "${library[@]}" "${sources[@]}" \
     -o "$out/test" > "$out/compile.log" 2>&1 || { cat "$out/compile.log" >&2; exit 1; }
 
-# It reads one of the fonts.
+# The tests read one of the font files.
 cd "$here/../.."
 timeout "${TIMEOUT:-60}" "$out/test"

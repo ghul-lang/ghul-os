@@ -1,25 +1,30 @@
-// The processor's own interrupt controller and its timer. The time comes from the
-// processor's count of cycles, since a timer interrupt can be late.
+// The processor's own interrupt controller and its timer. The timer's interrupts can be late, so the time comes from
+// the processor's count of cycles instead.
 namespace Machine.X86_64 is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
+    /// Returns the processor's count of cycles.
     @extern("", "timestamp")
     _timestamp() -> word
 
+    /// Returns the value of one of the processor's model-specific registers.
     @extern("", "model_register")
     _model_register(number: int) -> word
 
+    /// Sets one of the processor's model-specific registers.
     @extern("", "model_register_set")
     _set_model_register(number: int, value: word)
 
+    /// The processor's own interrupt controller (the local APIC).
     class INTERRUPT_CONTROLLER is
-        // The register with the controller's address, and the bits in it that say
-        // whether the controller is on, and used through model registers instead.
+        // The model-specific register that has the controller's address, and two of its bits: whether the controller
+        // is on, and whether its registers are used as model-specific registers instead of memory.
         BASE: int static => 0x1B
         IS_ON: word static => 0x800w
         USES_MODEL_REGISTERS: word static => 0x400w
 
+        // The offsets of the controller's registers.
         ID: int static => 0x20
         FINISHED: int static => 0xB0
         SPURIOUS: int static => 0xF0
@@ -42,10 +47,11 @@ namespace Machine.X86_64 is
                 tables.map(_address, _address, Memory.PAGE, Access.DEVICE)
             fi
 
-            // On, with 255 as the interrupt that means nothing.
+            // This turns the controller on, and makes 255 the number of the interrupt to ignore.
             set(SPURIOUS, 0x1FFw)
         si
 
+        /// Reads one of the controller's registers.
         get(register: int) -> word =>
             if _uses_model_registers then
                 _model_register(0x800 + register / 16)
@@ -53,6 +59,7 @@ namespace Machine.X86_64 is
                 word(read[uint](_address, register))
             fi
 
+        /// Writes one of the controller's registers.
         set(register: int, value: word) is
             if _uses_model_registers then
                 _set_model_register(0x800 + register / 16, value)
@@ -61,24 +68,27 @@ namespace Machine.X86_64 is
             fi
         si
 
-        /// The number that other devices know it by.
+        /// The number that devices use to send this controller an interrupt.
         id: word => if _uses_model_registers then get(ID) else get(ID) >> 24 fi
 
-        /// Lets the next interrupt in, once this one has been dealt with.
+        /// Tells the controller that an interrupt has been handled, so that it can send the next.
         finish() is set(FINISHED, 0w) si
     si
 
-    // The controller, for the interrupt handler.
+    // The controller, or null before `start_timer`. The interrupt handler uses this.
     _controller: INTERRUPT_CONTROLLER?
 
+    /// The controller's timer, and the time from the count of cycles.
     class TIMER: Timer is
+        // The number of the timer's interrupt.
         VECTOR: int static => 48
+
+        // Bits for the TIMER register: interrupt again and again, and don't interrupt.
         PERIODIC: word static => 0x2_0000w
         MASKED: word static => 0x1_0000w
 
-        // How long the timer and the count of cycles are measured for, and how many
-        // times. A measurement can only come out long, if something else had the
-        // processor when it should have ended, so the shortest is used.
+        // How long to measure the timer and the count of cycles for, and how many times. A measurement can only be
+        // too long, if something else was using the processor when it should have ended, so the shortest one is used.
         MEASURED_MILLISECONDS: int static => 10
         MEASUREMENTS: int static => 5
 
@@ -118,26 +128,29 @@ namespace Machine.X86_64 is
         microseconds: word is
             let cycles = _timestamp() - _started
 
-            // In two parts, so that the multiplication can't overflow.
+            // This is in two parts so that the multiplication can't overflow.
             return
                 cycles / _cycles_per_millisecond * 1000w +
                 cycles % _cycles_per_millisecond * 1000w / _cycles_per_millisecond
         si
     si
 
-    /// The PC's original timer, which counts at a known rate.
+    /// The PC's original timer, which counts at a known rate. The kernel uses it to measure the others.
     class OLD_TIMER is
+        // How many times it counts in a second.
         RATE: int static => 1_193_182
+
+        // The port that controls the speaker, and that says whether the count has ended.
         SPEAKER: int static => 0x61
 
         init() is si
 
-        /// Waits up to 54 ms, by the timer's third channel. It drives the speaker, so
-        /// it can be read without an interrupt.
+        /// Waits for a number of milliseconds, up to 54. It uses the timer's third channel, which drives the speaker,
+        /// because the kernel can check whether that has finished without an interrupt.
         wait(milliseconds: int) static is
             let count = RATE * milliseconds / 1000
 
-            // The channel counting, and the speaker off.
+            // Turn the channel on and the speaker off.
             Ports.out(SPEAKER, Ports.`in(SPEAKER) / 4 * 4 + 1)
             Ports.out(0x43, 0xB0)
             Ports.out(0x42, count % 256)
@@ -147,8 +160,8 @@ namespace Machine.X86_64 is
         si
     si
 
-    /// The PC's original interrupt controllers. Nothing uses them, but they start on,
-    /// and with interrupts that have the numbers of faults.
+    // Turns off the PC's original interrupt controllers. The kernel doesn't use them, but they start on, and their
+    // interrupts have the same numbers as faults.
     _silence_old_controllers() is
         for (port, first) in [(0x20, 32), (0xA0, 40)] do
             Ports.out(port, 0x11)
@@ -159,8 +172,9 @@ namespace Machine.X86_64 is
         od
     si
 
-    /// Called by interrupts.s, with interrupts off. An old controller can still raise
-    /// an interrupt that went away, and doesn't expect an answer.
+    /// Handles an interrupt. The assembly in `interrupts.s` calls this, with interrupts off, so it must not allocate.
+    /// The old controllers can still raise an interrupt by mistake. They don't expect an answer to it, so this
+    /// ignores it.
     @export("machine_interrupt")
     _interrupt(vector: int) is
         if vector == TIMER.VECTOR then
@@ -175,6 +189,7 @@ namespace Machine.X86_64 is
         fi
     si
 
+    /// Starts the interrupt controller and its timer, and returns the timer.
     start_timer(tables: PageTables) -> Timer is
         _silence_old_controllers()
         let controller = INTERRUPT_CONTROLLER(tables)
@@ -186,5 +201,6 @@ namespace Machine.X86_64 is
 si
 
 namespace Machine is
+    /// Starts the machine's timer, and returns it.
     start_timer(tables: PageTables) -> Timer => X86_64.start_timer(tables)
 si

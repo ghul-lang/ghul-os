@@ -3,22 +3,27 @@ namespace Displays is
     use default
     use IO.KeyCode
 
-    /// What the keys with characters on them give, by the rows of a keyboard. Each row has the characters of its keys from
-    /// left to right.
+    /// The characters on the keys of a keyboard. Each string is a row of keys, from left to right.
     ///
-    /// - plain: without another key, `shifted`: with Shift, `other`: with the right Alt key, where a space is none
+    /// - plain: the characters without another key
+    /// - shifted: the characters with Shift
+    /// - other: the characters with the right Alt key. A space is for a key that doesn't have one
     class LAYOUT(plain: string[], shifted: string[], other: string[]) is
-        // The code of the first key in each row. The last is the key that only some keyboards have, beside the left Shift.
+        // The code of the first key in each row. The last row is one key, beside the left Shift, that only some
+        // keyboards have.
         FIRST: int[] static => [0x02, 0x10, 0x1E, 0x2B, 0x56]
 
-        /// The keyboard of the United States.
+        /// The US keyboard.
         US: LAYOUT static => LAYOUT(
             ["1234567890-=", "qwertyuiop[]", "asdfghjkl;'`", "\\zxcvbnm,./", "\\"],
             ["!@#$%^&*()_+", "QWERTYUIOP{{}}", "ASDFGHJKL:\"~", "|ZXCVBNM<>?", "|"],
             ["", "", "", "", ""]
         )
 
-        /// The character of a key, or null if it doesn't have one.
+        /// Returns the character of a key, or null if it doesn't have one.
+        ///
+        /// - code: the code that the keyboard sends for the key
+        /// - is_other: whether the right Alt key is held
         find(code: int, is_shifted: bool, is_other: bool) -> char? is
             for (row, first) in FIRST |> index() do
                 let at = code - first
@@ -33,13 +38,12 @@ namespace Displays is
         si
     si
 
-    /// What a keyboard's keys mean.
+    /// A keyboard. This keeps track of the keys that change what others mean, such as Shift.
     ///
-    /// - layout: which characters are on them
-    /// - put: called when a key is pressed or released, with a number for the key itself, but not for Shift and the others that
-    ///   change what a key means
+    /// - layout: which characters are on the keys
+    /// - put: called when any other key is pressed or released. The number says which key it is
     class KEYBOARD(layout: LAYOUT, put: (Input, int) -> void) is
-        // Which keys are held.
+        // Whether each of these keys is held.
         _left_shift: bool
         _right_shift: bool
         _left_control: bool
@@ -47,10 +51,12 @@ namespace Displays is
         _alt: bool
         _right_alt: bool
 
+        // Whether Caps Lock and Num Lock are on.
         _is_capital: bool
         _has_numbers: bool
 
-        // The code comes after 0xE0, or is one of the two after 0xE1, which is for Pause.
+        // `_is_second` is whether the last byte was 0xE0, which comes before the codes of some keys. `_to_skip` is
+        // how many more bytes to ignore. The Pause key sends 0xE1 and then two bytes.
         _is_second: bool
         _to_skip: int
 
@@ -59,7 +65,7 @@ namespace Displays is
         _is_shifted: bool => _left_shift \/ _right_shift
         _is_control: bool => _left_control \/ _right_control
 
-        /// Takes a byte that the keyboard sent.
+        /// Handles a byte that the keyboard sent.
         code(value: ubyte) is
             let code = int(value)
 
@@ -95,9 +101,13 @@ namespace Displays is
             esac
         si
 
+        // Returns a key that doesn't have a character.
         _named(code: KeyCode) -> Key? => Key(code, '\u0000', _is_shifted, _is_control, _alt)
+
+        // Returns a key that has a character.
         _typed(character: char) -> Key? => Key(KeyCode.CHARACTER, character, false, _is_control, _alt)
 
+        // Returns the key with a code that didn't come after 0xE0, or null if there isn't one.
         _first(code: int) -> Key? =>
             case code
             when 0x01 then _named(KeyCode.ESCAPE)
@@ -120,7 +130,8 @@ namespace Displays is
                 fi
             esac
 
-        // The keys that were added to the first PC's, which have the same codes as those on the right with numbers.
+        // Returns the key with a code that came after 0xE0. The first PC's keyboard didn't have these keys. Most have
+        // the same codes as keys of the number pad, which do the same thing while Num Lock is off.
         _second(code: int) -> Key? =>
             case code
             when 0x1C then _named(KeyCode.ENTER)
@@ -138,8 +149,9 @@ namespace Displays is
             else null
             esac
 
+        // Returns the key for a code in the layout, or null if it doesn't have a character.
         _character(code: int) -> Key? is
-            // Capitals are only for letters, and not with Control.
+            // Caps Lock only changes letters, and not while Control is held.
             let plain = layout.find(code, false, false)
             let is_letter = plain? /\ plain >= 'a' /\ plain <= 'z'
             let found = layout.find(code, _is_shifted != (is_letter /\ _is_capital /\ !_is_control), _right_alt)

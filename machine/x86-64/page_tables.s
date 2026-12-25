@@ -1,8 +1,7 @@
 .section .text
 
-# page_tables_activate(root): has the processor use the page tables at root, honor
-# their not-executable flag (bit 11 of EFER) and stop the kernel itself writing where
-# they don't let it (bit 16 of CR0).
+# page_tables_activate(root): makes the processor use the page tables at root. It also turns on their not-executable
+# flag (bit 11 of EFER), and stops the kernel from writing to pages that they don't let it write (bit 16 of CR0).
 .globl page_tables_activate
 page_tables_activate:
     mov     $0xC0000080, %ecx
@@ -15,14 +14,15 @@ page_tables_activate:
     mov     %rdi, %cr3
     ret
 
+# page_tables_forget(address): makes the processor read the entry for an address again.
 .globl page_tables_forget
 page_tables_forget:
     invlpg  (%rdi)
     ret
 
-# page_tables_join_writes(): makes the second of the eight kinds of memory that an entry can
-# name "write combining" (1), in place of "write through" (4), which nothing uses. The rest stay
-# as the processor starts with them.
+# page_tables_join_writes(): an entry can name one of eight kinds of memory. This changes the second from "write
+# through" (4), which the kernel doesn't use, to "write combining" (1). The others keep the values that the processor
+# starts with.
 .globl page_tables_join_writes
 page_tables_join_writes:
     mov     $0x277, %ecx

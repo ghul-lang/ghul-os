@@ -1,11 +1,12 @@
-// Reading what a program wrote from other source than this one's.
+// Reads values that another program wrote, which can have different versions of the types.
 namespace Format is
     use Collections.LIST
     use Collections.MAP
     use Ghul.Internal.UntypedList
     use Ghul.Result
 
-    /// How to read a type of another program's as one of this program's.
+    /// How to read a value of one of the other program's types as one of this program's types. The numbers in it are
+    /// places in the steps of the same PLAN.
     union Step is
         SCALAR(scalar: Scalar);
         TEXT;
@@ -13,23 +14,34 @@ namespace Format is
         SEQUENCE(element: int, type: Ghul.Type);
         OPTIONAL(value: int);
         RECORD(record: RECORD_STEP);
-        /// For each of the writer's variants, how to read it, or its name if there is none here.
+        /// For each of the writer's variants, how to read it. `record` is null if this program doesn't have the
+        /// variant.
         UNION(variants: LIST[(name: string, record: RECORD_STEP?)]);
-        /// For each of the writer's members.
+        /// For each of the writer's members, the value here. It is null if this program doesn't have the member.
         ENUM(members: LIST[(name: string, value: object?)]);
-        /// Being worked out.
+        /// This step isn't finished. A type that contains itself refers to a step in this state.
         PENDING;
     si
 
-    /// Where each of the writer's fields goes: the step that reads it and its place in the init,
-    /// or -1 and the writer's shape if nothing here wants it.
+    /// How to read a record.
+    ///
+    /// - fields: for each of the writer's fields, its place in the arguments of the init here, and the number of the
+    ///   step that reads it. If the type here doesn't have the field, the place is -1, and `by` is the number of the
+    ///   writer's shape, to skip it with
+    /// - type: how to make the record
     class RECORD_STEP(fields: LIST[(place: int, by: int)], type: RECORD_TYPE)
 
+    /// How to read one program's types as another's.
+    ///
+    /// - theirs: the description from the program that writes the values
+    /// - ours: the types of this program
     class PLAN(theirs: DESCRIPTION, ours: TYPES) is
         _steps: LIST[Step]
+
+        // The number of the step for each pair of shapes, theirs and then ours.
         _numbers: MAP[(int, int), int]
 
-        // How many types it is inside.
+        // How many types deep `_match` is.
         _depth: int
 
         init(..) is
@@ -37,12 +49,18 @@ namespace Format is
             _numbers = MAP[(int, int), int]()
         si
 
-        /// Works out how to read their shape as ours. Gives the number to read it by.
+        /// Works out how to read one of their shapes as one of ours, and returns the number to pass to `read`. The
+        /// result is an ERROR if they don't fit.
+        ///
+        /// - their: the number of the shape in their description
+        /// - our: the number of the shape in ours
         match(their: int, our: int) -> Result[int, Error] is
             _depth = 0
             return attempt(() => _match(their, our, "it"))
         si
 
+        // Does the same, but throws a FAILURE if they don't fit. `where` says which part of the value this is, for
+        // the message.
         _match(their: int, our: int, where: string) -> int is
             let key = (their, our)
 
@@ -66,6 +84,7 @@ namespace Format is
             return number
         si
 
+        // Works out the step that reads `their` as the shape with the number `our`.
         _step(their: Shape, our: int, where: string) -> Step is
             let local = ours.locals[our]
             let shape = ours.description.shapes[our]
@@ -121,6 +140,7 @@ namespace Format is
             throw FAILURE(Error.MISMATCH("{where} is {_name(their)} there and {_name(shape)} here"))
         si
 
+        // Returns what to call a shape in a message.
         _name(shape: Shape) -> string =>
             case shape
             when s: Shape.SCALAR then "{s.scalar}".to_lower()
@@ -133,6 +153,8 @@ namespace Format is
             when s: Shape.ENUM then "the enum {s.name}"
             esac
 
+        // Works out how to read a record, or a variant of a union. Throws a FAILURE if a field here is missing there
+        // and isn't optional.
         _record(their: LIST[FIELD], our: LIST[FIELD], type: RECORD_TYPE, where: string) -> RECORD_STEP is
             let fields = LIST[(place: int, by: int)]()
             let found = Collections.SET[int]()
@@ -163,14 +185,14 @@ namespace Format is
             return RECORD_STEP(fields, type)
         si
 
-        /// Reads a value.
+        /// Reads a value. All of `bytes` has to be the value.
         ///
-        /// - number: what `match` gave
-        /// - handles: what the kernel passed beside the bytes
+        /// - number: the number from `match`
+        /// - handles: the handles that came with the bytes
         read(number: int, bytes: ubyte[], handles: Collections.List[object]) -> Result[object?, Error] =>
             read(number, READER(bytes), handles)
 
-        /// Reads one that takes all that is left.
+        /// Reads a value from the current position of `from`. It has to end where the bytes do.
         read(number: int, from: READER, handles: Collections.List[object]) -> Result[object?, Error] =>
             attempt[object?](() => (
                 let result = _read(from, number, handles, 0)
@@ -179,6 +201,7 @@ namespace Format is
                 result
             ))
 
+        // Counts a value, and checks how deep it is.
         _enter(from: READER, depth: int) is
             from.count_value()
 
@@ -187,6 +210,7 @@ namespace Format is
             fi
         si
 
+        // Reads the place of a handle, and checks that it is less than `count`.
         _take_handle(from: READER, count: int) -> int is
             let place = from.take(4)
 
@@ -197,6 +221,7 @@ namespace Format is
             return int(place)
         si
 
+        // Reads the bits of a scalar.
         _take_scalar(from: READER, scalar: Scalar) -> ulong is
             let bits = from.take(size_of(scalar))
 
@@ -207,6 +232,7 @@ namespace Format is
             return bits
         si
 
+        // Reads whether an optional has a value.
         _take_presence(from: READER) -> bool is
             let is_there = from.take()
 
@@ -304,7 +330,9 @@ namespace Format is
             return make(arguments.to_array())
         si
 
-        // Reads past a value of a shape of theirs that nothing here wants.
+        // Reads a value without using it, for a field that this program's type doesn't have.
+        //
+        // - shape: the number of its shape in their description
         _skip(from: READER, shape: int, handles: int, depth: int) is
             _enter(from, depth)
 

@@ -1,50 +1,50 @@
 #!/usr/bin/env bash
-# Builds and boots the kernel once for each test, four at a time (JOBS), and checks
-# what it writes to the serial port. With names, runs only those tests.
+# Runs the tests. Most of them build the kernel, boot it in QEMU and check what it writes to the serial port. It runs
+# four tests at a time. Set JOBS to change that.
 #
-# - projects: every ghul-project.json compiles and names the sources in its folder
-# - hello: the kernel itself writes its line and stops normally
-# - tests/works/: a feature of ghūl gives the right answer in the kernel
-# - tests/stops/: a fault stops the kernel, and the report has each `// expect:` line,
-#   where * is anything
-# - tests/programs/: a program, with any assembly beside it, does what each `// expect:`
-#   line says when the kernel runs it, and the kernel carries on
-# - program-: a feature of ghūl from tests/works/ works in a program
-# - several: programs that run at once, each with registers and memory of its own
-# - messages: programs that call each other, and some that do it wrongly
-# - console: the console service, programs that write and read through it, and one built with
-#   other versions of its types
-# - volume: the format of files on a disk, on Linux
-# - bigint: the arithmetic of whole numbers, on Linux
-# - memory: what the kernel uses of the firmware's map of the memory, on Linux
-# - fonts: the raster fonts, on Linux
-# - files: the disk and file services, on a machine started twice with the same disk, which is
-#   then checked on Linux
-# - starts: programs that start others, from a file
-# - shares: programs that use the same memory, and what is left when each ends
-# - lends: a program that lends the serial port and a disk to those it starts
-# - shell: the shell, started by the system, runs a tool and says what went wrong with others
-# - shell-source: how the shell takes what is typed apart, on Linux
-# - image: a program with a view of the executables in the kernel's image
-# - additions: a program that loads others into itself, which share its types, values and exceptions
-# - screen: programs that lend each other the screen and draw on it, and a picture of what they drew
-# - shown: the console on the screen, compared with sums of pictures that were right
-# - windows: a program with ghul-gui's widgets in a window on the screen
+# To run only some tests, give their names as arguments:
+# - projects: every ghul-project.json compiles, and names the sources in its folder
+# - hello: the kernel writes a line and stops normally
+# - tests/works/: each tests a feature of ghūl in the kernel
+# - tests/stops/: each causes a fault that stops the kernel. The report must have each `// expect:` line. A * in those
+#   lines matches anything
+# - tests/programs/: each runs a program, with any assembly beside it. The output must have each `// expect:` line,
+#   and the kernel must go on running afterwards
+# - program-: a test from tests/works/, run in a program instead of the kernel
+# - several: several programs run at once, each with its own registers and memory
+# - messages: programs call each other, and some of them do it wrongly
+# - console: programs write and read through the console service. One of them was built with different versions of its
+#   types
+# - volume: the format of the files on a disk, on Linux
+# - bigint: arithmetic with large whole numbers, on Linux
+# - memory: how the kernel reads the firmware's map of the memory, on Linux
+# - fonts: the fonts for the screen, on Linux
+# - files: the disk and file services. The machine starts twice with the same disk, which is then checked on Linux
+# - starts: programs start others from a file
+# - shares: programs share memory, and what happens to it when each one ends
+# - lends: a program lends the serial port and a disk to the programs that it starts
+# - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
+# - shell-source: how the shell reads what you type, on Linux
+# - image: a program reads the executables in the kernel's image
+# - additions: a program loads others into itself. They share its types, values and exceptions
+# - screen: programs lend each other the screen and draw on it. A picture of the screen is compared with the right one
+# - shown: the console on the screen. Pictures of the screen are compared with the checksums of ones that were right
+# - windows: a program with ghul-gui's widgets in a window
 # - pictures: pictures among the text on the console
-# - system: the whole system, which the kernel starts one program of
-# - library: a program that uses files as one for Linux does, through the runtime library. What it
-#   says is what it says there
+# - system: the whole system. The kernel starts only the first program
+# - edit: the text editor changes a file
+# - library: a program uses files through the runtime library, as it does on Linux. Its output must be the same as
+#   there
 # - calls: a program starts a service from the disk and calls it
-# - links: ghul-link, as a program on the system, links another, which is then started
-# - without-llvm-: a test of a program, which the compiler builds without LLVM, with its own code
-#   generator
-# - damaged: the kernel refuses executables with damaged headers, or loads them
+# - links: ghul-link runs on the system and links a program, which is then started
+# - without-llvm-: a test of a program that the compiler builds with its own code generator, without LLVM
+# - damaged: the kernel is given executables with damaged headers. It has to refuse them, or load them safely
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export here
 
-# put_linker <directory> <disk>: builds ghul-link as a program for the system, and hello as far as what
-# the linker is given, and puts them on the disk.
+# put_linker <directory> <disk>: builds ghul-link as a program for the system, and the object files of the program
+# hello for it to link. Puts them on the disk.
 put_linker() (
     set -e
     source "$here/tools.sh"
@@ -54,7 +54,7 @@ put_linker() (
     build_program "$1/hello" "$here/tests/programs/hello"
     mkdir -p "$1/parts"
     cp "$1"/hello/*.o "$1/parts"
-    # From the same source, which can be newer than $GHUL_LINK.
+    # Build ghul-link for Linux from the same source too, because $GHUL_LINK might be older.
     build_linux "$1/linux/ghul-link" "$link"/{src,command}/*.ghul
     "$1/linux/ghul-link" --base 0x8000000000 -o "$1/same" "$1"/parts/*.o
     "$here/files/image.sh" "$2" put link "$1/link/program.elf"
@@ -65,7 +65,8 @@ put_linker() (
 )
 export -f put_linker
 
-# put_counter <directory> <disk>: puts the program that calls on the disk, for the system to start, and the service.
+# put_counter <directory> <disk>: puts the service on the disk, and the program that calls it. The system starts that
+# program.
 put_counter() (
     set -e
     source "$here/tools.sh"
@@ -77,7 +78,8 @@ put_counter() (
 )
 export -f put_counter
 
-# put_tools <directory> <disk>: puts the shell on the disk, for the system to start, and a tool for it to run.
+# put_tools <directory> <disk>: puts the shell on the disk, for the system to start, and a tool that the shell can
+# run.
 put_tools() (
     set -e
     source "$here/tools.sh"
@@ -104,7 +106,7 @@ put_editor() (
 )
 export -f put_editor
 
-# take_apart <directory>: runs the tests of the shell's source that need no system.
+# take_apart <directory>: runs the tests of the shell's source that can run on Linux.
 take_apart() (
     set -e
     source "$here/tools.sh"
@@ -114,7 +116,7 @@ take_apart() (
 )
 export -f take_apart
 
-# draw_quarters: the picture that tests/screen should make.
+# draw_quarters: writes the picture that tests/screen should draw.
 draw_quarters() {
     local row
     printf 'P6\n1280 800\n255\n'
@@ -127,7 +129,7 @@ export -f draw_quarters
 check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory= additions=
 
-    # Those that run on Linux.
+    # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == memory ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
@@ -181,7 +183,7 @@ check() {
         console) file="$here/tests/kernels/console"; rtti=1; services=console; type="$here/tests/console/typed"
                  run="$here/tests/console"
                  mapfile -t expected < "$here/tests/console/expected"
-                 # Every line of both programs, whole.
+                 # Expect every line of both programs, without another line in the middle.
                  for ((i = 0; i < 200; i++)); do
                      expected+=("a$i aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa." "b$i bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.")
                  done ;;
@@ -264,10 +266,10 @@ check() {
         fi
     fi
 
-    # The firmware writes to the same port first.
+    # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
     serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
 
-    # What the editor of a line leaves on the terminal, without each step of the typing.
+    # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
 
     serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
@@ -275,7 +277,7 @@ check() {
     for line in "${expected[@]}"; do
         found=
         while IFS= read -r had; do
-            # Unquoted, so that * matches anything.
+            # $line isn't quoted, so that * matches anything.
             [[ "$had" == $line ]] && found=1
         done <<< "$serial"
 
@@ -291,7 +293,7 @@ check() {
         return 1
     fi
 
-    # The first program has this saved before the machine stops.
+    # The first program saves this file to the disk before the machine stops.
     if [[ "$name" == system ]] && ! { "$here/files/image.sh" "$disk" get wrote "$out/wrote" && cmp "$out/wrote" "$here/tests/system/wrote"; }; then
         echo "failed: $name: what the program wrote isn't on the disk"
         return 1
@@ -312,7 +314,7 @@ check() {
         return 1
     fi
 
-    # The linker makes the same on both systems.
+    # ghul-link has to make the same file here as on Linux.
     if [[ "$name" == links ]] && ! { "$here/files/image.sh" "$disk" get made "$out/made" && cmp "$out/made" "$out/same"; }; then
         echo "failed: $name: it isn't what ghul-link makes on Linux"
         return 1
@@ -331,7 +333,7 @@ if [[ ${#names[@]} == 0 ]]; then
         names+=("${file%/}")
     done
 
-    # Those that don't use the kernel itself.
+    # Also run the tests that don't use parts of the kernel as programs.
     for file in $(grep -LE 'Clock|Memory|Machine' "$here"/tests/works/*/*.ghul); do
         names+=("program-$(basename "$file" .ghul)")
     done

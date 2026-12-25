@@ -1,15 +1,17 @@
-// The program's memory, which the kernel gives it. The collector has nearly all of it.
+// The program's memory, which it gets from the kernel. The garbage collector uses nearly all of it.
 namespace Memory is
+    /// The size of a page in bytes.
     PAGE: word => 4096w
 
-    // What was asked for the last time there wasn't enough.
+    // How many bytes the last request that failed asked for.
     _refused: word
 
-    /// How many more bytes the program can have. The collector asks when it starts.
+    /// How many more bytes the program is allowed to have. The collector asks once, when it starts.
     @export("host_memory_allowed")
     allowed() -> word => Calls.any(0x214w, 0w, 0w, 0w)
 
-    /// Gives zeroed memory, or -1. The collector calls this as mmap.
+    /// Returns the address of zeroed memory for the collector, or -1 if there isn't enough. The collector calls this
+    /// in place of the C function `mmap`, and has the same arguments. This ignores all of them except `length`.
     @export("host_take")
     take(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word is
         let result = Calls.take_memory(length)
@@ -22,11 +24,13 @@ namespace Memory is
         result
     si
 
-    /// Takes back all of what `take` gave. The collector calls this as munmap.
+    /// Frees all of the memory from one call of `take`. The collector calls this in place of the C function `munmap`.
+    /// Returns 0, or -1 if it didn't work.
     @export("host_give_back")
     give_back(address: word, length: word) -> int => if Calls.give_back_memory(address, length) then 0 else -1 fi
 
-    /// Gives zeroed memory that the program can't do without, or ends it.
+    /// Returns the address of `length` bytes of zeroed memory. If there isn't enough, it reports that and ends the
+    /// program.
     take_needed(length: word) -> word is
         let result = Calls.take_memory(length)
 
@@ -38,14 +42,14 @@ namespace Memory is
         result
     si
 
-    /// Gives a page of zeroed memory.
+    /// Returns the address of a page of zeroed memory. If there isn't enough, it reports that and ends the program.
     take_page() -> word => take_needed(PAGE)
 
-    // A word that an object's address goes through, to be read as one or the other. Nothing is kept
-    // there, so whoever uses an address has the object.
+    // The address of a word that `address_of` and `object_at` use to convert between an object and its address: they
+    // write one and read the other. The collector doesn't look at it, so it doesn't keep the object alive.
     _through: word
 
-    /// The address of an object.
+    /// Returns the address of an object. The address is only valid while something else refers to the object.
     address_of(value: object) -> word is
         if _through == 0w then
             _through = take_page()
@@ -55,7 +59,7 @@ namespace Memory is
         Ghul.Interop.read[word](_through, 0)
     si
 
-    /// The object at an address that `address_of` gave.
+    /// Returns the object at an address that `address_of` returned.
     object_at[T](address: word) -> T is
         if _through == 0w then
             _through = take_page()
@@ -65,7 +69,10 @@ namespace Memory is
         Ghul.Interop.read[T](_through, 0)
     si
 
-    /// The text that UTF-16 code units are.
+    /// Returns UTF-16 code units in memory as a string.
+    ///
+    /// - units: the address of the first
+    /// - count: how many there are
     text_at(units: word, count: int) -> string is
         let result = Text.StringBuilder()
 
@@ -76,6 +83,8 @@ namespace Memory is
         result.to_string()
     si
 
+    /// Reports that the program has run out of memory, and ends it. The collector calls this if a collection doesn't
+    /// free enough.
     @export("host_out_of_memory")
     run_out() is
         Faults.begin("out of memory")

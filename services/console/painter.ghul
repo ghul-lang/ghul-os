@@ -1,4 +1,4 @@
-// Draws a grid in a picture.
+// Draws the characters of a grid as pixels.
 namespace Terminals is
     use default
     use Fonts.FONT
@@ -6,39 +6,40 @@ namespace Terminals is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// The smallest area that has both.
+    /// Returns the smallest area that contains both.
     around(a: Displays.Area, b: Displays.Area) -> Displays.Area is
         let x = min(a.x, b.x), y = min(a.y, b.y)
 
         Displays.Area(x, y, max(a.x + a.width, b.x + b.width) - x, max(a.y + a.height, b.y + b.height) - y)
     si
 
-    /// Draws a grid in a picture, and only what has changed since it last did.
+    /// Draws a grid in the memory of a view. It only draws what has changed since the last time.
     ///
-    /// - screen: the picture
-    /// - font: the font, whose file is also at `address`
+    /// - screen: the view's pixels
+    /// - font: the font. Its file is in memory at `address`
     class PAINTER(screen: Machine.Screen, font: FONT, address: word) is
         columns: int => screen.width / font.width
         rows: int => screen.height / font.height
 
-        /// How many rows a picture takes.
+        /// Returns how many rows of text a picture takes.
         rows_for(picture: Image) -> int => (picture.height + font.height - 1) / font.height
 
-        // What was drawn since `paint` began.
+        // The area that has been drawn since `paint` started, or null.
         _drawn: Displays.Area?
 
-        // What each row of the screen shows, and what one will.
+        // The layout that each row of the screen shows now, and one more for the row that is being drawn.
         _shown: LIST[LAID_OUT]
         _next: LAID_OUT
 
-        // The row of the grid that each shows, and how many changes it had, to know without laying it out that it is the same.
+        // For each row of the screen, the row of the grid that it shows, how many changes that row had, the cursor
+        // and the ligatures. If they are all the same as before, the row doesn't have to be laid out again.
         _known: LIST[(row: ROW?, changes: int, cursor: int, ligatures: Ligatures)]
 
-        // One row of cells.
+        // The pixels of one row of text. They are made here and then copied to the screen.
         _pixels: word
         _line: int => columns * font.width * 4
 
-        // The pixels for the 16 levels between two colors, and which colors those are.
+        // The 16 shades between the two colors in `_level_colors`, as pixels. The edges of characters use these.
         _levels: word
         _level_colors: long
 
@@ -54,7 +55,7 @@ namespace Terminals is
             _drawn = Displays.Area(0, 0, screen.width, screen.height)
         si
 
-        // The whole screen, with what is outside the grid.
+        // Clears the whole screen, including the edges that the grid doesn't cover.
         _clear() is
             let pixel = word(_pixel(GRID.PAPER))
             let two = pixel | (pixel << 32)
@@ -76,7 +77,7 @@ namespace Terminals is
 
         _pixel(color: int) -> uint => screen.pixel((color >> 16) & 255, (color >> 8) & 255, color & 255)
 
-        /// Draws what has changed, and gives where that is, or null if nothing has.
+        /// Draws everything that has changed. Returns the area that it drew, or null if nothing has changed.
         paint(grid: GRID) -> Displays.Area? is
             let ligatures = if !grid.is_joined then Ligatures.OFF elif grid.is_all_joined then Ligatures.ALL else Ligatures.USUAL fi
 
@@ -103,7 +104,7 @@ namespace Terminals is
             result
         si
 
-        // Draws from the first cell that has changed to the last.
+        // Draws a row, from the first cell that has changed to the last.
         _paint_row(r: int) is
             let shown = _shown[r]
             let is_same = (c: int) => _next.cells[c] == shown.cells[c] /\ _next.colors[c] == shown.colors[c]
@@ -134,8 +135,8 @@ namespace Terminals is
             _next = shown
         si
 
-        // Copies the bytes from `from` to `to` of a line to the screen. They are whole cells, whose width is even, so there are 8 at
-        // a time.
+        // Copies the bytes from `from` to `to` of a line to the screen. It can copy 8 at a time, because it always
+        // copies whole cells, and their width is an even number of pixels.
         _copy(line: word, y: int, from: int, to: int) is
             let target = screen.address + word(y) * word(screen.line)
             let at mut = from
@@ -150,7 +151,7 @@ namespace Terminals is
             _drawn = if _drawn? then around(_drawn, area) else area fi
         si
 
-        // Draws the part of a picture that starts at its line `top`.
+        // Draws one row of the screen from a picture, starting at the picture's line `top`.
         _paint_picture(r: int, picture: Image, top: int) is
             let paper = _pixel(GRID.PAPER)
 

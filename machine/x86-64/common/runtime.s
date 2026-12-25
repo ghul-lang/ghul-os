@@ -1,8 +1,10 @@
-# The entry points of libghul that compiled ghūl code refers to, for the
-# kernel or a program, with one thread. Those that can't work stop it, and name what was asked for and
-# where. The collector in ghūl's core library defines the ones that
-# allocate. What this is linked with has the functions named host_, to write and to give
-# the collector memory. PROGRAM is defined for a program, which can't stop interrupts.
+# The functions that compiled ghūl code and its garbage collector call, for the kernel or a program, which have one
+# thread each. On Linux, ghūl's native library and the C library have these. A function that can't work here reports
+# its name and where it was called from, and stops.
+#
+# The collector defines the functions that allocate. The functions whose names start with host_ are in the kernel or
+# the program library: they write text and get memory for the collector. PROGRAM is defined when this is built for a
+# program, which can't turn interrupts off.
 
 .macro stub name
 .globl "\name"
@@ -21,10 +23,10 @@
 
 .section .text
 
-# At a function's entry, makes a block on the stack of the registers its caller will
-# have when it returns, in the order the unwinder has them. The ones a call can change
-# are left out. Two more words follow: the first argument, and the flags. Interrupts are
-# off afterwards. BLOCK is its size, with a word to keep the stack aligned.
+# Use this at the start of a function. It makes a block on the stack with the registers that the function's caller
+# will have when it returns, in the order that the unwinder uses. It leaves out the registers that a call can change.
+# After those are two more words: the function's first argument, and the flags. In the kernel, this turns interrupts
+# off. BLOCK is the size of the block, with an extra word that keeps the stack aligned.
 .set BLOCK, 152
 .macro capture
     pushfq
@@ -45,8 +47,8 @@
     mov     %rdi, 136(%rsp)
 .endm
 
-# At the entry of a function that can't work, with its text in rdi. ghul-llvm has code that must
-# not allocate call the second name when a check in it fails, since that can't throw.
+# Reports that a function isn't available, and stops. rdi has the address of the text. ghul-llvm compiles some code
+# that must not allocate, and so can't throw an exception. If a check in that code fails, it calls $ghul_stop.
 .globl "$ghul_stop"
 "$ghul_stop":
 refused:
@@ -70,7 +72,7 @@ stub $ghul_throw
     call    host_throw
     ud2
 
-# What the code that handles an exception is given is the exception.
+# Returns the exception, from what the code that handles it was passed. Here these are the same.
 stub $ghul_caught
     mov     %rdi, %rax
     ret
@@ -85,8 +87,8 @@ stub $ghul_throw_null_reference
     ud2
     .cfi_endproc
 
-# Where a function that used a null reference is made to call. The stack can be at any
-# multiple of 8.
+# A function that uses a null reference continues here, as if it had called this. The stack can be at any multiple of
+# 8, so this aligns it.
 null_reference_used:
     .cfi_startproc
     push    %rbp
@@ -100,7 +102,7 @@ null_reference_used:
     .cfi_endproc
 .globl null_reference_used
 
-# machine_copy(from, to, length)
+# machine_copy(from, to, length): copies memory.
 .globl machine_copy
 machine_copy:
     .cfi_startproc
@@ -110,7 +112,8 @@ machine_copy:
     ret
     .cfi_endproc
 
-# machine_enter(registers, place, exception, flags)
+# machine_enter(registers, place, exception, flags): continues at place, with the exception and the registers that the
+# code there expects.
 .globl machine_enter
 machine_enter:
     mov     24(%rdi), %rbx
@@ -127,10 +130,10 @@ machine_enter:
     popfq
     ret
 
-# What the collector asks of the C library. It looks for two things in the environment.
-# COLLECT_EVERY is what build.sh sets. GHUL_HEAP_TARGET_MB is how far the heap can grow before
-# it is collected: HEAP_PERCENT of the memory that the program can have, or 0 for the
-# collector's own choice, which collects much more often.
+# The functions of the C library that the collector calls. It asks getenv for two variables. COLLECT_EVERY is the
+# setting from build.sh. GHUL_HEAP_TARGET_MB is how large the heap can get before the first collection. This is
+# HEAP_PERCENT of the memory that the program can have. If it is 0, the collector chooses, and collects much more
+# often.
 .ifndef HEAP_PERCENT
 .set HEAP_PERCENT, 0
 .endif
@@ -149,7 +152,7 @@ getenv:
     xor     %edx, %edx
     div     %rcx
 
-    # In decimal, from its last digit.
+    # Write the number in decimal, from its last digit.
     lea     heap_target_end(%rip), %rdi
     mov     $10, %ecx
 2:  xor     %edx, %edx
@@ -178,11 +181,12 @@ mmap:
 munmap:
     jmp     host_give_back
 
-# getrlimit(resource, limit): how many bytes the collector can expect to have, which decides how
-# many it allocates before it first collects. It is the same for each of the resources.
+# getrlimit(resource, limit): writes how many bytes the collector can expect to have. The collector uses this to
+# decide how much to allocate before it first collects. The result is the same for each resource.
 #
-# With more than a quarter of this in use, the collector collects after every few megabytes. A program with STAYS
-# is to collect rarely, so this says four times what it has. It can then run out of memory that collecting would have freed.
+# Once more than a quarter of this is in use, the collector runs after every few megabytes. STAYS is defined for a
+# program that keeps most of what it allocates, and so shouldn't collect often. The result is then four times what the
+# program can really have. Such a program can run out of memory that a collection would have freed.
 .globl getrlimit
 getrlimit:
     push    %rsi
@@ -198,9 +202,9 @@ getrlimit:
 stub $libghul_out_of_memory
     jmp     host_out_of_memory
 
-# From here to the next comment is what the collector asks of threads.
-# There is one: where its lists of free cells are, and where its stack is. The collector reads the
-# first three words of a record, and the second only while that thread is stopped.
+# The functions that the collector uses for threads, up to the refuse lines below. There is only one thread. Its
+# record has three words: the address of its lists of free cells, its stack pointer while it is stopped, which isn't
+# used here, and the end of its stack.
 .section .tbss, "awT", @nobits
 .balign 8
 .globl "$libghul_thread_cells"
@@ -222,7 +226,7 @@ stub $libghul_threads_begin
     mov     %rax, thread + 16(%rip)
     ret
 
-# word $libghul_threads_next(record): the first for 0, and 0 after the last.
+# word $libghul_threads_next(record): returns the first record if record is 0, or 0 if there aren't any more.
 stub $libghul_threads_next
     test    %rdi, %rdi
     jnz     1f
@@ -243,7 +247,7 @@ stub $libghul_threads_before_fork
 stub $libghul_threads_after_fork
     ret
 
-# The collector marks on this thread alone, so it is told that it can start no others.
+# The collector can use several threads to find what is in use. This tells it that it can't start any.
 stub $libghul_marking_start
     mov     $1, %eax
     ret
@@ -254,8 +258,8 @@ stub $libghul_marking_take
     xor     %eax, %eax
     ret
 
-# What is exported calls the first of these when it is entered, and gives what it gets to the
-# second when it ends. 0 is for a thread that the collector knows.
+# An exported function calls the first of these when it starts, and passes the result to the second when it ends. 0
+# means that the collector already knows about the thread.
 stub $libghul_thread_enter
     xor     %eax, %eax
 stub $libghul_thread_leave
@@ -265,17 +269,16 @@ stub $libghul_thread_leave
 refuse $libghul_thread_\name, "another thread was used"
 .endr
 
-# The compiler and ghul-llvm agree on what these mean, and nothing calls them.
+# Compiled code refers to these names so that it only links with a runtime that it works with. Nothing calls them.
 stub $ghul_abi_4
 stub $ghul_own_main
 
-# The runtime is started before any ghūl code runs, and nothing calls in from another
-# thread.
+# The kernel or program has already started the runtime before any ghūl code runs, so this doesn't do anything.
 stub $libghul_start
     ret
-# $ghul_static_init(state, initializer): the state is 0 before the initializer runs, 1
-# while it does and 2 after. If it throws, the state is 0 again, so that the next use of
-# the field runs it again.
+# $ghul_static_init(state, initializer): runs the initializer of a static field if it hasn't run yet. The state is 0
+# before the initializer runs, 1 while it is running, and 2 after it. If it throws an exception, the state goes back
+# to 0, so the initializer runs again the next time that the field is used.
 stub $ghul_static_init
     .cfi_startproc
     .cfi_personality 0x1B, "$ghul_personality"
@@ -304,7 +307,8 @@ static_init_pad:
     ud2
     .cfi_endproc
 
-# One call, and where to go if it throws, as LLVM writes it for its own functions.
+# The landing pads for $ghul_static_init, in the format that LLVM uses: one call, and where to continue if it throws
+# an exception.
 .section .gcc_except_table, "a"
 static_init_pads:
     .byte   0xFF, 0xFF, 1
@@ -316,7 +320,8 @@ static_init_pads:
 2:
 .section .text
 
-# There is one thread, so a lock is always free, and nothing is told that a condition holds.
+# Locks and condition variables. There is only one thread, so a lock is always free, and signalling a condition
+# doesn't do anything.
 stub $ghul_host_mutex_new
 stub $ghul_host_condition_new
     lea     mutex(%rip), %rax
@@ -328,8 +333,8 @@ stub $ghul_host_thread_id
     mov     $1, %eax
     ret
 
-# What the program keeps for the thread it is on: an object, so it is held in a block the
-# collector looks in.
+# Gets and sets the object that the runtime library keeps for the current thread. It is in a block that the collector
+# looks for references in.
 stub $ghul_host_thread_state
     mov     thread_state(%rip), %rax
     mov     (%rax), %rax
@@ -353,8 +358,9 @@ stub $ghul_host_math_sqrt
     sqrtsd  %xmm0, %xmm0
     ret
 
-# double round(double): `value` without its fraction, then with 1 added or taken away if that is on the wrong side of it. One too large for a word has no
-# fraction. The sign stays, for zero.
+# double name(double): rounds to a whole number. It converts the value to a word and back, which removes the fraction,
+# then adds `by` if the result is on the wrong side of the value. A value that is too large for a word doesn't have a
+# fraction, so it stays the same. The sign is kept, so that a negative value can round to -0.
 .macro rounds name, when, by
 stub $ghul_host_math_\name
     cvttsd2si %xmm0, %rax
@@ -379,9 +385,9 @@ rounds truncate
 rounds floor, jbe, -1
 rounds ceiling, jae, 1
 
-# int $ghul_identity_hash(object). An object doesn't move, so its address identifies it. The
-# addresses of objects of one size are alike in their low bits, so they are mixed as MurmurHash3
-# does it.
+# int $ghul_identity_hash(object): returns a hash of the object's address. Objects don't move, so the address
+# identifies the object. The low bits of the addresses of objects of the same size are similar, so this mixes the bits
+# in the same way as MurmurHash3.
 stub $ghul_identity_hash
     movabs  $0xff51afd7ed558ccd, %rcx
     movabs  $0xc4ceb9fe1a85ec53, %rdx
@@ -396,26 +402,27 @@ stub $ghul_identity_hash
     xor     %rdi, %rax
     ret
 
-# $ghul_host_write(units, count, stream)
+# $ghul_host_write(units, count, stream): writes UTF-16 text to standard output or standard error.
 stub $ghul_host_write
     jmp     host_write
 
-# A call from ghūl to foreign code. The collector needs to know nothing about it.
+# Compiled code calls these before and after a call to code that isn't ghūl. The collector doesn't need to know about
+# those calls here.
 stub $ghul_foreign_call_begin
 stub $ghul_foreign_call_end
     xor     %eax, %eax
     ret
 
-# The tables of calls name this, but common/unwinder.ghul doesn't use it.
+# The tables that the unwinder reads refer to this function, but `common/unwinder.ghul` doesn't call it.
 refuse $ghul_personality, "the C library's unwinder was used"
 
-# Called only when an exception reaches a function that was called from outside ghūl.
+# This is only called if an exception reaches a function that was called from outside ghūl.
 .ifndef PROGRAM
 refuse $ghul_host_exit, "an exception left ghūl"
 .endif
 
-# Comparing and writing any value reaches these. A program has the arithmetic in bigint/, and the kernel
-# has none.
+# Code that compares or writes a value of any type refers to these functions. In a program, the code in bigint/
+# implements them. The kernel doesn't support bigint.
 .irp name, add, and, bit_length, compare, divide, equals, fits_long, from_double, from_long, from_ulong, gcd, hash, is_integer_text, mod_pow, multiply, negate, not, or, parse, pow, remainder, shift_left, shift_right, subtract, to_double, to_hex, to_long, to_string, xor
 .ifdef PROGRAM
 stub $ghul_host_bigint_\name
@@ -425,8 +432,9 @@ refuse $ghul_host_bigint_\name, "the kernel used a bigint, which there is no ari
 .endif
 .endr
 
-# The text that goes with that. common/exceptions.ghul writes its own. A program with library/ has
-# another that writes files too.
+# The C function that writes to a file. The collector and the library write error messages with it. This version drops
+# them, because `common/exceptions.ghul` writes its own. A program that uses library/ gets another version, which can
+# write to files.
 .weak write
 write:
     mov     %rdx, %rax
@@ -443,7 +451,7 @@ mutex:
 thread_state:
     .skip   8
 
-# What compiled code expects of the C library whatever it does.
+# Functions of the C library that compiled code can call at any time.
 .section .text
 .globl memset
 memset:

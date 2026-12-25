@@ -1,6 +1,6 @@
-// Code that is loaded into this program while it runs. The compiler builds it as a later cell of a session whose
-// first cell is this program, for an address that nothing here uses. It shares this program's memory, collector
-// and types, and is never unloaded, except by going back to a mark.
+// Loads code into this program while it runs. The shell uses this: the compiler builds each cell that you type as a
+// separate executable, for addresses that the program doesn't use yet. The code shares this program's memory, garbage
+// collector and types. It stays loaded until the program ends or goes back to a mark from before it was loaded.
 namespace Additions is
     use Ghul.Interop.read
     use Ghul.Result
@@ -9,12 +9,16 @@ namespace Additions is
     _call(address: word) -> int
 
     /// Code that has been loaded.
+    ///
+    /// - start: the address that it starts at
     class ADDITION(start: word) is
-        /// Runs it, and gives its status. An exception that it doesn't handle comes from here.
+        /// Runs the code, and returns its status. If the code throws an exception and doesn't catch it, this throws
+        /// it.
         run() -> int => _call(start)
     si
 
-    /// Loads an executable beside this program, without running it. The program can close the file afterwards.
+    /// Loads an executable into this program, without running it. You can close `file` afterwards. The result is an
+    /// ERROR with the reason if it can't be loaded.
     load(file: Programs.FILE) -> Result[ADDITION, Programs.Refusal] is
         if !file.is_open then
             return Result.ERROR(Programs.Refusal("there is no file"))
@@ -40,7 +44,10 @@ namespace Additions is
         return Result.OK(ADDITION(start))
     si
 
-    // Has exceptions pass through its code. The kernel has checked the file.
+    // Tells the unwinder about the code, so that exceptions can pass through it. The kernel has already checked the
+    // file.
+    //
+    // - file: the address of the executable
     _add_calls(file: word) is
         let headers = file + read[word](file, 32)
         let table mut = 0w
@@ -48,7 +55,7 @@ namespace Additions is
         for i in 0..int(read[ushort](file, 56)) do
             let header = headers + word(i * 56)
 
-            // Where the linker's table of functions is.
+            // This is PT_GNU_EH_FRAME, which has the address of the linker's table of functions.
             if read[uint](header, 0) == 0x6474_E550u then
                 table = read[word](header, 16)
             fi
@@ -61,7 +68,7 @@ namespace Additions is
         for i in 0..int(read[ushort](file, 56)) do
             let header = headers + word(i * 56)
 
-            // A part to load, with code in it.
+            // This is a PT_LOAD segment that has code in it.
             if read[uint](header, 0) == 1u /\ read[uint](header, 4) & 1u != 0u then
                 let start = read[word](header, 16)
 

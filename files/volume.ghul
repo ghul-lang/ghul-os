@@ -1,78 +1,92 @@
-// The files on a disk, in the format that FORMAT.md describes. It does one thing at a time: whoever
-// has it must not ask for another until the last has finished.
+// A file system, in the format that FORMAT.md describes. Only one operation can run at a time, so wait for each to
+// finish before you start another.
 namespace Files is
     use Collections.LIST
     use Collections.MAP
     use Concurrency.Future
     use Ghul.Result
 
-    /// The version of the format that this writes, and the only one it reads.
+    /// The version of the format that this writes. It is also the only one that this can read.
     VERSION: int => 1
 
-    // The pairs in a block of them, and the bytes in each.
+    // A block of pairs has PAIRS pairs, of PAIR bytes each. A pair is the number of another block and its checksum.
     PAIRS: int => 256
     PAIR: int => 16
 
-    // The most blocks read or written at once.
+    // How many blocks to read or write at once.
     MOST_AT_ONCE: int => 8
 
-    // How much that has changed is kept in memory before it is written.
+    // How many changed blocks to keep in memory before writing them.
     MOST_CHANGED: int => 64
 
+    // How many directories can be inside each other.
     MOST_DEEP: int => 64
 
-    // What is in one block: a part of a file, or the blocks that parts are in.
+    // One block of a file or directory, which has either its bytes or pairs that lead to more blocks.
     //
-    // - level: 0 for bytes, and for pairs one more than what they lead to
+    // - level: 0 for a block of bytes, or how many levels of pairs there are down to the bytes
     class NODE(level: int) is
+        /// The number of the block.
         block: long public
+
+        /// The checksum of what is on the disk in the block.
         sum: ulong public
 
-        /// The generation that its block was taken in. If that is the one being made now, nothing
-        /// on the disk refers to it yet, so it can be written again.
+        /// The generation that was being made when the block was allocated. If that is still the current one, the
+        /// saved files don't use the block, so it can be written again.
         taken_in: long public
 
-        /// What its pairs lead to, or null if they haven't been read. One that is null stands for zeros.
+        /// The nodes that its pairs lead to, or null if they haven't been read. An entry that is null stands for
+        /// zeros.
         children: LIST[NODE?]? public
 
-        /// Its bytes, if they have changed since they were written.
+        /// The block's bytes, if they have changed since they were last written, or null.
         bytes: LIST[ubyte]? public
     si
 
-    /// Something in a directory.
+    /// A file or directory.
+    ///
+    /// - parent: the directory that it is in, or null for the root
     class ENTRY(name: string public, is_directory: bool, parent: ENTRY? public) is
+        /// The length in bytes.
         length: long public
+
+        /// The node that leads to all of the bytes, or null if they are all zeros or there aren't any.
         root: NODE? public
 
-        /// What a directory has.
+        /// The files and directories in a directory, by name.
         entries: MAP[string, ENTRY]
 
-        /// Whether it, or something in it, is different from what is on the disk.
+        /// Whether this has changed since the last save, or something in it has.
         is_changed: bool public
 
         init(..) is entries = MAP[string, ENTRY]() si
     si
 
+    /// The files on a disk. Changes are kept when `save` finishes. Until then, the disk still has what was saved
+    /// before.
     class VOLUME(blocks: Blocks) is
+        /// The root directory.
         root: ENTRY
 
-        /// Why it can't be written to, or null if it can.
+        /// Why the files can't be changed, or null if they can.
         why_read_only: string? public
 
-        // The one being made. What is on the disk is the one before.
+        // The generation that the next save will write. The disk has the one before it.
         _generation: long
 
+        // Whether each block is used, how many are free, and where to start looking for the next free one.
         _is_used: LIST[bool]
         _free: long
         _next: long
 
-        // Used by what is on the disk, and by nothing after the next save.
+        // Blocks that the saved files use, but that the next save won't. They are free after that save.
         _later: LIST[long]
 
-        // Those that have bytes.
+        // The nodes whose `bytes` aren't null.
         _changed: LIST[NODE]
 
-        // Whole blocks to write, by number.
+        // The blocks that `_write_all` will write.
         _writes: LIST[(block: long, bytes: LIST[ubyte])]
 
         init(..) is
@@ -90,7 +104,7 @@ namespace Files is
             _next = 2L
         si
 
-        /// Makes a disk that has no files. Whatever was on it is gone.
+        /// Makes an empty file system. This erases everything on the disk.
         create(blocks: Blocks) -> Future[Result[VOLUME, Error]] static is
             if blocks.count < 64L then
                 return Result.ERROR(Error.BAD_RANGE("a disk needs at least 64 blocks"))
@@ -98,7 +112,7 @@ namespace Files is
 
             let volume = VOLUME(blocks)
 
-            // Both headers, so that an old one can't come back.
+            // Erase both headers, so that an old one can't be used by mistake.
             await blocks.write(0L, _zeros(2 * BLOCK))!
             await blocks.flush()!
             volume._generation = 1L
@@ -108,7 +122,8 @@ namespace Files is
             return Result.OK(volume)
         si
 
-        /// Reads which files a disk has.
+        /// Opens the file system on a disk, and reads all of its directories. If part of it is damaged, the result is
+        /// a volume that you can only read.
         open(blocks: Blocks) -> Future[Result[VOLUME, Error]] static is
             if blocks.count < 64L then
                 return Result.ERROR(Error.DAMAGED("the disk is too small to have files"))
@@ -149,6 +164,7 @@ namespace Files is
             return Result.OK(volume)
         si
 
+        // Whether there is a header with the right checksum at `at`.
         _is_header(bytes: LIST[ubyte], at: int) -> bool static is
             let magic = "ghulfile"
 
@@ -161,14 +177,17 @@ namespace Files is
             checksum(bytes, at, BLOCK - 8) == _get(bytes, at + BLOCK - 8, 8)
         si
 
-        /// How many bytes files can still take, nearly.
+        /// About how many more bytes files can use.
         room: long => if _free > _reserve then (_free - _reserve) * long(BLOCK) else 0L fi
 
-        // Blocks that only a save uses, so that files can still be removed when the disk is full.
+        // How many blocks to keep for saving, so that files can still be removed when the disk is full.
         _reserve: long => 16L + blocks.count / 64L
 
-        // Takes note of what an entry has, from its 24 bytes at `at`. If that is damaged, the disk
-        // can still be read, but not written, because it isn't known which blocks are free.
+        // Reads what `entry` has, and everything in it if it is a directory. If something is damaged, the volume can
+        // only be read, because this then doesn't know which blocks are free.
+        //
+        // - bytes, at: where the entry's length, block and checksum are
+        // - depth: how many directories it is inside
         _find(entry: ENTRY, bytes: LIST[ubyte], at: int, depth: int) -> Future is
             let length = _get_long(bytes, at)
             let block = _get_long(bytes, at + 8)
@@ -220,12 +239,14 @@ namespace Files is
             esac
         si
 
+        // Stops changes to the volume, because it is damaged.
         _damaged(why: string) is
             if !why_read_only? then
                 why_read_only = "it is damaged: {why}"
             fi
         si
 
+        // Checks an entry's length and block, and marks the blocks that it uses.
         _find_parts(entry: ENTRY, length: long, block: long, sum: ulong) -> Future[Result[int, Error]] is
             if length < 0L \/ (entry.is_directory /\ length > 0x4000_0000L) \/ _level_for(length) > 5 then
                 return Result.ERROR(Error.DAMAGED("its length can't be right"))
@@ -250,7 +271,7 @@ namespace Files is
             return await _use(node)
         si
 
-        // Has the blocks of a node, and those it leads to, not be free.
+        // Marks the block of a node, and all those that it leads to, as used.
         _use(node: NODE) -> Future[Result[int, Error]] is
             if _is_used[int(node.block)] then
                 return Result.ERROR(Error.DAMAGED("a block is used twice"))
@@ -266,14 +287,14 @@ namespace Files is
                     fi
                 od
 
-                // They are read again if they are needed.
+                // Free this memory. The pairs are read again if they are needed.
                 node.children = null
             fi
 
             return Result.OK(0)
         si
 
-        // The levels of pairs that a length needs.
+        // How many levels of pairs a length needs.
         _level_for(length: long) -> int static is
             let level mut = 0
             let most mut = long(BLOCK)
@@ -286,10 +307,10 @@ namespace Files is
             level
         si
 
-        // How many bytes a node of a level leads to.
+        // How many bytes a node at a level can lead to.
         _span(level: int) -> long static => long(BLOCK) << (8 * level)
 
-        // Reads one block, whose checksum has to be right.
+        // Reads the block of a node, and checks its checksum.
         _load(node: NODE) -> Future[Result[LIST[ubyte], Error]] is
             let bytes = await blocks.read(node.block, 1)!
 
@@ -300,6 +321,7 @@ namespace Files is
             return Result.OK(bytes)
         si
 
+        // Returns the nodes that a block of pairs leads to, and reads them if they aren't in memory.
         _children(node: NODE) -> Future[Result[LIST[NODE?], Error]] is
             if let children = node.children then
                 return Result.OK(children)
@@ -329,7 +351,7 @@ namespace Files is
             return Result.OK(result)
         si
 
-        // Takes a free block. Whoever calls it has made sure that there is one.
+        // Allocates a block. The caller has to make sure that there is a free one.
         _take() -> long is
             assert _free > 0L else "the disk has no free block, and that wasn't noticed in time"
 
@@ -343,11 +365,13 @@ namespace Files is
             _next
         si
 
+        // Frees a block.
         _give_back(block: long) is
             _is_used[int(block)] = false
             _free = _free + 1L
         si
 
+        // Makes a node with a new block. A block of pairs starts with all of them empty.
         _new_node(level: int) -> NODE is
             let result = NODE(level)
 
@@ -367,7 +391,7 @@ namespace Files is
             result
         si
 
-        // Makes sure that a node's block can be written.
+        // Gives a node a new block, if the saved files use the one that it has.
         _own(node: NODE) is
             if node.taken_in != _generation then
                 _later.add(node.block)
@@ -376,7 +400,7 @@ namespace Files is
             fi
         si
 
-        // Gives up a node's own block.
+        // Frees the block of a node, or notes that it is free after the next save.
         _release(node: NODE) is
             node.bytes = null
 
@@ -387,7 +411,7 @@ namespace Files is
             fi
         si
 
-        // Reads all that a node leads to, so that it can be released without fail.
+        // Reads all the pairs under a node, so that `_release_all` can't fail.
         _load_all(node: NODE) -> Future[Result[int, Error]] is
             if node.level > 0 then
                 for child in await _children(node)! do
@@ -400,6 +424,7 @@ namespace Files is
             return Result.OK(0)
         si
 
+        // Frees the blocks of a node and of everything under it. `_load_all` has to be called first.
         _release_all(node: NODE) is
             if let children = node.children then
                 for child in children do
@@ -412,7 +437,9 @@ namespace Files is
             _release(node)
         si
 
-        // Finds the part of an entry with the block of its bytes at `index`, or null if that is zeros.
+        // Returns the node for one block of an entry's bytes, or null if they are all zeros.
+        //
+        // - index: which block of the bytes, from 0
         _part(entry: ENTRY, index: long) -> Future[Result[NODE?, Error]] is
             let node mut = entry.root
 
@@ -425,7 +452,7 @@ namespace Files is
             return Result.OK(node)
         si
 
-        // The same, for a part that will change, with blocks to write it and what leads to it in.
+        // Returns the same node, ready to change. It and the nodes that lead to it get new blocks if they need them.
         _own_part(entry: ENTRY, index: long) -> Future[Result[NODE, Error]] is
             let node mut = entry.root ?? _new_node(_level_for(entry.length))
 
@@ -448,7 +475,7 @@ namespace Files is
             return Result.OK(node)
         si
 
-        // Notes that an entry is different, and so what it is in.
+        // Marks an entry, and all the directories that it is in, as changed.
         _change(entry: ENTRY) is
             let at: ENTRY? mut = entry
 
@@ -458,15 +485,16 @@ namespace Files is
             od
         si
 
+        // Returns an ERROR if the files can't be changed.
         _can_change() -> Result[int, Error] =>
             if let why = why_read_only then Result.ERROR(Error.READ_ONLY(why)) else Result.OK(0) fi
 
-        /// Whether something can have a name.
+        /// Whether a file or directory can have this name.
         is_name(name: string) -> bool static =>
             name.length > 0 /\ !(name =~ ".") /\ !(name =~ "..") /\ 0..name.length |> Ghul.Pipes.all(i => name[i] >= ' ' /\ name[i] != '/') /\
             (let bytes = Text.Encoding.utf8.get_bytes(name); bytes.count <= 255 /\ Text.Encoding.utf8.get_string(bytes) =~ name)
 
-        /// The path of an entry from the root.
+        /// Returns the path of an entry from the root directory.
         path_of(entry: ENTRY) -> string static =>
             if let parent = entry.parent then
                 if parent.parent? then "{path_of(parent)}/{entry.name}" else "/{entry.name}" fi
@@ -474,10 +502,10 @@ namespace Files is
                 "/"
             fi
 
-        // The names in a path. A / at the start or the end makes no difference.
+        // Returns the names in a path. It ignores a / at the start or the end.
         _names(path: string) -> LIST[string] static => path.split(['/']) |> Ghul.Pipes.filter(n => n.length > 0) |> LIST()
 
-        /// Finds what a path leads to.
+        /// Returns the file or directory at a path, which starts from the directory `from`.
         find(from: ENTRY, path: string) -> Result[ENTRY, Error] static is
             let at mut = from
 
@@ -496,7 +524,8 @@ namespace Files is
             return Result.OK(at)
         si
 
-        // Finds the directory that a new path would be in, and its name there.
+        // Returns the directory that a new file or directory at `path` would be in, and the name that it would have
+        // there.
         _find_place(from: ENTRY, path: string) -> Result[(`in: ENTRY, name: string), Error] static is
             let names = _names(path)
 
@@ -521,7 +550,7 @@ namespace Files is
             return Result.OK((`in = place, name = name))
         si
 
-        /// Makes an empty file, or a directory.
+        /// Makes an empty file or directory at a path, which starts from the directory `from`.
         make(from: ENTRY, path: string, is_directory: bool) -> Result[ENTRY, Error] is
             _can_change()!
 
@@ -547,14 +576,15 @@ namespace Files is
             return Result.OK(result)
         si
 
+        // Returns how many directories an entry is inside.
         _depth(entry: ENTRY) -> int static => if let parent = entry.parent then 1 + _depth(parent) else 0 fi
 
-        // How many directories there are one inside another.
+        // Returns how many levels of files and directories are under an entry.
         _height(entry: ENTRY) -> int static => entry.entries.values |> Ghul.Pipes.reduce(0, (most, e) => max(most, 1 + _height(e)))
 
         max(a: int, b: int) -> int static => if a > b then a else b fi
 
-        /// Removes a file, or a directory that has nothing in it.
+        /// Removes a file, or an empty directory.
         remove(from: ENTRY, path: string) -> Future[Result[int, Error]] is
             _can_change()!
 
@@ -581,8 +611,11 @@ namespace Files is
             return Result.OK(0)
         si
 
-        /// Gives something another path. There must be nothing there, unless both are files: then
-        /// the other is replaced, in one step as far as the disk is concerned.
+        /// Moves or renames a file or directory. If `new_path` is a file and so is what is moved, this replaces it.
+        /// The two changes are saved together. Otherwise, there can't be anything at `new_path`.
+        ///
+        /// - from: the directory that `path` starts from
+        /// - to: the directory that `new_path` starts from
         move(from: ENTRY, path: string, to: ENTRY, new_path: string) -> Future[Result[int, Error]] is
             _can_change()!
 
@@ -631,7 +664,7 @@ namespace Files is
             return Result.OK(0)
         si
 
-        /// Gives at most `count` of a file's bytes, from `start`. There are fewer only at its end.
+        /// Reads up to `count` bytes of a file, from `start`. The result is only shorter if the file ends first.
         read(file: ENTRY, start: long, count: int) -> Future[Result[LIST[ubyte], Error]] is
             if file.is_directory then
                 return Result.ERROR(Error.IS_A_DIRECTORY(file.name))
@@ -644,13 +677,14 @@ namespace Files is
             return await _read(file, start, long(count))
         si
 
+        // Does the same for any entry, without checking its arguments.
         _read(entry: ENTRY, start: long, count: long) -> Future[Result[LIST[ubyte], Error]] is
             let end = if count > entry.length - start then entry.length else start + count fi
             let result = LIST[ubyte](if end > start then int(end - start) else 0 fi)
             let at mut = start
 
             while at < end do
-                // As many as are together on the disk.
+                // Read as many blocks at once as are next to each other on the disk.
                 let index = at / long(BLOCK)
                 let last = (end - 1L) / long(BLOCK)
                 let parts = LIST[NODE?]()
@@ -695,7 +729,8 @@ namespace Files is
             return Result.OK(result)
         si
 
-        /// Writes bytes from `start`, which can be after the end: then there are zeros between.
+        /// Writes to a file, from `start`. If that is after the end of the file, the bytes in between are zeros.
+        /// Returns how many bytes it wrote, which is all of them.
         write(file: ENTRY, start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]] is
             _can_change()!
 
@@ -713,7 +748,7 @@ namespace Files is
                 return Result.OK(0)
             fi
 
-            // Those that are written, with what leads to them, and what a longer file needs.
+            // How many blocks this could need: those of the bytes, and new blocks for the pairs that lead to them.
             let most = long(bytes.count / BLOCK + 2)
 
             if _free - _reserve < most + most / long(PAIRS) + 12L then
@@ -762,7 +797,7 @@ namespace Files is
             return Result.OK(bytes.count)
         si
 
-        // Makes a file longer, with zeros that aren't stored.
+        // Makes a file longer. The new bytes are zeros, which don't use any blocks.
         _lengthen(file: ENTRY, length: long) is
             let level = _level_for(length)
 
@@ -796,7 +831,7 @@ namespace Files is
                 if let node = file.root then
                     await _load_all(node)!
 
-                    // What is after the end in the last block has to be zeros.
+                    // The rest of the last block has to be zeros, in case the file gets longer again.
                     let rest = int(length % long(BLOCK))
 
                     if rest > 0 then
@@ -828,7 +863,7 @@ namespace Files is
             return Result.OK(0)
         si
 
-        // Releases what is after the new end. All that the file has in pairs has been read.
+        // Frees the blocks after the new end of a file. `_load_all` has to be called first.
         _shorten(file: ENTRY, length: long) is
             if length == 0L then
                 _release_all(file.root!)
@@ -848,6 +883,7 @@ namespace Files is
             od
         si
 
+        // Frees the blocks under a node after its first `length` bytes.
         _cut(node: NODE, length: long) is
             if node.level == 0 \/ length >= _span(node.level) then
                 return
@@ -872,7 +908,7 @@ namespace Files is
             od
         si
 
-        // Writes the parts of files that have changed since they were written.
+        // Writes the blocks of files that have changed since they were last written.
         _write_changed() -> Future[Result[int, Error]] is
             let changed = _changed
 
@@ -894,7 +930,7 @@ namespace Files is
             return Result.OK(0)
         si
 
-        // Writes what is in _writes, in the order of the blocks.
+        // Writes the blocks in `_writes`, in order, and empties it.
         _write_all() -> Future[Result[int, Error]] is
             let writes = _writes
 
@@ -924,11 +960,11 @@ namespace Files is
             return Result.OK(0)
         si
 
-        /// Whether a save has anything to do.
+        /// Whether anything has changed since the last save.
         is_changed: bool => root.is_changed
 
-        /// Has everything done so far stay when the machine is off. Until this has finished, what
-        /// stays is what the last one saved.
+        /// Saves all the changes. If the power goes off before this finishes, the disk still has what the last save
+        /// wrote. If it fails while it is writing, the volume can only be read from then on.
         save() -> Future[Result[int, Error]] is
             if !root.is_changed then
                 return Result.OK(0)
@@ -947,7 +983,7 @@ namespace Files is
             let result = await _finish()
 
             if let failed: Result.ERROR[int, Error] = result then
-                // It isn't known whether the disk has the header, so not which blocks are free.
+                // The new header could be on the disk or not, so this doesn't know which blocks are free.
                 why_read_only = "a save failed: {failed.error}"
                 return result
             fi
@@ -962,6 +998,7 @@ namespace Files is
             return Result.OK(0)
         si
 
+        // Writes the remaining blocks and then the header.
         _finish() -> Future[Result[int, Error]] is
             await _write_all()!
             await blocks.flush()!
@@ -969,7 +1006,7 @@ namespace Files is
             return await _write_header()
         si
 
-        // Reads the pairs of the directories that will be written again.
+        // Reads the pairs of all the directories that have changed, because they get new blocks.
         _load_directories(directory: ENTRY) -> Future[Result[int, Error]] is
             if let node = directory.root then
                 await _load_all(node)!
@@ -984,6 +1021,7 @@ namespace Files is
             return Result.OK(0)
         si
 
+        // Writes the header, over the older of the two.
         _write_header() -> Future[Result[int, Error]] is
             let header = _zeros(BLOCK)
             let magic = "ghulfile"
@@ -1005,7 +1043,7 @@ namespace Files is
             return await blocks.flush()
         si
 
-        // Writes an entry's length, block and checksum.
+        // Puts an entry's length, block and checksum in `bytes`, at `at`.
         _put_place(bytes: LIST[ubyte], at: int, entry: ENTRY) is
             _set(bytes, at, 8, ulong(entry.length))
 
@@ -1015,7 +1053,7 @@ namespace Files is
             fi
         si
 
-        // At most how many blocks the directories that have changed need.
+        // Returns how many blocks saving the changed directories could need.
         _blocks_to_save(directory: ENTRY) -> long is
             let size mut = 0L
             let result mut = 0L
@@ -1033,8 +1071,8 @@ namespace Files is
             result + count + count / long(PAIRS) + 3L
         si
 
-        // Works out the checksums of the pairs that are new, from the last level up, and has them
-        // written.
+        // Works out the checksums of the new blocks of pairs under a node, from the lowest level up, and adds the
+        // blocks to `_writes`.
         _settle(node: NODE) is
             if node.level == 0 \/ node.taken_in != _generation then
                 return
@@ -1055,7 +1093,8 @@ namespace Files is
             _writes.add((block = node.block, bytes = bytes))
         si
 
-        // Has a directory written, and all that has changed in it. It gets new blocks.
+        // Puts a directory that has changed in new blocks, with everything in it that has changed, and adds the
+        // blocks to `_writes`.
         _settle_directory(directory: ENTRY) is
             let bytes = LIST[ubyte]()
 
@@ -1093,7 +1132,8 @@ namespace Files is
             directory.is_changed = false
         si
 
-        // Has bytes written to new blocks, and gives what leads to them all.
+        // Puts bytes in new blocks, and adds those to `_writes`. Returns the node that leads to them, or null if
+        // there aren't any bytes.
         _written(bytes: LIST[ubyte]) -> NODE? is
             if bytes.count == 0 then
                 return null

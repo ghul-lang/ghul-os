@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Makes the directory that has what the system builds programs with: the compiler, the libraries' source,
-# and the objects that every program has.
+# Makes the directory of things that the system needs to build programs: the compiler, the source of the libraries, and
+# the objects that are linked into every program.
 #
 #   compiler/tree.sh <directory> <compiler>
 #
-# The compiler's arguments are in the file `arguments` there, but for the program to make and its own
-# source files, which go after them. The objects are in `parts`.
+# The file `arguments` there has the compiler's arguments. After them, add the program to make and its source files. The
+# objects are in `parts`.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
@@ -22,7 +22,7 @@ for name in ghul-core ghul-runtime; do cp -r "$GHUL_RUNTIME/$name/src" "$tree/ru
 rm -rf "$tree/os/bigint/tests"
 find "$tree"/{os,runtime} -type f ! -name '*.ghul' -delete
 
-# There is no assembler for the system, so that part of a program is assembled here.
+# The system doesn't have an assembler, so assemble the parts of a program that are in assembly here.
 for file in "$machine"/{common,program}/*.s; do
     as --defsym PROGRAM=1 --defsym COLLECT_EVERY=0 "$file" -o "$tree/parts/$(basename "$file" .s).o"
 done
@@ -33,7 +33,8 @@ cd "$tree"
         --llvm-collector ghul --no-line-tables --optimise 1
     for file in parts/*.o; do printf '%s\n' --native-input "$file"; done
     printf '%s\n' --library-source "ghul-runtime@$(tr -d '[:space:]' < "$GHUL_RUNTIME/VERSION")=runtime"
-    # As libraries, what they mean by a name doesn't change when the program defines something with it.
+    # Pass these as libraries. If the program defines something with a name that they use, that doesn't change what the name
+    # means in them.
     for name in common program bigint machine/x86-64/common; do
         printf '%s\n' --library-source "${name//\//-}@0.0.0=os/$name"
     done

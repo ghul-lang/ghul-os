@@ -1,6 +1,7 @@
-// The first program, and the only one that the kernel starts. It has every device, and the executables in the
-// kernel's image. From those it starts the display, the console, the disk and the files, and then, from the disk, the
-// program that the file `start` there names. When that ends, so does this, and the machine stops.
+// The first program. It is the only one that the kernel starts, and it can use every device and the programs in the
+// kernel's image. It starts the display, console, disk and file services from there. Then it reads the file `start`
+// on the disk, and starts the program that this names. When that program ends, this one ends too, and the machine
+// stops.
 use default
 use Collections.Iterable
 use Concurrency.Future
@@ -8,30 +9,34 @@ use Ghul.Result
 use Messages.PORT
 use Messages.SERVICE
 
-// A virtio disk.
+// The vendor and device numbers of a virtio disk.
 DISK: word => 0x1042_1AF4w
 
-// Bytes of memory for each service, and for this program besides what it reads from the disk.
+// How many bytes of memory each service can use. OWN_MEMORY is for this program, and doesn't include the file that it
+// reads from the disk.
 CONSOLE_MEMORY: word => 0x100_0000w
 DISPLAY_MEMORY: word => 0x100_0000w
 DISK_MEMORY: word => 0x100_0000w
 OWN_MEMORY: word => 0x80_0000w
 
-/// The files have more on a machine that has more, for what they keep of the disk.
+/// Returns how much memory the file service can use. If the machine has more memory, it gets more, because it keeps
+/// parts of the disk in memory.
 files_memory() -> word is
     let part = Memory.allowed() / 4w
 
     if part < 0x400_0000w then part else 0x400_0000w fi
 si
 
-// How many programs can show a picture at once. The display service has the same number.
+// How many programs can show a picture at once. The display service uses the same number.
 PICTURES: word => 4w
 
-// Each program has a number of its own at a service, so that they don't share its connections.
+// The numbers in the service handles. This program uses a different one from the programs that it starts, so that
+// they can't use each other's connections.
 FOR_THIS: word => 1w
 FOR_OTHERS: word => 2w
 
-/// Starts a service from the kernel's image, and gives the port that it has.
+/// Starts a service from the kernel's image. Returns two handles for it: one for this program, and one for the
+/// others.
 start_service(image: Programs.IMAGE, name: string, memory: word, services: Iterable[(name: string, service: SERVICE)], lent: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
     let port = PORT.open()
     let own = port.service(FOR_THIS)
@@ -49,7 +54,7 @@ start_service(image: Programs.IMAGE, name: string, memory: word, services: Itera
     (own, others)
 si
 
-/// The first disk among the devices, which the kernel numbers from 0.
+/// Returns the handle of the first disk. The kernel numbers the devices from 0.
 find_disk() -> word is
     let devices = from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w)
 
@@ -60,10 +65,10 @@ find_disk() -> word is
     throw Ghul.Exception("the machine has no disk that this can use")
 si
 
-// The smallest piece of memory that is worth holding.
+// The smallest piece of memory to take.
 LEAST_HELD: word => 0x10_0000w
 
-/// Takes memory in as few pieces as it can, since the machine's isn't all in one.
+/// Takes that much memory, in as few pieces as possible. The machine's free memory might not be in one piece.
 hold(memory: word) -> LIST[(address: word, length: word)] is
     let result = LIST[(address: word, length: word)]()
     let left mut = memory
@@ -84,7 +89,7 @@ hold(memory: word) -> LIST[(address: word, length: word)] is
     result
 si
 
-/// Starts what the disk says to, and gives how it ended.
+/// Starts the program that the file `start` names, and waits for it to end. Returns how it ended.
 start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)]) -> Future[string] is
     let text = await FileSystems.read_all(files, "start", 0x1000)
 
@@ -104,8 +109,8 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
         return "{words[0]} can't be read: {failed.error}"
     fi
 
-    // All that is left. It is held until the program starts, or this program could use much of it itself before
-    // it first collects.
+    // Give the program all the memory that is left. This program holds that memory until then. Otherwise it could use
+    // a lot of it while it reads the file, before the collector first runs.
     let memory = Memory.allowed() - OWN_MEMORY - word(entry!.length)
     let held = hold(memory)
 
@@ -178,7 +183,7 @@ entry() -> Future is
         for_others.add((name = "files", service = files))
         how = await start_from_disk(directory, for_others)
 
-        // The machine is about to stop.
+        // Save the changes to the disk, because the machine is about to stop.
         if let failed: Result.ERROR[int, Connections.Error] = await directory.save() then
             how = "{how}, and what was changed can't be saved: {failed.error}"
         fi
@@ -186,6 +191,7 @@ entry() -> Future is
         how = e.message
     yrt
 
-    // The console service stops with this program. Once it has answered, it has written everything before this.
+    // Wait for the console to answer. By then it has written everything before this, and it stops when this program
+    // ends.
     (await terminal.write(Terminals.Line("first: {how}", Terminals.Style.PLAIN, null)))!
 si

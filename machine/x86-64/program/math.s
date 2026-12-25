@@ -1,18 +1,21 @@
-# The mathematical functions of the runtime library, but for those that are one instruction (common/runtime.s has them).
+# The runtime library's mathematical functions, such as sin and pow. Those that are a single instruction are in
+# common/runtime.s.
 #
-# They use the processor's older floating-point instructions, which work with 64 bits of precision. A double has 53, so the
-# result is nearly always the double nearest to the exact one, if what the instructions are given is exact enough. Most of
-# this is to make it so. A double comes in xmm0, or two in xmm0 and xmm1, and the result goes in xmm0. Every register that
-# is changed is one that a function can change.
+# They use the processor's older floating-point instructions, which work with 64 bits of precision. A double has 53
+# bits. So the result is nearly always the closest double to the exact result, as long as the input of those
+# instructions is accurate enough. Most of the code here is for that.
 #
-# The comments with | are what is on the floating-point stack, with the top first.
+# The arguments are in xmm0 and xmm1, and the result is in xmm0. The functions only change registers that a function
+# is allowed to change.
+#
+# A comment that starts with | lists what is on the floating-point stack, with the top first.
 
 .macro function name
 .globl "$ghul_host_math_\name"
 "$ghul_host_math_\name":
 .endm
 
-# Room for a double, with the argument in it and on the stack.
+# Starts a function: makes room for a double, and stores the argument there and on the floating-point stack.
 .macro begin
     sub     $24, %rsp
     movsd   %xmm0, (%rsp)
@@ -26,14 +29,15 @@
     ret
 .endm
 
-# | b, a: gives | a - b, or | a / b for `divide`. The assembler has some of these the wrong way round without intel_syntax.
+# Changes | b, a to | a - b. `divide` changes it to | a / b. These use Intel syntax, because the assembler swaps the
+# operands of some of these instructions in its own syntax.
 .macro subtract
     .intel_syntax noprefix
     fsubp   st(1), st
     .att_syntax prefix
 .endm
 
-# | b, a: gives | b, a - b.
+# Changes | b, a to | b, a - b.
 .macro subtract_from_next
     .intel_syntax noprefix
     fsub    st(1), st
@@ -61,7 +65,7 @@ infinity:           .quad   0x7ff0000000000000
 most_whole:         .double 9007199254740992
 first_32_bits:      .quad   0xffffffffffe00000
 
-# 80-bit constants, some in two parts, of which the first has zeros at the end, so that its products are exact.
+# 80-bit constants. Some are in two parts. The first part ends in zero bits, so that multiplying by it is exact.
 minus_ln2_high:
     .quad   0xb17217f7d1cf0000
     .word   0xbffe
@@ -83,7 +87,7 @@ two_over_ln2_low:
 two_over_ln2:
     .quad   0xb8aa3b295c17f0bc
     .word   0x4000
-# 1/29, 1/27 and so on to 1/3.
+# 1/29, 1/27 and so on, up to 1/3.
 odd_reciprocals:
     .quad   0x8d3dcb08d3dcb08d
     .word   0x3ffa
@@ -119,7 +123,7 @@ odd_reciprocals:
 magnitude:
     .quad   0x7fffffffffffffff, 0x7fffffffffffffff
 
-# The bits of 2/pi, after 64 zeros.
+# The bits of 2/pi, with 64 zero bits before them.
 two_over_pi:
     .quad   0x0000000000000000, 0xa2f9836e4e441529, 0xfc2757d1f534ddc0
     .quad   0xdb6295993c439041, 0xfe5163abdebbc561, 0xb7246e3a424dd2e0
@@ -131,7 +135,8 @@ two_over_pi:
 
 .section .text
 
-# | x: gives | 2^f - 1, n, where e^x is 2^(n + f), f is at most a half, and x is at most 2200 either way.
+# Changes | x to | 2^f - 1, n, where e^x is 2^(n + f) and f is between -1/2 and 1/2. x has to be between -2200 and
+# 2200.
 split_power:
     fldl2e
     fmul    %st(1), %st
@@ -148,7 +153,7 @@ split_power:
     f2xm1
     ret
 
-# | x: gives | e^x - 1, exact for a small x too.
+# Changes | x to | e^x - 1. This is accurate for a small x too.
 power_less_one:
     call    split_power
     fld     %st(1)
@@ -162,7 +167,8 @@ power_less_one:
     fstp    %st(1)
     ret
 
-# Leaves a function with what it was given if that isn't a number. Otherwise makes it at most `farthest` either way.
+# If the argument isn't a number (NaN), returns it from the function. Otherwise limits it to the range from
+# -`farthest` to `farthest`.
 .macro limit
     ucomisd %xmm0, %xmm0
     jp      give_back
@@ -223,14 +229,14 @@ function tanh
     faddp
     divide
 
-# Gives the result the sign of the argument, which is still in (%rsp).
+# Gives the result the same sign as the argument, which is still at (%rsp).
 finish_with_sign:
     testb   $0x80, 7(%rsp)
     jz      1f
     fchs
 1:  finish
 
-# | x, y: gives | y log2(x).
+# Changes | x, y to | y log2(x).
 times_log:
     fld1
     fsubr   %st(1), %st                 # | x - 1, x, y
@@ -240,7 +246,7 @@ times_log:
     fcomip  %st(1), %st
     fstp    %st
     jb      1f
-    # The other instruction isn't exact enough so near to 1.
+    # So close to 1, fyl2x isn't accurate enough.
     fstp    %st(1)
     fyl2xp1
     ret
@@ -292,7 +298,7 @@ function cbrt
     fstp    %st(1)
     jmp     finish_with_sign
 
-# | x: adds | sqrt(1 - x^2).
+# Changes | x to | sqrt(1 - x^2), x.
 .macro other_side
     fld1
     fadd    %st(1), %st
@@ -328,8 +334,10 @@ function atan2
     fpatan
     finish
 
-# Gives | r, and q in eax, where the angle in xmm0 is q quarter turns and r, which is at most pi/4 either way. Only the last 2 bits
-# of q count. The angle times 2/pi is worked out as whole numbers, with as many bits of 2/pi as the angle's size asks for.
+# Splits the angle in xmm0 into q quarter turns and a rest r, which is between -pi/4 and pi/4. Leaves r on the
+# floating-point stack and q in eax. Only the last 2 bits of q matter.
+#
+# This multiplies the angle by 2/pi with whole numbers. The size of the angle decides which bits of 2/pi it needs.
 turn:
     movq    %xmm0, %rax
     btr     $63, %rax
@@ -348,7 +356,7 @@ turn:
     cmp     $0x7ff, %ecx
     je      7f
 
-    # The angle is rsi * 2^(ecx - 1075). The bits of 2/pi before those that matter would add whole turns.
+    # The angle is rsi * 2^(ecx - 1075). Skip the first bits of 2/pi, because they would only add whole turns.
     mov     %rax, %rsi
     shl     $12, %rsi
     shr     $12, %rsi
@@ -366,7 +374,8 @@ turn:
     shld    %cl, %r10, %r9
     shld    %cl, %r11, %r10
 
-    # The product goes in r8, r9 and r10. Its first 2 bits are quarter turns, and the rest are a part of one.
+    # Put the product in r8, r9 and r10. Its first 2 bits are the number of quarter turns, and the rest is a fraction
+    # of one.
     mov     %rsi, %rax
     mul     %r10
     mov     %rax, %r10
@@ -387,7 +396,7 @@ turn:
     shld    $2, %r10, %r9
     shl     $2, %r10
 
-    # More than half a quarter turn is less than none.
+    # If the fraction is more than a half, the number of quarter turns was rounded up, so make the fraction negative.
     xor     %esi, %esi
     test    %r8, %r8
     jns     2f
@@ -399,7 +408,7 @@ turn:
     adc     $0, %r9
     adc     $0, %r8
 
-    # Has the first bit set, as a number of 80 bits needs.
+    # Shift the fraction until its first bit is 1, because an 80-bit number needs that.
 2:  mov     $16382, %edi
 3:  test    %r8, %r8
     jnz     4f
@@ -428,7 +437,7 @@ turn:
     fmulp
     ret
 
-    # It has no sine if it isn't finite.
+    # Infinity and NaN don't have a sine, so return NaN.
 7:  fldz
     fldz
     divide
@@ -465,8 +474,9 @@ function tan
     sub     $24, %rsp
     finish
 
-# x^y is 2^(y log2(x)). That can be 1024, so for all 64 bits to be right after the point there have to be 10 more. So the logarithm is
-# in three parts: k + a + b, where x is 2^k m, and log2(m) is a + b. a has few bits, and b is much smaller.
+# x^y is 2^(y log2(x)). The exponent can be as large as 1024. For 64 correct bits after its point, the logarithm needs
+# about 10 bits more than one 80-bit number has. So it is the sum of three numbers, k + a + b. x is 2^k m, and log2(m)
+# is a + b. a has only a few bits, and b is much smaller than a.
 .set M, 0
 .set K, 8
 .set Y, 16
@@ -491,7 +501,7 @@ function pow
 2:  ucomisd %xmm1, %xmm0
     jp      give_nan
 
-    # Whether y is whole and odd, which a large one can't be. r8d is the sign of the result.
+    # Check whether y is a whole number and odd. A very large y is always even. r8d is the sign of the result.
     xor     %r8d, %r8d
     movq    %xmm0, %rax
     test    %rax, %rax
@@ -507,7 +517,7 @@ function pow
     mov     %ecx, %r8d
     and     $1, %r8d
     jmp     4f
-    # A negative number to a power that isn't whole, unless it is 0 or infinite.
+    # x is negative and y isn't a whole number, so the result is NaN, unless x is 0 or infinite.
 3:  btr     $63, %rax
     test    %rax, %rax
     jz      4f
@@ -539,7 +549,7 @@ function pow
     subsd   %xmm4, %xmm1
     movsd   %xmm1, Y2(%rsp)
 
-    # m is between the square roots of 1/2 and 2.
+    # Choose k so that m is between the square roots of 1/2 and 2.
     movsd   %xmm0, M(%rsp)
     fldl    M(%rsp)
     fxtract                             # | m, k
@@ -554,7 +564,8 @@ function pow
 7:  fstpl   M(%rsp)
     fstpl   K(%rsp)
 
-    # log(m) is 2 (s + s^3/3 + s^5/5 ...), where s is (m - 1) / (m + 1). s is also in two parts, of which the first has 11 bits.
+    # log(m) is 2 (s + s^3/3 + s^5/5 ...), where s is (m - 1) / (m + 1). s is the sum of two parts too, and the first
+    # part has 11 bits.
     fldl    M(%rsp)
     fld1
     faddp                               # | m + 1
@@ -618,7 +629,7 @@ function pow
     frndint
     fstpl   N(%rsp)
 
-    # What is left of it. Each of these products but the last is exact, and so are the first sums.
+    # Work out the rest of the exponent. All of these products except the last are exact, and so are the first sums.
     fldl    K(%rsp)
     fmull   Y(%rsp)
     fsubl   N(%rsp)
@@ -635,7 +646,7 @@ function pow
     fxch
     jmp     10f
 
-    # Far too large, or too small.
+    # The result is far too large or too small for a double.
 9:  fldz
 10: f2xm1
     fld1

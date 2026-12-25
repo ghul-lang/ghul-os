@@ -1,16 +1,17 @@
-// The caller's side of a connection to a service.
+// Connects a program to a service, and calls the service's operations.
 namespace Connections is
     use Collections.LIST
     use Concurrency.Future
     use Ghul.Result
 
-    /// Connects to a service. Each side gets the other's description of the operations, and works out how
-    /// to read what the other writes. If they can't, the connection is refused, and the error says what
-    /// doesn't fit.
+    /// Connects to a service. The program and the service send each other descriptions of their operations, and each
+    /// works out how to read what the other writes. The result is an ERROR that says what doesn't fit if they can't.
+    ///
+    /// - operations: the operations that the program will call
     connect(service: Messages.SERVICE, operations: OPERATIONS) -> Future[Result[CONNECTION, Error]] is
         let hello = Format.WRITER()
 
-        // The oldest and the newest format it knows.
+        // The oldest and the newest version of the format that this program knows.
         hello.put(Format.VERSION)
         hello.put(Format.VERSION)
         hello.bytes.add_range(operations.types.description.to_bytes())
@@ -23,6 +24,7 @@ namespace Connections is
         esac
     si
 
+    // Makes the connection from the service's answer.
     _connected(operations: OPERATIONS, answer: Messages.MESSAGE) -> Result[CONNECTION, Error] is
         let from = Format.READER(answer.bytes)
 
@@ -34,7 +36,7 @@ namespace Connections is
             return Result.ERROR(Error.REFUSED("the answer isn't that of a service"))
         fi
 
-        // Nothing, if the service's description is the same.
+        // The service leaves its description out if it is the same as the program's.
         let description mut = operations.types.description
 
         if from.left > 0 then
@@ -71,7 +73,7 @@ namespace Connections is
         return Result.OK(CONNECTION(Messages.SERVICE(answer.handles[0]), operations, plan, steps))
     si
 
-    // Takes the first byte of an answer, and gives the error if it is one.
+    // Reads the first byte of an answer. Returns the error that it stands for, or null if the operation was done.
     _error(from: Format.READER) -> Error? is
         let read = Format.attempt[Error?](() => (
             let kind = from.take()
@@ -95,10 +97,13 @@ namespace Connections is
     /// - steps: for each of the program's operations, how to read its result, or -1 if the service
     ///   doesn't have it
     class CONNECTION(service: Messages.SERVICE, operations: OPERATIONS, plan: Format.PLAN, steps: LIST[int]) is
-        /// Has the service do an operation, one of those it was connected to with.
+        /// Calls an operation.
+        ///
+        /// - name: one of the operations that the program connected with. If it isn't one, or if `A` and `R` aren't
+        ///   its types, this throws an exception
         call[A, R](name: string, value: A) -> Future[Result[R, Error]] => _call[A, R](name, value, null)
 
-        /// The same, for at most a number of milliseconds.
+        /// Does the same, but stops waiting after `limit` milliseconds. The result is then an ERROR.
         call[A, R](name: string, value: A, limit: int) -> Future[Result[R, Error]] => _call[A, R](name, value, limit)
 
         _call[A, R](name: string, value: A, limit: int?) -> Future[Result[R, Error]] is
@@ -137,6 +142,7 @@ namespace Connections is
             esac
         si
 
+        // Reads the result in an answer.
         _result[R](step: int, answer: Messages.MESSAGE) -> Result[R, Error] is
             let from = Format.READER(answer.bytes)
 
@@ -150,6 +156,7 @@ namespace Connections is
             esac
         si
 
+        /// Ends the connection.
         close() is service.close() si
     si
 si

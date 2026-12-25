@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Makes an image of a disk that starts the shell, with all it needs to compile what is typed, and the editor.
+# Makes a disk image with the shell, the text editor, and everything that the system needs to compile what you type.
 #
-#   shell/system.sh <image> [<file>...]   puts each file in the top directory, or in `tools` if its name
-#                                         ends with .elf
+#   shell/system.sh <image> [<file>...]   puts each file on the disk too: in `tools` if its name ends with .elf, and
+#                                         otherwise in the top directory
 #
-# The compiler is built first if it isn't in $BUILT (default: out/compiler), which takes minutes and 5 GB of
-# memory. Then:
+# If the compiler isn't in $BUILT (default: out/compiler), this builds it first. That takes minutes, and 5 GB of
+# memory. To start the system afterwards:
 #   SERVICES="first display console disk files" PROGRAM=src RTTI=1 ./build.sh
 #   DISK=<image> MEMORY=3072 KEYBOARD=1 ./run.sh
 set -euo pipefail
@@ -29,7 +29,7 @@ mkdir -p "$tree"/{cells,os/shell,os/services,raster}
 cp -r "$root"/{format,connection,library} "$tree/os"
 cp "$root"/services/{files/files,console/terminal}.ghul "$tree/os/services"
 
-# The library that makes the images that a line can show.
+# Add the library for images, so that a line can make one and show it.
 read_manifest "$root/library/pictures"
 cp -r "${fetched_libraries[1]#*=}/src" "$tree/raster"
 cp "$here/cells/steps.ghul" "$tree/os/shell"
@@ -40,7 +40,8 @@ as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
 as --defsym PROGRAM=1 "$root/library/keys/keys.s" -o "$tree/parts/keys.o"
 
 cd "$tree"
-# A program of its own, which `run` compiles: these, then -o, the program to make, and its sources.
+# Write the compiler's arguments for a program that `run` compiles. The shell adds -o, the name of the program and its
+# sources.
 {
     sed '/^--native-input$/,+1d' arguments | grep -v '\.ghul$'
     for file in parts/*.o; do printf '%s\n' --native-input "$file"; done
@@ -56,11 +57,12 @@ as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/s
 
 cd "$tree"
 {
-    # Only the first cell has the objects, and each is told where it goes. A line mostly runs once, and optimizing takes
-    # much longer than that saves.
+    # Remove the arguments for the object files, because only the first cell has those, and the address, because the
+    # shell gives each line its own. Turn optimization off, because a line usually runs only once, and optimizing
+    # takes longer than it saves.
     sed -e '/^--native-input$/,+1d' -e '/^--x86-base$/,+1d' -e '/^--optimise$/{n;s/.*/0/}' arguments
-    # As `ghul repl` has it: the errors in a form to read, the value of each line for later ones, and without a warning that is
-    # for code that is to be kept.
+    # Use the same options as `ghul repl`: write the errors as JSON, and keep the value of each line for later lines.
+    # Turn off a warning that isn't useful for lines that you try out.
     printf '%s\n' --rtti-roots --json-diagnostics --cell-value cell_value --suppress impure-function-argument
     for name in format connection library services shell; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
     printf '%s\n' --library-source "${fetched_libraries[1]%%=*}=raster"
@@ -68,7 +70,7 @@ cd "$tree"
 } > library-arguments
 { printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE"; cat library-arguments; } > server-arguments
 
-# The program that the lines are loaded into, which is the first cell.
+# Compile the first cell, which is the program that loads the lines.
 objects=()
 for file in parts/*.o; do objects+=(--native-input "$file"); done
 "$GHUL_COMPILER" @server-arguments "${objects[@]}" -o cells/start cells/start.ghul > "$built/start.log" 2>&1 || { cat "$built/start.log" >&2; exit 1; }

@@ -1,12 +1,12 @@
-// The program that a session is in, which is its first cell. The shell compiles each line as another cell, and this loads and
-// runs it here, so that everything the lines made stays as it is.
+// The program that a session runs in, which is also its first cell. The shell compiles each line as another cell, and
+// this program loads it and runs it. Everything that the lines create stays in this program.
 use default
 use Concurrency.Future
 use Ghul.Result
 
 outcome(is_kept: bool, problem: string) -> Steps.Outcome => Steps.Outcome(is_kept, problem, LIST[long]())
 
-// Loads and runs a line. What it did before an exception stays.
+// Loads a line and runs it. If the line throws an exception, what it did before that stays.
 run_file(file: Programs.FILE, step: Steps.Step) -> Steps.Outcome is
     let addition = Additions.load(file)
 
@@ -19,7 +19,7 @@ run_file(file: Programs.FILE, step: Steps.Step) -> Steps.Outcome is
     try
         addition!.run()
     catch e: Ghul.Exception
-        // Writing it can throw others.
+        // Keep this first, because writing the message can throw other exceptions.
         let places = Exceptions.trace
 
         write_line("Unhandled exception. {e.get_type()}: {e.message}")
@@ -41,7 +41,8 @@ run_step(files: FileSystems.Directory, step: Steps.Step) -> Future[Steps.Outcome
 
     let file = loaded!
 
-    // What is written before this can't be taken back with the rest.
+    // Any text that is still waiting to be written has to go to the console now. If the program goes back to the
+    // mark, only the memory is undone.
     Console.flush()
 
     let result =
@@ -53,13 +54,13 @@ run_step(files: FileSystems.Directory, step: Steps.Step) -> Future[Steps.Outcome
             result
         when r: Marks.Return.REFUSED then run_file(file, step)
         when e: Marks.Return.EXITED then outcome(false, "the line ended with {e.status}")
-        // The kernel has said why, or the shell knows.
+        // The kernel has already written the reason, or the shell ended the line and knows it.
         else outcome(false, "")
         esac
 
     file.close()
 
-    // The next line starts with a keyboard and an input of its own, however this one left them.
+    // Give back the keyboard and start the input again, so that the next line isn't affected by what this one read.
     LibraryKeys.release()
     LibraryLines.restart()
 
@@ -76,7 +77,7 @@ run_steps() -> Future is
         when ok: Result.OK[Steps.Step, Connections.Error] then
             last = await run_step(files, ok.value)
         when failed: Result.ERROR[Steps.Step, Connections.Error] then
-            // The shell has ended, unless something is wrong.
+            // This happens when the shell ends, or if something is wrong.
             write_line("the session can't get a line: {failed.error}")
             return
         esac

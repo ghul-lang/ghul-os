@@ -1,5 +1,5 @@
-// Whole numbers of any size: the arithmetic that a bigint has in the C library on Linux. The
-// runtime library keeps a value that fits in a long to itself, so most of these are larger.
+// Arithmetic on whole numbers of any size. On Linux, the C library does this for bigint. The runtime library handles
+// a value that fits in a long by itself, so most of the numbers here are larger.
 namespace Numbers is
     use default
     use Ghul.Pipes
@@ -7,19 +7,21 @@ namespace Numbers is
     BITS: int => 32
     MASK: ulong => 0xFFFF_FFFFul
 
-    /// A sign and a magnitude, which has its lowest digit first and none at the top that are 0. Zero
-    /// isn't negative.
+    /// A whole number.
+    ///
+    /// - is_negative: whether it is below zero. This is false for zero
+    /// - digits: its size without the sign, as digits of 32 bits with the lowest first. The last isn't 0
     class NUMBER(is_negative: bool, digits: VECTOR[uint]) is
         count: int => digits.count
         is_zero: bool => digits.count == 0
 
-        /// How many bits the magnitude takes.
+        /// How many bits the number needs, without its sign.
         bits: int => if is_zero then 0 else (count - 1) * BITS + _width(digits[count - 1]) fi
 
-        /// The magnitude's digit at `i`, or 0 beyond its end.
+        /// The digit at `i`, or 0 if the number doesn't have that many.
         digit(i: int) -> ulong => if i < digits.count then ulong(digits[i]) else 0ul fi
 
-        /// The low 64 bits in two's complement.
+        /// The low 64 bits of the number in two's complement.
         low: ulong is
             let magnitude = digit(0) | (digit(1) << BITS)
 
@@ -43,7 +45,7 @@ namespace Numbers is
         result
     si
 
-    // Leaves out digits at the top that are 0.
+    // Makes a number, without any zeros after its highest digit.
     _make(is_negative: bool, digits: VECTOR[uint]) -> NUMBER is
         let count mut = digits.count
 
@@ -84,12 +86,12 @@ namespace Numbers is
         bits < 64 \/ (bits == 64 /\ a.is_negative /\ a.digit(0) == 0ul /\ a.digit(1) == 0x8000_0000ul)
     si
 
-    /// A finite double, without its fraction.
+    /// Converts a double, and drops its fraction. `value` can't be infinite or not a number.
     from_double(value: double) -> NUMBER is
         let rest mut = if value < 0.0 then -value else value fi
         let places mut = 0
 
-        // Above this it has no fraction, and dividing by 2 loses nothing.
+        // A double this large doesn't have a fraction, and dividing it by 2 is exact.
         while rest >= 9007199254740992.0 do
             rest = rest / 2.0
             places = places + 1
@@ -98,7 +100,7 @@ namespace Numbers is
         shift(_of(value < 0.0, ulong(rest)), long(places))
     si
 
-    /// The magnitude is cut to the 53 bits that a double has.
+    /// Converts to a double. If the number has more than 53 bits, this drops the lowest.
     to_double(a: NUMBER) -> double is
         let places = if a.bits > 53 then a.bits - 53 else 0 fi
         let result mut = double(_shift_down(a.digits, places).low)
@@ -143,7 +145,7 @@ namespace Numbers is
             return _make(a.is_negative, _sum(a, b))
         fi
 
-        // The larger magnitude decides the sign.
+        // The result has the sign of the number that is further from zero.
         if _compare(a.digits, b.digits) >= 0 then
             _make(a.is_negative, _difference(a, b))
         else
@@ -166,7 +168,7 @@ namespace Numbers is
         result
     si
 
-    // Of the magnitudes. That of `a` isn't the smaller.
+    // Subtracts the digits of `b` from those of `a`, and ignores the signs. `b` can't be the larger.
     _difference(a: NUMBER, b: NUMBER) -> VECTOR[uint] is
         let result = _digits(a.count)
         let borrow mut = 0ul
@@ -200,7 +202,8 @@ namespace Numbers is
         _make(a.is_negative != b.is_negative, result)
     si
 
-    /// The quotient is cut towards zero, and the remainder has the sign of `a`. `b` isn't zero.
+    /// Divides `a` by `b`, which can't be zero. The quotient is rounded towards zero, and the remainder has the sign
+    /// of `a`.
     divide(a: NUMBER, b: NUMBER) -> (quotient: NUMBER, remainder: NUMBER) is
         if _compare(a.digits, b.digits) < 0 then
             return (zero, a)
@@ -212,8 +215,8 @@ namespace Numbers is
             return (_make(a.is_negative != b.is_negative, quotient), _of(a.is_negative, rest))
         fi
 
-        // Knuth's algorithm D. The divisor is moved up until its top bit is set, so that each digit
-        // guessed from the top two is at most 2 too large.
+        // This is Knuth's algorithm D. It shifts the divisor up until its top bit is set. An estimate of each digit
+        // from the top two digits is then at most 2 too large.
         let places = BITS - _width(b.digits[b.count - 1])
         let by = _shift_up(b.digits, places, b.count)
         let rest = _shift_up(a.digits, places, a.count + 1)
@@ -250,7 +253,8 @@ namespace Numbers is
         (_make(a.is_negative != b.is_negative, quotient), _make(a.is_negative, remainder.digits))
     si
 
-    // Takes `times` the divisor from the digits at `at`. True if that was more than there was.
+    // Subtracts `times` multiplied by the divisor `by` from the digits of `rest` that start at `at`. Returns whether
+    // the result is below zero.
     _take_away(rest: VECTOR[uint], at: int, by: VECTOR[uint], times: ulong) -> bool is
         let carry mut = 0ul
         let borrow mut = 0ul
@@ -299,7 +303,7 @@ namespace Numbers is
         (quotient, rest)
     si
 
-    // Moves digits up by fewer than BITS places, into `count` of them.
+    // Shifts digits up by fewer than BITS bits. The result has `count` digits.
     _shift_up(a: VECTOR[uint], places: int, count: int) -> VECTOR[uint] is
         let result = _digits(count)
         let carry mut = 0ul
@@ -332,7 +336,8 @@ namespace Numbers is
         _make(false, result)
     si
 
-    /// Moves it up by a number of places, or down if that is negative, towards the lower number.
+    /// Shifts a number up by `places` bits, or down if `places` is negative. Shifting down rounds to the lower
+    /// number.
     shift(a: NUMBER, places: long) -> NUMBER is
         if a.is_zero \/ places == 0L then
             return a
@@ -352,18 +357,20 @@ namespace Numbers is
 
         let down = if places < -0x7FFF_FFFFL then 0x7FFF_FFFF else int(-places) fi
 
-        // Minus one more than the rest of a negative number's complement, which rounds down.
+        // For a negative number, shifting the complement down and taking the complement again rounds to the lower
+        // number.
         if a.is_negative then complement(_shift_down(complement(a).digits, down)) else _shift_down(a.digits, down) fi
     si
 
-    /// Every bit the other way: -1 - a.
+    /// Returns the number with all its bits changed, which is -1 - a.
     complement(a: NUMBER) -> NUMBER => subtract(negate(a), from_long(1L))
 
     and(a: NUMBER, b: NUMBER) -> NUMBER => _each(a, b, (x, y) => x & y)
     or(a: NUMBER, b: NUMBER) -> NUMBER => _each(a, b, (x, y) => x | y)
     xor(a: NUMBER, b: NUMBER) -> NUMBER => _each(a, b, (x, y) => x ^ y)
 
-    // Joins the digits of two's complements, with one more digit for the sign.
+    // Applies `join` to each pair of digits in two's complement. There is one more digit than the longer number has,
+    // for the sign.
     _each(a: NUMBER, b: NUMBER, join: (ulong, ulong) -> ulong) -> NUMBER is
         let count = (if a.count > b.count then a.count else b.count fi) + 1
         let x = if a.is_negative then complement(a) else a fi
@@ -403,7 +410,8 @@ namespace Numbers is
         result
     si
 
-    /// `exponent` isn't negative and `modulus` isn't zero.
+    /// Returns the remainder of `a` to the power of `exponent`, divided by `modulus`. `exponent` can't be negative,
+    /// and `modulus` can't be zero.
     mod_pow(a: NUMBER, exponent: NUMBER, modulus: NUMBER) -> NUMBER is
         let result mut = divide(from_long(1L), modulus).remainder
         let power mut = divide(a, modulus).remainder
@@ -433,10 +441,10 @@ namespace Numbers is
         x
     si
 
-    /// Equal numbers have the same. It is what the C library gives on Linux.
+    /// Returns a hash, which is the same as the one on Linux. Equal numbers have the same hash.
     hash(a: NUMBER) -> int => cast int(uint((a.low ^ shift(a, -32L).low) & MASK))
 
-    /// The bits that its two's complement takes, besides the sign.
+    /// How many bits the number needs in two's complement, without the sign bit.
     bit_length(a: NUMBER) -> int => if a.is_negative then complement(a).bits else a.bits fi
 
     to_string(a: NUMBER) -> string is
@@ -444,7 +452,7 @@ namespace Numbers is
             return "0"
         fi
 
-        // Nine digits at a time, the most that fit in one of ours.
+        // Take nine decimal digits at a time, because that is the most that fit in 32 bits.
         let parts = LIST[string]()
         let rest mut = a.digits
 
@@ -469,8 +477,8 @@ namespace Numbers is
         parts |> join("")
     si
 
-    /// Two's complement in as few digits as show the sign: the first is 8 or more for a negative number
-    /// and less for any other. Zero is one digit.
+    /// Writes a number in hexadecimal, in two's complement, with as few digits as show the sign. The first digit is 8
+    /// or more for a negative number, and less than 8 for any other. Zero is one digit.
     to_hex(a: NUMBER, is_upper: bool) -> string is
         if a.is_zero then
             return "0"
@@ -491,10 +499,11 @@ namespace Numbers is
         result.to_string()
     si
 
-    /// Whether it is only decimal digits, perhaps after a sign, with space allowed around them.
+    /// Whether text is a whole number: decimal digits, with an optional sign before them and optional spaces around
+    /// them.
     is_whole_number(text: string) -> bool => _parse(text)?
 
-    /// The number that text is, or zero if it isn't one.
+    /// Returns the number in some text, or zero if the text isn't a whole number.
     parse(text: string) -> NUMBER is
         if let (is_negative, digits) = _parse(text) then
             let result mut = zero

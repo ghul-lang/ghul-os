@@ -1,56 +1,65 @@
-// The service's side of its connections.
+// Accepts connections to a service, and runs the operations that programs call.
 namespace Connections is
     use Collections.LIST
     use Collections.MAP
     use Concurrency.Future
     use Ghul.Result
 
-    /// One connection, as the service sees it.
+    /// A program's connection, in the service.
     ///
-    /// - opener: the number of the service that it connected through
+    /// - number: the connection's own number
+    /// - opener: the number of the service handle that the program connected through
     class CLIENT(number: word, opener: word) is
-        /// Called when the connection has ended.
+        /// If this isn't null, it is called when the connection has ended.
         on_closed: (() -> void)? public
 
+        /// How to read what the program sends.
         plan: Format.PLAN? public
 
-        /// For each of the client's operations, which of the service's it is, or -1, and how to read
-        /// what it takes.
+        /// For each of the program's operations: the number of the service's operation, or -1 if it doesn't have one,
+        /// and the number of the step that reads its argument.
         steps: LIST[(operation: int, argument: int)]
 
         init(..) is steps = LIST[(operation: int, argument: int)]() si
     si
 
-    /// The most connections at once through one service that a port has, unless its server says another
-    /// number.
+    /// How many connections a program can have to a service, if the service doesn't set another limit.
     MOST_CONNECTIONS: int => 32
 
-    /// Answers what arrives at a port. Whoever starts a program gives it a service with a number of
-    /// its own, and each of these can have `most` connections. A program that passes its service on
-    /// shares them, so it can't get more that way.
+    /// Answers the calls that arrive at a port.
     ///
-    /// - on_text: called with the bytes of a call that is only text, as `write_line` makes
+    /// A program is started with a service handle that has its own number. Up to `most` connections can be open
+    /// through each number. A program that passes its handle on shares this limit with the program that it gives it
+    /// to, so it can't get more connections that way.
+    ///
+    /// - port: the port to answer
+    /// - operations: the operations of the service, with their functions
+    /// - on_text: called with the bytes of a call that is only text, which is what `write_line` sends
+    /// - most: how many connections there can be through each number
     class SERVER(port: Messages.PORT, operations: OPERATIONS, on_text: (ubyte[]) -> void, most: int) is
-        // The most bytes in a client's description.
+        // How many bytes a program's description can have.
         LONGEST_DESCRIPTION: int static => 0x4000
 
-        // Whoever starts a program numbers the services it gives it, and these come after those.
+        // Connections get numbers above this one. The numbers that a service gives to the handles for new programs
+        // are below it.
         FIRST: word static => 0x1_0000_0000w
 
         _clients: MAP[word, CLIENT]
+
+        // The number of the newest connection.
         _last: word
 
-        // How many connections there are through each service that has any.
+        // How many connections are open through each number. A number without any isn't here.
         _opened: MAP[word, int]
 
-        // Services that nobody can connect through any more, but that still have connections.
+        // Numbers that nobody has a handle for any more, but that still have connections.
         _ending: Collections.SET[word]
 
-        /// Called with the number of a service that nobody can connect through any more, once its
+        /// If this isn't null, it is called with a number when nobody has a handle for it any more and its
         /// connections have ended.
         on_forgotten: ((word) -> void)? public
 
-        /// Called in place of `on_text`, if it is there, with the number of the service that the text came through too.
+        /// If this isn't null, it is called instead of `on_text`, with the text and the number that it came through.
         on_text_from: ((ubyte[], word) -> void)? public
 
         init(port: Messages.PORT, operations: OPERATIONS, on_text: (ubyte[]) -> void) is
@@ -81,14 +90,17 @@ namespace Connections is
             si
         si
 
+        // Calls `on_forgotten`.
         _forget(number: word) is
             if let tell = on_forgotten then
                 tell(number)
             fi
         si
 
+        // Returns how many connections are open through a number.
         _connections(opener: word) -> int => if _opened.contains_key(opener) then _opened[opener] else 0 fi
 
+        // Adds `change` to how many connections are open through a number.
         _count(opener: word, change: int) is
             let count = _connections(opener) + change
 
@@ -104,7 +116,8 @@ namespace Connections is
             fi
         si
 
-        /// Goes on until the port is closed. A call that takes long doesn't keep the others waiting.
+        /// Answers calls until the port is closed. It can run several operations at once, so a slow one doesn't delay
+        /// the others.
         serve() -> Future is
             while let call = await port.receive() do
                 let bytes = call.message.bytes
@@ -127,16 +140,21 @@ namespace Connections is
             od
         si
 
+        // Answers a call with an error.
+        //
+        // - kind: the first byte of the answer
+        // - why: the text, which this cuts to 10,000 characters
         _fail(call: Messages.CALL, kind: ubyte, why: string) is
             let to = Format.WRITER()
 
             to.put(kind)
 
-            // Text has at most three bytes for each of its characters.
+            // Each character takes at most three bytes, so this fits in a message.
             to.put_text(if why.length > 10_000 then why.substring(0, 10_000) else why fi)
             call.reply(to.bytes)
         si
 
+        // Answers the first call of a new connection.
         _connect(call: Messages.CALL) is
             if _connections(call.number) >= most then
                 _fail(call, WAS_REFUSED, "the program has {most} connections to the service, which is the most it can have")
@@ -172,17 +190,19 @@ namespace Connections is
 
             call.reply(Messages.MESSAGE(to.bytes, [service.handle]))
 
-            // Only the client has it now, so its end is noticed.
+            // Close the service's own handle. Only the program then has one, so the service finds out when the
+            // program closes it.
             service.close()
         si
 
+        // Whether the program sent the same description as the service's own.
         _is_same(hello: ubyte[]) -> bool is
             let bytes = operations.types.description.to_bytes()
 
             bytes.count == hello.count - 2 /\ 0..bytes.count |> Ghul.Pipes.all(i => bytes[i] == hello[i + 2])
         si
 
-        // Works out how to read what the client will send. Gives why it can't.
+        // Works out how to read what the program will send. Returns null, or why it can't.
         _match(client: CLIENT, hello: ubyte[]) -> string? is
             if hello.count < 2 \/ hello.count > LONGEST_DESCRIPTION then
                 return "the first call on a connection has to describe the operations"
@@ -220,7 +240,7 @@ namespace Connections is
             null
         si
 
-        // Does what a call asks for, and answers it whatever happens.
+        // Runs the operation of a call. If that throws an exception, this answers with an error.
         _operate(client: CLIENT, call: Messages.CALL) -> Future is
             try
                 await _answer(client, call)
@@ -229,6 +249,7 @@ namespace Connections is
             yrt
         si
 
+        // Reads the argument of a call, runs the operation, and answers with its result.
         _answer(client: CLIENT, call: Messages.CALL) -> Future is
             let from = Format.READER(call.message.bytes)
             let number = if from.left < 4 then 0xFFFF_FFFFul else from.take(4) fi
@@ -269,7 +290,8 @@ namespace Connections is
                     let answer = _message(to, handles)
 
                     if let why = call.reply(answer) then
-                        // Too long is the one that leaves the call unanswered.
+                        // The only reason that `reply` fails and leaves the call unanswered is that the answer is too
+                        // long.
                         _fail(call, HAS_FAILED, "{why}")
                     fi
 

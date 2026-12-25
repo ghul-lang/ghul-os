@@ -1,31 +1,34 @@
-// What is on a screen of characters. It takes what a terminal takes, and doesn't draw anything.
+// Keeps the characters that are on a screen. It handles text and the control sequences of a terminal, but doesn't
+// draw anything.
 namespace Terminals is
     use default
 
-    /// A picture that rows can show parts of.
+    /// A picture that rows of the screen can show parts of.
     trait Image is
         width: int;
         height: int;
 
-        /// Where a line's pixels are.
+        /// Returns the address of a line's pixels.
         line(y: int) -> word;
     si
 
-    /// One line of the screen. A character that is two cells wide has `REST` in the second.
+    /// One row of the screen. If a character is two cells wide, the second cell has `REST`.
     class ROW is
-        /// In place of a character.
+        /// The value of the second cell of a wide character.
         REST: int static => -1
 
         BLANK: int static => 32
 
-        /// Each cell's character, and its colors: the character's in the low 24 bits, and what is behind it in the next.
+        /// The character in each cell, and the cell's two colors. The color of the character is in the low 24 bits,
+        /// and the color of the background is in the 24 bits above them.
         characters: VECTOR[int]
         colors: VECTOR[long]
 
-        /// The part of a picture that the row shows, in place of its characters. The picture's first row is 0.
+        /// The part of a picture that this row shows, instead of its characters. `row` counts from the top of the
+        /// picture, starting at 0.
         picture: (picture: Image, row: int)?
 
-        /// Goes up when something in the row changes.
+        /// Increases each time that something in the row changes.
         changes: int
 
         init(columns: int, colors: long) is
@@ -34,7 +37,7 @@ namespace Terminals is
         si
 
         `set(column: int, character: int, color: long) is
-            // Half of a wide character can't be left.
+            // If this replaces half of a wide character, clear the other half too.
             if characters[column] == REST /\ column > 0 then
                 characters[column - 1] = BLANK
             fi
@@ -54,7 +57,7 @@ namespace Terminals is
             changes = changes + 1
         si
 
-        /// Shows nothing where the picture was, if the row has a part of it.
+        /// Clears the row, if it shows a part of the picture.
         forget(picture: Image) is
             if let part = self.picture /\ part.picture == picture then
                 self.picture = null
@@ -69,38 +72,46 @@ namespace Terminals is
         si
     si
 
-    /// Rows of cells, a cursor, and the colors that the next character has.
+    /// The rows of a screen, its cursor, and the colors for the next character.
     ///
-    /// It knows these sequences, and skips the others: moving the cursor (`ESC[` with A to D, G, H, f and d), clearing (J and K),
-    /// colors, bold and reversed (m), showing and hiding the cursor (`?25`), and a second screen (`?1049`). Two are its own:
-    /// `ESC[?9100l` stops drawing runs of characters joined, and `ESC[?9101h` joins more of them. `h` and `l` undo each.
+    /// It handles these control sequences, and skips all others:
+    /// - moving the cursor: `ESC[` and then A, B, C, D, G, H, f or d
+    /// - clearing: J and K
+    /// - colors, bold and reversed: m
+    /// - hiding and showing the cursor: `?25`
+    /// - changing to a second screen and back: `?1049`
+    ///
+    /// Two sequences are only for this console. They are about ligatures, where a font draws characters such as `->`
+    /// as one shape. `ESC[?9100l` turns ligatures off, and `ESC[?9100h` turns them on again. `ESC[?9101h` turns on
+    /// more of them, and `ESC[?9101l` turns those off again.
     class GRID(columns: int, count: int) is
         columns: int
         count: int
 
         rows: LIST[ROW]
 
-        /// Where the next character goes. When the last column has just been written the cursor stays there, and the next
-        /// character starts a row.
+        /// Where the next character goes. After a character in the last column, the cursor stays there, and the next
+        /// character goes on a new row.
         row: int
         column: int
         is_cursor_shown: bool
 
-        /// Whether runs of characters are drawn joined, and whether the ones that look much unlike what was typed are too.
+        /// Whether to draw ligatures. `is_all_joined` also allows those that look very different from the characters
+        /// that were typed.
         is_joined: bool
         is_all_joined: bool
 
-        /// The most rows that are kept after they leave the top.
+        /// The most rows to keep after they scroll off the top.
         KEPT: int static => 1000
 
         _above: LIST[ROW]
 
-        /// How many rows back it is scrolled. Writing doesn't change which rows that shows.
+        /// How many rows the screen is scrolled back. The same rows stay on the screen when more text is written.
         back: int
 
         _is_past_end: bool
 
-        // The first screen, while the second is shown.
+        // Keeps the rows of the first screen while the second one is shown.
         _others: LIST[ROW]?
         _other_place: (row: int, column: int)
 
@@ -109,7 +120,7 @@ namespace Terminals is
         _is_bold: bool
         _is_reversed: bool
 
-        // Where it is in a sequence.
+        // Which part of a control sequence the next byte belongs to: one of the values below.
         _state: int
         _numbers: LIST[int]
         _is_private: bool
@@ -117,12 +128,12 @@ namespace Terminals is
         TEXT: int static => 0
         ESCAPE: int static => 1
         NUMBERS: int static => 2
-        // Skips text for the terminal itself, such as a title.
+        // In text that is meant for the terminal itself, such as a window title. This is skipped.
         COMMAND: int static => 3
         COMMAND_ESCAPE: int static => 4
         ONE_MORE: int static => 5
 
-        // What has arrived of a character, and how many more bytes it has.
+        // The bits that have arrived so far of a character, and how many more bytes it has.
         _character: int
         _left: int
 
@@ -138,7 +149,7 @@ namespace Terminals is
             rows = _blank_rows()
         si
 
-        // As these are on other terminals. The second eight are brighter.
+        // The 16 basic colors, which look much as they do on other terminals. The second eight are brighter.
         SIXTEEN: int[] static => [
             0x2E3436, 0xE05A52, 0x7CBF4C, 0xD9A835, 0x5C9BE0, 0xB283C6, 0x3FB5B5, 0xD3D7CF,
             0x7F8580, 0xFF7B72, 0x9BE564, 0xFCE94F, 0x8AB8F5, 0xD7A6E8, 0x66E0E0, 0xFFFFFF
@@ -154,18 +165,18 @@ namespace Terminals is
         _pair(ink: int, paper: int) -> long static => long(ink) | (long(paper) << 24)
 
         _colors: long is
-            // The font has one weight, so bold is half way to white.
+            // The font doesn't have bold characters, so use a color half way to white instead.
             let ink = if _is_bold then ((_ink & 0xFEFEFE) / 2) + 0x7F7F7F else _ink fi
 
             return if _is_reversed then _pair(_paper, ink) else _pair(ink, _paper) fi
         si
 
-        // What is cleared has the color behind the text, as on other terminals.
+        // The colors of a cell that has been cleared. It keeps the current background color, as on other terminals.
         _blank: long => _pair(_ink, _paper)
 
         _blank_rows() -> LIST[ROW] => [ROW(columns, _blank) for _ in 0..count] |> LIST()
 
-        /// The row that is shown at a place on the screen, which isn't the one written there while it is scrolled back.
+        /// Returns the row to show at a place on the screen. If the screen is scrolled back, this is an older row.
         shown(at: int) -> ROW => if at < back then _above[_above.count - back + at] else rows[at - back] fi
 
         /// Scrolls back, or forward if `distance` is negative.
@@ -177,7 +188,7 @@ namespace Terminals is
             od
         si
 
-        /// Puts a picture in `count` rows, below what is written. What is put next goes below it.
+        /// Puts a picture in the next `count` rows, below the text so far. Anything after it goes below the picture.
         put(picture: Image, count: int) is
             if column > 0 then
                 _next_row()
@@ -192,7 +203,7 @@ namespace Terminals is
             column = 0
         si
 
-        /// Shows nothing where a picture was.
+        /// Clears every row that shows a part of the picture.
         forget(picture: Image) is
             for row in _above ++ rows do
                 row.forget(picture)
@@ -223,7 +234,7 @@ namespace Terminals is
             fi
         si
 
-        // A part of a character that takes more than one byte.
+        // Handles one byte of a character that has more than one.
         _part(value: int) is
             if value & 0xC0 == 0x80 then
                 if _left > 0 then
@@ -249,7 +260,7 @@ namespace Terminals is
         _show(character: int) is
             let width = Widths.of_character(character)
 
-            // One that goes on the character before it isn't shown, nor one that has no room at all.
+            // Don't show an accent, or a character that is wider than the whole screen.
             if width == 0 \/ width > columns then
                 return
             fi
@@ -274,14 +285,14 @@ namespace Terminals is
             fi
         si
 
-        // Goes down, and moves everything up if this is the last.
+        // Moves to the next row. If this is the last row, scrolls everything up.
         _next_row() is
             _is_past_end = false
 
             if row < count - 1 then
                 row = row + 1
             else
-                // What leaves the second screen isn't kept.
+                // Rows that scroll off the second screen aren't kept.
                 if !_others? then
                     _above.add(rows[0])
 
@@ -347,11 +358,11 @@ namespace Terminals is
             esac
         si
 
-        // One of the numbers, or what it is if it was left out.
+        // Returns one of the sequence's numbers, or `otherwise` if it was left out.
         _number(index: int, otherwise: int) -> int =>
             if index < _numbers.count /\ _numbers[index] >= 0 then _numbers[index] else otherwise fi
 
-        // How far to go, which is at least 1.
+        // How far the sequence moves the cursor, which is at least 1.
         _distance: int => max(1, _number(0, 1))
 
         _end(value: int) is
@@ -392,7 +403,7 @@ namespace Terminals is
             esac
         si
 
-        // From one place to just before another, by way of the rows between.
+        // Clears from one place up to, but not including, another. The two can be on different rows.
         _clear(first: int, from: int, last: int, to: int) is
             for r in first::last do
                 rows[r].clear(if r == first then from else 0 fi, if r == last then to else columns fi, _blank)
@@ -471,7 +482,8 @@ namespace Terminals is
 
         _part_of_color(index: int) -> int => min(255, _number(index, 0))
 
-        // The sixteen, then six levels of each of red, green and blue, then greys.
+        // Returns the color for a number up to 255. The first 16 are the basic colors, the next 216 are mixed from
+        // six levels each of red, green and blue, and the rest are grays.
         _of_256(number: int) -> int static is
             if number < 16 then
                 return SIXTEEN[number]

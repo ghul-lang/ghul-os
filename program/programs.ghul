@@ -1,5 +1,5 @@
-// Starting other programs. One that this program starts has part of the memory and time that this
-// one may have, and only the handles it is given. It is stopped if this program ends first.
+// Starts other programs. A program that this one starts gets part of the memory and time that this one can have, and
+// only the handles that it is given. If this program ends first, the ones that it started are ended too.
 namespace Programs is
     use Collections.Iterable
     use Collections.LIST
@@ -9,47 +9,54 @@ namespace Programs is
 
     /// How a program ended.
     union Ending is
-        /// It asked to, with this status.
+        /// It asked to end, with this status.
         EXITED(status: int);
-        /// It was stopped, by whoever started it or by the kernel.
+        /// It was ended by the program that started it, or by the kernel.
         STOPPED;
     si
 
-    /// Why a program wasn't started.
+    /// Why a program couldn't be started, or code couldn't be loaded.
+    ///
+    /// - why: the reason, as text
     struct Refusal(why: string public): Ghul.Error;
 
-    /// What a program can use. Its memory comes out of this program's until it ends.
+    /// The limits on what a program can use. Until it ends, its memory counts as part of this program's.
     struct LIMITS(
-        /// Bytes of memory.
+        /// How many bytes of memory it can have.
         memory: word,
-        /// Milliseconds of running, or 0 for no limit. If this program has a limit, so must the
-        /// ones it starts, and that comes out of its own.
+        /// How many milliseconds it can run for, or 0 for no limit. If this program has a limit, each program that it
+        /// starts has to have one too, and their time counts as part of this program's.
         time: word
     );
 
-    /// An executable, in memory of its own until it is closed or in the kernel's image. It can be started many times.
+    /// An executable. It is either in memory of its own, until you close it, or in the kernel's image. You can start
+    /// it many times.
     class FILE is
+        /// The address of the executable, or 0 if there wasn't enough memory or it is closed.
         address: word
+
+        /// Its length in bytes.
         length: long
 
         _is_in_image: bool
 
-        /// Takes memory for one that is `length` bytes long. Fill it with `put`.
+        /// Makes a file of `length` bytes. Use `put` to fill it. If there isn't enough memory, `is_open` is false.
         init(length: long) is
             self.length = length
             address = if length > 0L then Calls.take_memory(word(length)) else 0w fi
         si
 
-        /// One in the kernel's image, which `IMAGE.file` gives.
+        /// Makes a file for an executable in the kernel's image. `IMAGE.file` calls this.
         init(address: word, length: long) is
             self.address = address
             self.length = length
             _is_in_image = true
         si
 
-        /// Whether there was enough memory, and it hasn't been closed.
+        /// Whether the executable is in memory. This is false if there wasn't enough memory for it, or it is closed.
         is_open: bool => address != 0w
 
+        /// Copies bytes into the file, from the offset `start`.
         put(start: long, bytes: LIST[ubyte]) is
             assert !_is_in_image else "a file in the kernel's image can't be changed"
             assert is_open /\ start >= 0L /\ start <= length - long(bytes.count) else "that isn't in the file"
@@ -59,6 +66,7 @@ namespace Programs is
             od
         si
 
+        /// Frees the file's memory. Programs that were started from it aren't affected.
         close() is
             if is_open /\ !_is_in_image then
                 Calls.give_back_memory(address, word(length))
@@ -68,9 +76,11 @@ namespace Programs is
         si
     si
 
-    /// The executables in the kernel's image. This program can read them, and nobody can change them.
+    /// The executables in the kernel's image. Programs can read them, but can't change them.
+    ///
+    /// - address: the address that this program reads them at
     class IMAGE(address: word) is
-        /// Gives one to start, or null if there is none with that name.
+        /// Returns the executable called `name`, or null if there isn't one.
         file(name: string) -> FILE? is
             let (start, length) = Images.find(address, name)
 
@@ -78,7 +88,7 @@ namespace Programs is
         si
     si
 
-    /// Gives the executables in the kernel's image, or null if `handle` isn't one for them.
+    /// Returns the executables in the kernel's image, or null if `handle` isn't a handle for them.
     image(handle: word) -> IMAGE? is
         let address = Calls.view_image(handle)
 
@@ -86,19 +96,23 @@ namespace Programs is
     si
 
     /// A program that this one started.
+    ///
+    /// - handle: the handle for it
     class PROGRAM(handle: word) is
+        // How it ended, or null if it hasn't.
         _ending: Ending?
 
-        // The tags of those that wait for it to end.
+        // The tags of the calls of `wait` that are waiting.
         _waiting: LIST[word]
 
         init(..) is
             _waiting = LIST[word]()
 
-            // This keeps it until it has ended, whether or not anything else does.
+            // `Events` keeps a reference to this object until the program has ended, even if nothing else does.
             Events.on_ended(handle, () is _end() si)
         si
 
+        // Called when the program has ended.
         _end() is
             let how = Calls.ending(handle)
 
@@ -113,7 +127,7 @@ namespace Programs is
             _waiting.clear()
         si
 
-        /// Gives how it ended, once it has.
+        /// Waits for the program to end, and returns how it ended.
         wait() -> Future[Ending] is
             if let how = _ending then
                 return how
@@ -127,10 +141,10 @@ namespace Programs is
             return _ending ?? Ending.STOPPED
         si
 
-        /// Has it go back to its mark, and gives whether it had one.
+        /// Makes the program go back to its mark. Returns false if it can't go back.
         send_back() -> bool => !_ending? /\ Calls.send_back(handle)
 
-        /// Stops it, and those that it started. If it has ended already, this does nothing.
+        /// Ends the program and those that it started. If it has already ended, this doesn't do anything.
         stop() is
             if !_ending? then
                 Calls.stop(handle)
@@ -138,25 +152,30 @@ namespace Programs is
         si
     si
 
-    // Where the kernel is told what to start, and says why it couldn't: ten words, the handles, the names, and the
-    // reason.
+    // The layout of the page that `start` uses. It has the ten words that describe the program to the kernel, then
+    // the handles, the names, and a buffer for the reason that the program couldn't be started.
     HANDLES: word => 80w
     NAMES: word => 256w
     WHY: word => 0x800w
 
-    /// Starts a program, and lends it nothing.
+    /// Starts a program, without lending it anything. The arguments are the same as for the other `start`.
     start(
         file: FILE, arguments: Iterable[string], limits: LIMITS, services: Iterable[(name: string, service: Messages.SERVICE)],
         ports: Iterable[(name: string, port: Messages.PORT)]
     ) -> Result[PROGRAM, Refusal] => start(file, arguments, limits, services, ports, LIST[(name: string, handle: word)]())
 
-    /// Starts a program.
+    /// Starts a program. The result is an ERROR with the reason if it can't be started.
     ///
-    /// - arguments: what it can read as `Program.arguments`
-    /// - services: what it can call, with the names it knows them by. This program still can too
-    /// - ports: ports for it to receive calls at, which become its own. Make services for one first
-    /// - lent: handles for devices or the serial port. This program can't use one, and has nothing of it in memory, until
-    ///   the new one has ended or closed its handle. One for the kernel's image can be here too, and both have that
+    /// - file: the executable
+    /// - arguments: what the program finds in `Program.arguments`
+    /// - limits: what it can use
+    /// - services: the services that it can call, and the names that it finds them by. This program can still call
+    ///   them too
+    /// - ports: the ports that it receives calls at. They stop being this program's. Make the services for a port
+    ///   before you pass it
+    /// - lent: handles for devices or the serial port. This program can't use them until the new program ends or
+    ///   closes its handle. The handle for the executables in the kernel's image can also be here, and both programs
+    ///   can use that
     start(
         file: FILE, arguments: Iterable[string], limits: LIMITS, services: Iterable[(name: string, service: Messages.SERVICE)],
         ports: Iterable[(name: string, port: Messages.PORT)], lent: Iterable[(name: string, handle: word)]

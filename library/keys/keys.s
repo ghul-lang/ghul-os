@@ -1,4 +1,5 @@
-# The names that the runtime library has for what keys.ghul and lines.ghul do. library.s has others that stop the program.
+# The names that the runtime library uses for the functions in keys.ghul and lines.ghul. A program without these gets
+# the ones in library.s, which stop it.
 .section .text
 
 .irp name, raw, peek, read, wait, pending

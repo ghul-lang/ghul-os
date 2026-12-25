@@ -1,24 +1,21 @@
 #!/usr/bin/env bash
 # Builds the kernel as a UEFI application, out/esp/EFI/BOOT/BOOTX64.EFI.
 #
-#   GHUL_COMPILER   the native compiler (default: the newest ghul-cli has installed)
-#   GHUL_LLVM       ghul-llvm (default: the newest in ghul's native gate cache)
+#   GHUL_COMPILER   the native compiler (default: the newest that ghul-cli has installed)
+#   GHUL_LLVM       ghul-llvm (default: the newest in the cache of ghul's native tests)
 #   GHUL_RUNTIME    a ghul-runtime checkout (default: ../ghul-runtime)
-#   PROGRAM         the folder of the kernel to build (default: tests/kernels/hello). The
-#                   manifest there names its sources, one of which declares Kernel.run.
-#                   src has the one that starts the system
-#   RUN             the folder of a ghūl program for the kernel to run, or its sources and any
-#                   assembly for it (default: none). It is linked as out/program/program.elf
-#                   and held in the kernel as "program"
-#   ADDITIONS       ghūl sources that RUN, which is one source, can load while it runs, in the order that
-#                   they use each other (default: none). The kernel holds each under the name of its source
-#   RTTI            1 if that program uses format/ and connection/
-#   SERVICES        the names of programs in services/ for the kernel to have too
 #   GHUL_LINK       ghul-link (default: ../ghul-link/command/out/native/ghul-link)
+#   PROGRAM         the folder of the kernel to build (default: tests/kernels/hello). Its manifest names the sources,
+#                   and one of those has to declare Kernel.run. The kernel that starts the system is src
+#   RUN             a ghūl program for the kernel to run: its folder, or its sources and any assembly (default: none).
+#                   It is linked as out/program/program.elf. The kernel has it under the name "program"
+#   RTTI            1 if that program uses format/ and connection/
+#   ADDITIONS       ghūl sources that RUN can load while it runs, in the order that they use each other (default:
+#                   none). RUN then has to be a single source. The kernel has each under the name of its source
+#   SERVICES        the names of programs in services/ to include in the kernel (default: none)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
-#   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, or 0
-#                   (the default)
+#   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, to find mistakes (default: 0)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/tools.sh"
@@ -29,9 +26,10 @@ mkdir -p "$out/esp/EFI/BOOT"
 
 read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 
-# An interrupt can arrive while the kernel allocates, the collector calls the next two, and
-# what calls the last doesn't expect a collection. What reports a fault mustn't allocate
-# either, but it can't be checked, because LLVM can't tell that reading its text won't throw.
+# ghul-llvm checks that these functions don't allocate. An interrupt can arrive while the kernel is allocating. The
+# collector calls Memory.take and Memory.give_back. The callers of the others can't have a collection happen. The code
+# that reports a fault mustn't allocate either, but that can't be checked, because LLVM can't tell that reading its
+# text won't throw an exception.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write Marks._allow" \
 NO_ALLOCATE_EXTERNS="program_leave port_in port_out machine_clear machine_copy page_tables_forget model_register model_register_set" \
     compile_object "$out" "${sources[@]}"
@@ -62,12 +60,12 @@ for file in "$machine"/{,common/}*.s; do
     objects+=("$object")
 done
 
-# -pie leaves only relative relocations, which start.s applies. -z defs makes
-# anything the kernel lacks an error here.
+# With -pie, the only relocations are relative ones, which start.s applies. With -z defs, it is an error if the kernel
+# uses something that isn't defined.
 ld -pie --eh-frame-hdr --no-dynamic-linker -z defs --gc-sections -e start -T "$machine/image.ld" \
     "${objects[@]}" -o "$out/kernel.elf"
 
-# Only the sections named here are copied, so code in any other would be missing.
+# The kernel image only gets the sections that are named below, so code in any other section would be missing.
 if other="$(readelf -SW "$out/kernel.elf" | grep ' AX ' | grep -v ' \.text ')"; then
     echo "machine/x86-64/image.ld has to place this code: $other" >&2
     exit 1

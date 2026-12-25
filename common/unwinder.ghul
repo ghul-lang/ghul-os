@@ -1,16 +1,17 @@
-// Finds the calls that led to a place, and the code there that handles an
-// exception, from the tables the compiler and the assembler write for each function:
-// DWARF's call frame information, and the lists of landing pads that LLVM and the compiler's own code
-// generator add to it.
+// Follows the calls that led to a place in the code, and finds the code that handles an exception. It uses two kinds
+// of table that the compiler and the assembler write for each function: DWARF call frame information, and the lists
+// of landing pads that go with it. A landing pad is the code in a function that an exception continues at.
 //
-// There is one walk at a time, with its state in a page of its own, so that nothing here
-// allocates. Whoever starts one keeps interrupts off until it is done.
+// Only one walk through the calls can happen at a time. Its state is in a page of its own, so nothing here allocates.
+// The caller has to keep interrupts off until the walk is finished.
 namespace Unwinder is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    // The state. Each register has a word with its value, then one with the distance from
-    // the frame's start to where the function saved it, or 0.
+    // The offsets of the state in its page. REGISTERS has the value of each register. SAVED has, for each register,
+    // how far from the start of the frame the function saved it, or 0 if it didn't. The start of the frame is the
+    // value of the register BASE_REGISTER plus BASE_OFFSET. REMEMBERED has up to DEEPEST copies of the rules from
+    // SAVED to BASE_OFFSET, of RULES_SIZE bytes each.
     REGISTERS: int => 0
     SAVED: int => 256
     BASE_REGISTER: int => 512
@@ -19,38 +20,41 @@ namespace Unwinder is
     RULES_SIZE: int => 272
     DEEPEST: int => 8
 
+    // The address of the page with the state, or 0 before `open`.
     _state: word
 
-    // Where the function being looked at starts, and its landing pads, or 0.
+    // The address of the function that the walk is in, and the address of its list of landing pads, or 0 if it
+    // doesn't have one.
     _function: word
     _pads: word
 
-    // Whether the place is that of a call, rather than of an instruction that faulted.
+    // Whether the walk is at a call. If not, it is at an instruction that caused a fault.
     _is_call: bool
 
-    // Where the last value read ended.
+    // The address of the next byte to read from a table.
     _at: word
 
-    // The tables of code that was loaded later, in pages. A page starts with the address of the one before, or
-    // 0, and how many tables it has. Then it has three words for each: where the code starts, where it ends, and
-    // the table.
+    // The address of the newest page of tables for code that was loaded later, or 0. The first two words of each page
+    // are the address of the page before it, or 0, and how many entries it has. From FIRST there are up to MOST
+    // entries of ENTRY bytes. Each has three words: where the code starts, where it ends, and the address of the
+    // table of its functions.
     _added: word
 
     FIRST: word => 16w
     ENTRY: word => 24w
     MOST: word => 170w
 
-    /// Whether it can be used yet.
+    /// Whether `open` has been called.
     is_open: bool => _state != 0w
 
-    /// Prepares the unwinder, once there is memory.
+    /// Prepares the unwinder. Call this once there is memory.
     open() is _state = Memory.take_page() si
 
-    /// Has walks go through code that was loaded later. The code and the table have to stay.
+    /// Lets walks go through code that was loaded later. The code and the table have to stay in memory.
     ///
     /// - start: where the code starts
     /// - end: where it ends
-    /// - table: the table of its functions that the linker made
+    /// - table: the address of the table of its functions, which the linker made
     add_table(start: word, end: word, table: word) is
         if _added == 0w \/ read[word](_added, 8) == MOST then
             let page = Memory.take_page()
@@ -68,7 +72,8 @@ namespace Unwinder is
         write(_added, 8, count + 1w)
     si
 
-    /// The table of functions for the code at `place`, or 0 if there is no code there.
+    /// Returns the address of the table of functions for the code at `place`, or 0 if that isn't in any code that the
+    /// unwinder knows about.
     table_for(place: word) -> word is
         if place >= Machine.code_start() /\ place < Machine.code_end() then
             return Machine.call_table()
@@ -93,9 +98,9 @@ namespace Unwinder is
 
     /// Starts a walk.
     ///
-    /// - registers: the address of the registers' values, in the order DWARF numbers them,
-    ///   with the place in the code last
-    /// - is_call: whether that place is where a call returns to
+    /// - registers: the address of the values of the registers, in the order that DWARF numbers them. The last is the
+    ///   address in the code
+    /// - is_call: whether that address is the one that a call returns to
     start(registers: word, is_call: bool) is
         for i in 0..Machine.REGISTERS do
             write(_state, REGISTERS + i * 8, read[word](registers, i * 8))
@@ -104,16 +109,16 @@ namespace Unwinder is
         _is_call = is_call
     si
 
-    /// The place in the code the walk has reached: in the call itself, since the next
-    /// instruction can belong to another function.
+    /// The address in the code that the walk has reached. For a call, this is inside the call instruction, because
+    /// the instruction after it can belong to another function.
     place: word => if _is_call then _register(Machine.PLACE) - 1w else _register(Machine.PLACE) fi
 
-    /// The address of the registers' values where the walk has reached.
+    /// The address of the values that the registers had at the place that the walk has reached.
     registers: word => _state + word(REGISTERS)
 
     _register(i: int) -> word => read[word](_state, REGISTERS + i * 8)
 
-    /// Moves to the caller. False if there is no telling where that is.
+    /// Moves the walk to the caller of the function that it is in. Returns false if it can't find the caller.
     up() -> bool is
         let entry = _find(place)
 
@@ -137,8 +142,8 @@ namespace Unwinder is
         return Faults.is_code(_register(Machine.PLACE))
     si
 
-    /// Where the function the walk has reached handles an exception from this place, or 0
-    /// if it doesn't.
+    /// Returns the address of the code that handles an exception from the place that the walk has reached, or 0 if
+    /// the function doesn't handle it.
     landing_pad() -> word is
         if _find(place) == 0w \/ _pads == 0w then
             return 0w
@@ -146,7 +151,8 @@ namespace Unwinder is
 
         _at = _pads
 
-        // Where pads are counted from. LLVM always leaves it out, for the function's start.
+        // The address that the landing pads are relative to. LLVM always leaves this out, which means the start of
+        // the function.
         if _byte() != 0xFF then
             _unknown("list of landing pads")
         fi
@@ -155,8 +161,8 @@ namespace Unwinder is
             _number()
         fi
 
-        // LLVM writes these numbers in as few bytes as each needs, and the compiler's own code
-        // generator in four.
+        // LLVM writes these numbers in as few bytes as each one needs. The compiler's own code generator uses four
+        // bytes for each.
         let encoding = _byte()
 
         if encoding != 1 /\ encoding != 3 then
@@ -183,6 +189,7 @@ namespace Unwinder is
         0w
     si
 
+    // Reads a number from a list of landing pads. `is_fixed` is whether each number has four bytes.
     _pad_number(is_fixed: bool) -> word is
         if !is_fixed then
             return _number()
@@ -194,8 +201,8 @@ namespace Unwinder is
         result
     si
 
-    // Finds the function `address` is in, and how it has saved its caller's registers
-    // there. Gives the address of its entry in the table, or 0.
+    // Finds the function that `address` is in, and works out where it has saved its caller's registers by that point.
+    // Returns the address of the function's entry in the call frame information, or 0 if there isn't one.
     _find(address: word) -> word is
         let entry = _entry(address)
 
@@ -203,7 +210,7 @@ namespace Unwinder is
             return 0w
         fi
 
-        // The entry says how far back the part it shares with others is.
+        // The entry has the distance back to the part that it shares with other entries.
         let shared = entry + 4w - word(read[uint](entry, 4))
         let end = entry + 4w + word(read[uint](entry, 0))
 
@@ -231,10 +238,11 @@ namespace Unwinder is
         entry
     si
 
+    // The address of the instructions in the shared part of the entry that is being read.
     _common_program: word
 
-    // Reads the shared part of an entry. True if the entry has a list of landing pads.
-    // The compiler and the assembler write only the encodings expected here.
+    // Reads the shared part of an entry. Returns whether the entry has a list of landing pads. This only supports the
+    // encodings that the compiler and the assembler use.
     _open_common(shared: word) -> bool is
         _at = shared + 9w
 
@@ -243,7 +251,7 @@ namespace Unwinder is
 
         while _byte() != 0 do od
 
-        // Its units: code in bytes, and saved registers in words that grow down.
+        // Code is measured in bytes. Offsets of saved registers are measured in words, and go down.
         if _number() != 1w \/ _signed_number() != -8w \/ _byte() != Machine.PLACE then
             _unknown("table of calls")
         fi
@@ -285,7 +293,12 @@ namespace Unwinder is
         has_pads
     si
 
-    // Runs the program that says how registers are saved, up to `address`.
+    // Follows the instructions that say where registers are saved, up to `address`.
+    //
+    // - end: the end of the instructions
+    // - start: the start of the instructions
+    // - function: the address of the function
+    // - address: the address in the function to stop at
     _run(end: word, start: word, function: word, address: word) is
         let place mut = function
         let depth mut = 0
@@ -305,7 +318,7 @@ namespace Unwinder is
             else
                 case code
                 when 0x00 then
-                    // Nothing.
+                    // This is padding.
                 when 0x02 then
                     place = place + word(_byte())
                 when 0x03 then
@@ -338,15 +351,15 @@ namespace Unwinder is
                 esac
             fi
 
-            // What follows is about later places.
+            // The rest of the instructions are for later places in the function.
             if place > address then
                 return
             fi
         od
     si
 
-    // Finds the entry for the last function that starts at or before `address`, by the
-    // table of them the linker sorts. Its addresses are relative to its own.
+    // Returns the address of the entry for the last function that starts at or before `address`, or 0. It searches
+    // the linker's sorted table of functions. The addresses in that table are relative to the table.
     _entry(address: word) -> word is
         let table = table_for(address)
 
@@ -370,13 +383,14 @@ namespace Unwinder is
         table + word(read[int](table, 16 + first * 8))
     si
 
+    // Reads the next byte.
     _byte() -> int is
         _at = _at + 1w
 
         return int(read[ubyte](_at - 1w, 0))
     si
 
-    // Numbers are in groups of 7 bits, the lowest first.
+    // Reads a number that is written as groups of 7 bits, with the lowest first (DWARF's ULEB128).
     _number() -> word is
         let result mut = 0w
         let shift mut = 0
@@ -395,6 +409,7 @@ namespace Unwinder is
         0w
     si
 
+    // Reads a signed number in the same format (SLEB128).
     _signed_number() -> word is
         let start = _at
         let result = _number()
@@ -403,7 +418,8 @@ namespace Unwinder is
         return if read[ubyte](_at - 1w, 0) & 0x40ub != 0ub then result - (1w << bits) else result fi
     si
 
-    // An address, as its distance from where it is written, or 0 for none.
+    // Reads an address that is written as its distance from where it is written. Returns 0 if the distance is 0,
+    // which means that there isn't an address.
     _relative() -> word is
         let from = _at
 
@@ -414,6 +430,7 @@ namespace Unwinder is
         return if distance == 0 then 0w else from + word(distance) fi
     si
 
+    // Reports that the table that `what` names has something that this doesn't support, and stops.
     _unknown(what: string) is
         Faults.begin("the unwinder can't read this ")
         Console.write_line(what)

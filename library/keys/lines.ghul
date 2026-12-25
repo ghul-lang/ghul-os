@@ -1,37 +1,41 @@
-// The runtime library's standard input, which is what is typed at the console that a program was given, a line at a time. If the
-// program was given a service with the name "input", that has the lines instead, such as those of a file.
+// Implements the runtime library's standard input. It reads one line at a time from the console service that the
+// program was given. If the program was given a service with the name "input", the lines come from that instead, for
+// instance from a file.
 //
-// Control-D at the start of a line is the end of the input. Control-C is too, for a program that isn't stopped by it.
+// Control-D at the start of a line ends the input. So does control-C, if it doesn't stop the program.
 namespace LibraryLines is
     use Connections.Error
     use Ghul.Result
 
-    // What was typed and not read, with the ends of its lines, and how much of it has been read.
+    // The text that the program hasn't finished reading, including the end of the line. `_at` is how much of it has
+    // been read.
     _text: string?
     _at: int
 
     _is_ended: bool
 
-    /// Whether the lines come from somewhere else than a keyboard.
+    /// Whether the lines come from a service that isn't the console.
     has_input: bool => Program.handle("input") != 0w
 
-    /// Forgets what is left of a line, and that the input has ended.
+    /// Drops the rest of the current line, and starts the input again if it has ended.
     restart() is
         _text = null
         _is_ended = false
     si
 
-    // Asks for a line if none is left. Gives whether there is one. A line of a session can be undone while it waits here, and what it
-    // opened is closed then. So each time has a connection of its own, or the console would go on waiting to give it a line.
+    // Asks for a line if there isn't any text left. Returns whether there is some.
+    //
+    // This makes a new connection each time. If a line of a session is undone while it waits here, the connection is
+    // closed. Otherwise the console would still have the old call, and would send it the next line.
     _fetch() -> bool is
         if _is_ended \/ _text? then
             return !_is_ended
         fi
 
-        // What was written so far belongs on the screen before a line is typed.
+        // Show the text that the program has written so far, before asking for a line.
         Console.flush()
 
-        // The console gives a line only while no program has the keys.
+        // The console can't read a line while this program has the keyboard.
         if !has_input then
             LibraryKeys.release()
         fi
@@ -61,7 +65,7 @@ namespace LibraryLines is
         return !_is_ended
     si
 
-    // Takes the rest of the text that there is, but for the end of its line.
+    // Returns the rest of the line, without its end, and removes it.
     _take() -> string is
         let text = _text!
         let result = text.substring(_at, text.length - 1 - _at)
@@ -71,7 +75,8 @@ namespace LibraryLines is
         return result
     si
 
-    // The runtime library is given the address of a string, or 0 at the end. It is kept here until the next one.
+    // The last string that was passed to the runtime library as an address. This keeps it in memory until the next
+    // one.
     _given: string?
 
     @export("host_lines_read_line")
@@ -102,10 +107,10 @@ namespace LibraryLines is
         return Memory.address_of(text)
     si
 
-    /// The next character, which stays there, or -1 at the end.
+    /// Returns the next character without removing it, or -1 at the end of the input.
     peek() -> int => if _fetch() then int(_text![_at]) else -1 fi
 
-    /// Takes the next character, or gives -1 at the end.
+    /// Removes the next character and returns it, or returns -1 at the end of the input.
     read() -> int is
         let result = peek()
 
@@ -120,6 +125,7 @@ namespace LibraryLines is
         return result
     si
 
-    /// Whether a line is here already. Nothing says so of the console before a line is asked for.
+    /// Whether there is a line to read without waiting. The console can't tell this before the program asks for a
+    /// line, so this only knows about text that it already has.
     has_line() -> bool => !_is_ended /\ (_text? \/ (has_input /\ _fetch()))
 si

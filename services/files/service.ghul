@@ -1,5 +1,5 @@
-// The file service. It has a disk's files, in the format of files/FORMAT.md, and gives programs what
-// they were given a handle for: a directory, and all that is in it.
+// The file service. It keeps files on a disk, in the format that files/FORMAT.md describes. A program can use the
+// directory that its handle is for, and everything in it.
 namespace FileSystems is
     use default
     use Concurrency.Future
@@ -9,27 +9,38 @@ namespace FileSystems is
     use Files.VOLUME
     use Ghul.Result
 
-    /// What a handle for the service gives.
+    /// What a program can do with a handle for the service.
     class RIGHT(directory: ENTRY, can_write: bool)
 
+    /// The files of one disk, for all the programs that use them. The public functions are the service's operations.
+    ///
+    /// - volume: the files
+    /// - port: the service's port, to make handles with
     class FILE_SYSTEM(volume: VOLUME, port: Messages.PORT) is
-        // How long a change can wait to be saved, in milliseconds.
+        // How long to wait after a change before saving it, in milliseconds.
         DELAY: int static => 1000
 
-        // The most bytes of names in one answer.
+        // How many bytes the names in one answer can take.
         MOST_LISTED: int static => 0x4000
 
-        // Shared services are numbered from here. Those that programs are started with have lower
-        // numbers, and give the whole disk.
+        // Handles from `share` have numbers above this. A handle that a program is started with has a lower number,
+        // and is for the whole disk.
         FIRST_SHARED: word static => 0x1000_0000w
 
+        // What each shared handle allows, by its number.
         _rights: MAP[word, RIGHT]
+
+        // What the other handles allow.
         _all: RIGHT
+
+        // The number of the newest shared handle.
         _last: word
 
-        // One operation at a time: those that wait, and whether one is under way.
+        // Only one operation can run at a time. These are the ones that are waiting, and whether one is running.
         _waiting: QUEUE[Future[int]]
         _is_busy: bool
+
+        // Whether `_save_later` is waiting to save.
         _will_save: bool
 
         init(..) is
@@ -39,6 +50,7 @@ namespace FileSystems is
             _waiting = QUEUE[Future[int]]()
         si
 
+        // Waits until no other operation is running. `_end` lets the next one run.
         _begin() -> Future is
             if _is_busy then
                 let turn = Future[int]()
@@ -58,7 +70,7 @@ namespace FileSystems is
             fi
         si
 
-        // What a client can reach. A directory that was removed isn't any more.
+        // Returns what a program can use. The result is an ERROR if its directory was removed.
         _right(client: CLIENT) -> Result[RIGHT, Files.Error] is
             let result = if _rights.contains_key(client.opener) then _rights[client.opener] else _all fi
             let at mut = result.directory
@@ -78,7 +90,10 @@ namespace FileSystems is
             return Result.OK(result)
         si
 
-        // Does one thing with the files, when it is its turn.
+        // Runs an operation once no other is running, and has any change saved later.
+        //
+        // - will_change: whether the operation changes files, which the program has to be allowed to do
+        // - work: the operation. Its argument is the directory that the program's paths start from
         _do[T](client: CLIENT, will_change: bool, work: (ENTRY) -> Future[Result[T, Files.Error]]) -> Future[Result[T, Error]] is
             await _begin()
 
@@ -109,6 +124,7 @@ namespace FileSystems is
             yrt
         si
 
+        // Saves the changes after DELAY.
         _save_later() -> Future is
             await Concurrency.sleep(DELAY)
             await _begin()
@@ -123,6 +139,7 @@ namespace FileSystems is
             fi
         si
 
+        // Returns what to tell a program about a file or directory.
         _entry(entry: ENTRY) -> Entry => Entry(entry.name, entry.is_directory, entry.length)
 
         about(client: CLIENT, path: string) -> Future[Result[Entry, Error]] =>
@@ -220,10 +237,11 @@ namespace FileSystems is
                 return Result.OK(service)
             si)
 
-        /// Called when nobody can connect through a shared service any more.
+        /// Forgets a shared handle that nobody has any more.
         forget(number: word) is _rights.remove(number) si
     si
 
+    /// Opens the disk that the program was given as "disk", and answers calls until its port is closed.
     run() -> Future is
         let port = Program.port("port")
         let disk = (await Disks.connect(Program.service("disk")))!

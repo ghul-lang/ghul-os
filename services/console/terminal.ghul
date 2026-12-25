@@ -1,4 +1,5 @@
-// What the console service does, for it and for the programs that use it.
+// The operations of the console service, and the types that they use. Both the service and the programs that call it
+// use this file.
 namespace Terminals is
     use Collections.LIST
     use Concurrency.Future
@@ -13,14 +14,14 @@ namespace Terminals is
     @reflected()
     struct Line(text: string public, style: Style public, indent: int? public);
 
-    /// A line to go on typing.
+    /// A line that already has some text when you start typing.
     ///
-    /// - before: what is before the cursor
-    /// - after: what is after it
+    /// - before: the text before the cursor
+    /// - after: the text after it
     @reflected()
     struct Draft(prompt: string public, before: string public, after: string public);
 
-    /// How a line is when Tab is pressed, or when it is entered.
+    /// The line at the moment when Tab or Enter was pressed. `is_entered` is true for Enter.
     @reflected()
     struct Typed(before: string public, after: string public, is_entered: bool public);
 
@@ -30,78 +31,89 @@ namespace Terminals is
 
     /// A picture to show.
     ///
-    /// - pixels: the handle for the shared memory that it is in, four bytes for each pixel with no space between the lines. As a
-    ///   number, a pixel has red in bits 16 to 23, green in the 8 below them and blue in the last 8
+    /// - pixels: the handle for the shared memory that has the pixels. Each pixel is a 32-bit number, with red in
+    ///   bits 16 to 23, green in bits 8 to 15 and blue in bits 0 to 7. The lines follow each other without any space
+    ///   between them
     @reflected()
     struct Picture(width: int public, height: int public, pixels: Messages.SERVICE public);
 
-    /// The most bytes that the pixels of one picture take, and those of all that the console keeps.
+    /// The most bytes that the pixels of a picture can take. This is also the limit for all the pictures that the
+    /// console keeps together.
     MOST_PICTURES: word => 0x100_0000w
 
-    /// What was typed, as a terminal sends it in UTF-8.
+    /// The keys that were typed, as the UTF-8 bytes that a terminal sends for them.
     @reflected()
     struct TypedKeys(bytes: LIST[ubyte] public);
 
-    /// The error of a program that was reading a line when control-C was typed.
+    /// The error if control-C is typed while a program is reading a line.
     INTERRUPTED: Error => Error.FAILED("control-C was typed")
 
-    /// The error of a program that was reading its input when control-D was typed at the start of a line.
+    /// The error if control-D is typed at the start of a line, while a program is reading its input.
     ENDED: Error => Error.FAILED("the input has ended")
 
     trait Terminal is
-        /// Writes a line, and gives how many characters it has.
+        /// Writes a line. Returns how many characters it has.
         write(line: Line) -> Future[Result[int, Error]];
 
-        /// Shows a picture below what is written, and what is written next goes below that. It scrolls with the text. What doesn't
-        /// fit in the width of the screen is left out, and the oldest pictures disappear when there are too many to keep.
+        /// Shows a picture below the text so far. Text that is written later goes below the picture, and the picture
+        /// scrolls with the text. If the picture is wider than the screen, the right side is cut off. If there are
+        /// too many pictures to keep, the oldest ones disappear.
         ///
-        /// The serial port only gets a line that says how large it is, and so does the screen while a program has the keys.
+        /// On the serial port, you only see a line with the size of the picture. That is also what you see on the
+        /// screen if a program has the keyboard.
         show(picture: Picture) -> Future[Result[int, Error]];
 
-        /// Shows a prompt, and gives what is typed until the end of the line. Others can write
-        /// meanwhile. If several programs ask, they get a line each, in the order they asked.
+        /// Shows a prompt, and returns the line that is typed. Other programs can write in the meantime. If several
+        /// programs ask for a line, they each get one, in the order that they asked.
         ///
-        /// The arrows up and down give the lines that this connection had before. Control-C ends it with `INTERRUPTED`, for
-        /// every program that is reading a line.
+        /// The up and down arrows go through the lines that were read earlier with this connection. Control-C ends
+        /// the call with `INTERRUPTED`, for every program that is reading a line.
         read_line(prompt: string) -> Future[Result[string, Error]];
 
-        /// As `read_line`, but the line isn't one that the arrows give later, and they don't give any here.
+        /// Does the same as `read_line`, but doesn't add the line to the ones that the arrows go through. The arrows
+        /// don't do anything while this line is typed.
         read_line_once(prompt: string) -> Future[Result[string, Error]];
 
-        /// As `read_line`, for a program that completes what is typed. The line starts with some text in it, and it also ends when
-        /// Tab is pressed. It stays on the screen then, until the program writes something or reads again. So the program can
-        /// write what there is to choose from, and read again with more in the line.
+        /// Does the same as `read_line`, for a program that can complete what you type. The line starts with the text
+        /// in `draft`, and pressing Tab ends it too. After Tab, the line stays on the screen until the program writes
+        /// something or reads again. So the program can show a list of choices, and then read again with more text in
+        /// the line.
         edit_line(draft: Draft) -> Future[Result[Typed, Error]];
 
-        /// As `read_line_once`, for a program that reads its input. Control-D at the start of the line ends it with `ENDED`.
+        /// Does the same as `read_line_once`, for a program that reads its input. Control-D at the start of the line
+        /// ends the call with `ENDED`.
         read_input(prompt: string) -> Future[Result[string, Error]];
 
-        /// Waits until control-C is typed, and gives how many waited for that.
+        /// Waits until control-C is typed. Returns how many programs were waiting for it.
         interrupted() -> Future[Result[int, Error]];
 
-        /// Has all that is typed go to this program as it is, without being shown, until it ends or gives the keys back.
-        /// Only one program can have them. What others write is shown after that. Control-C comes as a key too, unless the
-        /// program hasn't read any for 2 seconds: then the keys are taken from it, and control-C does what it otherwise does.
+        /// Takes the keyboard. Every key then goes to this program and isn't shown on the screen, until the program
+        /// ends or gives the keyboard back. Only one program can have the keyboard. If other programs write
+        /// something, it is shown after that.
         ///
-        /// - keeps_control_c: true if control-C is a key however long the program doesn't read any. Then nobody can get the
-        ///   keyboard back from it if it stops reading for good, so this is for the shell
+        /// Control-C is a key like the others, unless the program hasn't read any for 2 seconds. Control-C then takes
+        /// the keyboard back from the program, and does what it usually does.
+        ///
+        /// - keeps_control_c: true if control-C should always be a key. If the program then stops reading keys, you
+        ///   can't get the keyboard back, so only the shell should use this
         take_keys(keeps_control_c: bool) -> Future[Result[int, Error]];
 
-        /// Gives what was typed since the last time, as a terminal sends it, for a program that has the keys. The bytes of one
-        /// key come together. Gives nothing if none came in time.
+        /// Returns the keys that were typed since the last call, for a program that has the keyboard. The bytes of
+        /// one key always come together. The result is empty if no key was typed in time.
         ///
-        /// - milliseconds: the longest to wait, or less than 0 to wait until there is a key
+        /// - milliseconds: the longest time to wait. If it is less than 0, there is no limit
         read_keys(milliseconds: int) -> Future[Result[TypedKeys, Error]];
 
         give_back_keys() -> Future[Result[int, Error]];
 
-        /// The size of the screen, or an error if there is only a serial port, whose terminal can have any.
+        /// Returns the size of the screen. This is an error if there is only a serial port, because the service can't
+        /// tell the size of the terminal that is connected to it.
         size() -> Future[Result[Size, Error]];
 
         close();
     si
 
-    /// The console service, for a program that was given it.
+    /// Calls the console service from another program.
     class REMOTE(connection: Connections.CONNECTION): Terminal is
         write(line: Line) -> Future[Result[int, Error]] => connection.call[Line, int]("write", line)
         show(picture: Picture) -> Future[Result[int, Error]] => connection.call[Picture, int]("show", picture)
