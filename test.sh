@@ -397,6 +397,11 @@ fi
 
 if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"' _ {}; then
     echo "all ${#names[@]} tests passed"
+
+    if [[ $# == 0 ]]; then
+        echo "not run: compiler/test.sh and shell/test.sh, which need the compiler as a program for the system. shell/test.sh"
+        echo "compares pictures of the examples and the console, so run it too if you change what is on the screen"
+    fi
 else
     echo "some tests failed" >&2
     exit 1
