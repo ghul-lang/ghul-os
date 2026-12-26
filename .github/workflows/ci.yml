@@ -37,6 +37,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       build: ${{ steps.tested.outputs.build }}
+      run: ${{ steps.tested.outputs.run }}
 
     steps:
     - uses: actions/checkout@v7
@@ -56,7 +57,8 @@ jobs:
     # main. On a push to main, the run of the pull request that was merged is
     # found by its head. When that run passed on this very tree, nothing is
     # tested again. When main moved under the pull request after its run, or
-    # no run is found, as for a direct push, the tests run here.
+    # no run is found, as for a direct push, the tests run here. `run` is the
+    # run that has the archive for the release: the pull request's, or this one.
     - name: Look for a run that tested this tree
       id: tested
       env:
@@ -64,6 +66,7 @@ jobs:
       run: |
         set -euo pipefail
         build=true
+        from="${{ github.run_id }}"
         tree=$(git rev-parse 'HEAD^{tree}')
         if [ "${{ github.event_name }}" = push ]; then
           # The lookup can briefly miss a just-merged request, so it retries
@@ -82,12 +85,14 @@ jobs:
              && gh run download "${run}" -n tested-tree -D carried 2>/dev/null \
              && [ "$(tr -d '[:space:]' < carried/tested-tree.txt 2>/dev/null)" = "${tree}" ]; then
             build=false
+            from="${run}"
             echo "Tests: passed on this tree in pull request #${pr}'s run ${run}; nothing tested here" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::no successful pull request run tested tree ${tree} (pull request ${pr:-not found}, run ${run:-not found}); testing here"
           fi
         fi
         echo "build=${build}" >> "$GITHUB_OUTPUT"
+        echo "run=${from}" >> "$GITHUB_OUTPUT"
         mkdir -p artifact
         echo "${tree}" > artifact/tested-tree.txt
 
@@ -147,7 +152,7 @@ jobs:
     - name: Install the tools
       run: |
         apt-get update
-        apt-get install -y --no-install-recommends binutils ovmf qemu-system-x86
+        apt-get install -y --no-install-recommends binutils ovmf qemu-system-x86 xz-utils
         curl -fsSL --retry 5 https://raw.githubusercontent.com/ghul-lang/ghul-cli/main/install.sh | sh
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
@@ -157,6 +162,20 @@ jobs:
     # It uses the compiler that the step before built.
     - name: Type into the shell
       run: shell/test.sh
+
+    # These use the same compiler, and the kernel that the step before built.
+    - name: Pack the system for the release
+      run: KERNEL=out/shell/esp/EFI/BOOT/BOOTX64.EFI release/pack.sh out/ghul-os-x86-64.tar.xz
+
+    - name: Start the packed system
+      run: release/test.sh out/ghul-os-x86-64.tar.xz
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: release
+        path: out/ghul-os-x86-64.tar.xz
+        compression-level: 0
+        if-no-files-found: error
 
   # Every test job ran and passed, or, on a push to main whose tree a pull
   # request's run has tested, none ran.
@@ -191,6 +210,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      actions: read
 
     steps:
     - uses: actions/checkout@v7
@@ -198,11 +218,17 @@ jobs:
     - name: Create changelog
       run: git log -1 --format="%s%n%n%b%n%n" >changelog.txt
 
+    - name: Get the packed system from the run that tested it
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: gh run download "${{ needs.version.outputs.run }}" -n release -D release-files
+
     - name: Create a release
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         gh release create "${{ needs.version.outputs.tag }}" \
+          release-files/ghul-os-x86-64.tar.xz \
           --target "${{ github.sha }}" \
           --title "${{ needs.version.outputs.tag }}" \
           --notes-file changelog.txt

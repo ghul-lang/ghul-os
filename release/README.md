@@ -1,0 +1,23 @@
+# ghul-os
+
+This is a build of [ghul-os](https://github.com/ghul-lang/ghul-os), a small operating system for x86-64 PCs, with its shell, the ghūl
+compiler and about 1,700 Rosetta Code programs. You run it in QEMU, on Linux. On Debian or Ubuntu, install QEMU and the UEFI firmware:
+
+```sh
+sudo apt-get install ovmf qemu-system-x86
+```
+
+Then run `./start.sh`, and type ghūl at the prompt. `:help` lists the commands, and `exit()` shuts the system down. The comments at the top of
+`start.sh` list its options. The repository's README has things to try.
+
+`esp/EFI/BOOT/BOOTX64.EFI` is the kernel, and `shell.img` is the disk. What you save stays on the disk.
+
+## licenses
+
+ghul-os, the ghūl runtime library, ghul-raster, ghul-cli's libraries, ghul-edit and ghul-gui are under the MIT license, in `licenses/ghul-os`. These
+parts have their own:
+
+- the ghūl compiler, on the disk, is under the GNU Affero General Public License, in `licenses/ghul`. It is version COMPILER_VERSION, and its source is
+  [ghul-lang/ghul](https://github.com/ghul-lang/ghul/tree/vCOMPILER_VERSION)
+- the Fira Code fonts, in the kernel, are under the SIL Open Font License, in `licenses/fonts`
+- the Rosetta Code programs are under the MIT license too, with their own copyright notice, in `licenses/rosetta`
