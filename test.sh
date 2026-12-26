@@ -355,6 +355,9 @@ check() {
 }
 export -f check
 
+# The tests keep what they compile in out/objects (see compile_object in tools.sh). Delete what wasn't used for two days.
+[[ ! -d "$here/out/objects" ]] || find "$here/out/objects" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} +
+
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
     names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system pc pc-fault usb keys hangs shell shell-source edit library calls links)

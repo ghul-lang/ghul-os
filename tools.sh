@@ -122,8 +122,11 @@ find_library() {
     done
 }
 
-# compile_object <directory> <source>...: compiles to program.ll and program.o in the directory, with ghūl's own
-# collector. The code is for any x86-64 processor, because the firmware doesn't turn AVX on.
+# compile_object <directory> <source>...: compiles to program.o in the directory, with ghūl's own collector. The code is for any x86-64 processor, because the firmware doesn't turn AVX on.
+#
+# Most of the tests build the same kernels and services. So this keeps what it makes in out/objects, and copies it from
+# there if it is asked for the same again. program.ll, the code before LLVM optimizes it, stays there. The name there is a hash of everything that the result is made from, so a change
+# to any of that makes a new one. If several tests ask for the same at once, one makes it and the others wait.
 #
 # These variables are options:
 # - NO_ALLOCATE: the names of functions that must not allocate or throw, or call anything that does. The build fails
@@ -132,10 +135,46 @@ find_library() {
 # - LIBRARIES: directories of the sources to compile as libraries. A type with a finalizer has to be in one. The
 #   program's own global names can't be used in them
 compile_object() {
-    local directory="$1"; shift
-    local library name
+    local directory="$1" library key kept item; shift
     find_library
 
+    # A response file names other files, and the key doesn't have what is in those.
+    for item in "$@"; do
+        [[ "$item" != @* ]] || { make_object "$directory" "$@"; return; }
+    done
+
+    key="$(object_key "$@")" || return 1
+    kept="$root/out/objects/$key"
+    mkdir -p "$kept"
+    (
+        flock 9
+        # make_object makes program.o last, so if it is there, it is complete.
+        [[ -e "$kept/program.o" ]] || make_object "$kept" "$@"
+    ) 9> "$kept/lock" || return 1
+    touch "$kept"
+    cp "$kept/program.o" "$directory"
+}
+
+# object_key <source>...: prints a hash of what compile_object would use: the tools, this file, the options, and the names
+# and contents of the sources. The names count too, because a program can write the place that an exception came from.
+object_key() {
+    local item files=()
+    for item in "${library[@]}" "$@"; do
+        [[ ! -f "$item" ]] || files+=("$item")
+    done
+    {
+        stat -L -c '%n %s %Y' "$GHUL_COMPILER" "$GHUL_LLVM"
+        printf '%s\n' "${OPTIMISE:-2}" "${NO_ALLOCATE:-}" "${NO_ALLOCATE_EXTERNS:-}" "${library[@]}" "$@"
+        sha256sum "$root/tools.sh" "${files[@]}"
+    } | sha256sum | cut -d' ' -f1
+}
+
+# make_object <directory> <source>...: does the work of compile_object. `library` is what find_library sets. Bash doesn't
+# stop at an error here, whatever the script's options are, because of how compile_object calls this. So each command that
+# can fail has to return.
+make_object() {
+    local directory="$1" name; shift
+    rm -f "$directory/program.ll" "$directory/rooted.ll"
     "$GHUL_COMPILER" --target native --no-line-tables --llvm-no-link --llvm-collector ghul \
         --llvm-output "$directory/program.ll" -o "$directory/unused" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
         || { cat "$directory/compile.log" >&2; return 1; }
@@ -162,11 +201,11 @@ compile_object() {
     #
     # whole-obj also links the C runtime. --keep keeps the object from before that, which is the one to use. The link
     # needs libghul-scan.a, which is otherwise only added with --collector=ghul.
-    "$GHUL_LLVM" --emit=ll --collector=ghul --cpu=x86-64 "-O${OPTIMISE:-2}" -o "$directory/rooted.ll" "$directory/program.ll"
+    "$GHUL_LLVM" --emit=ll --collector=ghul --cpu=x86-64 "-O${OPTIMISE:-2}" -o "$directory/rooted.ll" "$directory/program.ll" || return 1
     "$GHUL_LLVM" --emit=whole-obj --keep --cpu=x86-64 "-O${OPTIMISE:-2}" --passes=verify -o "$directory/whole.o" "$directory/rooted.ll" \
-        "$(dirname "$GHUL_LLVM")"/../lib/x86_64-unknown-linux-musl/libghul-scan.a
-    mv "$directory/whole.o.o" "$directory/program.o"
+        "$(dirname "$GHUL_LLVM")"/../lib/x86_64-unknown-linux-musl/libghul-scan.a || return 1
     rm -f "$directory/whole.o" "$directory/whole.o.bc" "$directory/rooted.ll"
+    mv "$directory/whole.o.o" "$directory/program.o"
 }
 
 # compile_without_llvm <directory> <object>... -- <source>...: compiles and links program.elf in the directory, with
