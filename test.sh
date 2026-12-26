@@ -33,6 +33,8 @@
 # - pictures: pictures among the text on the console
 # - system: the whole system. The kernel starts only the first program
 # - edit: the text editor changes a file
+# - pc: the whole system on a machine with no serial port and no virtio disk. The disk is in the kernel's image
+# - pc-fault: the kernel shows a report of a fault on the screen of a machine like that
 # - library: a program uses files through the runtime library, as it does on Linux. Its output must be the same as
 #   there
 # - calls: a program starts a service from the disk and calls it
@@ -92,6 +94,17 @@ put_tools() (
 )
 export -f put_tools
 
+# put_system <directory> <disk>: makes a disk with the program of tests/system, for the system to start.
+put_system() (
+    set -e
+    source "$here/tools.sh"
+    RTTI=1 build_program "$1/started" "$here/tests/system"
+    "$here/files/image.sh" "$2" make 1024
+    "$here/files/image.sh" "$2" put program "$1/started/program.elf"
+    "$here/files/image.sh" "$2" put start "$here/tests/system/start"
+)
+export -f put_system
+
 # put_editor <directory> <image>: puts the shell, the editor and a directory with a file on the disk.
 put_editor() (
     set -e
@@ -127,7 +140,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= memory= additions=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= memory= additions=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == memory ]]; then
@@ -223,6 +236,10 @@ check() {
         edit)    file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/edit/typed"; memory=512
                  run="$here/shell"
                  mapfile -t expected < "$here/tests/edit/expected" ;;
+        pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
+                 mapfile -t expected < "$here/tests/pc/expected" ;;
+        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"
+                 mapfile -t expected < <(cat "$here/tests/pc/expected-fault"; sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
         calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/calls/asker"
                  expected=('the: 2' 'cat: 1' 'and: 1' 'hat: 1' 'first: asker exited with status 0') ;;
@@ -237,7 +254,12 @@ check() {
     esac
 
     mkdir -p "$out"
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if [[ -n "$in_kernel" ]] && ! put_system "$out" "$in_kernel" > "$out/system.log" 2>&1; then
+        echo "failed: $name:"; tail -5 "$out/system.log"
+        return 1
+    fi
+
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
@@ -267,12 +289,12 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
 
-    serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
+    [[ -n "$pc" ]] || serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
     for line in "${expected[@]}"; do
         found=
@@ -327,7 +349,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system pc pc-fault shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

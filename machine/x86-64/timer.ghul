@@ -109,7 +109,9 @@ namespace Machine.X86_64 is
 
                 let start = _timestamp()
 
-                OLD_TIMER.wait(MEASURED_MILLISECONDS)
+                if !OLD_TIMER.wait(MEASURED_MILLISECONDS) then
+                    break
+                fi
 
                 let end = _timestamp()
 
@@ -120,6 +122,28 @@ namespace Machine.X86_64 is
             od
 
             _cycles_per_millisecond = cycles / word(MEASURED_MILLISECONDS)
+
+            if counted == 0w then
+                // The original timer doesn't count on this machine, so measure one second of the PC's clock instead.
+                // The controller's timer can reach 0 in that time, so measure that for 10 milliseconds after it.
+                cycles = CLOCK.measure_second()
+
+                if cycles == 0w then
+                    throw Ghul.Exception("the kernel can't find out how fast the processor counts")
+                fi
+
+                _cycles_per_millisecond = cycles / 1000w
+
+                controller.set(INTERRUPT_CONTROLLER.TIMER_START, 0xFFFF_FFFFw)
+
+                let start = _timestamp()
+
+                while _timestamp() - start < _cycles_per_millisecond * word(MEASURED_MILLISECONDS) do od
+
+                counted = 0xFFFF_FFFFw - controller.get(INTERRUPT_CONTROLLER.TIMER_LEFT)
+            fi
+
+            Console.write_line("starting: the processor counts {_cycles_per_millisecond / 1000w} million cycles a second")
 
             controller.set(INTERRUPT_CONTROLLER.TIMER, PERIODIC | word(VECTOR))
             controller.set(INTERRUPT_CONTROLLER.TIMER_START, counted * 1000w / word(MEASURED_MILLISECONDS * Clock.RATE))
@@ -142,12 +166,17 @@ namespace Machine.X86_64 is
 
         // The port that controls the speaker, and that says whether the count has ended.
         SPEAKER: int static => 0x61
+        HAS_ENDED: int static => 0x20
+
+        // How many of the processor's cycles to wait for at most. That is over 0.1 seconds on any processor.
+        MOST_CYCLES: word static => 0x4000_0000w
 
         init() is si
 
-        /// Waits for a number of milliseconds, up to 54. It uses the timer's third channel, which drives the speaker,
+        /// Waits for a number of milliseconds, up to 54, and returns whether the timer counted them. Some machines don't
+        /// have this timer, or have turned it off. It uses the timer's third channel, which drives the speaker,
         /// because the kernel can check whether that has finished without an interrupt.
-        wait(milliseconds: int) static is
+        wait(milliseconds: int) -> bool static is
             let count = RATE * milliseconds / 1000
 
             // Turn the channel on and the speaker off.
@@ -156,7 +185,20 @@ namespace Machine.X86_64 is
             Ports.out(0x42, count % 256)
             Ports.out(0x42, count / 256)
 
-            while Ports.`in(SPEAKER) / 32 % 2 == 0 do od
+            let start = _timestamp()
+
+            // The bit is 0 until the count ends. If it is already 1, there isn't a timer that sets it.
+            if Ports.`in(SPEAKER) & HAS_ENDED != 0 then
+                return false
+            fi
+
+            while Ports.`in(SPEAKER) & HAS_ENDED == 0 do
+                if _timestamp() - start > MOST_CYCLES then
+                    return false
+                fi
+            od
+
+            true
         si
     si
 

@@ -9,6 +9,11 @@
 #   MEMORY=<number>   how many megabytes of memory the machine has (default: 256)
 #   SCREEN=<display>  show the screen in a window. The value is for QEMU's -display option, such as gtk or vnc=:1.
 #                     Type in the window, or with KEYBOARD=1 at the serial port too
+#   PC=1              run it on a machine that is more like a real PC: it has a screen and a keyboard, but no serial
+#                     port, no original timer, and nothing that lets the kernel end QEMU. The processor doesn't say that
+#                     it is virtual. This needs TYPE or SCREEN, and with TYPE:
+#                       the text to wait for is looked for on the screen, and text to type has to be keys
+#                       it prints the text on the screen each time it takes a picture, and stops after the last line
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
 #                     empty. The second can be:
 #                       text to type, with \n and other escapes as in printf
@@ -44,17 +49,27 @@ if [[ -n "${TYPE:-}" ]]; then
 fi
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
 
+kind="q35,accel=$accelerator"
+processor=qemu64,+rdrand
+stopper=(-device isa-debug-exit,iobase=0x501,iosize=4)
+if [[ "${PC:-}" == 1 ]]; then
+    [[ -n "${TYPE:-}${SCREEN:-}" ]] || { echo "run: PC=1 needs TYPE or SCREEN" >&2; exit 1; }
+    kind+=,pit=off
+    processor+=,-hypervisor
+    stopper=()
+    serial=(-serial none "${serial[@]:2}")
+fi
+
 # The firmware loads the kernel from a virtio disk. From a disk on the machine's SATA controller, it can wait forever
 # when the computer is busy. With disable-legacy=off, the disk has a different device number from the ones that
 # programs use, so the kernel ignores it.
 machine() {
     timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
-        -machine "q35,accel=$accelerator" -cpu qemu64,+rdrand -m "${MEMORY:-256}" -display "${SCREEN:-none}" -net none -no-reboot \
+        -machine "$kind" -cpu "$processor" -m "${MEMORY:-256}" -display "${SCREEN:-none}" -net none -no-reboot \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \
-        -device isa-debug-exit,iobase=0x501,iosize=4 \
-        "${disk[@]}" "${serial[@]}"
+        "${stopper[@]}" "${disk[@]}" "${serial[@]}"
 }
 
 # take_picture <file>: saves a picture of the screen. The screen can still be changing after the text is on the serial
@@ -122,7 +137,36 @@ type_from() {
     while [[ -e "$out/typing" ]]; do sleep 0.1; done
 }
 
-if [[ "${KEYBOARD:-}" == 1 || ( -n "${SCREEN:-}" && -z "${TYPE:-}" ) ]]; then
+# act_on_screen <file>: does what each line of the file says, once the text that it waits for is on the screen. Then it
+# stops the machine.
+act_on_screen() {
+    local line wait text
+    while IFS= read -r line; do
+        wait="${line%%=>*}"; text="${line#*=>}"
+        while [[ -n "$wait" ]] && ! { take_one_picture "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm"; } 2> /dev/null | grep -qF -- "$wait"; do
+            [[ -e "$out/typing" ]] || return
+            sleep 0.3
+        done
+        if [[ "$text" == "@ "* ]]; then
+            press ${text#@ }
+        elif [[ "$text" == @* ]]; then
+            take_picture "$out/${text#@}.ppm"
+            "$here/fonts/read.sh" "$out/${text#@}.ppm"
+        fi
+    done < "$1"
+    echo quit > "$out/monitor.in"
+}
+
+if [[ "${PC:-}" == 1 && -n "${TYPE:-}" ]]; then
+    : > "$out/typing"
+    { machine "${TIMEOUT:-20}" < /dev/null > "$out/qemu.log" 2>&1; echo $? > "$out/status"; rm "$out/typing"; } &
+    # QEMU stops if nothing reads what its monitor prints, which is a lot after many pictures.
+    cat "$out/monitor.out" > "$out/monitor.log" &
+    act_on_screen "$TYPE" | OUT="$out" "$here/where.sh"
+    wait
+    # QEMU ends with 0 when it is told to stop, and the lines below expect 1 for that.
+    status=$(( $(< "$out/status") == 0 ? 1 : 124 ))
+elif [[ "${KEYBOARD:-}" == 1 || ( -n "${SCREEN:-}" && -z "${TYPE:-}" ) ]]; then
     machine 0
     status=$?
 elif [[ -n "${TYPE:-}" ]]; then

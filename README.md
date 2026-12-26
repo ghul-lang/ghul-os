@@ -92,6 +92,10 @@ DISK=out/shell.img MEMORY=3072 KEYBOARD=1 KVM=1 ./run.sh
 The first command takes several minutes, because it builds the ghūl compiler as a program for the system. That needs about 5 GB of
 memory. If you don't have access to `/dev/kvm`, leave out `KVM=1`.
 
+If the machine doesn't have a virtio disk, add `DISK=out/shell.img` to the `build.sh` command. The disk image is then part of the kernel, and
+what you save is lost when the machine stops. With `PC=1` and `SCREEN=gtk`, `run.sh` starts a machine without a serial port or the disk, as many
+PCs are.
+
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
 ### at the prompt

@@ -1,0 +1,104 @@
+// Reads the text in a picture of the screen, for tests of a machine without a serial port. `fonts/read.sh` runs it.
+use default
+use Fonts.FONT
+
+class PROBLEM(message: string): Ghul.Exception is
+    super(message)
+si
+
+/// A picture in the binary form of the PPM format, with one byte for each color.
+class PICTURE is
+    _bytes: ubyte[]
+    _start: int
+
+    width: int
+    height: int
+
+    init(bytes: ubyte[]) is
+        _bytes = bytes
+
+        let at mut = 0
+
+        let word = () is
+            let start = at
+
+            while at < bytes.count /\ int(bytes[at]) > 32 do at = at + 1 od
+
+            at = at + 1
+            Text.Encoding.ascii.get_string(bytes |> skip(start) |> take(at - start - 1) |> ARRAY())
+        si
+
+        if !(word() =~ "P6") then
+            throw PROBLEM("it isn't a PPM picture")
+        fi
+
+        width = int.parse(word())
+        height = int.parse(word())
+        word()
+        _start = at
+    si
+
+    /// How much red a pixel has, from 0 to 255. The text on the screen is gray, so this is all of its color.
+    level(x: int, y: int) -> int => int(_bytes[_start + (y * width + x) * 3])
+si
+
+/// Reads the characters of a font.
+class READER(font: FONT) is
+    // The character that each cell of the font is for, by the pixels of the cell.
+    _characters: MAP[string, char]
+
+    init(..) is
+        _characters = MAP[string, char]()
+
+        for code in 0x20..0x3000 do
+            let cell = font.cell(code)
+            let key = _key((x, y) => font.pixel(cell, x, y))
+
+            if cell != FONT.MISSING /\ !_characters.contains_key(key) then
+                _characters[key] = char(code)
+            fi
+        od
+    si
+
+    _key(level: (int, int) -> int) -> string =>
+        [char(int('a') + level(x, y)) for y in 0..font.height for x in 0..font.width] |> string()
+
+    /// Returns the rows of text, without the empty ones at the end. A character that isn't in the font is a `?`.
+    ///
+    /// - ink, paper: the levels of the text and what is behind it
+    read(picture: PICTURE, ink: int, paper: int) -> string[] is
+        let rows = [
+            [_read_cell(picture, column * font.width, row * font.height, ink, paper) for column in 0..picture.width / font.width]
+                |> string()
+            for row in 0..picture.height / font.height
+        ] |> map(r => r.trim_end()) |> LIST()
+
+        while rows.count > 0 /\ rows[rows.count - 1].length == 0 do
+            rows.remove_at(rows.count - 1)
+        od
+
+        rows
+    si
+
+    _read_cell(picture: PICTURE, left: int, top: int, ink: int, paper: int) -> char is
+        let covered = (x: int, y: int) =>
+            min(15, max(0, ((picture.level(left + x, top + y) - paper) * 15 + (ink - paper) / 2) / (ink - paper)))
+        let key = _key(covered)
+
+        if _characters.contains_key(key) then _characters[key] else '?' fi
+    si
+si
+
+entry(args: string[]) -> int is
+    let reader = READER(FONT(IO.File.read_all_bytes(args[0])))
+    let picture = PICTURE(IO.File.read_all_bytes(args[1]))
+
+    // The kernel writes in white on black, and the console in its own colors. The last row of pixels has no text.
+    let (ink, paper) = if picture.level(picture.width - 1, picture.height - 1) == 0 then (0xFF, 0) else (0xDC, 0x18) fi
+
+    for row in reader.read(picture, ink, paper) do
+        write_line(row)
+    od
+
+    0
+si
