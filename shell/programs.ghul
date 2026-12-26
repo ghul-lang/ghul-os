@@ -51,6 +51,40 @@ namespace Shell is
         si
     si
 
+    /// A service that shows the pictures that a program names in its output.
+    class SHOWS(tools: TOOLS) is
+        TOOL: string static => "show"
+        MEMORY: word static => 0x1000_0000w
+        MILLISECONDS: word static => 60_000w
+
+        /// The service to give to the program, with the name "pictures".
+        service: SERVICE
+
+        /// The directory that the program uses. The paths of its pictures start from there.
+        directory: string public
+
+        init(..) is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[string, int]("show", (client, path) => _show(path))
+            service = port.service(1w)
+            directory = ""
+
+            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+        si
+
+        _show(path: string) -> Future[Result[int, Error]] is
+            let uses = USES(directory, false, MEMORY, MILLISECONDS, tools.console)
+
+            if let why = await tools.run_beside(TOOL, [path], uses) then
+                return Result.ERROR(Error.FAILED(why))
+            fi
+
+            return Result.OK(0)
+        si
+    si
+
     /// Handles calls such as `run("hello.ghul", "an argument")`. Compiles the file, or all the source files in a
     /// directory and the directories below it, and then runs the program. The program starts in the directory of the
     /// file, and can change the files there.
@@ -76,15 +110,20 @@ namespace Shell is
         SOURCES: string static => "program"
         MADE: string static => "made"
 
+        // The directory that a program has as /tmp. It is empty when the program starts.
+        TEMPORARY: string static => "temporary"
+
         BUILD_MEMORY: word static => 0x4800_0000w
 
         MOST_BYTES: int static => 0x100_0000
 
         _output: OUTPUT
         _input: INPUT
+        _shows: SHOWS
 
         init(..) is
             _output = OUTPUT()
+            _shows = SHOWS(tools)
             _input = INPUT()
         si
 
@@ -147,6 +186,15 @@ namespace Shell is
             fi
 
             given.remove_at(0)
+            _shows.directory = directory
+            await _remove("{SYSTEM}/{TEMPORARY}")
+            await files.make_directory("{SYSTEM}/{TEMPORARY}")
+
+            if let temporary: Result.OK[SERVICE, Error] = await files.share("{SYSTEM}/{TEMPORARY}", true) then
+                more.add((name = "temporary", service = temporary.value))
+            fi
+
+            more.add((name = "pictures", service = _shows.service))
 
             return await tools.run_program("{SYSTEM}/{MADE}", given, USES(directory, true, MEMORY, 0w, tools.console), more)
         si

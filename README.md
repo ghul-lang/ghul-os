@@ -112,8 +112,8 @@ edit("rosetta/sort-stability/sort-stability.ghul")
 run("rosetta/sort-stability")
 ```
 
-The file `run.expected` beside each program has the output to expect. If there is a `run.in` too, the program needs input, and that is an
-example of some. You can type your own, or use the file: `run_with_input("rosetta/abc-correlation/run.in", "rosetta/abc-correlation")`.
+The file `run.expected` beside each program has the output to expect. If there is also a `run.in`, the program needs input. That file is an
+example of input. You can type your own, or use the file: `run_with_input("rosetta/abc-correlation/run.in", "rosetta/abc-correlation")`.
 
 `shell/rosetta-without` lists the solutions that don't work on the system yet, and what they need.
 
@@ -167,7 +167,7 @@ it. Set `KVM=1` to make any of them faster.
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
 | `services/` | the programs that run the display, the console, the disk and the files, and `first`, which starts them |
 | `shell/` | the shell |
-| `tools/` | programs that you can call from the shell: the text editor, and one that lists files |
+| `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
 | `compiler/` | building the ghūl compiler as a program for the system |
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file service; and `Pictures.show`, for pictures among the console's text |
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |

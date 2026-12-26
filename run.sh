@@ -49,7 +49,7 @@ fi
 # programs use, so the kernel ignores it.
 machine() {
     timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
-        -machine "q35,accel=$accelerator" -m "${MEMORY:-256}" -display "${SCREEN:-none}" -net none -no-reboot \
+        -machine "q35,accel=$accelerator" -cpu qemu64,+rdrand -m "${MEMORY:-256}" -display "${SCREEN:-none}" -net none -no-reboot \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \

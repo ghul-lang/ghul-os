@@ -20,7 +20,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
-for tool in edit list; do RTTI=1 OPTIMISE=1 build_program "$built/$tool" "$root/tools/$tool"; done
+for tool in edit list show; do RTTI=1 OPTIMISE=1 build_program "$built/$tool" "$root/tools/$tool"; done
 
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
@@ -80,7 +80,7 @@ put() { "$root/files/image.sh" "$image" put "$@"; }
 
 echo shell > "$work/start"
 mkdir "$work/tools"
-for tool in edit list; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
+for tool in edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
 
 others=()
 for file in "$@"; do

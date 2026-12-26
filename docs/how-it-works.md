@@ -264,8 +264,8 @@ has 32 MB and a minute.
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) with the console's screen and keys
 (`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and its time isn't limited.
 
-`list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). Leave that out for all of its names, and
-leave out both arguments for the names in the top directory.
+`list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). Leave out the second argument for all of
+its names, and leave out both arguments for the names in the top directory.
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
@@ -273,6 +273,14 @@ type, and can use the screen. It can change files, but can only use the director
 isn't limited. Press Ctrl-C to stop it, or to stop the compiler. If the program ends with a status other than 0, the shell shows it.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
+
+If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
+has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
+the tool `show` to read the file (`tools/show`). You can also call that tool yourself, as in `show("plot.png")`. If the picture is animated,
+you see its first frame.
+
+A program can keep temporary files in `/tmp`, which is empty each time that a program starts. That directory is `system/temporary` on the
+disk.
 
 A program doesn't share anything with the lines that you type, so what it defines is gone when it ends. It takes much longer to compile than
 a line, because the compiler has to make the code of the libraries too.

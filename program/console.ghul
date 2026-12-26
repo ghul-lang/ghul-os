@@ -23,6 +23,7 @@ namespace Console is
 
     // The handle for the console service, or 0.
     _service: word
+    _has_input: bool
 
     // The handle for the serial port, or 0.
     _serial: word
@@ -42,6 +43,8 @@ namespace Console is
             // The page has the handle, the length of its name, and then the name.
             if _is_named("console") then
                 _service = read[word](_held, 0)
+            elif _is_named("input") then
+                _has_input = true
             elif _is_named("serial") then
                 _serial = read[word](_held, 0)
             fi
@@ -156,19 +159,42 @@ namespace Console is
     si
 
     /// Writes the text that the program writes to standard output or standard error. The runtime library calls this,
-    /// once for a line and again for its end.
+    /// once for a line with its end.
     ///
     /// - units: the address of the text's UTF-16 code units
     /// - count: how many code units there are
     /// - stream: which of the two it is for. Both go to the same place
     @export("host_write")
-    write_text(units: word, count: int, stream: int) is
+    _write_or_show(units: word, count: int, stream: int) is
+        // Pictures are rare, so look at the first characters before asking.
+        let could_show = count > 2 /\ _count == 1 /\ _unit(units, 0) == 60 /\ _unit(units, 1) == 60
+
+        if !could_show \/ _shows_picture(units, count) == 0 then
+            write_text(units, count)
+        fi
+    si
+
+    /// Writes UTF-16 text. This doesn't allocate, unlike showing a picture.
+    write_text(units: word, count: int) is
         write_units(units, count)
 
-        if count > 0 /\ read[ushort](units, count * 2 - 2) == 10us then
+        if count > 0 /\ _unit(units, count - 1) == 10 then
             flush()
         fi
     si
+
+    /// Returns 1 if the program reads what is typed, or if its text goes to a console, and otherwise 0.
+    ///
+    /// - stream: 0 for standard input, and 1 or 2 for the output
+    @export("host_is_terminal")
+    _is_terminal(stream: int) -> int => if _service != 0w /\ !(stream == 0 /\ _has_input) then 1 else 0 fi
+
+    // Shows a picture if the text names one, and returns whether it did. This is in library/shows.ghul. A program
+    // without that file gets a function that always returns 0.
+    @extern("", "program_shows_picture")
+    _shows_picture(units: word, count: int) -> int
+
+    _unit(units: word, i: int) -> int => int(read[ushort](units, i * 2))
 
     /// Sends the rest of the text. The runtime library calls this when the program ends.
     @export("program_end")

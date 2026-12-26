@@ -73,6 +73,17 @@ address machine_throw_null_reference, null_reference_used
     jmp     host_\name
 .endr
 
+# Returns 0, as this program can't show pictures. library/shows.ghul has one that can.
+.weak program_shows_picture
+program_shows_picture:
+    xor     %eax, %eax
+    ret
+
+# This is in program/console.ghul.
+.globl "$ghul_host_is_terminal"
+"$ghul_host_is_terminal":
+    jmp     host_is_terminal
+
 # These are in program/events.ghul, which can't export a name with a $.
 .irp name, condition_wait, sleep
 .globl "$ghul_host_\name"
