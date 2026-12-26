@@ -62,6 +62,12 @@ machine_time_limit:
     mov     $TIME_LIMIT * 1000, %eax
     ret
 
+# int machine_screen_trial(): returns whether the kernel is built to try the sizes of the screen.
+.globl machine_screen_trial
+machine_screen_trial:
+    mov     $SCREEN_TRIAL, %eax
+    ret
+
 # word processor_id(leaf, register): runs cpuid, and returns eax, ebx, ecx or edx for a register of 0, 1, 2 or 3.
 .globl processor_id
 processor_id:
@@ -134,6 +140,19 @@ port_out_long:
     mov     %edi, %edx
     mov     %esi, %eax
     outl    %eax, %dx
+    ret
+
+.globl port_out_word
+port_out_word:
+    mov     %edi, %edx
+    mov     %esi, %eax
+    outw    %ax, %dx
+    ret
+
+# machine_flush(): writes everything that is in the caches to memory.
+.globl machine_flush
+machine_flush:
+    wbinvd
     ret
 
 .globl port_in_long

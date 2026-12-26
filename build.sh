@@ -66,7 +66,7 @@ fi
 
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" -I "$out" -I "$here" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" --defsym SCREEN_TRIAL="${SCREEN_TRIAL:-0}" -I "$out" -I "$here" "$file" -o "$object"
     objects+=("$object")
 done
 

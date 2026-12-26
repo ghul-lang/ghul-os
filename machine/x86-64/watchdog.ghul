@@ -1,0 +1,78 @@
+// The timer in Intel's chipsets that resets the PC if the kernel stops resetting the timer first. The kernel uses it while
+// it changes the size of the screen, because a wrong register can make the processor wait forever.
+namespace Machine.X86_64.Watchdog is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// Writes two bytes to an output port.
+    @extern("", "port_out_word")
+    _port_out_word(port: int, value: int)
+
+    // The part of the chipset that has the timer, and the offsets in its configuration of the address of its ports and
+    // the address of its registers.
+    CHIPSET: word => 0x8000_F800w
+    PORTS: int => 0x40
+    REGISTERS: int => 0xF0
+
+    // Offsets from the first of its ports: which events interrupt the firmware, and the timer. Then offsets in the timer:
+    // a write starts it again, what it does, and how long it runs, in units of 0.6 seconds. It resets the PC when it ends
+    // for the second time.
+    INTERRUPTS: int => 0x30
+    TIMER: int => 0x60
+    AGAIN: int => 0
+    SETTINGS: int => 8
+    LENGTH: int => 0x12
+    UNITS: int => 10
+
+    // The register with a bit that stops the timer from resetting the PC.
+    RESETS: word => 0x3410w
+    NO_RESET: uint => 0x20u
+
+    // Bits: the timer interrupts the firmware, and it is stopped.
+    INTERRUPTS_FIRMWARE: word => 0x2000w
+    IS_STOPPED: word => 0x800w
+
+    // The first of its ports, or 0 if the timer isn't used.
+    _ports: int
+
+    /// Starts the timer, and returns whether it can reset the PC. The firmware can have locked it.
+    start(tables: PageTables) -> bool is
+        let chipset = PCI_DEVICE(CHIPSET, tables)
+        let ports = int(chipset.config(PORTS) & 0xFF80w)
+        let registers = chipset.config(REGISTERS)
+
+        if chipset.kind & 0xFFFFw != 0x8086w \/ ports == 0 \/ registers & 1w == 0w then
+            return false
+        fi
+
+        let resets = chipset.map_page((registers & 0xFFFF_C000w) + RESETS)
+
+        write(resets, 0, read[uint](resets, 0) & \NO_RESET)
+        _port_out(ports + INTERRUPTS, _port_in(ports + INTERRUPTS) & \INTERRUPTS_FIRMWARE)
+
+        if read[uint](resets, 0) & NO_RESET != 0u then
+            return false
+        fi
+
+        _ports = ports + TIMER
+        _port_out_word(_ports + LENGTH, UNITS)
+        again()
+        _port_out_word(_ports + SETTINGS, int(_port_in(_ports + SETTINGS) & 0xFFFFw & \IS_STOPPED))
+        _port_in(_ports + SETTINGS) & IS_STOPPED == 0w
+    si
+
+    /// Starts the time again. Call this more often than every 6 seconds.
+    again() is
+        if _ports != 0 then
+            _port_out_word(_ports + AGAIN, 1)
+        fi
+    si
+
+    /// Stops the timer.
+    stop() is
+        if _ports != 0 then
+            _port_out_word(_ports + SETTINGS, int(_port_in(_ports + SETTINGS) & 0xFFFFw | IS_STOPPED))
+            _ports = 0
+        fi
+    si
+si

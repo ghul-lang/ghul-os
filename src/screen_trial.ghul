@@ -1,0 +1,133 @@
+// A trial of changing the size of the screen, which the kernel runs when it is built with SCREEN_TRIAL=1. It runs by itself,
+// and goes back to the firmware's size at the end.
+namespace ScreenTrial is
+    use Ghul.Interop.write
+    use Machine.X86_64.Intel.LARGE
+    use Machine.X86_64.Intel.MEDIUM
+    use Machine.X86_64.Intel.MODE
+    use Machine.X86_64.Intel.OWN_SCREEN
+
+    // The tables that the screen is mapped in.
+    _tables: Machine.PageTables
+
+    run(tables: Machine.PageTables) is
+        _tables = tables
+
+        let found = Machine.X86_64.Intel.find_own(tables)
+
+        if !found? then
+            Console.write_line("screen: this machine keeps the firmware's size")
+            return
+        fi
+
+        Console.write_line("screen: watchdog {if Machine.X86_64.Watchdog.start(tables) then "on" else "can't be used" fi}")
+
+        if !found.take_memory() then
+            Console.write_line("screen: there isn't enough memory")
+            Machine.X86_64.Watchdog.stop()
+            return
+        fi
+
+        let firmware = (address = Firmware.screen, length = Firmware.screen_length)
+
+        // The second picture, still at the firmware's size.
+        _use(found.second, word(found.first.line) * word(found.first.height), found.first)
+        _draw("1 of 4: another picture, at the firmware's size")
+        found.output.show(OWN_SCREEN.SECOND)
+        _wait(5)
+        found.output.show(0w)
+
+        _try(found, LARGE, "2 of 4", 15)
+        _try(found, MEDIUM, "3 of 4", 15)
+
+        _use(firmware.address, firmware.length, found.first)
+        KernelText.show()
+
+        if !found.output.change(found.first, 0w) then
+            Console.write_line("screen: the firmware's size didn't come back")
+            Machine.X86_64.Watchdog.stop()
+            Machine.stop(5)
+        fi
+
+        Console.write_line("screen: 4 of 4: the firmware's size again")
+        _wait(5)
+        Machine.X86_64.Watchdog.stop()
+    si
+
+    _try(own: OWN_SCREEN, mode: MODE, number: string, seconds: int) is
+        Console.write_line("screen: {number}: {mode.width} by {mode.height}")
+
+        let is_sent = own.output.change(mode, OWN_SCREEN.SECOND)
+
+        _use(own.second, OWN_SCREEN.LENGTH, mode)
+        _draw("{number}: {mode.width} by {mode.height}: {if is_sent then "works" else "failed" fi}")
+
+        if is_sent then
+            _measure()
+            _wait(seconds)
+        fi
+    si
+
+    // Makes the kernel draw at an address, for a size.
+    _use(address: word, length: word, mode: MODE) is
+        KernelText.hide()
+        Firmware.set_screen(address, length, mode.width, mode.height, mode.line)
+        Screen.map(_tables)
+    si
+
+    // Shows the kernel's text with a line at the end, eight colors under it, and a white line round the whole screen.
+    _draw(text: string) is
+        let width = Firmware.screen_width
+        let height = Firmware.screen_height
+
+        KernelText.open()
+        Console.write_line("screen: {text}")
+
+        for y in 0..height do
+            let line = Firmware.screen + word(y) * word(Firmware.screen_line)
+            let is_edge = y == 0 \/ y == height - 1
+
+            if is_edge \/ y >= height * 3 / 4 then
+                for x in 0..width do
+                    let band = x * 8 / width
+                    let color = (if band & 4 != 0 then 0xFF_0000 else 0 fi) | (if band & 2 != 0 then 0xFF00 else 0 fi) | (if band & 1 != 0 then 0xFF else 0 fi)
+
+                    write(line, x * 4, uint(if is_edge \/ x == 0 \/ x == width - 1 then 0xFF_FFFF else color fi))
+                od
+            else
+                write(line, 0, 0xFF_FFFFu)
+                write(line, (width - 1) * 4, 0xFF_FFFFu)
+            fi
+        od
+    si
+
+    // Times copying a finished picture to the lower part of the screen, which has the colors.
+    _measure() is
+        let height = Firmware.screen_height / 4
+        let length = word(Firmware.screen_line) * word(height)
+        let from = Memory.take_run(length)
+
+        if from == 0w then
+            return
+        fi
+
+        let to = Firmware.screen + word(Firmware.screen_line) * word(Firmware.screen_height - height)
+        let start = Clock.microseconds
+
+        for i in 0..20 do
+            Machine.copy(from, to, length)
+        od
+
+        let time = Clock.microseconds - start
+
+        Memory.give_back_run(from, length)
+        Console.write_line("screen: a full redraw takes {time * 4w / 20w} microseconds")
+    si
+
+    _wait(seconds: int) is
+        for i in 0..seconds * 10 do
+            Machine.X86_64.Watchdog.again()
+            Clock.sleep(100)
+        od
+    si
+si

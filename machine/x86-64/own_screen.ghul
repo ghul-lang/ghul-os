@@ -1,0 +1,118 @@
+// The Intel graphics card that `Intel` can set the size of the screen on, and the memory for the larger pictures.
+namespace Machine.X86_64.Intel is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// Writes everything that is in the processor's caches to memory.
+    @extern("", "machine_flush")
+    _flush()
+
+    /// The card's registers.
+    ///
+    /// - registers: the address that the kernel uses them at
+    class REGISTERS(registers: word): Card is
+        get(at: int) -> word => word(read[uint](registers + word(at), 0))
+        `set(at: int, value: word) is write(registers + word(at), 0, uint(value & 0xFFFF_FFFFw)) si
+
+        wait(microseconds: int) is
+            let end = Clock.microseconds + word(microseconds)
+
+            Watchdog.again()
+
+            while Clock.microseconds < end do
+            od
+        si
+
+        // The text is in memory before the change is made, so that the log has it even if the processor stops there.
+        say(text: string) is
+            Console.write_line("screen: {text}")
+            _flush()
+        si
+    si
+
+    /// The card, and a second picture beside the firmware's.
+    ///
+    /// - aperture: the physical address of a window on the memory that the card's own addresses are for
+    class OWN_SCREEN(card: REGISTERS, aperture: word) is
+        // Where the card's table of pages is, the register that makes the card read it again, and the kind of card.
+        TABLE: int static => 0x80_0000
+        READ_AGAIN: int static => 0x10_1008
+        KIND: word static => 0x1626_8086w
+
+        // The card's own address of the second picture. The firmware's is at 0. The pages after a picture are also
+        // read, so they repeat its last one.
+        SECOND: word static => 0x200_0000w
+        SPARE_PAGES: int static => 256
+
+        // How much memory the second picture has.
+        LENGTH: word static => word(LARGE.line) * word(LARGE.height)
+
+        output: OUTPUT_C
+        first: MODE
+
+        init(..) is
+            output = OUTPUT_C(card)
+            first = output.read()
+        si
+
+        /// The physical address of the second picture, for the processor to draw at.
+        second: word => aperture + SECOND
+
+        /// Gives the second picture its memory, and returns whether there was enough.
+        take_memory() -> bool is
+            let memory = Memory.take_run(LENGTH)
+
+            if memory == 0w then
+                return false
+            fi
+
+            // From now on, only the card's window is used for this memory. If some of it stayed in the caches, it could be
+            // written over the picture later.
+            _flush()
+
+            let pages = int(LENGTH / Memory.PAGE)
+
+            for i in 0..pages + SPARE_PAGES do
+                let page = if i < pages then i else pages - 1 fi
+                let entry = TABLE + (int(SECOND / Memory.PAGE) + i) * 8
+                let value = (memory + word(page) * Memory.PAGE) | 1w
+
+                card.`set(entry + 4, value >> 32)
+                card.`set(entry, value)
+            od
+
+            card.`set(READ_AGAIN, 1w)
+            true
+        si
+    si
+
+    // Where the kernel maps the card's registers.
+    CARD_PAGES: word => DEVICE_PAGES + 0x4000_0000w
+    CARD_LENGTH: word => 0x100_0000w
+
+    /// Returns the card, or null if the machine doesn't have this card or uses it in another way.
+    find_own(tables: PageTables) -> OWN_SCREEN? is
+        let device = PCI_DEVICE(0x8000_1000w, tables)
+
+        if device.kind != OWN_SCREEN.KIND then
+            return null
+        fi
+
+        let aperture = device.config(0x18) & 0xFFFF_FFF0w | (device.config(0x1C) << 32)
+
+        tables.map(CARD_PAGES, device.config(0x10) & 0xFFFF_FFF0w | (device.config(0x14) << 32), CARD_LENGTH, Access.DEVICE)
+
+        let card = REGISTERS(CARD_PAGES)
+        let result = OWN_SCREEN(card, aperture)
+
+        if let why = result.output.problem() then
+            card.say("not changed: {why}")
+            return null
+        elif Firmware.screen != aperture \/ card.get(PLANE_ADDRESS) != 0w then
+            card.say("not changed: the firmware's picture is at another address")
+            return null
+        fi
+
+        result
+    si
+si
