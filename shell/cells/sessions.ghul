@@ -1,0 +1,119 @@
+// The program that a session runs in. The shell compiles each line as a cell, and this program loads it and runs it.
+// Everything that the lines create stays in this program.
+//
+// The shell also starts this program again for each `run`, to load one compiled program and run it. The compiler doesn't
+// have to compile the libraries for that, because their code is in this program already.
+namespace Sessions is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use IO.Std.write_line
+
+    /// The name that the shell gives a service, if it starts this program to run another one. The service has the
+    /// directory of that program's file.
+    PROGRAM: string => "program"
+
+    /// Runs the lines that the shell sends, or a program.
+    run() is
+        if Program.handle(PROGRAM) == 0w then
+            Concurrency.run(_run_steps)
+            return
+        fi
+
+        // This isn't in an asynchronous function, so that an exception in the program ends it as usual.
+        let status = Concurrency.run(_load_program).run()
+
+        if status != 0 then
+            exit(status)
+        fi
+    si
+
+    _load_program() -> Future[Additions.ADDITION] is
+        let files = (await FileSystems.connect(Program.service(PROGRAM)))!
+        let file = (await FileSystems.load(files, PROGRAM))!
+        let addition = Additions.load(file)!
+
+        file.close()
+        return addition
+    si
+
+    _outcome(is_kept: bool, problem: string) -> Steps.Outcome => Steps.Outcome(is_kept, problem, LIST[long]())
+
+    // Loads a line and runs it. If the line throws an exception, what it did before that stays.
+    _run_file(file: Programs.FILE, step: Steps.Step) -> Steps.Outcome is
+        let addition = Additions.load(file)
+
+        if let refused: Result.ERROR[Additions.ADDITION, Programs.Refusal] = addition then
+            return _outcome(false, refused.error.why)
+        fi
+
+        Console.value_label = if step.value_type.length > 0 then "{step.value_type}: " else "" fi
+
+        try
+            addition!.run()
+        catch e: Ghul.Exception
+            // Keep this first, because writing the message can throw other exceptions.
+            let places = Exceptions.trace
+
+            write_line("Unhandled exception. {e.get_type()}: {e.message}")
+            Console.flush()
+
+            return Steps.Outcome(true, "", places)
+        yrt
+
+        Console.flush()
+        _outcome(true, "")
+    si
+
+    _run_step(files: FileSystems.Directory, step: Steps.Step) -> Future[Steps.Outcome] is
+        let loaded = await FileSystems.load(files, step.path)
+
+        if let failed: Result.ERROR[Programs.FILE, Connections.Error] = loaded then
+            return _outcome(false, "{failed.error}")
+        fi
+
+        let file = loaded!
+
+        // Any text that is still waiting to be written has to go to the console now. If the program goes back to the
+        // mark, only the memory is undone.
+        Console.flush()
+
+        let result =
+            case Marks.mark(0w)
+            when m: Marks.Return.MARKED then
+                let result = _run_file(file, step)
+
+                Marks.keep()
+                result
+            when r: Marks.Return.REFUSED then _run_file(file, step)
+            when e: Marks.Return.EXITED then _outcome(false, "the line ended with {e.status}")
+            // The kernel has already written the reason, or the shell ended the line and knows it.
+            else _outcome(false, "")
+            esac
+
+        file.close()
+
+        // Give back the keyboard and start the input again, so that the next line isn't affected by what this one read.
+        LibraryKeys.release()
+        LibraryLines.restart()
+
+        return result
+    si
+
+    _run_steps() -> Future is
+        let files = (await FileSystems.connect(Program.service("files")))!
+        let shell = (await Steps.connect(Program.service("session")))!
+        let last mut = _outcome(true, "")
+
+        do
+            case await Steps.next(shell, last)
+            when ok: Result.OK[Steps.Step, Connections.Error] then
+                last = await _run_step(files, ok.value)
+            when failed: Result.ERROR[Steps.Step, Connections.Error] then
+                // This happens when the shell ends, or if something is wrong.
+                write_line("the session can't get a line: {failed.error}")
+                return
+            esac
+        od
+    si
+si

@@ -41,6 +41,18 @@ namespace Shell is
         BUILD_MEMORY: word static => 0x4800_0000w
         BUILD_MILLISECONDS: word static => 120_000w
 
+        /// The path of the program that loads and runs what `compile_program` made, and of the directory with that.
+        first_cell: string static => "{SYSTEM}/{CELLS}/{START}"
+        cells_directory: string static => "{SYSTEM}/{CELLS}"
+
+        _first_source: string static => "{CELLS}/{START}.ghul"
+
+        // The name in a compiled program for the function that it starts with.
+        ENTRY: string static => "$ghul_entry"
+
+        // The most bytes of a compiled program.
+        MOST_CODE: int static => 0x100_0000
+
         // How many names to list, at most, that still use an earlier version of a type.
         MOST_USERS: int static => 5
 
@@ -361,15 +373,6 @@ namespace Shell is
         _compile(request: CELL_REQUEST) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC], problem: string?)] is
             let none = LIST[Ghul.Repl.CELL_DIAGNOSTIC]()
 
-            if !_libraries? then
-                case await FileSystems.read_all(files, "{SYSTEM}/{LIBRARIES}", 0x10_0000)
-                when failed: Result.ERROR[LIST[ubyte], Error] then
-                    return (is_made = false, diagnostics = none, problem = "{failed.error}")
-                when ok: Result.OK[LIST[ubyte], Error] then
-                    _libraries = Encoding.utf8.get_string(ok.value |> ARRAY())
-                esac
-            fi
-
             let address = FIRST + word(_placed.count) * APART
 
             _placed.add(request)
@@ -379,11 +382,9 @@ namespace Shell is
             names.add_range(_cells)
             names.add(request.name)
 
-            let sources = names |> Ghul.Pipes.map(name => "{CELLS}/{name}.ghul") |> Ghul.Pipes.join("\n")
-            let arguments =
-                "--cell-link\n{_cells.count + 1}\n--x86-base\n0x{long(address):x}\n{_libraries}-o\n{CELLS}/{request.name}\n{sources}\n"
+            let sources = names |> Ghul.Pipes.map(name => "{CELLS}/{name}.ghul")
 
-            if let why = await _write("{_path(request.name)}.ghul", request.source) ?? await _write("{SYSTEM}/{ARGUMENTS}", arguments) then
+            if let why = await _write("{_path(request.name)}.ghul", request.source) ?? await _write_arguments(address, _cells.count + 1, request.name, sources) then
                 return (is_made = false, diagnostics = none, problem = why)
             fi
 
@@ -400,6 +401,74 @@ namespace Shell is
             let diagnostics = diagnostics_in(await _output.take())
 
             return (is_made = !problem?, diagnostics = diagnostics, problem = if problem? /\ diagnostics.count == 0 then "the compiler {problem}" else null fi)
+        si
+
+        // Writes the compiler's arguments for a cell. Returns the reason if it can't, or null.
+        //
+        // - earlier: how many of the sources belong to earlier cells
+        _write_arguments(address: word, earlier: int, name: string, sources: Collections.Iterable[string]) -> Future[string?] is
+            if !_libraries? then
+                case await read_file("{SYSTEM}/{LIBRARIES}")
+                when failed: Result.ERROR[string, string] then return failed.error
+                when ok: Result.OK[string, string] then _libraries = ok.value
+                esac
+            fi
+
+            let all = sources |> Ghul.Pipes.join("\n")
+
+            return await _write(
+                "{SYSTEM}/{ARGUMENTS}", "--cell-link\n{earlier}\n--x86-base\n0x{long(address):x}\n{_libraries}-o\n{CELLS}/{name}\n{all}\n")
+        si
+
+        // Whether the compiler would also report an error if the program weren't a cell. The rules for a cell are stricter.
+        // For example, a later cell could extend its classes, so the compiler knows less about what a call changes. This
+        // is only true for errors in the syntax, and for names that don't exist.
+        _is_certain(d: Ghul.Repl.CELL_DIAGNOSTIC) -> bool static =>
+            if let code = d.code then
+                d.location? /\ (code =~ "symbol-not-found" \/ code =~ "literal-unterminated" \/ code.starts_with("expected-"))
+            else
+                false
+            fi
+
+        /// Compiles a program that the first cell can load and run. This is much faster than compiling the libraries
+        /// with the program. The result is null if you have to do that instead, because this way doesn't work or the
+        /// program would behave differently.
+        ///
+        /// - name: the name for the compiled program, in the directory of the cells
+        /// - sources: the paths of the source files, from the directory SYSTEM
+        compile_program(
+            name: string, sources: Collections.Iterable[string]
+        ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
+            if (await _write_arguments(FIRST, 1, name, [_first_source] |> Ghul.Pipes.cat(sources)))? then
+                return null
+            fi
+
+            let made = await _compiler.compile(ARGUMENTS)
+
+            if !made? then
+                return null
+            fi
+
+            let diagnostics = diagnostics_in(made.report)
+
+            if !made.is_made then
+                let is_certain = sources |> Ghul.Pipes.count() == 1 /\ diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
+
+                return if is_certain then (is_made = false, diagnostics = diagnostics) else null fi
+            fi
+
+            // A warning can also be only about cells.
+            if diagnostics.count > 0 then
+                return null
+            fi
+
+            // The compiler accepts a cell without an entry point, but not a program. A cell also evaluates the value of
+            // its last line, to show it.
+            let report = await read_file("{_path(name)}.cells.json")
+            let code = await FileSystems.read_all(files, _path(name), MOST_CODE)
+            let is_usable = report? /\ !CELL_REPORT.has_value(report!) /\ code? /\ Encoding.utf8.get_string(code! |> ARRAY()).contains(ENTRY)
+
+            return if is_usable then (is_made = true, diagnostics = diagnostics) else null fi
         si
 
         _report(name: string) -> Future[Result[CELL_REPORT, string]] is

@@ -89,8 +89,8 @@ namespace Shell is
     /// directory and the directories below it, and then runs the program. The program starts in the directory of the
     /// file, and can change the files there.
     ///
-    /// - make_room: tries to free this much memory
-    class PROGRAMS(files: FileSystems.Directory, tools: TOOLS, make_room: (word) -> Future) is
+    /// - session: has the compiler that stays running
+    class PROGRAMS(files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES) is
         RUN: string static => "run"
 
         /// Does the same as `RUN`, but the first argument is a file that the program reads as its input.
@@ -108,12 +108,19 @@ namespace Shell is
 
         // The directory where the source is copied to. The compiler can only read what is in SYSTEM.
         SOURCES: string static => "program"
+
+        // The name of the program that the first cell runs, in the directory of the cells.
+        LOADED: string static => Sessions.PROGRAM
+
+        // The name of the program if it was compiled with the libraries.
         MADE: string static => "made"
 
         // The directory that a program has as /tmp. It is empty when the program starts.
         TEMPORARY: string static => "temporary"
 
         BUILD_MEMORY: word static => 0x4800_0000w
+
+        CANNOT_COMPILE: string static => "can't compile it"
 
         MOST_BYTES: int static => 0x100_0000
 
@@ -181,7 +188,26 @@ namespace Shell is
                 return "found no .ghul files in {path}"
             fi
 
-            if let why = await _build(directory, names) then
+            if let why = await _copy(directory, names) then
+                return why
+            fi
+
+            tools.was_interrupted = false
+
+            let quick = await session.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{SOURCES}/{name}"))
+
+            // Control-C doesn't stop that compiler, so check for it here.
+            if tools.was_interrupted then
+                return "was stopped"
+            fi
+
+            if quick? then
+                _show(quick.diagnostics |> Ghul.Pipes.map(d => _rendered(d)))
+
+                if !quick.is_made then
+                    return CANNOT_COMPILE
+                fi
+            elif let why = await _build(names) then
                 return why
             fi
 
@@ -196,7 +222,23 @@ namespace Shell is
 
             more.add((name = "pictures", service = _shows.service))
 
-            return await tools.run_program("{SYSTEM}/{MADE}", given, USES(directory, true, MEMORY, 0w, tools.console), more)
+            let uses = USES(directory, true, MEMORY, 0w, tools.console)
+
+            await session.make_room(MEMORY)
+
+            if !quick? then
+                return await tools.run_program("{SYSTEM}/{MADE}", given, uses, more)
+            fi
+
+            let made = await files.share(SESSION_LINES.cells_directory, false)
+
+            if let failed: Result.ERROR[SERVICE, Error] = made then
+                return "can't use the compiled program: {failed.error}"
+            fi
+
+            more.add((name = Sessions.PROGRAM, service = made!))
+
+            return await tools.run_program(SESSION_LINES.first_cell, given, uses, more)
         si
 
         _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi
@@ -254,9 +296,8 @@ namespace Shell is
             let _ = await files.remove(path)
         si
 
-        // Compiles the files in `directory`, and shows what the compiler reports. Returns the reason if there isn't a
-        // program afterwards, or null.
-        _build(directory: string, names: LIST[string]) -> Future[string?] is
+        // Copies the files in `directory` to where the compiler can read them. Returns the reason if it can't, or null.
+        _copy(directory: string, names: LIST[string]) -> Future[string?] is
             let copies = "{SYSTEM}/{SOURCES}"
 
             await _remove(copies)
@@ -280,6 +321,28 @@ namespace Shell is
                 esac
             od
 
+            return null
+        si
+
+        // Writes what the compiler reports, except for the lines that say how the compilation went.
+        _show(lines: Collections.Iterable[string]) is
+            for line in lines do
+                // The compiler reports the paths of the copies, so show the original ones.
+                let shown = if line.starts_with("{SOURCES}/") then line.substring(SOURCES.length + 1) else line fi
+
+                if shown.length > 0 /\ !shown.starts_with("*** ") /\ !shown.starts_with("!!! ") then
+                    write_line(shown)
+                fi
+            od
+        si
+
+        // Returns the text that the compiler writes if you don't ask it for JSON. An error doesn't have a code there.
+        _rendered(d: Ghul.Repl.CELL_DIAGNOSTIC) -> string =>
+            (if d.severity =~ "error" then Ghul.Repl.CELL_DIAGNOSTIC(d.location, d.severity, null, d.message, d.related) else d fi).render()
+
+        // Compiles the copied files with the libraries, and shows what the compiler reports. Returns the reason if
+        // there isn't a program afterwards, or null.
+        _build(names: LIST[string]) -> Future[string?] is
             case await FileSystems.read_all(files, "{SYSTEM}/{LIBRARIES}", MOST_BYTES)
             when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
             when ok: Result.OK[LIST[ubyte], Error] then
@@ -292,21 +355,14 @@ namespace Shell is
             esac
 
             _output.clear()
-            await make_room(BUILD_MEMORY)
+            await session.make_room(BUILD_MEMORY)
 
             let problem = await tools.start(
                 "{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, 0w, _output.service))
 
-            for line in (await _output.take()).split(['\n']) do
-                // The compiler reports the paths of the copies, so show the original ones.
-                let shown = if line.starts_with("{SOURCES}/") then line.substring(SOURCES.length + 1) else line fi
+            _show((await _output.take()).split(['\n']))
 
-                if shown.length > 0 /\ !shown.starts_with("*** ") /\ !shown.starts_with("!!! ") then
-                    write_line(shown)
-                fi
-            od
-
-            return if !problem? then null elif problem =~ "ended with 1" then "can't compile it" else "can't compile it: the compiler {problem}" fi
+            return if !problem? then null elif problem =~ "ended with 1" then CANNOT_COMPILE else "can't compile it: the compiler {problem}" fi
         si
     si
 

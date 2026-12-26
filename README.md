@@ -94,6 +94,9 @@ cells in a file.
 `edit("notes.txt")` opens a file in a text editor, `run("hello.ghul")` compiles a program and runs it, and `list()` shows the names of the
 files.
 
+`run` compiles quickly because it doesn't optimize your program's code. A program that calculates for a long time often takes about twice as
+long as it does if you build it with `ghul build`.
+
 ### Rosetta Code programs
 
 You can put about 1,700 of [ghūl's Rosetta Code solutions](https://github.com/ghul-lang/ghul-rosetta-code) on the disk. Run these commands
