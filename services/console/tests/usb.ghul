@@ -1,0 +1,60 @@
+// Tests what the USB service makes of the bytes that USB keyboards and mice send.
+namespace UsbTests is
+    use default
+
+    run(check: (string, string, string) -> void) is
+        let hex = (bytes: LIST[ubyte]) => bytes |> map(b => "{b:X2}") |> join(" ")
+
+        // Sends reports to a keyboard. Each has the modifiers and then the keys that are held.
+        types(what: string, reports: int[][], wanted: string) is
+            let sent = LIST[string]()
+            let keyboard = Usb.KEYBOARD(bytes is sent.add(hex(bytes)) si)
+
+            for report in reports do
+                let bytes = repeat(0ub, 8) |> LIST()
+
+                bytes[0] = ubyte(report[0])
+
+                for i in 1..report.count do
+                    bytes[i + 1] = ubyte(report[i])
+                od
+
+                keyboard.take(bytes)
+            od
+
+            keyboard.release()
+            check("USB keyboard: {what}", sent |> join(", "), wanted)
+        si
+
+        types("a key", [[0, 4], [0]], "1E, 9E")
+        types("Shift and a key", [[2], [2, 4], [2], [0]], "2A, 1E, 9E, AA")
+        types("Shift and a key at once", [[0x20, 5], [0]], "36 30, B6 B0")
+        types("two keys that overlap", [[0, 4], [0, 4, 5], [0, 5], [0]], "1E, 30, 9E, B0")
+        types("the same report again", [[0, 4], [0, 4], [0]], "1E, 9E")
+        types("a key that comes after E0", [[0, 0x52], [0]], "E0 48, E0 C8")
+        types("the right Control and Alt", [[0x50], [0]], "E0 1D E0 38, E0 9D E0 B8")
+        types("the last key in the table", [[0, 0x64], [0]], "56, D6")
+        types("some others", [[0, 0x28], [0, 0x39], [0, 0x45], [0, 0x53], [0, 0x63], [0]], "1C, 9C 3A, BA 58, D8 45, C5 53, D3")
+        types("a key that it doesn't know", [[0, 0x65], [0]], "")
+        types("too many keys", [[0, 4], [0, 1, 1, 1, 1, 1, 1], [0, 4], [0]], "1E, 9E")
+        types("a keyboard that is unplugged", [[2, 4]], "2A 1E, AA 9E")
+
+        moves(what: string, bytes: ubyte[], wanted: string) is
+            let did = LIST[string]()
+            let mouse = Displays.MOUSE((right, down) => did.add("{right},{down}"), (button, is_down) => did.add("{button}{if is_down then "+" else "-" fi}"))
+
+            if let sent = Usb.mouse_bytes(LIST[ubyte](bytes)) then
+                for value in sent do mouse.byte(value) od
+            fi
+
+            check("USB mouse: {what}", did |> join(" "), wanted)
+        si
+
+        moves("right and down", [0ub, 5ub, 3ub], "5,3")
+        moves("left and up", [0ub, 0xFBub, 0xFDub], "-5,-3")
+        moves("as far as it can", [0ub, 0x80ub, 0x80ub], "-128,-128")
+        moves("the right button", [2ub, 0ub, 0ub], "3+")
+        moves("the middle button and a wheel", [4ub, 1ub, 0ub, 1ub], "1,0 2+")
+        moves("too few bytes", [1ub, 1ub], "")
+    si
+si

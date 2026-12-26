@@ -1,0 +1,467 @@
+// Drives a USB controller that follows the xHCI standard, which every PC of the last ten years has. The process and the
+// controller share queues in memory, which the standard calls rings: one for commands, one for each endpoint of a
+// device, and one that the controller puts events in.
+namespace Usb is
+    use default
+    use Concurrency.Future
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Machine.Registers
+
+    /// Thrown if the controller or a device doesn't do what the standard says.
+    class USB_EXCEPTION(message: string): Ghul.Exception is
+        super(message)
+    si
+
+    /// How a command or a transfer ended.
+    ///
+    /// - code: the standard's number for the result. WORKED and WAS_SHORT are the good ones
+    /// - left: for a transfer, how many of the bytes that were asked for didn't come
+    /// - slot: for a command, the slot that it was for
+    struct OUTCOME(code: int public, left: int public, slot: int public) is
+        WORKED: int static => 1
+        WAS_SHORT: int static => 13
+
+        has_worked: bool => code == WORKED \/ code == WAS_SHORT
+    si
+
+    /// The kinds of entry in a ring that this uses.
+    namespace Kinds is
+        NORMAL: int => 1
+        SETUP: int => 2
+        DATA: int => 3
+        STATUS: int => 4
+        LINK: int => 6
+        ENABLE_SLOT: int => 9
+        DISABLE_SLOT: int => 10
+        ADDRESS_DEVICE: int => 11
+        CONFIGURE_ENDPOINTS: int => 12
+        EVALUATE_CONTEXT: int => 13
+        RESET_ENDPOINT: int => 14
+        MOVE_ENDPOINT: int => 16
+        TRANSFER_EVENT: int => 32
+        COMMAND_EVENT: int => 33
+        PORT_EVENT: int => 34
+    si
+
+    /// A ring that the process adds entries to and the controller takes them from. It fills one page.
+    ///
+    /// - memory: the address of the page, for the process
+    /// - physical: the address of the page, for the controller
+    class RING(memory: word, physical: word) is
+        ENTRIES: int static => 255
+
+        _next: int
+
+        // The value of the bit that says that an entry is new. It changes each time that the ring starts again.
+        _cycle: uint
+
+        init(..) is _cycle = 1u si
+
+        /// The controller's address of the first entry, with the value that the bit starts with.
+        start: word => physical | 1w
+
+        /// The controller's address of the entry that `add` will use next, with the value that its bit will have.
+        next: word => physical + word(_next * 16) | word(_cycle)
+
+        /// Adds an entry, and returns the controller's address of it.
+        ///
+        /// - value: the first 8 bytes
+        /// - length: the next 4 bytes
+        /// - control: the last 4 bytes, without the bit that says that the entry is new
+        add(value: word, length: uint, control: uint) -> word is
+            let result = physical + word(_next * 16)
+
+            _put(value, length, control)
+
+            // The last entry tells the controller to go back to the first, and to change the value of the bit.
+            if _next == ENTRIES then
+                _put(physical, 0u, uint(Kinds.LINK << 10) | 2u)
+                _next = 0
+                _cycle = _cycle ^ 1u
+            fi
+
+            result
+        si
+
+        _put(value: word, length: uint, control: uint) is
+            let at = _next * 16
+
+            write(memory, at, value)
+            write(memory, at + 8, length)
+
+            // The controller can read the entry as soon as the bit is right, so this comes last.
+            Registers(memory).`set(at + 12, 4, word(control | _cycle))
+            _next = _next + 1
+        si
+    si
+
+    /// A controller. Making one starts it, and throws a USB_EXCEPTION if it can't.
+    ///
+    /// - device: the process's handle for the controller
+    /// - changed: called with the number of a port when something was plugged in or unplugged there
+    class CONTROLLER(device: word, changed: (int) -> void) is
+        // Offsets in the first group of registers, which says what the controller has.
+        LENGTH: int static => 0
+        LIMITS: int static => 4
+        MORE_LIMITS: int static => 8
+        ABILITIES: int static => 0x10
+        BELLS: int static => 0x14
+        RUNNING: int static => 0x18
+
+        // Offsets in the second group, which controls it.
+        COMMAND: int static => 0
+        STATUS: int static => 4
+        COMMAND_RING: int static => 0x18
+        CONTEXTS: int static => 0x30
+        SETTINGS: int static => 0x38
+        PORTS: int static => 0x400
+
+        // Offsets in the third group, of the first interrupter.
+        INTERRUPTS: int static => 0x20
+        INTERRUPT_RATE: int static => 0x24
+        SEGMENT_COUNT: int static => 0x28
+        SEGMENTS: int static => 0x30
+        EVENTS_AT: int static => 0x38
+
+        // Bits of COMMAND, and of STATUS.
+        RUN: word static => 1w
+        RESET: word static => 2w
+        CAN_INTERRUPT: word static => 4w
+        HAS_HALTED: word static => 1w
+        HAS_INTERRUPTED: word static => 8w
+        IS_NOT_READY: word static => 0x800w
+
+        // Bits of a port: something is plugged in, the port is on, it is being reset, and it has power.
+        IS_PLUGGED_IN: word static => 1w
+        IS_ON: word static => 2w
+        IS_RESETTING: word static => 0x10w
+        HAS_POWER: word static => 0x200w
+
+        // Writing a 1 to these bits of a port says that this knows what changed. KEPT are the bits to write as they
+        // were.
+        CHANGES: word static => 0xFE_0000w
+        WAS_PLUGGED: word static => 0x2_0000w
+        KEPT: word static => 0x0E00_C3E0w
+
+        // How long to wait for the controller, in milliseconds.
+        LONGEST: int static => 1000
+
+        PAGE: int static => 4096
+        MOST_MEMORY: int static => 0x10_0000
+
+        /// How many ports the controller has. The first is number 1.
+        ports: int
+
+        /// How many bytes a context has.
+        context_size: int
+
+        _limits: Registers
+        _registers: Registers
+        _running: Registers
+        _bells: Registers
+
+        // The shared memory, and how much of it is used.
+        _memory: word
+        _physical: word
+        _used: int
+
+        _contexts: word
+        _commands: RING
+        _events: word
+        _events_physical: word
+        _next_event: int
+        _event_cycle: word
+
+        // Pages of the shared memory that were given back.
+        _free: LIST[(memory: word, physical: word)]
+
+        // What waits for each command, under the controller's address of it, and what handles the transfers of each
+        // endpoint, under its slot and number.
+        _waiting: MAP[word, Future[OUTCOME]]
+        _handlers: MAP[int, (OUTCOME) -> void]
+
+        init(..) is
+            _waiting = MAP[word, Future[OUTCOME]]()
+            _handlers = MAP[int, (OUTCOME) -> void]()
+            _free = LIST[(memory: word, physical: word)]()
+
+            let address = SystemCalls.map_device(device, 0w)
+
+            if address == 0w then
+                throw USB_EXCEPTION("its registers can't be used")
+            fi
+
+            _limits = Registers(address)
+            _registers = Registers(address + (_limits.get(LENGTH, 4) & 0xFFw))
+            _running = Registers(address + (_limits.get(RUNNING, 4) & 0xFFFF_FFE0w))
+            _bells = Registers(address + (_limits.get(BELLS, 4) & 0xFFFF_FFFCw))
+            ports = int(_limits.get(LIMITS, 4) >> 24)
+            context_size = if _limits.get(ABILITIES, 4) & 4w != 0w then 64 else 32 fi
+
+            (_memory, _physical) = SystemCalls.take_device_memory(device, word(MOST_MEMORY))
+
+            if _memory == 0w then
+                throw USB_EXCEPTION("there isn't enough memory")
+            fi
+
+            _take_over()
+            _start()
+        si
+
+        // Waits until `is_done` returns true.
+        _wait(what: string, is_done: () -> bool) is
+            for i in 0..LONGEST do
+                if is_done() then
+                    return
+                fi
+
+                SystemCalls.sleep(1w)
+            od
+
+            throw USB_EXCEPTION("it doesn't {what}")
+        si
+
+        // Tells the firmware to stop using the controller. Some firmware uses it to make a USB keyboard look like an
+        // older one.
+        _take_over() is
+            let at mut = int(_limits.get(ABILITIES, 4) >> 16) * 4
+
+            for i in 0..64 do
+                if at == 0 then
+                    return
+                fi
+
+                let ability = _limits.get(at, 4)
+
+                if ability & 0xFFw == 1w then
+                    _limits.`set(at, 4, ability | 0x100_0000w)
+
+                    // If the firmware doesn't answer, carry on without it.
+                    for j in 0..LONGEST do
+                        if _limits.get(at, 4) & 0x1_0000w != 0w then
+                            SystemCalls.sleep(1w)
+                        fi
+                    od
+
+                    // Stop the controller from interrupting the firmware, and clear what it has already asked for.
+                    _limits.`set(at + 4, 4, (_limits.get(at + 4, 4) & 0x1F_1FEEw) | 0xE000_0000w)
+                fi
+
+                let next = int((ability >> 8) & 0xFFw) * 4
+
+                at = if next == 0 then 0 else at + next fi
+            od
+        si
+
+        /// Takes a page of the shared memory. Returns the addresses for the process and for the controller. The
+        /// memory is zeroed.
+        take_page() -> (memory: word, physical: word) is
+            if _free.count > 0 then
+                let result = _free[_free.count - 1]
+
+                _free.remove_at(_free.count - 1)
+
+                for i in 0..PAGE / 8 do
+                    write(result.memory, i * 8, 0w)
+                od
+
+                return result
+            fi
+
+            if _used + PAGE > MOST_MEMORY then
+                throw USB_EXCEPTION("there are too many devices")
+            fi
+
+            let result = (memory = _memory + word(_used), physical = _physical + word(_used))
+
+            _used = _used + PAGE
+            result
+        si
+
+        /// Gives back a page from `take_page`. The controller must have finished with it.
+        give_back(page: (memory: word, physical: word)) is _free.add(page) si
+
+        _start() is
+            _registers.`set(COMMAND, 4, _registers.get(COMMAND, 4) & \RUN)
+            _wait("stop", () => _registers.get(STATUS, 4) & HAS_HALTED != 0w)
+            _registers.`set(COMMAND, 4, RESET)
+            SystemCalls.sleep(2w)
+            _wait("reset", () => _registers.get(COMMAND, 4) & RESET == 0w /\ _registers.get(STATUS, 4) & IS_NOT_READY == 0w)
+
+            // Let it use as many devices as it can.
+            let slots = _limits.get(LIMITS, 4) & 0xFFw
+
+            _registers.`set(SETTINGS, 4, slots)
+
+            let (contexts, contexts_physical) = take_page()
+
+            _contexts = contexts
+
+            // The controller wants some pages for itself. The first entry of the contexts has the address of a list of
+            // them.
+            let more = _limits.get(MORE_LIMITS, 4)
+            let own_pages = int((((more >> 21) & 0x1Fw) << 5) | ((more >> 27) & 0x1Fw))
+
+            if own_pages > 0 then
+                let (list, list_physical) = take_page()
+
+                for i in 0..own_pages do
+                    write(list, i * 8, take_page().physical)
+                od
+
+                write(contexts, 0, list_physical)
+            fi
+
+            _registers.set_long(CONTEXTS, contexts_physical)
+            let commands = take_page()
+
+            _commands = RING(commands.memory, commands.physical)
+            _registers.set_long(COMMAND_RING, _commands.start)
+
+            // The events have one segment, and a table that says where it is.
+            let (segments, segments_physical) = take_page()
+
+            (_events, _events_physical) = take_page()
+            _event_cycle = 1w
+            write(segments, 0, _events_physical)
+            write(segments, 8, uint(PAGE / 16))
+            _running.`set(SEGMENT_COUNT, 4, 1w)
+            _running.set_long(EVENTS_AT, _events_physical)
+            _running.set_long(SEGMENTS, segments_physical)
+
+            // At most one interrupt in a millisecond, in steps of 250 nanoseconds.
+            _running.`set(INTERRUPT_RATE, 4, 4000w)
+            _running.`set(INTERRUPTS, 4, 3w)
+
+            Events.on_interrupt(device, () is _take_events() si)
+            _registers.`set(COMMAND, 4, RUN | CAN_INTERRUPT)
+            _wait("start", () => _registers.get(STATUS, 4) & HAS_HALTED == 0w)
+
+            for port in 1::ports do
+                _set_port(port, HAS_POWER)
+            od
+        si
+
+        // Handles the events that the controller has added. This runs when it interrupts.
+        _take_events() is
+            _registers.`set(STATUS, 4, HAS_INTERRUPTED)
+            _running.`set(INTERRUPTS, 4, 3w)
+
+            let ring = Registers(_events)
+
+            do
+                let at = _next_event * 16
+                let control = ring.get(at + 12, 4)
+
+                if control & 1w != _event_cycle then
+                    break
+                fi
+
+                let value = read[word](_events, at)
+                let about = ring.get(at + 8, 4)
+                let kind = int((control >> 10) & 0x3Fw)
+                let slot = int(control >> 24)
+
+                _next_event = _next_event + 1
+
+                if _next_event == PAGE / 16 then
+                    _next_event = 0
+                    _event_cycle = _event_cycle ^ 1w
+                fi
+
+                if kind == Kinds.PORT_EVENT then
+                    changed(int(value >> 24) & 0xFF)
+                elif kind == Kinds.COMMAND_EVENT \/ kind == Kinds.TRANSFER_EVENT then
+                    let outcome = OUTCOME(int(about >> 24), int(about & 0xFF_FFFFw), slot)
+                    let endpoint = slot * 32 + int((control >> 16) & 0x1Fw)
+
+                    if kind == Kinds.COMMAND_EVENT /\ _waiting.contains_key(value) then
+                        let waiting = _waiting[value]
+
+                        _waiting.remove(value)
+                        waiting.set_result(outcome)
+                    elif kind == Kinds.TRANSFER_EVENT /\ _handlers.contains_key(endpoint) then
+                        _handlers[endpoint](outcome)
+                    fi
+                fi
+            od
+
+            // Say how far this has read, and that it has finished.
+            _running.set_long(EVENTS_AT, _events_physical + word(_next_event * 16) | 8w)
+        si
+
+        /// Tells the controller that a ring has new entries.
+        ///
+        /// - slot: the device's slot, or 0 for the commands
+        /// - endpoint: the number of the endpoint's context, or 0 for the commands
+        ring_bell(slot: int, endpoint: int) is _bells.`set(slot * 4, 4, word(endpoint)) si
+
+        /// Gives the controller a command, and returns how that ended.
+        ///
+        /// - value: what the kind of command needs, such as the controller's address of the contexts
+        /// - endpoint: the number of the endpoint's context, or 0 if the command isn't for one
+        command(kind: int, value: word, slot: int, endpoint: int) -> Future[OUTCOME] is
+            let done = Future[OUTCOME]()
+            let entry = _commands.add(value, 0u, uint((kind << 10) | (endpoint << 16)) | (uint(slot) << 24))
+
+            _waiting[entry] = done
+            ring_bell(0, 0)
+            done
+        si
+
+        /// Calls `handler` each time that a transfer of an endpoint ends.
+        on_transfer(slot: int, endpoint: int, handler: (OUTCOME) -> void) is _handlers[slot * 32 + endpoint] = handler si
+
+        /// Forgets a device that was unplugged.
+        forget(slot: int) is
+            for endpoint in 0..32 do
+                _handlers.remove(slot * 32 + endpoint)
+            od
+        si
+
+        /// Sets the context that the controller keeps what it knows of a device in.
+        set_context(slot: int, physical: word) is write(_contexts, slot * 8, physical) si
+
+        _port(number: int) -> word => _registers.get(PORTS + (number - 1) * 16, 4)
+        _set_port(number: int, bits: word) is _registers.`set(PORTS + (number - 1) * 16, 4, _port(number) & KEPT | bits) si
+
+        /// Whether something is plugged in to a port.
+        is_plugged_in(port: int) -> bool => _port(port) & IS_PLUGGED_IN != 0w
+
+        /// Says that this knows what changed at a port, so that the controller can tell it of the next change. Returns
+        /// whether something was plugged in or unplugged there since the last time.
+        clear_changes(port: int) -> bool is
+            let changes = _port(port) & CHANGES
+
+            _set_port(port, changes)
+            changes & WAS_PLUGGED != 0w
+        si
+
+        /// Turns on a port that something is plugged in to. Returns the speed of the device, as the standard's number
+        /// for it: 1 is full speed, 2 low, 3 high and more is faster. Returns 0 if the port doesn't turn on.
+        turn_on(port: int) -> Future[int] is
+            // Give the plug time to make contact.
+            await Concurrency.sleep(100)
+
+            // The faster ports turn on without a reset.
+            if _port(port) & IS_ON == 0w then
+                _set_port(port, IS_RESETTING)
+
+                for i in 0..50 do
+                    await Concurrency.sleep(10)
+
+                    if _port(port) & (IS_ON | IS_RESETTING) == IS_ON then
+                        break
+                    fi
+                od
+
+                await Concurrency.sleep(20)
+            fi
+
+            clear_changes(port)
+
+            return if _port(port) & IS_ON == 0w then 0 else int((_port(port) >> 10) & 15w) fi
+        si
+    si
+si

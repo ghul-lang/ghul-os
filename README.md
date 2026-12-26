@@ -103,6 +103,8 @@ A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `b
 kernel after that many seconds. If the PC has more than 8 GB of memory, the kernel also keeps a log there, of its own text and what programs
 print. You can read the log from Linux after the restart, as `kept-log.sh` explains.
 
+To use a USB keyboard and mouse, add `usb` to `SERVICES`. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
+
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
 ### at the prompt
@@ -201,7 +203,7 @@ it. Set `KVM=1` to make any of them faster.
 | `machine/x86-64/` | what depends on the processor: booting, page tables, interrupts, and `sin`, `pow` and the like |
 | `program/` | what every program is built with: how it starts, allocates memory and makes calls |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
-| `services/` | the display server, the console, the disk driver, the file system, and `first`, the init process that starts them |
+| `services/` | the display server, the console, the disk and USB drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
 | `compiler/` | building the ghūl compiler as a program for the system |

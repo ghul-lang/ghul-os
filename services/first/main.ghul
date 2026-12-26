@@ -15,11 +15,15 @@ DISK_IN_IMAGE: string => "disk-image"
 // The vendor and device numbers of a virtio disk.
 DISK: word => 0x1042_1AF4w
 
+// The class of a USB controller that follows the xHCI standard.
+USB: word => 0x0C_0330w
+
 // How many bytes of memory each service can use. OWN_MEMORY is for this process, and doesn't include the file that it
 // reads from the disk.
 CONSOLE_MEMORY: word => 0x100_0000w
 DISPLAY_MEMORY: word => 0x100_0000w
 DISK_MEMORY: word => 0x100_0000w
+USB_MEMORY: word => 0x100_0000w
 OWN_MEMORY: word => 0x80_0000w
 
 /// Returns how much memory the file service can use. If the machine has more memory, it gets more, because it keeps
@@ -69,11 +73,12 @@ start_disk(image: Processes.IMAGE, console: SERVICE) -> SERVICE is
     start_service(image, "disk", DISK_MEMORY + changes, [(name = "console", service = console)], [given]).own
 si
 
-/// Returns the handle of the first disk. The kernel numbers the devices from 0.
-find_disk() -> word is
-    let devices = from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w)
+/// The handles of the machine's devices. The kernel numbers them from 0.
+devices() -> LIST[word] => from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w) |> LIST()
 
-    if let disk = devices |> find(d => SystemCalls.read_device(d, 0w) == DISK) then
+/// Returns the handle of the first disk.
+find_disk() -> word is
+    if let disk = devices() |> find(d => SystemCalls.read_device(d, 0w) == DISK) then
         return disk
     fi
 
@@ -164,6 +169,7 @@ entry() -> Future is
     let for_console = LIST[(name: string, service: SERVICE)]()
     let for_others = LIST[(name: string, service: SERVICE)]()
     let picture mut = 0w
+    let shown_by: SERVICE? mut = null
 
     if let screen = Machine.screen(Program.handle("screen")) then
         picture = word(screen.height) * word(screen.line)
@@ -173,6 +179,7 @@ entry() -> Future is
             image, "display", DISPLAY_MEMORY + PICTURES * picture, LIST[(name: string, service: SERVICE)](), assigned
         )
 
+        shown_by = own_display
         for_console.add((name = "display", service = own_display))
         for_others.add((name = "display", service = others_display))
     fi
@@ -184,6 +191,13 @@ entry() -> Future is
     for_others.add((name = "console", service = others_console))
 
     Console.write_to(console)
+
+    // The keyboard and the mouse could be on USB.
+    if let display = shown_by /\ image.file("usb")? then
+        for controller in devices() |> filter(d => SystemCalls.read_device(d, 8w) >> 8 == USB) do
+            start_service(image, "usb", USB_MEMORY, [(name = "console", service = others_console), (name = "display", service = display)], [(name = "device", handle = controller)])
+        od
+    fi
 
     let terminal = (await Terminals.connect(console))!
     let how mut = ""

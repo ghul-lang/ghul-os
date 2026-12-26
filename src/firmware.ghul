@@ -40,9 +40,13 @@ namespace Firmware is
     ABOUT_FORMAT: int => 12
     ABOUT_LINE: int => 32
 
-    // The most pixels that the kernel wants on a screen. A screen with more has so many that drawing them is slow.
-    MOST_WIDTH: int => 1920
-    MOST_HEIGHT: int => 1080
+    // The size that the kernel wants the screen to have, if the firmware's own is wider than WIDTH or narrower than
+    // LEAST_WIDTH. A larger screen has so many pixels that drawing them is slow. If the firmware doesn't have that
+    // size, the kernel uses the largest that isn't wider than WIDTH or higher than MOST_HEIGHT.
+    WIDTH: int => 1920
+    HEIGHT: int => 1080
+    MOST_HEIGHT: int => 1200
+    LEAST_WIDTH: int => 1280
 
     /// The physical address of the screen's pixels, with four bytes for each, or 0 if the machine doesn't have a
     /// screen that can be drawn on.
@@ -101,8 +105,10 @@ namespace Firmware is
     _use_screen(graphics: word, space: word) -> bool is
         let mode = read[word](graphics, MODE)
 
-        if read[int](read[word](mode, MODE_ABOUT), ABOUT_WIDTH) > MOST_WIDTH then
-            _use_smaller_mode(graphics, mode, space)
+        let first_width = read[int](read[word](mode, MODE_ABOUT), ABOUT_WIDTH)
+
+        if first_width > WIDTH \/ first_width < LEAST_WIDTH then
+            _use_better_mode(graphics, mode, space)
         fi
 
         let about = read[word](mode, MODE_ABOUT)
@@ -133,20 +139,33 @@ namespace Firmware is
         true
     si
 
-    // Changes the screen to MOST_WIDTH by MOST_HEIGHT, if the firmware has a mode like that. The firmware writes the
-    // length and address of what it says about each mode in `space`.
-    _use_smaller_mode(graphics: word, mode: word, space: word) is
+    // Changes the size of the screen, as WIDTH says. This leaves it as it is if the firmware only has sizes that are
+    // narrower than LEAST_WIDTH. The firmware writes the length and address of what it says about each mode in `space`.
+    _use_better_mode(graphics: word, mode: word, space: word) is
+        let best mut = -1
+        let most mut = 0
+
         for number in 0..read[int](mode, MODE_COUNT) do
             if Machine.firmware_call(read[word](graphics, QUERY_MODE), graphics, word(number), space, space + 8w, 0w) == 0w then
                 let about = read[word](space, 8)
                 let format = read[int](about, ABOUT_FORMAT)
+                let width = read[int](about, ABOUT_WIDTH)
+                let height = read[int](about, ABOUT_HEIGHT)
 
-                if read[int](about, ABOUT_WIDTH) == MOST_WIDTH /\ read[int](about, ABOUT_HEIGHT) == MOST_HEIGHT /\ (format == 0 \/ format == 1) then
-                    Machine.firmware_call(read[word](graphics, SET_MODE), graphics, word(number), 0w, 0w, 0w)
-                    return
+                if (format == 0 \/ format == 1) /\ width >= LEAST_WIDTH /\ width <= WIDTH /\ height > 0 /\ height <= MOST_HEIGHT then
+                    let pixels = if width == WIDTH /\ height == HEIGHT then int.max_value else width * height fi
+
+                    if pixels > most then
+                        best = number
+                        most = pixels
+                    fi
                 fi
             fi
         od
+
+        if best >= 0 then
+            Machine.firmware_call(read[word](graphics, SET_MODE), graphics, word(best), 0w, 0w, 0w)
+        fi
     si
 
     /// Writes the sizes that the firmware can set the screen to. Call this after `find_screen` and before `leave`.
