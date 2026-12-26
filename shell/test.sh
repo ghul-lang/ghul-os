@@ -21,5 +21,9 @@ OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed"
 
 LC_ALL=C awk -f "$here/shown.awk" "$out/log" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' > "$out/shown"
 diff "$root/tests/shell/lines-expected" "$out/shown" || { echo "failed: shell/test.sh"; exit 1; }
+(cd "$out" && sha256sum --check --quiet "$root/tests/shell/pictures") || {
+    echo "failed: shell/test.sh: a picture has changed. Look at those in $out, and if they are right, put their sums in tests/shell/pictures"
+    exit 1
+}
 "$root/files/image.sh" "$out/disk.img" check
 echo "passed: shell/test.sh"

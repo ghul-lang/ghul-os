@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes a disk image with the shell, its tools, and everything that the system needs to compile what you type.
+# Makes a disk image with the shell, its tools, the examples, and everything that the system needs to compile what you type.
 #
 #   shell/system.sh <image> [<file>...]   puts each file or directory on the disk too: in `tools` if its name ends
 #                                         with .elf, and otherwise in the top directory
@@ -32,16 +32,28 @@ tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
 cp "$built/compiler/server.elf" "$tree/compiler-server"
 strip "$tree/compiler" "$tree/compiler-server"
-mkdir -p "$tree"/{cells,os/shell,os/services,raster}
-cp -r "$root"/{format,connection,library} "$tree/os"
-cp "$root"/services/{files/files,console/terminal}.ghul "$tree/os/services"
+mkdir -p "$tree"/{cells,os/shell,os/services}
+cp -r "$root"/{format,connection,library,windows} "$tree/os"
+cp "$root"/services/{files/files,console/terminal,display/display,display/keys}.ghul "$tree/os/services"
 
-# Add the library for images, so that a line can make one and show it.
-read_manifest "$root/library/pictures"
-cp -r "${fetched_libraries[1]#*=}/src" "$tree/raster"
+# Add the libraries for images and windows, so that a line can show an image and a program can open a window. `options`
+# has the compiler's arguments for them.
+read_manifest "$root/windows"
+options=() folders=()
+for ((i = 0; i < ${#fetched_libraries[@]}; i++)); do
+    value="${fetched_libraries[i + 1]:-}"
+    case "${fetched_libraries[i]}" in
+        --define) options+=(--define "$value") ;;
+        --library-source)
+            name="${value%%@*}"
+            cp -r "${value#*=}/src" "$tree/$name"
+            options+=(--library-source "${value%%=*}=$name")
+            folders+=("$name") ;;
+    esac
+done
 cp "$here"/cells/{steps,sessions}.ghul "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
-find "$tree"/{os,raster} -type f ! -name '*.ghul' -delete
+find "$tree/os" "${folders[@]/#/$tree/}" -type f ! -name '*.ghul' -delete
 rm -rf "${tree:?}"/os/{format,connection}/tests
 as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
 as --defsym PROGRAM=1 "$root/library/keys/keys.s" -o "$tree/parts/keys.o"
@@ -53,10 +65,10 @@ cd "$tree"
     sed '/^--native-input$/,+1d' arguments | grep -v '\.ghul$'
     for file in parts/*.o; do printf '%s\n' --native-input "$file"; done
     printf '%s\n' --rtti-roots --suppress impure-function-argument
-    for name in format connection library services; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
-    printf '%s\n' --library-source "${fetched_libraries[1]%%=*}=raster"
+    for name in format connection library services windows; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
+    printf '%s\n' "${options[@]}"
     grep '\.ghul$' arguments
-    find raster os/{format,connection,library,services} -name '*.ghul' | sort
+    find "${folders[@]}" os/{format,connection,library,services,windows} -name '*.ghul' | sort
 } > program-arguments
 cd - > /dev/null
 
@@ -71,9 +83,9 @@ cd "$tree"
     # Use the same options as `ghul repl`: write the errors as JSON, and keep the value of each line for later lines.
     # Turn off a warning that isn't useful for lines that you try out.
     printf '%s\n' --rtti-roots --json-diagnostics --cell-value cell_value --suppress impure-function-argument
-    for name in format connection library services shell; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
-    printf '%s\n' --library-source "${fetched_libraries[1]%%=*}=raster"
-    find raster os/{format,connection,library,services,shell} -name '*.ghul' | sort
+    for name in format connection library services windows shell; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
+    printf '%s\n' "${options[@]}"
+    find "${folders[@]}" os/{format,connection,library,services,windows,shell} -name '*.ghul' | sort
 } > library-arguments
 { printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE"; cat library-arguments; } > server-arguments
 
@@ -90,6 +102,11 @@ echo shell > "$work/start"
 mkdir "$work/tools"
 for tool in edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
 
+# Add the examples, without what a build on Linux makes.
+cp -r "$root/examples" "$work/examples"
+rm -rf "$work"/examples/{tests,*/out}
+find "$work/examples" -type f ! -name '*.ghul' -delete
+
 others=()
 for file in "$@"; do
     if [[ "$file" == *.elf ]]; then cp "$file" "$work/tools/$(basename "$file" .elf)"; else others+=("$file"); fi
@@ -103,4 +120,5 @@ put start "$work/start"
 put shell "$built/shell/program.elf"
 put system "$tree"
 put tools "$work/tools"
+put examples "$work/examples"
 for file in "${others[@]}"; do put "$(basename "$file")" "$file"; done

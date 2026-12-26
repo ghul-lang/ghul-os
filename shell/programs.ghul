@@ -106,6 +106,10 @@ namespace Shell is
         LIBRARIES: string static => "program-arguments"
         ARGUMENTS: string static => "run-arguments"
 
+        // The library file that makes `Gui.open_window` work, as a line in the first of those. The compiler puts all the
+        // code for windows in every program that has it, which takes seconds.
+        OPENS_WINDOWS: string static => "os/windows/opens.ghul\n"
+
         // The directory where the source is copied to. The compiler can only read what is in SYSTEM.
         SOURCES: string static => "program"
 
@@ -127,6 +131,10 @@ namespace Shell is
         _output: OUTPUT
         _input: INPUT
         _shows: SHOWS
+
+        // Whether the program that was copied last might open a window. That needs the namespace `Gui`, so its name is in
+        // one of the files. It can also be there for another reason, and then the program only takes longer to compile.
+        _might_open_windows: bool
 
         init(..) is
             _output = OUTPUT()
@@ -300,6 +308,7 @@ namespace Shell is
         _copy(directory: string, names: LIST[string]) -> Future[string?] is
             let copies = "{SYSTEM}/{SOURCES}"
 
+            _might_open_windows = false
             await _remove(copies)
             let _ = await files.make_directory(copies)
 
@@ -315,6 +324,10 @@ namespace Shell is
                 case await FileSystems.read_all(files, _joined(directory, name), MOST_BYTES)
                 when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read {name}: {failed.error}"
                 when ok: Result.OK[LIST[ubyte], Error] then
+                    if Encoding.utf8.get_string(ok.value |> ARRAY()).contains("Gui") then
+                        _might_open_windows = true
+                    fi
+
                     if let why = await write_all(files, "{copies}/{name}", ok.value) then
                         return "can't copy {name}: {why}"
                     fi
@@ -347,7 +360,9 @@ namespace Shell is
             when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
             when ok: Result.OK[LIST[ubyte], Error] then
                 let sources = names |> Ghul.Pipes.map(name => "{SOURCES}/{name}\n") |> string()
-                let arguments = "{Encoding.utf8.get_string(ok.value |> ARRAY())}-o\n{MADE}\n{sources}"
+                let all = Encoding.utf8.get_string(ok.value |> ARRAY())
+                let libraries = if _might_open_windows then all else all.replace(OPENS_WINDOWS, "") fi
+                let arguments = "{libraries}-o\n{MADE}\n{sources}"
 
                 if let why = await write_all(files, "{SYSTEM}/{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
                     return "can't write the compiler's arguments: {why}"

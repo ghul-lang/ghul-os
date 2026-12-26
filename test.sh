@@ -16,6 +16,7 @@
 # - console: programs write and read through the console service. One of them was built with different versions of its
 #   types
 # - volume: the format of the files on a disk, on Linux
+# - examples: what the programs in examples/ draw, on Linux
 # - bigint: arithmetic with large whole numbers, on Linux
 # - memory: how the kernel reads the firmware's map of the memory, on Linux
 # - fonts: the fonts for the screen, on Linux
@@ -145,7 +146,7 @@ check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= restart=60 limit=0 memory= additions=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == memory ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
@@ -360,7 +361,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system pc pc-fault usb keys hangs shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume examples hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system pc pc-fault usb keys hangs shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

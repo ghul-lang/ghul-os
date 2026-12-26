@@ -134,6 +134,21 @@ files.
 `run` compiles quickly because it doesn't optimize your program's code. A program that calculates for a long time often takes about twice as
 long as it does if you build it with `ghul build`.
 
+### programs with windows
+
+The folder `examples` on the disk has a few small programs that open a window:
+
+```ghul
+run("examples/clock")
+run("examples/pendulums")
+run("examples/order")
+```
+
+Press Alt-F4 to close the window. To see how one works, open its source in the editor, as in `edit("examples/clock/face.ghul")`. You can change it
+and run it again.
+
+You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
+
 ### Rosetta Code programs
 
 You can put about 1,700 of [ghūl's Rosetta Code solutions](https://github.com/ghul-lang/ghul-rosetta-code) on the disk. Run these commands
@@ -187,7 +202,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh                      # build and boot the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
-files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, src/ and services/console/ have one too
+files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
 ```
@@ -216,6 +231,7 @@ it. Set `KVM=1` to make any of them faster.
 | `files/` | the on-disk format of the file system, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disk images |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
+| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums and an order form |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `release/` | packing the system for a release or a real PC, and the script that starts it in QEMU |
