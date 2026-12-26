@@ -288,8 +288,9 @@ A program doesn't share anything with the lines that you type, so what it define
 shell then starts the same program that the lines run in, which has the code of the libraries. That program loads yours and runs it
 (`shell/cells/sessions.ghul`).
 
-The compiler has stricter rules for code that is loaded this way, such as no `await` outside a function and no `pure` classes. So if it
-reports anything, the shell compiles your program again with the libraries, and shows what the compiler reports then. That takes much longer.
+The compiler has stricter rules for code that is loaded this way. For example, it doesn't allow `await` outside a function, or `pure` classes.
+So if it reports anything, or your program ends with a value, the shell compiles the program again with the libraries, and shows what the
+compiler reports then. That takes much longer.
 The shell doesn't need to do that if one file has mistakes in its syntax, or uses a name that doesn't exist.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
