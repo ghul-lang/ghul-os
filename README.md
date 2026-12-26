@@ -25,7 +25,7 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The kernel has started on one real PC, but the rest of the system hasn't been tried on one yet. It doesn't support networking or multiprocessing (SMP).
+The system has also run on one real PC. It doesn't support networking or multiprocessing (SMP).
 
 ## running a release
 
@@ -104,6 +104,8 @@ kernel after that many seconds. If the PC has more than 8 GB of memory, the kern
 print. You can read the log from Linux after the restart, as `kept-log.sh` explains.
 
 To use a USB keyboard and mouse, add `usb` to `SERVICES`. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
+
+To start a real PC from a USB stick, `release/pack.sh` and `release/pc.sh` make an archive with the kernel and a README that says how.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
@@ -216,7 +218,7 @@ it. Set `KVM=1` to make any of them faster.
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
-| `release/` | packing the system for a release, and the script that starts it |
+| `release/` | packing the system for a release or a real PC, and the script that starts it in QEMU |
 | `probes/` | features of ghūl that don't work in the kernel yet. `probes.sh` tries them |
 
 Each folder with something to build has a `ghul-project.json` that lists its sources. Both the scripts and the editor support for ghūl read it.

@@ -17,9 +17,9 @@ namespace Usb is
     /// A device.
     ///
     /// - controller: the controller that it is plugged in to
-    /// - port: the port that it is plugged in to
+    /// - place: where it is
     /// - speed: from `CONTROLLER.turn_on`
-    class DEVICE(controller: CONTROLLER, port: int, speed: int) is
+    class DEVICE(controller: CONTROLLER, place: PLACE public, speed: int public) is
         // Requests that every device has, and two that keyboards and mice have.
         GET_DESCRIPTOR: int static => 6
         SET_CONFIGURATION: int static => 9
@@ -40,11 +40,23 @@ namespace Usb is
 
         // The class of keyboards and mice, and the subclass of those that can use the simple protocol that firmware
         // uses.
+        HUB: int static => 9
         FOR_PEOPLE: int static => 3
         IS_SIMPLE: int static => 1
 
+        // What a hub's own descriptor is, and who the request for it is for.
+        ABOUT_HUB: int static => 0x29
+        FROM_HUB: int static => 0xA0
+
         // The most bytes that this reads from a source at once.
         LONGEST: int static => 256
+        PAGE: int static => 4096
+
+        // The most milliseconds that a request can take.
+        LONGEST_REQUEST: int static => 2000
+
+        // The bit of the slot's context for a hub.
+        IS_HUB: int static => 1 << 26
 
         // The speeds that need a special case.
         FULL_SPEED: int static => 1
@@ -67,6 +79,10 @@ namespace Usb is
         _input: (memory: word, physical: word)
         _data: (memory: word, physical: word)
         _requests: RING
+
+        // Whether the device was unplugged or didn't answer, and the request that it is doing now.
+        _is_gone: bool
+        _request: Future[OUTCOME]?
 
         init(..) is
             name = "a device"
@@ -112,6 +128,18 @@ namespace Usb is
             write(_input.memory, at + 16, uint(if index == 1 then 8 else (size << 16) | size fi))
         si
 
+        // Fills in the context of the slot.
+        //
+        // - contexts: the highest number of a context that is used
+        // - about_hub, hub_ports, hub_time: 0 if the device isn't a hub
+        _set_slot(contexts: int, about_hub: int, hub_ports: int, hub_time: int) is
+            let at = _context(0)
+
+            write(_input.memory, at, uint((contexts << 27) | about_hub | (speed << 20) | place.route))
+            write(_input.memory, at + 4, uint((hub_ports << 24) | (place.root << 16)))
+            write(_input.memory, at + 8, uint((hub_time << 16) | (place.hub_port << 8) | place.hub))
+        si
+
         /// Gives the device an address, and reads what it is. Throws a USB_EXCEPTION if that doesn't work.
         start() -> Future is
             slot = _check("asking for a slot", await controller.command(Kinds.ENABLE_SLOT, 0w, 0, 0)).slot
@@ -120,8 +148,7 @@ namespace Usb is
 
             // Use the contexts of the slot and of the first endpoint, which takes requests.
             write(_input.memory, 4, 3u)
-            write(_input.memory, _context(0), uint((1 << 27) | (speed << 20)))
-            write(_input.memory, _context(0) + 4, uint(port << 16))
+            _set_slot(1, 0, 0, 0)
             _set_endpoint(1, 4, size, 0, _requests)
             controller.set_context(slot, _page().physical)
             _check("giving it an address", await controller.command(Kinds.ADDRESS_DEVICE, _input.physical, slot, 0))
@@ -140,20 +167,30 @@ namespace Usb is
             fi
 
             await _read(ABOUT_DEVICE, 18)
-            name = "{_pair(8):x4}:{_pair(10):x4}"
+            name = "{pair(8):x4}:{pair(10):x4}"
             `class = _byte(4)
         si
 
         _byte(at: int) -> int => int(read[ubyte](_data.memory, at))
-        _pair(at: int) -> int => _byte(at) | (_byte(at + 1) << 8)
+
+        /// Returns two bytes of what the device sent, as a number.
+        pair(at: int) -> int => _byte(at) | (_byte(at + 1) << 8)
 
         // Reads one of the device's descriptors to `_data`.
         _read(kind: int, length: int) -> Future is
-            await _ask(FROM_DEVICE, GET_DESCRIPTOR, kind << 8, 0, length)
+            await ask(FROM_DEVICE, GET_DESCRIPTOR, kind << 8, 0, length)
         si
 
-        // Sends a request, and waits until the device has done it. If it has data, that comes to `_data`.
-        _ask(who: int, what: int, value: int, index: int, length: int) -> Future is
+        /// Sends a request, and waits until the device has done it. If it has data, `pair` returns that. Only one
+        /// request can be sent at a time.
+        ///
+        /// - who, what, value, index: as the standard says
+        /// - length: how many bytes of data to ask for
+        ask(who: int, what: int, value: int, index: int, length: int) -> Future is
+            if _is_gone then
+                throw USB_EXCEPTION("it was unplugged")
+            fi
+
             let is_from = length > 0
             let request = word(who) | (word(what) << 8) | (word(value) << 16) | (word(index) << 32) | (word(length) << 48)
 
@@ -170,11 +207,13 @@ namespace Usb is
             // The controller tells of the last entry, or of an earlier one if that fails.
             controller.on_transfer(slot, 1, outcome is done.try_set_result(outcome) si)
             controller.ring_bell(slot, 1)
+            _request = done
+            Concurrency.detach(_limit(done))
 
             let outcome = await done
 
             // After a failure, the endpoint doesn't do anything until it is reset and told where to go on.
-            if !outcome.has_worked then
+            if !outcome.has_worked /\ !_is_gone then
                 await controller.command(Kinds.RESET_ENDPOINT, 0w, slot, 1)
                 await controller.command(Kinds.MOVE_ENDPOINT, _requests.next, slot, 1)
             fi
@@ -182,28 +221,48 @@ namespace Usb is
             _check("request {what}", outcome)
         si
 
+        // Gives up if a request takes too long. The controller doesn't always say that one failed because the device was
+        // unplugged.
+        _limit(request: Future[OUTCOME]) -> Future is
+            await Concurrency.sleep(LONGEST_REQUEST)
+
+            if !request.is_completed then
+                give_up()
+            fi
+        si
+
+        /// Ends the request that the device is doing, and doesn't send it any more. Call this if a hub on the way to it
+        /// was unplugged.
+        give_up() is
+            _is_gone = true
+
+            if let request = _request then
+                request.try_set_result(OUTCOME(OUTCOME.NO_ANSWER, 0, slot))
+            fi
+        si
+
         /// Finds the keyboards and mice in the device, and starts them. Returns where they send what the user does.
         start_sources() -> Future[LIST[SOURCE]] is
             await _read(ABOUT_CONFIGURATION, 9)
 
-            let length = min(_pair(2), 4096)
+            let length = min(pair(2), PAGE)
 
             await _read(ABOUT_CONFIGURATION, length)
 
-            let sources = _find_sources(length)
+            let sources = _find_sources(length, FOR_PEOPLE)
 
             if sources.count == 0 then
                 return sources
             fi
 
-            await _ask(TO_DEVICE, SET_CONFIGURATION, _byte(5), 0, 0)
+            await ask(TO_DEVICE, SET_CONFIGURATION, _byte(5), 0, 0)
 
             for source in sources do
-                await _ask(TO_PART, SET_PROTOCOL, 0, source.part, 0)
+                await ask(TO_PART, SET_PROTOCOL, 0, source.part, 0)
 
                 // Only send something when it changes. A device doesn't have to know this request.
                 try
-                    await _ask(TO_PART, SET_IDLE, 0, source.part, 0)
+                    await ask(TO_PART, SET_IDLE, 0, source.part, 0)
                 catch e: USB_EXCEPTION
                     write_line("usb: {name}: {e.message}")
                 yrt
@@ -212,25 +271,64 @@ namespace Usb is
             return sources
         si
 
-        // Reads the descriptors in `_data`.
-        _find_sources(length: int) -> LIST[SOURCE] is
+        /// Starts a hub. Returns how many ports it has and how many milliseconds they take to get power. Returns no
+        /// ports if the hub doesn't tell what changes at them.
+        ///
+        /// - changed: called with the number of a port when something changed there
+        start_hub(changed: (int) -> void) -> Future[(ports: int, milliseconds: int)] is
+            await _read(ABOUT_CONFIGURATION, 9)
+
+            let length = min(pair(2), PAGE)
+
+            await _read(ABOUT_CONFIGURATION, length)
+
+            let sources = _find_sources(length, HUB) |> take(1) |> LIST()
+
+            if sources.count == 0 then
+                return (0, 0)
+            fi
+
+            await ask(TO_DEVICE, SET_CONFIGURATION, _byte(5), 0, 0)
+            await ask(FROM_HUB, GET_DESCRIPTOR, ABOUT_HUB << 8, 0, 8)
+
+            let ports = min(_byte(2), HUB_PORTS.MOST_PORTS)
+            let milliseconds = _byte(5) * 2
+
+            // How long the hub takes to translate for a slower device.
+            let time = if speed == HIGH_SPEED then (pair(3) >> 5) & 3 else 0 fi
+
+            await _listen(sources, IS_HUB, ports, time, (source, bytes) is
+                for port in 1::ports do
+                    if port / 8 < bytes.count /\ int(bytes[port / 8]) & (1 << (port % 8)) != 0 then
+                        changed(port)
+                    fi
+                od
+            si)
+
+            return (ports, milliseconds)
+        si
+
+        // Reads the descriptors in `_data`. `wanted` is the class of the parts to look for.
+        _find_sources(length: int, wanted: int) -> LIST[SOURCE] is
             let result = LIST[SOURCE]()
             let at mut = 0
             let part mut = 0
             let protocol mut = 0
+            let is_wanted mut = false
 
             while at + 2 <= length /\ _byte(at) >= 2 do
                 if _byte(at + 1) == ABOUT_PART then
                     part = _byte(at + 2)
-                    protocol = if _byte(at + 5) == FOR_PEOPLE /\ _byte(at + 6) == IS_SIMPLE then _byte(at + 7) else 0 fi
-                elif _byte(at + 1) == ABOUT_ENDPOINT /\ protocol != 0 /\ _byte(at + 2) & 0x80 != 0 /\ _byte(at + 3) & 3 == 3 then
-                    let size = _pair(at + 4) & 0x7FF
+                    protocol = _byte(at + 7)
+                    is_wanted = _byte(at + 5) == wanted /\ (wanted == HUB \/ (_byte(at + 6) == IS_SIMPLE /\ protocol != 0))
+                elif _byte(at + 1) == ABOUT_ENDPOINT /\ is_wanted /\ _byte(at + 2) & 0x80 != 0 /\ _byte(at + 3) & 3 == 3 then
+                    let size = pair(at + 4) & 0x7FF
 
                     if size <= LONGEST then
                         result.add(SOURCE(part, protocol, _byte(at + 2) & 15, size, _byte(at + 6)))
                     fi
 
-                    protocol = 0
+                    is_wanted = false
                 fi
 
                 at = at + _byte(at)
@@ -258,14 +356,17 @@ namespace Usb is
         ///
         /// - sources: from `start_sources`
         /// - use_it: called with a source and the bytes that it sent
-        listen(sources: LIST[SOURCE], use_it: (SOURCE, LIST[ubyte]) -> void) -> Future is
+        listen(sources: LIST[SOURCE], use_it: (SOURCE, LIST[ubyte]) -> void) -> Future => _listen(sources, 0, 0, 0, use_it)
+
+        _listen(sources: LIST[SOURCE], about_hub: int, hub_ports: int, hub_time: int, use_it: (SOURCE, LIST[ubyte]) -> void) -> Future is
             // The number of an endpoint's context is twice its own number, and one more if the device sends.
             let indexes = sources |> map(s => s.number * 2 + 1) |> LIST()
             let rings = LIST[RING]()
+            let reports = _page()
             let highest = indexes |> reduce(1, (a, b) => max(a, b))
 
             write(_input.memory, 4, uint(indexes |> reduce(1, (a, b) => a | (1 << b))))
-            write(_input.memory, _context(0), uint((highest << 27) | (speed << 20)))
+            _set_slot(highest, about_hub, hub_ports, hub_time)
 
             for i in 0..sources.count do
                 rings.add(_ring())
@@ -277,19 +378,19 @@ namespace Usb is
             for i in 0..sources.count do
                 let source = sources[i]
                 let ring = rings[i]
-                let place = i * LONGEST
+                let offset = i * LONGEST
 
                 let ask = () is
-                    ring.add(_data.physical + word(place), uint(source.size), uint((Kinds.NORMAL << 10) | 0x24))
+                    ring.add(reports.physical + word(offset), uint(source.size), uint((Kinds.NORMAL << 10) | 0x24))
                     controller.ring_bell(slot, indexes[i])
                 si
 
                 controller.on_transfer(slot, indexes[i], outcome is
                     if outcome.has_worked then
-                        use_it(source, [read[ubyte](_data.memory, place + j) for j in 0..max(0, source.size - outcome.left)] |> LIST())
+                        use_it(source, [read[ubyte](reports.memory, offset + j) for j in 0..max(0, source.size - outcome.left)] |> LIST())
                         ask()
-                    elif controller.is_plugged_in(port) then
-                        write_line("usb: {name}: reading endpoint {source.number} failed with code {outcome.code}")
+                    else
+                        Concurrency.detach(_say_failure(source, outcome))
                     fi
                 si)
 
@@ -297,8 +398,19 @@ namespace Usb is
             od
         si
 
+        // Reading also fails when the device is unplugged, so this waits to see whether that is why.
+        _say_failure(source: SOURCE, outcome: OUTCOME) -> Future is
+            await Concurrency.sleep(1000)
+
+            if !_is_gone then
+                write_line("usb: {name}: reading endpoint {source.number} failed with code {outcome.code}")
+            fi
+        si
+
         /// Lets the controller forget the device, after it was unplugged.
         stop() -> Future is
+            give_up()
+
             if slot != 0 then
                 controller.forget(slot)
                 await controller.command(Kinds.DISABLE_SLOT, 0w, slot, 0)

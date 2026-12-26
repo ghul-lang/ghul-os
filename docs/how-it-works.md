@@ -125,8 +125,8 @@ The kernel looks for a PS/2 controller, which virtual machines and many laptops 
 scan codes (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel assigns it separately (`src/mouse.ghul`).
 The USB service (`services/usb`) is a driver for USB keyboards and mice. `services/first` starts one for each USB controller that follows the
 xHCI standard, if the kernel's image contains the service. It translates what the devices send into the codes that a PS/2 keyboard and mouse
-send, and passes those to the display service, which only accepts them from a driver. You can plug a keyboard or mouse in at any time. The
-service doesn't support hubs, so you have to plug them into the computer itself.
+send, and passes those to the display service, which only accepts them from a driver. You can plug a keyboard or mouse in at any time, into
+the computer or into a hub (`services/usb/hub.ghul`).
 
 ## files
 
