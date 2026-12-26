@@ -1,43 +1,55 @@
 // The USB service. It drives the machine's USB controller, and sends what USB keyboards and mice do to the display
-// service. It doesn't support hubs or any other devices yet.
+// service. It supports hubs, but not any other devices yet.
 namespace Usb is
     use default
     use Concurrency.Future
-
-    // The class of a hub.
-    HUB: int => 9
 
     // The protocols of a keyboard and a mouse.
     IS_KEYBOARD: int => 1
     IS_MOUSE: int => 2
 
-    /// The devices that are plugged in to one controller.
+    /// What is plugged in to some ports.
     ///
+    /// - controller: the controller that all the devices are on
+    /// - ports: its own ports, or a hub's
+    /// - starting: lets one device start at a time, because every device has the same address until it is given one
     /// - input: the display service
-    class BUS(device: word, input: Displays.INPUT) is
-        _controller: CONTROLLER
+    class BUS(controller: CONTROLLER, ports: Ports, starting: TURNS, input: Displays.INPUT) is
+        // How many hubs can be between a device and the controller.
+        MOST_HUBS: int static => 5
 
         // For each port with a device, what to do when it is unplugged.
         _plugged_in: MAP[int, () -> Future]
+
+        // The device that was last started at each port.
+        _devices: MAP[int, DEVICE]
 
         // The ports that are being looked at now, and those that changed meanwhile.
         _busy: SET[int]
         _changed: SET[int]
 
+        // Whether these are the ports of a hub that was unplugged.
+        _has_ended: bool
+
         init(..) is
             _plugged_in = MAP[int, () -> Future]()
+            _devices = MAP[int, DEVICE]()
             _busy = SET[int]()
             _changed = SET[int]()
-            _controller = CONTROLLER(device, port is look(port) si)
         si
 
-        ports: int => _controller.ports
+        /// Looks at every port.
+        start() is
+            for port in 1::ports.count do
+                look(port)
+            od
+        si
 
         /// Looks at a port, because something could have been plugged in or unplugged there.
         look(port: int) is
             if _busy.contains(port) then
                 _changed.add(port)
-            else
+            elif !_has_ended then
                 _busy.add(port)
                 Concurrency.detach(_look(port))
             fi
@@ -45,29 +57,33 @@ namespace Usb is
 
         _look(port: int) -> Future is
             do
+                let problem: string? mut = null
+
                 _changed.remove(port)
 
-                // Another device could be there by now, or the same one again. So this doesn't only look at whether
-                // something is plugged in.
-                let has_changed = _controller.clear_changes(port)
-                let is_there = _controller.is_plugged_in(port)
-
                 try
-                    if _plugged_in.contains_key(port) /\ (has_changed \/ !is_there) then
-                        let unplug = _plugged_in[port]
+                    // Another device could be there by now, or the same one again. So this doesn't only look at whether
+                    // something is plugged in.
+                    let has_changed = await ports.clear_changes(port)
+                    let is_there = await ports.is_plugged_in(port)
 
-                        _plugged_in.remove(port)
-                        await unplug()
+                    if _plugged_in.contains_key(port) /\ (has_changed \/ !is_there) then
+                        await _unplug(port)
                     fi
 
                     if is_there /\ !_plugged_in.contains_key(port) then
                         await _start(port)
                     fi
                 catch e: Ghul.Exception
-                    write_line("usb: port {port}: {e.message}")
+                    problem = e.message
                 yrt
 
-                if !_changed.contains(port) then
+                // When a hub is unplugged, everything that was being done with it fails.
+                if let message = problem /\ !await _ends_soon() then
+                    write_line("usb: {ports.place(port, 0).name}: {message}")
+                fi
+
+                if _has_ended \/ !_changed.contains(port) then
                     break
                 fi
             od
@@ -75,29 +91,109 @@ namespace Usb is
             _busy.remove(port)
         si
 
+        _ends_soon() -> Future[bool] is
+            await Concurrency.sleep(1000)
+            return _has_ended
+        si
+
+        _unplug(port: int) -> Future is
+            let unplug = _plugged_in[port]
+
+            _plugged_in.remove(port)
+            await unplug()
+        si
+
+        /// Forgets every device, because the hub that they are plugged in to was unplugged.
+        stop() -> Future is
+            _has_ended = true
+            ports.give_up()
+            _devices.values |> each(d => d.give_up())
+
+            while _busy.count > 0 do
+                await Concurrency.sleep(10)
+            od
+
+            for port in _plugged_in.keys |> LIST() do
+                await _unplug(port)
+            od
+        si
+
         // Starts the device at a port.
         _start(port: int) -> Future is
-            let speed = await _controller.turn_on(port)
+            let started: DEVICE? mut = null
 
-            if speed == 0 then
-                write_line("usb: port {port}: it didn't turn on")
+            await starting.take(() -> Future is
+                let speed = await ports.turn_on(port)
+
+                if speed != 0 then
+                    let device = DEVICE(controller, ports.place(port, speed), speed)
+
+                    _devices[port] = device
+                    _plugged_in[port] = () => device.stop()
+                    await device.start()
+                    started = device
+                fi
+            si)
+
+            if let device = started then
+                if device.`class == DEVICE.HUB then
+                    await _start_hub(port, device)
+                else
+                    await _start_sources(port, device)
+                fi
+            else
+                write_line("usb: {ports.place(port, 0).name}: it didn't turn on")
+            fi
+        si
+
+        _start_hub(port: int, device: DEVICE) -> Future is
+            let name = device.place.name
+
+            // A hub of USB 3 is two hubs. Keyboards and mice are always on the slower one.
+            if device.speed > DEVICE.HIGH_SPEED then
                 return
             fi
 
-            let device = DEVICE(_controller, port, speed)
-
-            _plugged_in[port] = () => device.stop()
-            await device.start()
-
-            if device.`class == HUB then
-                write_line("usb: port {port}: {device.name} is a hub, and hubs aren't supported yet")
+            if device.place.depth >= MOST_HUBS then
+                write_line("usb: {name}: {device.name} is a hub behind too many others")
                 return
             fi
 
+            let bus: BUS? mut = null
+
+            let (count, milliseconds) = await device.start_hub(changed is
+                if let known = bus then
+                    known.look(changed)
+                fi
+            si)
+
+            if count == 0 then
+                write_line("usb: {name}: {device.name} is a hub that this can't use")
+                return
+            fi
+
+            let hub = HUB_PORTS(device, count)
+
+            await hub.start(milliseconds)
+            write_line("usb: {name}: {device.name} is a hub with {count} ports")
+
+            let under = BUS(controller, hub, starting, input)
+
+            _plugged_in[port] = () -> Future is
+                await under.stop()
+                await device.stop()
+            si
+
+            bus = under
+            under.start()
+        si
+
+        _start_sources(port: int, device: DEVICE) -> Future is
+            let name = device.place.name
             let sources = await device.start_sources()
 
             if sources.count == 0 then
-                write_line("usb: port {port}: {device.name} isn't a keyboard or a mouse")
+                write_line("usb: {name}: {device.name} isn't a keyboard or a mouse")
                 return
             fi
 
@@ -120,7 +216,7 @@ namespace Usb is
 
             let what = sources |> map(s => if s.protocol == IS_KEYBOARD then "a keyboard" elif s.protocol == IS_MOUSE then "a mouse" else "something else" fi) |> join(" and ")
 
-            write_line("usb: port {port}: {device.name} is {what}")
+            write_line("usb: {name}: {device.name} is {what}")
         si
     si
 
@@ -131,14 +227,19 @@ namespace Usb is
             // isn't stuck when it only waits for interrupts. This event never comes.
             let (_, never) = Events.expect()
             let input = (await Displays.connect_input(Program.service("display")))!
-            let bus = BUS(Program.handle("device"), input)
+            let bus: BUS? mut = null
 
-            write_line("usb: a controller with {bus.ports} ports")
+            let controller = CONTROLLER(Program.handle("device"), port is
+                if let known = bus then
+                    known.look(port)
+                fi
+            si)
 
-            for port in 1::bus.ports do
-                bus.look(port)
-            od
+            let own = BUS(controller, OWN_PORTS(controller), TURNS(), input)
 
+            write_line("usb: a controller with {controller.ports} ports")
+            bus = own
+            own.start()
             await never
         catch e: Ghul.Exception
             write_line("usb: {e.message}")

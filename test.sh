@@ -241,7 +241,7 @@ check() {
         pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
                  mapfile -t expected < "$here/tests/pc/expected" ;;
         usb)     file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
-                 usb="usb-kbd usb-mouse"
+                 usb="usb-hub,port=1 usb-hub,port=1.3 usb-kbd,port=1.3.2 usb-mouse,port=2"
                  mapfile -t expected < "$here/tests/pc/expected-usb" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;

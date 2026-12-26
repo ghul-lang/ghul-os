@@ -1,0 +1,191 @@
+// The ports that devices are plugged in to: the controller's own, and those of hubs.
+namespace Usb is
+    use default
+    use Concurrency.Future
+
+    /// Where a device is.
+    ///
+    /// - root: the controller's port that leads to it
+    /// - route: the ports of the hubs on the way, with four bits for each. The first hub has the lowest bits
+    /// - depth: how many hubs are on the way
+    /// - hub: the slot of the fast hub that translates for the device, because the device is slower than that hub, or
+    ///   0 if none does
+    /// - hub_port: the port of that hub
+    /// - name: what to call the place in messages
+    struct PLACE(root: int public, route: int public, depth: int public, hub: int public, hub_port: int public, name: string public);
+
+    /// Ports that devices can be plugged in to. The first is number 1.
+    trait Ports is
+        count: int;
+
+        /// Whether something is plugged in to a port.
+        is_plugged_in(port: int) -> Future[bool];
+
+        /// Says that this knows what changed at a port, so that the next change is told. Returns whether something was
+        /// plugged in or unplugged there since the last time.
+        clear_changes(port: int) -> Future[bool];
+
+        /// Turns on a port that something is plugged in to. Returns the speed of the device, as in
+        /// `CONTROLLER.turn_on`, or 0 if the port doesn't turn on.
+        turn_on(port: int) -> Future[int];
+
+        /// Returns where a device at a port is.
+        ///
+        /// - speed: the device's, from `turn_on`
+        place(port: int, speed: int) -> PLACE;
+
+        /// Ends what is being done with the ports, because they were unplugged.
+        give_up();
+    si
+
+    /// The controller's own ports.
+    class OWN_PORTS(controller: CONTROLLER): Ports is
+        count: int => controller.ports
+        is_plugged_in(port: int) -> Future[bool] => Future.from_result(controller.is_plugged_in(port))
+        turn_on(port: int) -> Future[int] => controller.turn_on(port)
+        clear_changes(port: int) -> Future[bool] => Future.from_result(controller.clear_changes(port))
+        give_up() is si
+        place(port: int, speed: int) -> PLACE => PLACE(port, 0, 0, 0, 0, "port {port}")
+    si
+
+    /// Lets one piece of work happen at a time.
+    class TURNS is
+        _last: Future[bool]
+
+        init() is _last = Future.from_result(true) si
+
+        /// Does `work` after everything that was given to this before.
+        take(work: () -> Future) -> Future is
+            let before = _last
+            let done = Future[bool]()
+
+            _last = done
+            await before
+
+            try
+                await work()
+            finally
+                done.set_result(true)
+            yrt
+        si
+    si
+
+    /// The ports of a hub.
+    ///
+    /// - device: the hub, after `DEVICE.start_hub`
+    /// - count: how many ports it has
+    class HUB_PORTS(device: DEVICE, count: int public): Ports is
+        // What a hub is asked for: a port's state, and to turn something about a port off or on.
+        GET_STATE: int static => 0
+        TURN_OFF: int static => 1
+        TURN_ON: int static => 3
+
+        // Who the requests are for: a port. The first is for one that the hub answers with data.
+        FROM_PORT: int static => 0xA3
+        TO_PORT: int static => 0x23
+
+        // What can be turned on or off. The changes start at FIRST_CHANGE.
+        RESETTING: int static => 4
+        POWER: int static => 8
+        FIRST_CHANGE: int static => 16
+        CHANGES: int static => 5
+
+        // Bits of a port's state.
+        IS_PLUGGED_IN: int static => 1
+        IS_ON: int static => 2
+        IS_RESETTING: int static => 0x10
+        IS_LOW_SPEED: int static => 0x200
+        IS_HIGH_SPEED: int static => 0x400
+
+        // A place has four bits for a port.
+        MOST_PORTS: int static => 15
+
+        // The hub can only do one thing at a time.
+        _turns: TURNS
+
+        init(..) is _turns = TURNS() si
+
+        // Returns a port's state, with what changed in the high 16 bits.
+        _state(port: int) -> Future[int] is
+            let result mut = 0
+
+            await _turns.take(() -> Future is
+                await device.ask(FROM_PORT, GET_STATE, 0, port, 4)
+                result = device.pair(0) | (device.pair(2) << 16)
+            si)
+
+            return result
+        si
+
+        _set(port: int, what: int, feature: int) -> Future => _turns.take(() => device.ask(TO_PORT, what, feature, port, 0))
+
+        /// Gives the ports power.
+        ///
+        /// - milliseconds: how long the hub says that takes
+        start(milliseconds: int) -> Future is
+            for port in 1::count do
+                await _set(port, TURN_ON, POWER)
+            od
+
+            await Concurrency.sleep(max(milliseconds, 100))
+        si
+
+        is_plugged_in(port: int) -> Future[bool] is
+            return await _state(port) & IS_PLUGGED_IN != 0
+        si
+
+        clear_changes(port: int) -> Future[bool] is
+            let state = await _state(port)
+
+            for i in 0..CHANGES do
+                if state & (1 << (16 + i)) != 0 then
+                    await _set(port, TURN_OFF, FIRST_CHANGE + i)
+                fi
+            od
+
+            return state & (IS_PLUGGED_IN << 16) != 0
+        si
+
+        turn_on(port: int) -> Future[int] is
+            // Give the plug time to make contact.
+            await Concurrency.sleep(100)
+            await _set(port, TURN_ON, RESETTING)
+
+            let state mut = 0
+
+            for i in 0..50 do
+                await Concurrency.sleep(10)
+                state = await _state(port)
+
+                if state & (IS_ON | IS_RESETTING) == IS_ON then
+                    break
+                fi
+            od
+
+            await Concurrency.sleep(20)
+            await clear_changes(port)
+
+            return
+                if state & (IS_ON | IS_RESETTING) != IS_ON then 0
+                elif state & IS_LOW_SPEED != 0 then DEVICE.LOW_SPEED
+                elif state & IS_HIGH_SPEED != 0 then DEVICE.HIGH_SPEED
+                else DEVICE.FULL_SPEED
+                fi
+        si
+
+        give_up() is device.give_up() si
+
+        place(port: int, speed: int) -> PLACE is
+            let own = device.place
+
+            // A fast hub translates for the slower devices under it, including those under a slower hub.
+            let (hub, hub_port) =
+                if speed == DEVICE.HIGH_SPEED then (0, 0)
+                elif device.speed == DEVICE.HIGH_SPEED then (device.slot, port)
+                else (own.hub, own.hub_port)
+                fi
+
+            PLACE(own.root, own.route | (port << (own.depth * 4)), own.depth + 1, hub, hub_port, "{own.name}.{port}")
+        si
+    si
+si
