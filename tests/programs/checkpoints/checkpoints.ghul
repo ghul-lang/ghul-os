@@ -1,28 +1,28 @@
-// Goes back to a mark many times, and for each reason that a program can. Everything has to be as it was at the mark:
-// the program's memory, how much more it can have, and its handles.
-// expect: went back 1000 times: 0 wrong
+// Rolls back to a checkpoint many times, and for each reason that a process can. Everything has to be as it was at the
+// checkpoint: the process's memory, how much more it can have, and its handles.
+// expect: rolled back 1000 times: 0 wrong
 // expect: ended: Return.EXITED(status = 7)
-// expect: program went back: memory was used that can't be
+// expect: process rolled back: memory was used that can't be
 // expect: faulted: Return.FAULTED
-// expect: program went back: it ran for longer than it was to
+// expect: process rolled back: it used more CPU time than its checkpoint allows
 // expect: too long: Return.OUT_OF_TIME
-// expect: program went back: there isn't enough memory to keep what it changes
+// expect: process rolled back: there isn't enough memory to keep what it changes
 // expect: too much: Return.FAULTED
 // expect: a full stack: Return.FAULTED
 // expect: 0 wrong after those
 // expect: kept: true, true, true
 // expect: told again that its service was closed: true, true
-// expect: kept and marked again: 3
+// expect: committed and made another: 3
 // expect: answered since: \[2\], then \[2\], \[3\]
 // expect: answered after: \[4\], \[5\]
 // expect: passed a service: \[6\], then \[6\]
 // expect: 60 calls, 100 times: 0 wrong
 // expect: arrived since: \[7\], then Error.CLOSED
-// expect: the program ended with 0
+// expect: the process exited with status 0
 use default
 use Ghul.Interop.read
 use Ghul.Interop.write
-use Marks.Return
+use Checkpoints.Return
 use Concurrency.Future
 use Ghul.Result
 use Messages.MESSAGE
@@ -40,10 +40,10 @@ class STATE is
     changed: int public
 
     init() is
-        block = Calls.take_memory(LENGTH)
-        given_back = Calls.take_memory(0x1_0000w)
-        port = Calls.open_port()
-        service = Calls.make_service(port, 1w)
+        block = SystemCalls.take_memory(LENGTH)
+        given_back = SystemCalls.take_memory(0x1_0000w)
+        port = SystemCalls.open_port()
+        service = SystemCalls.make_service(port, 1w)
         objects = ["one", "two", "three"] |> LIST()
 
         for i in 0..PAGES do
@@ -51,7 +51,7 @@ class STATE is
         od
 
         write(given_back, 0x8000, 77)
-        allowed = Calls.any(0x214w, 0w, 0w, 0w)
+        allowed = SystemCalls.any(0x214w, 0w, 0w, 0w)
     si
 
     // Changes everything that `is_wrong` checks, in a way that depends on `seed`.
@@ -62,13 +62,13 @@ class STATE is
             fi
         od
 
-        let more = Calls.take_memory(0x2_0000w)
+        let more = SystemCalls.take_memory(0x2_0000w)
 
         write(more, 0x1_8000, seed)
         write(given_back, 0x8000, seed)
-        Calls.give_back_memory(given_back, 0x1_0000w)
-        Calls.make_service(Calls.open_port(), 2w)
-        Calls.close(service)
+        SystemCalls.give_back_memory(given_back, 0x1_0000w)
+        SystemCalls.make_service(SystemCalls.open_port(), 2w)
+        SystemCalls.close(service)
         objects.add("{seed}")
         objects[0] = "changed"
         changed = seed
@@ -77,19 +77,19 @@ class STATE is
     // Whether anything is different from when this was made.
     is_wrong: bool =>
         0..PAGES |> any(i => read[int](block + word(i) * Memory.PAGE, 8) != i) \/ read[int](given_back, 0x8000) != 77 \/
-        !(objects |> join() =~ "one, two, three") \/ changed != 0 \/ Calls.any(0x214w, 0w, 0w, 0w) != allowed \/
+        !(objects |> join() =~ "one, two, three") \/ changed != 0 \/ SystemCalls.any(0x214w, 0w, 0w, 0w) != allowed \/
         !_has_service
 
-    // Whether the program can still make a call to its own service, and receive it.
+    // Whether the process can still make a call to its own service, and receive it.
     _has_service: bool is
-        let words = Calls.take_memory(Memory.PAGE)
-        let why = Calls.call(service, words)
-        let buffer = Calls.take_memory(0x1_1000w)
-        let is_told = Calls.wait(buffer, 0w) /\ read[word](buffer, 0) == 1w
+        let words = SystemCalls.take_memory(Memory.PAGE)
+        let why = SystemCalls.call(service, words)
+        let buffer = SystemCalls.take_memory(0x1_1000w)
+        let is_told = SystemCalls.wait(buffer, 0w) /\ read[word](buffer, 0) == 1w
 
-        Calls.close(read[word](buffer, 16))
-        Calls.give_back_memory(buffer, 0x1_1000w)
-        Calls.give_back_memory(words, Memory.PAGE)
+        SystemCalls.close(read[word](buffer, 16))
+        SystemCalls.give_back_memory(buffer, 0x1_1000w)
+        SystemCalls.give_back_memory(words, Memory.PAGE)
 
         return why == 0w /\ is_told
     si
@@ -102,10 +102,10 @@ entry() is
     let wrong mut = 0
 
     for i in 1::1000 do
-        case Marks.mark(0w)
-        when m: Return.MARKED then
+        case Checkpoints.create(0w)
+        when m: Return.CREATED then
             state.change(i)
-            Marks.go_back(i)
+            Checkpoints.roll_back(i)
         when asked: Return.ASKED then
             if asked.value != i \/ state.is_wrong then
                 wrong = wrong + 1
@@ -115,16 +115,16 @@ entry() is
         esac
     od
 
-    write_line("went back 1000 times: {wrong} wrong")
+    write_line("rolled back 1000 times: {wrong} wrong")
 
     try_it("ended", 0w, state, () is Machine.stop(7) si)
     try_it("faulted", 0w, state, () is write(0x10_0000w, 0, 1) si)
     try_it("too long", 50w, state, () is do od si)
 
     try_it("too much", 0w, state, () is
-        // Take all the memory that the program can have, and then write to pages that need a copy.
+        // Take all the memory that the process can have, and then write to pages that need a copy.
         for size in [0x10_0000w, Memory.PAGE] do
-            while Calls.take_memory(size) != 0w do od
+            while SystemCalls.take_memory(size) != 0w do od
         od
 
         for i in 0..PAGES do
@@ -136,44 +136,44 @@ entry() is
 
     write_line("{if state.is_wrong then 1 else 0 fi} wrong after those")
 
-    // Changes that are kept have to stay after going back.
-    let first = Marks.mark(0w)
+    // Changes that are kept have to stay after rolling back.
+    let first = Checkpoints.create(0w)
 
     state.change(5)
-    Marks.keep()
-    Marks.go_back(1)
-    write_line("kept: {state.changed == 5}, {read[int](state.block + 2w * Memory.PAGE, 8) == -5}, {!Calls.close(state.service)}")
+    Checkpoints.commit()
+    Checkpoints.roll_back(1)
+    write_line("kept: {state.changed == 5}, {read[int](state.block + 2w * Memory.PAGE, 8) == -5}, {!SystemCalls.close(state.service)}")
 
-    // The program hasn't been told yet that its service was closed. It has to be told before it goes back, and again
+    // The process hasn't been told yet that its service was closed. It has to be told before it rolls back, and again
     // afterwards.
-    let buffer = Calls.take_memory(0x1_1000w)
-    let closed = Marks.mark(0w)
-    let is_told = Calls.wait(buffer, 0w) /\ read[word](buffer, 0) == 4w
+    let buffer = SystemCalls.take_memory(0x1_1000w)
+    let closed = Checkpoints.create(0w)
+    let is_told = SystemCalls.wait(buffer, 0w) /\ read[word](buffer, 0) == 4w
 
-    if let m: Return.MARKED = closed then
-        // Write this now, because going back undoes the variable.
+    if let m: Return.CREATED = closed then
+        // Write this now, because rolling back undoes the variable.
         IO.Std.write("told again that its service was closed: {is_told}, ")
         Console.flush()
-        Marks.go_back(0)
+        Checkpoints.roll_back(0)
     fi
 
     write_line("{is_told}")
-    while Calls.wait(buffer, 0w) do od
+    while SystemCalls.wait(buffer, 0w) do od
 
     for i in 1::3 do
-        if let m: Return.MARKED = Marks.mark(0w) then
+        if let m: Return.CREATED = Checkpoints.create(0w) then
             state.changed = i
         fi
     od
 
-    if let m: Return.MARKED = Marks.mark(0w) then
+    if let m: Return.CREATED = Checkpoints.create(0w) then
         state.changed = 100
-        Marks.go_back(0)
+        Checkpoints.roll_back(0)
     fi
 
-    write_line("kept and marked again: {state.changed}")
+    write_line("committed and made another: {state.changed}")
 
-    Marks.keep()
+    Checkpoints.commit()
     Concurrency.run(cross)
 si
 
@@ -183,7 +183,7 @@ shown(answer: Result[MESSAGE, Messages.Error]) -> string =>
     when failed: Result.ERROR[MESSAGE, Messages.Error] then "{failed.error}"
     esac
 
-// Tests calls that were made before a mark and answered after it.
+// Tests calls that were made before a checkpoint and answered after it.
 cross() -> Future is
     let port = Messages.PORT.open()
     let service = port.service(1w)
@@ -191,10 +191,10 @@ cross() -> Future is
     let first = service.call([1ub])
     let arrived = (await port.receive())!
 
-    if let m: Return.MARKED = Marks.mark(0w) then
+    if let m: Return.CREATED = Checkpoints.create(0w) then
         arrived.reply([2ub])
         IO.Std.write("answered since: {shown(await first)}, then ")
-        Marks.go_back(0)
+        Checkpoints.roll_back(0)
     fi
 
     let next = service.call([1ub])
@@ -202,14 +202,14 @@ cross() -> Future is
     (await port.receive())!.reply([3ub])
     write_line("{shown(await first)}, {shown(await next)}")
 
-    // A call that is made after the mark isn't answered once the program goes back, even if a later call has taken
-    // its place.
+    // A call that is made after the checkpoint isn't answered once the process rolls back, even if a later call has
+    // taken its place.
     let before = service.call([1ub])
     let asked = (await port.receive())!
 
-    if let m: Return.MARKED = Marks.mark(0w) then
+    if let m: Return.CREATED = Checkpoints.create(0w) then
         service.call([1ub])
-        Marks.go_back(0)
+        Checkpoints.roll_back(0)
     fi
 
     let after = service.call([1ub])
@@ -219,13 +219,13 @@ cross() -> Future is
     asked.reply([4ub])
     write_line("answered after: {shown(await before)}, {shown(await after)}")
 
-    // After going back, the program has to get the service in this answer again.
+    // After rolling back, the process has to get the service in this answer again.
     let inner = Messages.PORT.open()
     let giving = service.call([1ub])
     let to_give = (await port.receive())!
-    let given = Marks.mark(0w)
+    let given = Checkpoints.create(0w)
 
-    if let m: Return.MARKED = given then
+    if let m: Return.CREATED = given then
         to_give.reply(MESSAGE([0ub], [inner.service(1w).handle]))
     fi
 
@@ -233,26 +233,26 @@ cross() -> Future is
 
     (await inner.receive())!.reply([6ub])
 
-    if let m: Return.MARKED = given then
+    if let m: Return.CREATED = given then
         IO.Std.write("passed a service: {shown(await called)}, then ")
-        Marks.go_back(0)
+        Checkpoints.roll_back(0)
     fi
 
     write_line("{shown(await called)}")
     write_line("60 calls, 100 times: {await many(port, service)} wrong")
 
-    // A call that arrives after the mark is refused once the program goes back.
+    // A call that arrives after the checkpoint is refused once the process rolls back.
     let late = service.call([7ub])
 
-    if let m: Return.MARKED = Marks.mark(0w) then
+    if let m: Return.CREATED = Checkpoints.create(0w) then
         IO.Std.write("arrived since: {(await port.receive())!.message.bytes}, then ")
-        Marks.go_back(0)
+        Checkpoints.roll_back(0)
     fi
 
     write_line("{shown(await late)}")
 si
 
-// Makes many calls. Some are answered before the program goes back or keeps its changes, and some after. Returns how
+// Makes many calls. Some are answered before the process rolls back or commits its changes, and some after. Returns how
 // many had the wrong answer.
 many(port: Messages.PORT, service: Messages.SERVICE) -> Future[int] is
     let wrong mut = 0
@@ -265,19 +265,19 @@ many(port: Messages.PORT, service: Messages.SERVICE) -> Future[int] is
             calls.add((await port.receive())!)
         od
 
-        let is_marked = isa Return.MARKED(Marks.mark(0w))
+        let is_created = isa Return.CREATED(Checkpoints.create(0w))
 
-        if is_marked then
+        if is_created then
             for j in 0..30 do
                 calls[j].reply([ubyte(j + 1)])
                 await answers[j]
             od
 
             if i % 3 != 0 then
-                Marks.go_back(0)
+                Checkpoints.roll_back(0)
             fi
 
-            Marks.keep()
+            Checkpoints.commit()
         fi
 
         for j in 30..60 do
@@ -295,13 +295,13 @@ many(port: Messages.PORT, service: Messages.SERVICE) -> Future[int] is
 si
 
 try_it(what: string, milliseconds: word, state: STATE, it: () -> void) is
-    let result = Marks.mark(milliseconds)
+    let result = Checkpoints.create(milliseconds)
 
-    if let m: Return.MARKED = result then
+    if let m: Return.CREATED = result then
         state.change(3)
         it()
         write_line("{what}: it carried on")
-        Marks.go_back(0)
+        Checkpoints.roll_back(0)
     fi
 
     write_line("{what}: {result}")

@@ -44,14 +44,14 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # Choose each tool. If its variable is set, use that. Otherwise use what this computer has, if it is new enough, or
 # else install it with `ghul` or download the release below.
 LINK_VERSION=0.1.3
-# The oldest compiler that compiles the lines of a session, and the programs that `run` starts, correctly. With an older one, an object
-# can't be used as a wider instance of its trait in a later line.
+# The oldest compiler that compiles the lines of a session, and the programs that `run` starts, correctly. With an older
+# one, an object can't be used as a wider instance of its trait in a later line.
 COMPILER_VERSION=97.23.1
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
 RUNTIME_VERSION=64.6.3
 
-# The address where every program starts. It has to be the same as in src/programs.ghul.
+# The address where every program starts. It has to be the same as in src/processes.ghul.
 PROGRAM_BASE=0x8000000000
 
 if [[ -z "${GHUL_COMPILER:-}" ]]; then
@@ -238,7 +238,7 @@ build_program() {
     fi
 
     NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds Events._date" \
-    NO_ALLOCATE_EXTERNS="program_kernel_call" LIBRARIES="$libraries" \
+    NO_ALLOCATE_EXTERNS="system_call" LIBRARIES="$libraries" \
         compile_object "$directory" "${libraries_given[@]}" "${all[@]}" "${given[@]}" "${flags[@]}"
 
     "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"

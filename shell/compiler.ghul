@@ -4,9 +4,9 @@ namespace Shell is
     use Ghul.Result
     use Text.Encoding
 
-    /// The compiler, which stays running. It compiles the libraries only once, and starts from there for each
-    /// program. It reads its requests as lines from a console service that the shell gives it, and writes there how
-    /// each one ended.
+    /// The compiler, which stays running. It compiles the libraries only once, and starts from there for each program.
+    /// It reads its requests as lines from a console service that the shell gives it, and writes there each one's exit
+    /// status.
     ///
     /// - directory: the directory with the compiler and the libraries. The compiler can't use anything outside it
     class COMPILER(tools: TOOLS, directory: string) is
@@ -29,13 +29,13 @@ namespace Shell is
         // Completes when the compiler has started, with the reason if it couldn't. This is null if the compiler isn't
         // running or starting.
         _started: Future[string?]?
-        _program: Programs.PROGRAM?
+        _process: Processes.PROCESS?
 
         /// How many bytes of memory the compiler could still use when it last asked for a request. It sends this
         /// number as its prompt.
         left: string => _feed.prompt
 
-        // Completes when a request has been handled, or with null if the compiler has ended.
+        // Completes when a request has been handled, or with null if the compiler has exited.
         _answer: Future[string?]?
 
         init(..) is
@@ -55,20 +55,20 @@ namespace Shell is
         _start() -> Future[string?] is
             let result = await tools.begin("{directory}/compiler-server", ["--fork-server", ARGUMENTS], USES(directory, true, MEMORY, 0w, _feed.service), [])
 
-            if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = result then
+            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = result then
                 return failed.error.why
             fi
 
-            _program = result!
+            _process = result!
             Concurrency.detach(_watch(result!))
 
             return null
         si
 
-        _watch(program: Programs.PROGRAM) -> Future is
-            await program.wait()
+        _watch(process: Processes.PROCESS) -> Future is
+            await process.wait()
 
-            _program = null
+            _process = null
             _started = null
             _feed.clear()
             _finish(null)
@@ -76,9 +76,9 @@ namespace Shell is
 
         // Stops the compiler, and waits until its memory is free for a new one.
         _stop() -> Future is
-            if let program = _program then
-                program.stop()
-                await program.wait()
+            if let process = _process then
+                process.terminate()
+                await process.wait()
             fi
 
             _started = null

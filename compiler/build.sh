@@ -34,9 +34,9 @@ if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/nu
     echo "$from" > "$out/compiler/from"
 fi
 
-# This compiler goes back to a mark after each program that it compiles. Between the mark and going back, there are two
-# copies of each page that it writes to, and a collection writes to nearly all of them. So its heap is kept small until
-# the mark, and can then grow without being collected.
+# This compiler rolls back to a checkpoint after each program that it compiles. Between the checkpoint and the rollback,
+# there are two copies of each page that it writes to, and a collection writes to nearly all of them. So its heap is
+# kept small until the checkpoint, and can then grow without being collected.
 if [[ ! "$out/compiler/server.elf" -nt "$out/compiler/program.elf" ]]; then
     as --defsym PROGRAM=1 --defsym COLLECT_EVERY=0 --defsym HEAP_PERCENT=30 --defsym STAYS=1 \
         "$root/machine/x86-64/common/runtime.s" -o "$out/compiler/server-runtime.o"

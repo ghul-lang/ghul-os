@@ -3,11 +3,11 @@
 // this namespace:
 //
 // - page_tables() -> PageTables: returns page tables with nothing mapped
-// - PROGRAMS_START, PROGRAMS_END: word: the start and end of the addresses that programs can use. The kernel doesn't
+// - USER_START, USER_END: word: the start and end of the addresses that processes can use. The kernel doesn't
 //   use them for itself
-// - find_devices(tables: PageTables) -> LIST[Hardware]: returns the devices that programs could drive
+// - find_devices(tables: PageTables) -> LIST[Hardware]: returns the devices that processes could drive
 // - protected_page(table: word, address: word) -> word: returns the physical address of the page at `address` if a
-//   program can't write to it because of `PageTables.protect`, or 0. `table` is the `root` of the page tables. This
+//   process can't write to it because of `PageTables.protect`, or 0. `table` is the `root` of the page tables. This
 //   must not allocate
 // - allow_writing(table: word, address: word): undoes `protect` for the page at `address`, in the page tables that
 //   the processor is using. This must not allocate
@@ -25,17 +25,17 @@ namespace Machine is
         EXECUTE,
         /// The page is a device's registers, and not memory.
         DEVICE,
-        PROGRAM_READ,
-        PROGRAM_READ_WRITE,
-        PROGRAM_EXECUTE,
+        USER_READ,
+        USER_READ_WRITE,
+        USER_EXECUTE,
         /// The page is a device's registers.
-        PROGRAM_DEVICE,
+        USER_DEVICE,
         /// The page is part of the screen. The processor can delay writes and combine them, which makes drawing much
         /// faster. Reads are very slow.
-        PROGRAM_SCREEN,
+        USER_SCREEN,
     si
 
-    /// Page tables, which map the addresses that the kernel and one program use to physical memory.
+    /// Page tables, which map the addresses that the kernel and one process use to physical memory.
     trait PageTables is
         /// Maps addresses to physical memory. If an address is already mapped, the new mapping replaces the old one.
         /// The first three arguments have to be multiples of `Memory.PAGE`.
@@ -52,22 +52,22 @@ namespace Machine is
         /// Makes the processor use these page tables.
         activate()
 
-        /// Returns new page tables for a program. They map the kernel's memory as these do, and don't map any memory
-        /// for the program yet.
-        for_program() -> PageTables
+        /// Returns new page tables for a process. They map the kernel's memory as these do, and don't map any memory
+        /// for the process yet.
+        for_process() -> PageTables
 
-        /// Whether a program can use all of a range of addresses. Pages that `protect` has protected still count as
+        /// Whether a process can use all of a range of addresses. Pages that `protect` has protected still count as
         /// writable.
         ///
         /// - address: the start of the range
         /// - length: its length in bytes
-        /// - is_writing: whether the program has to be able to write there, and not only read
-        allows_program(address: word, length: word, is_writing: bool) -> bool
+        /// - is_writing: whether the process has to be able to write there, and not only read
+        allows_user(address: word, length: word, is_writing: bool) -> bool
 
         /// What identifies these page tables to `protected_page` and `allow_writing`.
         root: word
 
-        /// Makes writing to a range of addresses a fault, in the pages that a program can write to. The processor
+        /// Makes writing to a range of addresses a fault, in the pages that a process can write to. The processor
         /// might not notice until the page tables are next activated.
         ///
         /// - address: the start of the range
@@ -85,7 +85,7 @@ namespace Machine is
         release()
     si
 
-    /// A device that a program could drive.
+    /// A device that a process could drive.
     trait Hardware is
         /// Which device it is: the numbers that its maker gave it.
         kind: word
@@ -94,7 +94,7 @@ namespace Machine is
         config(offset: int) -> word
 
         /// Returns the physical address and length of one of the device's ranges of registers. The length is 0 if the
-        /// device doesn't have a range with that number, or if programs can't use it.
+        /// device doesn't have a range with that number, or if processes can't use it.
         registers(range: int) -> (address: word, length: word)
 
         /// Lets the device use memory and interrupt the processor.
@@ -130,7 +130,7 @@ namespace Machine is
     @extern("", "machine_clear")
     clear(address: word, length: word)
 
-    /// Lets programs make kernel calls, which `Calls.call` handles.
+    /// Lets processes make system calls, which `SystemCalls.call` handles.
     @extern("", "calls_on")
     calls_on()
 
@@ -143,32 +143,32 @@ namespace Machine is
     @extern("", "machine_programs_end")
     programs_end() -> word
 
-    /// Prepares a program to run.
+    /// Prepares a process to run.
     ///
-    /// - state: the address of a zeroed page. The program's registers are kept there while it isn't running
+    /// - state: the address of a zeroed page. The process's registers are kept there while it isn't running
     /// - start: the address to start running it at
     /// - stack: the address that its stack grows down from
-    /// - arguments: the address of the program's arguments, which its code gets in a register
+    /// - arguments: the address of the process's arguments, which its code gets in a register
     /// - length: their length in bytes
     /// - thread: the end of the storage for its thread, or 0 if it doesn't have any
-    @extern("", "program_state_new")
-    new_program_state(state: word, start: word, stack: word, arguments: word, length: word, thread: word)
+    @extern("", "process_state_new")
+    new_process_state(state: word, start: word, stack: word, arguments: word, length: word, thread: word)
 
-    /// Runs a program from where it last stopped, without the kernel's privileges. Returns after something calls
+    /// Runs a process from where it last stopped, without the kernel's privileges. Returns after something calls
     /// `leave_program`.
-    @extern("", "program_enter")
-    enter_program(state: word)
+    @extern("", "user_mode_enter")
+    enter_user_mode(state: word)
 
-    /// Stops the running program once the kernel has finished what it is doing for it: a kernel call, a fault or an
-    /// interrupt. `enter_program` then returns. This itself returns at once.
-    @extern("", "program_leave")
-    leave_program()
+    /// Terminates the running process once the kernel has finished what it is doing for it: a system call, a fault or
+    /// an interrupt. `enter_program` then returns. This itself returns at once.
+    @extern("", "user_mode_leave")
+    leave_user_mode()
 
-    /// Sets the result of the kernel call that a program is waiting in. `state` is the page that has its registers.
-    set_program_result(state: word, value: word) is Ghul.Interop.write(state, RESULT * 8, value) si
+    /// Sets the result of the system call that a process is waiting in. `state` is the page that has its registers.
+    set_system_call_result(state: word, value: word) is Ghul.Interop.write(state, RESULT * 8, value) si
 
-    /// Returns the address of the instruction that a program will run next. The program mustn't be running.
-    program_place(state: word) -> word => Ghul.Interop.read[word](state, PLACE * 8)
+    /// Returns the address of the instruction that a process will run next. The process mustn't be running.
+    process_place(state: word) -> word => Ghul.Interop.read[word](state, PLACE * 8)
 
     /// Makes the processor report faults through `Faults`.
     @extern("", "faults_on")

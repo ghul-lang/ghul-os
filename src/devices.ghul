@@ -1,13 +1,13 @@
-// Devices that programs drive. The kernel finds them, but doesn't know what any of them does. A program that is given
+// Devices that processes drive. The kernel finds them, but doesn't know what any of them does. A process that is given
 // a device can use its registers and a piece of memory that the device can use too, and gets an event when the device
 // interrupts.
 //
-// A device can write to any physical memory, so a program that has one could use it to change any other program or
+// A device can write to any physical memory, so a process that has one could use it to change any other process or
 // the kernel. Processors have a part that can limit this (an IOMMU), which the kernel doesn't use yet.
 namespace Devices is
     use Ghul.Interop.read
     use Ghul.Interop.write
-    use Programs.PROGRAM
+    use Processes.PROCESS
 
     /// The most devices that the kernel keeps. It ignores any others that it finds.
     MOST: int => 15
@@ -15,25 +15,25 @@ namespace Devices is
     /// How many bytes of memory each device gets.
     MOST_MEMORY: word => 0x10_0000w
 
-    /// A device, and the memory that it can use. The memory stays with the device when a program that had it ends,
+    /// A device, and the memory that it can use. The memory stays with the device when a process that had it exits,
     /// because the device could still be writing there.
     ///
     /// - hardware: the machine's interface to the device
     /// - index: the device's place in the list, from 0. Its interrupts are counted under this number
     class DEVICE(hardware: Machine.Hardware, index: int) is
-        /// The right that lets a program use the device now, or null if no program has it.
-        user: HOLD? public
+        /// The right that lets a process use the device now, or null if no process has it.
+        user: ASSIGNMENT? public
 
         /// The physical address of the device's memory, or 0 if it hasn't been given any. There are MOST_MEMORY
         /// bytes.
         memory: word
 
         /// Gives the device its memory if it doesn't have it yet, and returns whether it has it. Returns false if
-        /// there isn't enough free memory. The size is always MOST_MEMORY, whatever a program asks for. The device
-        /// keeps the same memory from one program to the next, so a small first request would leave too little for a
+        /// there isn't enough free memory. The size is always MOST_MEMORY, whatever a process asks for. The device
+        /// keeps the same memory from one process to the next, so a small first request would leave too little for a
         /// later one.
         take_memory() -> bool is
-            if memory == 0w /\ Memory.free >= Programs.RESERVE + MOST_MEMORY then
+            if memory == 0w /\ Memory.free >= Processes.RESERVE + MOST_MEMORY then
                 memory = Memory.take_run(MOST_MEMORY)
             fi
 
@@ -43,10 +43,10 @@ namespace Devices is
 
     /// The right to use a device.
     ///
-    /// - lender: the right that this one was borrowed from, or null if the kernel gave it
+    /// - assigned_by: the right that this one was assigned from, or null if the kernel gave it
     /// - device: the device
-    class HOLD(lender: Loans.HOLD?, device: DEVICE): Loans.HOLD is
-        super(lender)
+    class ASSIGNMENT(assigned_by: Assignments.ASSIGNMENT?, device: DEVICE): Assignments.ASSIGNMENT is
+        super(assigned_by)
 
         /// Whether the owner has been sent an INTERRUPT event that it hasn't received yet.
         is_told: bool public
@@ -65,7 +65,7 @@ namespace Devices is
 
         init(..) is _mapped = Collections.LIST[(address: word, length: word)]() si
 
-        for_borrower() -> Loans.HOLD => HOLD(self, device)
+        for_new_owner() -> Assignments.ASSIGNMENT => ASSIGNMENT(self, device)
 
         begin() is
             is_told = false
@@ -86,10 +86,10 @@ namespace Devices is
 
             device.user = null
 
-            // If the program has ended, its page tables are about to be freed, so this doesn't have to change them.
-            if let program = owner /\ !program.ending? then
+            // If the process has exited, its page tables are about to be freed, so this doesn't have to change them.
+            if let process = owner /\ !process.exit_status? then
                 for (address, length) in _mapped do
-                    program.unmap(address, length)
+                    process.unmap(address, length)
                 od
             fi
         si
@@ -97,24 +97,24 @@ namespace Devices is
         /// Sends the owner an INTERRUPT event if the device has interrupted since the last one, unless the owner
         /// still has one to receive.
         tell() is
-            if let program = owner /\ !is_told then
+            if let process = owner /\ !is_told then
                 let count = _count(device.index)
 
                 if count != _seen then
                     _seen = count
                     is_told = true
-                    program.tell(Messages.EVENT(Messages.INTERRUPT, null, null, handle, Messages.BODY(0w, 0w), []))
+                    process.tell(Messages.EVENT(Messages.INTERRUPT, null, null, handle, Messages.BODY(0w, 0w), []))
                 fi
             fi
         si
 
-        /// Lets the running program use the device's memory. Returns the address that the program finds it at, or 0
+        /// Lets the running process use the device's memory. Returns the address that the process finds it at, or 0
         /// if `length` is too large or there isn't enough memory.
         ///
-        /// - length: how many bytes the program needs. It always gets MOST_MEMORY
-        /// - place: where in the program to write the memory's physical address, which the program gives to the
+        /// - length: how many bytes the process needs. It always gets MOST_MEMORY
+        /// - place: where in the process to write the memory's physical address, which the process gives to the
         ///   device
-        take_memory(program: PROGRAM, length: word, place: word) -> word is
+        take_memory(process: PROCESS, length: word, place: word) -> word is
             if length <= 0w \/ length > MOST_MEMORY \/ !device.take_memory() then
                 return 0w
             fi
@@ -122,14 +122,14 @@ namespace Devices is
             _use()
             write(place, 0, device.memory)
 
-            _map(program, MEMORY, device.memory, MOST_MEMORY, Machine.Access.PROGRAM_READ_WRITE)
+            _map(process, MEMORY, device.memory, MOST_MEMORY, Machine.Access.USER_READ_WRITE)
         si
 
-        /// Lets the running program use one of the device's ranges of registers. Returns the address that the program
+        /// Lets the running process use one of the device's ranges of registers. Returns the address that the process
         /// finds them at, or 0 if the device doesn't have that range.
         ///
         /// - range: the number of the range, from 0
-        map_registers(program: PROGRAM, range: word) -> word is
+        map_registers(process: PROCESS, range: word) -> word is
             if range < 0w \/ range >= word(MEMORY) then
                 return 0w
             fi
@@ -138,10 +138,10 @@ namespace Devices is
 
             let (address, length) = device.hardware.registers(int(range))
 
-            return if length == 0w then 0w else _map(program, int(range), address, length, Machine.Access.PROGRAM_DEVICE) fi
+            return if length == 0w then 0w else _map(process, int(range), address, length, Machine.Access.USER_DEVICE) fi
         si
 
-        // Turns the device on the first time that the owner uses it. A device that a program is given but never uses
+        // Turns the device on the first time that the owner uses it. A device that a process is given but never uses
         // stays as it was.
         _use() is
             if !_is_used then
@@ -150,11 +150,11 @@ namespace Devices is
             fi
         si
 
-        // Maps a range the first time that the program asks for it, and returns the same address after that. Asking
+        // Maps a range the first time that the process asks for it, and returns the same address after that. Asking
         // again therefore doesn't use more memory for page tables.
-        _map(program: PROGRAM, which: int, physical: word, length: word, access: Machine.Access) -> word is
+        _map(process: PROCESS, which: int, physical: word, length: word, access: Machine.Access) -> word is
             if _mapped[which].length == 0w then
-                _mapped[which] = (address = program.map(physical, length, access), length = length)
+                _mapped[which] = (address = process.map(physical, length, access), length = length)
             fi
 
             _mapped[which].address
@@ -182,33 +182,33 @@ namespace Devices is
         od
     si
 
-    /// Returns a right to use each device that no program has.
-    all() -> Collections.LIST[HOLD] =>
-        _devices |> Ghul.Pipes.filter(d => !d.user?) |> Ghul.Pipes.map(d => HOLD(null, d)) |> Collections.LIST()
+    /// Returns a right to use each device that no process has.
+    all() -> Collections.LIST[ASSIGNMENT] =>
+        _devices |> Ghul.Pipes.filter(d => !d.user?) |> Ghul.Pipes.map(d => ASSIGNMENT(null, d)) |> Collections.LIST()
 
-    /// Returns a right to use the first device of a kind that no program has, or null if there isn't one.
+    /// Returns a right to use the first device of a kind that no process has, or null if there isn't one.
     ///
     /// - kind: the number that `Machine.Hardware.kind` returns for the device
-    find(kind: word) -> HOLD? is
+    find(kind: word) -> ASSIGNMENT? is
         for device in _devices do
             if device.hardware.kind == kind /\ !device.user? then
-                return HOLD(null, device)
+                return ASSIGNMENT(null, device)
             fi
         od
 
         return null
     si
 
-    /// Counts an interrupt, and ends the running program's turn so that the device's program can run soon. The
+    /// Counts an interrupt, and ends the running process's time slice so that the device's process can run soon. The
     /// device's interrupt handler calls this, so it must not allocate.
     ///
     /// - index: the index of the device
     interrupted(index: int) is
         write(_counts, index * 8, read[word](_counts, index * 8) + 1w)
-        Programs.give_way()
+        Processes.preempt()
     si
 
-    /// Sends an event to each program whose device has interrupted.
+    /// Sends an event to each process whose device has interrupted.
     tell() is
         for device in _devices do
             device.user?.tell()

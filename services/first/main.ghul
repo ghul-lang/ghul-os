@@ -1,7 +1,6 @@
-// The first program. It is the only one that the kernel starts, and it can use every device and the programs in the
-// kernel's image. It starts the display, console, disk and file services from there. Then it reads the file `start`
-// on the disk, and starts the program that this names. When that program ends, this one ends too, and the machine
-// stops.
+// The first process. It is the only one that the kernel starts, and it can use every device and the processes in the
+// kernel's image. It starts the display, console, disk and file services from there. Then it reads the file `start` on
+// the disk, and starts the process that this names. When that process exits, this one exits too, and the machine stops.
 use default
 use Collections.Iterable
 use Concurrency.Future
@@ -12,7 +11,7 @@ use Messages.SERVICE
 // The vendor and device numbers of a virtio disk.
 DISK: word => 0x1042_1AF4w
 
-// How many bytes of memory each service can use. OWN_MEMORY is for this program, and doesn't include the file that it
+// How many bytes of memory each service can use. OWN_MEMORY is for this process, and doesn't include the file that it
 // reads from the disk.
 CONSOLE_MEMORY: word => 0x100_0000w
 DISPLAY_MEMORY: word => 0x100_0000w
@@ -27,17 +26,17 @@ files_memory() -> word is
     if part < 0x400_0000w then part else 0x400_0000w fi
 si
 
-// How many programs can show a picture at once. The display service uses the same number.
+// How many processes can show a picture at once. The display service uses the same number.
 PICTURES: word => 4w
 
-// The numbers in the service handles. This program uses a different one from the programs that it starts, so that
+// The numbers in the service handles. This process uses a different one from the processes that it starts, so that
 // they can't use each other's connections.
 FOR_THIS: word => 1w
 FOR_OTHERS: word => 2w
 
-/// Starts a service from the kernel's image. Returns two handles for it: one for this program, and one for the
+/// Starts a service from the kernel's image. Returns two handles for it: one for this process, and one for the
 /// others.
-start_service(image: Programs.IMAGE, name: string, memory: word, services: Iterable[(name: string, service: SERVICE)], lent: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
+start_service(image: Processes.IMAGE, name: string, memory: word, services: Iterable[(name: string, service: SERVICE)], assigned: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
     let port = PORT.open()
     let own = port.service(FOR_THIS)
     let others = port.service(FOR_OTHERS)
@@ -47,7 +46,7 @@ start_service(image: Programs.IMAGE, name: string, memory: word, services: Itera
         throw Ghul.Exception("the kernel's image has no {name}")
     fi
 
-    if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = Programs.start(file, [], Programs.LIMITS(memory, 0w), services, [(name = "port", port = port)], lent) then
+    if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = Processes.start(file, [], Processes.LIMITS(memory, 0w), services, [(name = "port", port = port)], assigned) then
         throw Ghul.Exception("{name} wasn't started: {failed.error.why}")
     fi
 
@@ -58,7 +57,7 @@ si
 find_disk() -> word is
     let devices = from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w)
 
-    if let disk = devices |> find(d => Calls.read_device(d, 0w) == DISK) then
+    if let disk = devices |> find(d => SystemCalls.read_device(d, 0w) == DISK) then
         return disk
     fi
 
@@ -75,7 +74,7 @@ hold(memory: word) -> LIST[(address: word, length: word)] is
     let size mut = memory
 
     while size >= LEAST_HELD do
-        let address = Calls.take_memory(size)
+        let address = SystemCalls.take_memory(size)
 
         if address == 0w then
             size = size / 2w
@@ -89,7 +88,7 @@ hold(memory: word) -> LIST[(address: word, length: word)] is
     result
 si
 
-/// Starts the program that the file `start` names, and waits for it to end. Returns how it ended.
+/// Starts the process that the file `start` names, and waits for it to exit. Returns its exit status.
 start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)]) -> Future[string] is
     let text = await FileSystems.read_all(files, "start", 0x1000)
 
@@ -109,7 +108,7 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
         return "{words[0]} can't be read: {failed.error}"
     fi
 
-    // Give the program all the memory that is left. This program holds that memory until then. Otherwise it could use
+    // Give the process all the memory that is left. This process holds that memory until then. Otherwise it could use
     // a lot of it while it reads the file, before the collector first runs.
     let memory = Memory.allowed() - OWN_MEMORY - word(entry!.length)
     let held = hold(memory)
@@ -121,31 +120,31 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
     let file = await FileSystems.load(files, words[0])
 
     for piece in held do
-        Calls.give_back_memory(piece.address, piece.length)
+        SystemCalls.give_back_memory(piece.address, piece.length)
     od
 
-    if let failed: Result.ERROR[Programs.FILE, Connections.Error] = file then
+    if let failed: Result.ERROR[Processes.FILE, Connections.Error] = file then
         return "{words[0]} can't be read: {failed.error}"
     fi
 
-    let started = Programs.start(
-        file!, words |> skip(1), Programs.LIMITS(memory, 0w), services, LIST[(name: string, port: PORT)]()
+    let started = Processes.start(
+        file!, words |> skip(1), Processes.LIMITS(memory, 0w), services, LIST[(name: string, port: PORT)]()
     )
 
     file!.close()
 
     return case started
-    when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then "{words[0]} wasn't started: {failed.error.why}"
-    when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then
+    when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then "{words[0]} wasn't started: {failed.error.why}"
+    when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then
         case await ok.value.wait()
-        when e: Programs.Ending.EXITED then "{words[0]} ended with {e.status}"
-        when s: Programs.Ending.STOPPED then "{words[0]} was stopped"
+        when e: Processes.ExitStatus.EXITED then "{words[0]} exited with status {e.status}"
+        when s: Processes.ExitStatus.TERMINATED then "{words[0]} was terminated"
         esac
     esac
 si
 
 entry() -> Future is
-    let image = Programs.image(Program.handle("image"))!
+    let image = Processes.image(Program.handle("image"))!
     let for_console = LIST[(name: string, service: SERVICE)]()
     let for_others = LIST[(name: string, service: SERVICE)]()
     let picture mut = 0w
@@ -153,9 +152,9 @@ entry() -> Future is
     if let screen = Machine.screen(Program.handle("screen")) then
         picture = word(screen.height) * word(screen.line)
 
-        let lent = ["screen", "keyboard", "mouse"] |> map(name => (name, handle = Program.handle(name))) |> filter(l => l.handle != 0w)
+        let assigned = ["screen", "keyboard", "mouse"] |> map(name => (name, handle = Program.handle(name))) |> filter(l => l.handle != 0w)
         let (own_display, others_display) = start_service(
-            image, "display", DISPLAY_MEMORY + PICTURES * picture, LIST[(name: string, service: SERVICE)](), lent
+            image, "display", DISPLAY_MEMORY + PICTURES * picture, LIST[(name: string, service: SERVICE)](), assigned
         )
 
         for_console.add((name = "display", service = own_display))
@@ -191,7 +190,7 @@ entry() -> Future is
         how = e.message
     yrt
 
-    // Wait for the console to answer. By then it has written everything before this, and it stops when this program
-    // ends.
+    // Wait for the console to answer. By then it has written everything before this, and it stops when this process
+    // exits.
     (await terminal.write(Terminals.Line("first: {how}", Terminals.Style.PLAIN, null)))!
 si

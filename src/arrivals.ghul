@@ -1,19 +1,19 @@
 // Bytes that arrive from outside the machine, such as what someone types. The timer's interrupt collects them here,
-// and they stay here until a program takes them. The kernel doesn't interpret them.
+// and they stay here until a process takes them. The kernel doesn't interpret them.
 namespace Arrivals is
     use Ghul.Internal.ATOMICS
     use Ghul.Interop.read
     use Ghul.Interop.write
-    use Programs.PROGRAM
+    use Processes.PROCESS
 
     /// The right to use a source of bytes, such as the serial port or the keyboard.
     ///
-    /// - lender: the right that this one was borrowed from, or null if the kernel gave it
+    /// - assigned_by: the right that this one was assigned from, or null if the kernel gave it
     /// - bytes: the bytes that arrive from the source
     /// - reads: whether the owner gets those bytes. If not, it can only use the source in other ways, such as writing
     ///   to the serial port
-    class HOLD(lender: Loans.HOLD?, bytes: BYTES, reads: bool): Loans.HOLD abstract is
-        super(lender)
+    class ASSIGNMENT(assigned_by: Assignments.ASSIGNMENT?, bytes: BYTES, reads: bool): Assignments.ASSIGNMENT abstract is
+        super(assigned_by)
 
         /// The bytes that arrive from the source.
         bytes: BYTES
@@ -37,7 +37,7 @@ namespace Arrivals is
         si
     si
 
-    /// The bytes that have arrived from one source and that no program has taken yet. There is room for one page of
+    /// The bytes that have arrived from one source and that no process has taken yet. There is room for one page of
     /// them.
     class BYTES is
         // The page is a ring buffer. `_start` and `_end` count every byte ever taken and added, so their remainders
@@ -47,9 +47,9 @@ namespace Arrivals is
         _start: word field
         _end: word field
 
-        /// The right whose owner gets the bytes, or null if no program does. If several can read, it is the one that
+        /// The right whose owner gets the bytes, or null if no process does. If several can read, it is the one that
         /// most recently became usable.
-        reader: HOLD? public
+        reader: ASSIGNMENT? public
 
         init() is _held = Memory.take_page() si
 
@@ -64,24 +64,24 @@ namespace Arrivals is
 
         /// Sends the reader an ARRIVED event if there are bytes that it hasn't been told of.
         tell() is
-            if let hold = reader then
-                if !hold.is_told /\ ATOMICS.load(_end ref) != _start then
-                    hold.is_told = true
-                    hold.owner?.tell(Messages.EVENT(Messages.ARRIVED, null, null, 0w, Messages.BODY(0w, 0w), []))
+            if let assignment = reader then
+                if !assignment.is_told /\ ATOMICS.load(_end ref) != _start then
+                    assignment.is_told = true
+                    assignment.owner?.tell(Messages.EVENT(Messages.ARRIVED, null, null, 0w, Messages.BODY(0w, 0w), []))
                 fi
             fi
         si
 
-        /// Moves bytes to the running program's memory, and returns how many it moved. If that is fewer than
-        /// `length`, the program gets an event when more arrive. Returns 0 if `hold` isn't the current reader.
+        /// Moves bytes to the running process's memory, and returns how many it moved. If that is fewer than
+        /// `length`, the process gets an event when more arrive. Returns 0 if `assignment` isn't the current reader.
         ///
-        /// - hold: the right that the running program is reading with
-        /// - address: where to put the bytes. The caller has checked that the program can write there
+        /// - assignment: the right that the running process is reading with
+        /// - address: where to put the bytes. The caller has checked that the process can write there
         /// - length: the most bytes to move
-        take(hold: HOLD, address: word, length: word) -> word is
+        take(assignment: ASSIGNMENT, address: word, length: word) -> word is
             let count mut = 0w
 
-            if reader != hold then
+            if reader != assignment then
                 return 0w
             fi
 
@@ -92,7 +92,7 @@ namespace Arrivals is
             od
 
             if count < length then
-                hold.is_told = false
+                assignment.is_told = false
             fi
 
             count

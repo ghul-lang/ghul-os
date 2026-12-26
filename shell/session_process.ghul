@@ -8,20 +8,20 @@ namespace Shell is
     use Steps.Outcome
     use Steps.Step
 
-    /// The program that a session runs in. The shell starts it, and it asks the shell for each line to run.
+    /// The process that a session runs in. The shell starts it, and it asks the shell for each line to run.
     ///
     /// - path: the path of the program
-    class SESSION_PROGRAM(tools: TOOLS, path: string) is
-        // The most memory that the program can use, including everything that the lines create.
+    class SESSION_PROCESS(tools: TOOLS, path: string) is
+        // The most memory that the process can use, including everything that the lines create.
         MEMORY: word static => 0x1000_0000w
 
         // The longest that a line can run.
         MILLISECONDS: int static => 60_000
 
         _service: SERVICE
-        _program: Programs.PROGRAM?
+        _process: Processes.PROCESS?
 
-        // The program's call that is waiting for a line, and the line that is waiting for a call.
+        // The process's call that is waiting for a line, and the line that is waiting for a call.
         _wants: Future[Result[Step, Error]]?
         _step: Step?
 
@@ -31,8 +31,8 @@ namespace Shell is
         // Why the shell is ending the line, or null.
         _why: string?
 
-        // How long to try to send the program back to its state before the line. After that, the shell stops the
-        // program. Sending it back doesn't work just before a line starts, or just after it ends.
+        // How long to try to roll the process back to its state before the line. After that, the shell terminates the
+        // process. Rolling it back doesn't work just before a line starts, or just after it ends.
         PATIENCE: int static => 1000
 
         init(..) is
@@ -44,33 +44,33 @@ namespace Shell is
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
         si
 
-        is_running: bool => _program?
+        is_running: bool => _process?
 
         _start() -> Future[string?] is
             let result = await tools.begin(path, [], USES("", true, MEMORY, 0w, tools.console), [(name = "session", service = _service)])
 
-            if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = result then
+            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = result then
                 return failed.error.why
             fi
 
-            _program = result!
+            _process = result!
             Concurrency.detach(_watch(result!))
 
             return null
         si
 
-        _watch(program: Programs.PROGRAM) -> Future is
-            let ending = await program.wait()
+        _watch(process: Processes.PROCESS) -> Future is
+            let exit_status = await process.wait()
 
-            _program = null
+            _process = null
             _wants = null
             _step = null
 
             _finish(
                 Result.ERROR(
-                    case ending
-                    when e: Programs.Ending.EXITED then "exited with status {e.status}"
-                    when s: Programs.Ending.STOPPED then if let why = _why then "was terminated: {why}" else "was terminated" fi
+                    case exit_status
+                    when e: Processes.ExitStatus.EXITED then "exited with status {e.status}"
+                    when s: Processes.ExitStatus.TERMINATED then if let why = _why then "was terminated: {why}" else "was terminated" fi
                     esac))
         si
 
@@ -109,19 +109,19 @@ namespace Shell is
             await _end_line(ran, "the line took too long")
         si
 
-        // Sends the program back to its state before the line. If that doesn't work, stops the program.
+        // Rolls the process back to its state before the line. If that doesn't work, terminates the process.
         _end_line(ran: Future[Result[Outcome, string]], why: string) -> Future is
-            let until = Calls.milliseconds() + word(PATIENCE)
+            let until = SystemCalls.milliseconds() + word(PATIENCE)
 
-            while let program = _program /\ _ran? /\ _ran == ran do
+            while let process = _process /\ _ran? /\ _ran == ran do
                 _why = why
 
-                if program.send_back() then
+                if process.roll_back() then
                     return
                 fi
 
-                if Calls.milliseconds() >= until then
-                    program.stop()
+                if SystemCalls.milliseconds() >= until then
+                    process.terminate()
                     return
                 fi
 
@@ -136,23 +136,23 @@ namespace Shell is
             fi
         si
 
-        /// Stops the program. Everything that the lines created is gone.
+        /// Terminates the process. Everything that the lines created is gone.
         stop() -> Future is
-            if let program = _program then
-                program.stop()
-                await program.wait()
+            if let process = _process then
+                process.terminate()
+                await process.wait()
 
                 // Wait until `_watch` has seen it too.
-                while _program? do
+                while _process? do
                     await Concurrency.sleep(1)
                 od
             fi
         si
 
-        /// Runs a line. Starts the program first if it isn't running. Returns how the line went, or how the program
-        /// ended.
+        /// Runs a line. Starts the process first if it isn't running. Returns how the line went, or the process's exit
+        /// status.
         run(step: Step) -> Future[Result[Outcome, string]] is
-            if !_program? then
+            if !_process? then
                 if let why = await _start() then
                     return Result.ERROR(why)
                 fi

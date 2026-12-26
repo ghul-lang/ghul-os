@@ -1,16 +1,16 @@
-// The programs that tests/kernels/shares runs. The argument says which one this is.
+// The processes that tests/kernels/shares runs. The argument says which one this is.
 use default
 use Concurrency.Future
 use Ghul.Interop.read
 use Ghul.Interop.write
-use Marks.Return
+use Checkpoints.Return
 use Messages.MESSAGE
 
 // This is more than the 2 MB that the kernel can map at once, and isn't a multiple of that.
 LENGTH: word => 0x50_1000w
 OTHER: word => 0x30_0000w
 
-allowed() -> word => Calls.any(0x214w, 0w, 0w, 0w)
+allowed() -> word => SystemCalls.any(0x214w, 0w, 0w, 0w)
 
 /// Writes a different number to the start of each page, from `value` up.
 fill(address: word, value: int) is
@@ -22,9 +22,9 @@ si
 has(address: word, value: int) -> bool => 0..int(LENGTH / Memory.PAGE) |> all(i => read[int](address + word(i) * Memory.PAGE, 0) == value + i)
 
 refusals() is
-    let place = Calls.take_memory(Memory.PAGE)
+    let place = SystemCalls.take_memory(Memory.PAGE)
 
-    write_line("refused: {[Calls.make_shared(length, place) for length in [0w, -1w, 0x7FFF_FFFF_FFFF_FFFFw, 0x1000_0000w]]}, {Calls.map_shared(12345w, place)}")
+    write_line("refused: {[SystemCalls.make_shared(length, place) for length in [0w, -1w, 0x7FFF_FFFF_FFFF_FFFFw, 0x1000_0000w]]}, {SystemCalls.map_shared(12345w, place)}")
 si
 
 first() -> Future is
@@ -44,16 +44,16 @@ first() -> Future is
 
     write_line("first: the second wrote: {has(region.address, 200)}")
 
-    // Go back to a mark many times, now that both programs have the memory.
+    // Roll back to a checkpoint many times, now that both processes have the memory.
     let with_it = allowed()
     let wrong mut = 0
 
     for i in 1::200 do
-        if let m: Return.MARKED = Marks.mark(0w) then
+        if let m: Return.CREATED = Checkpoints.create(0w) then
             write(region.address, 0, i)
             Shared.make(OTHER)!
-            Calls.give_back_memory(region.address, LENGTH)
-            Marks.go_back(0)
+            SystemCalls.give_back_memory(region.address, LENGTH)
+            Checkpoints.roll_back(0)
         fi
 
         // Going back doesn't undo what was written to shared memory.
@@ -62,26 +62,26 @@ first() -> Future is
         fi
     od
 
-    write_line("first: went back 200 times: {wrong} wrong")
+    write_line("first: rolled back 200 times: {wrong} wrong")
     write(region.address, 0, 200)
 
     // Share memory at many addresses. For some, the kernel can map 2 MB at once where it had mapped separate pages
     // before.
     for i in 1::512 do
-        if let m: Return.MARKED = Marks.mark(0w) then
-            Calls.give_back_memory(Calls.take_memory(word(i) * Memory.PAGE), word(i) * Memory.PAGE)
+        if let m: Return.CREATED = Checkpoints.create(0w) then
+            SystemCalls.give_back_memory(SystemCalls.take_memory(word(i) * Memory.PAGE), word(i) * Memory.PAGE)
             Shared.make(0x40_0000w)!
-            Marks.go_back(0)
+            Checkpoints.roll_back(0)
         fi
     od
 
-    Marks.mark(0w)
-    Calls.give_back_memory(region.address, LENGTH)
-    Marks.keep()
+    Checkpoints.create(0w)
+    SystemCalls.give_back_memory(region.address, LENGTH)
+    Checkpoints.commit()
     write_line("first: given back: {allowed() == with_it + LENGTH}")
 
-    let place = Calls.take_memory(Memory.PAGE)
-    let again = Calls.map_shared(region.handle.value, place)
+    let place = SystemCalls.take_memory(Memory.PAGE)
+    let again = SystemCalls.map_shared(region.handle.value, place)
 
     write_line("first: has it again: {has(again, 200)}")
     written.reply([])
@@ -103,14 +103,14 @@ second(others: Messages.SERVICE) -> Future is
     fill(region.address, 200)
     (await others.call([]))!
 
-    // The first program ends without answering this call.
+    // The first process exits without answering this call.
     write_line("second: {if let failed: Ghul.Result.ERROR[MESSAGE, Messages.Error] = await others.call([]) then "the first has ended" else "answered" fi}")
     write_line("second: still has it: {has(region.address, 200)}")
 
-    let place = Calls.take_memory(Memory.PAGE)
+    let place = SystemCalls.take_memory(Memory.PAGE)
 
-    write_line("second: given back: {Calls.give_back_memory(region.address, Memory.PAGE)}, {Calls.give_back_memory(region.address, LENGTH)}, {allowed() + Memory.PAGE == before}")
-    write_line("second: gone: {Calls.map_shared(handle.value, place) == 0w}")
+    write_line("second: given back: {SystemCalls.give_back_memory(region.address, Memory.PAGE)}, {SystemCalls.give_back_memory(region.address, LENGTH)}, {allowed() + Memory.PAGE == before}")
+    write_line("second: gone: {SystemCalls.map_shared(handle.value, place) == 0w}")
     Console.flush()
     write(region.address, 0, 1)
 si

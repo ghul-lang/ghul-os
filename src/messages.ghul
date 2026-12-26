@@ -1,25 +1,25 @@
-// Calls from one program to another. The kernel copies the bytes of a call to the program that has the port, and
+// Calls from one process to another. The kernel copies the bytes of a call to the process that has the port, and
 // copies the bytes of the answer back. It doesn't interpret them.
 //
-// A program uses handles to refer to ports, services and everything else that the kernel gives it. A handle is a
-// number that only means something in the program that has it.
+// A process uses handles to refer to ports, services and everything else that the kernel gives it. A handle is a
+// number that only means something in the process that has it.
 namespace Messages is
     use Ghul.Interop.read
     use Ghul.Interop.write
-    use Programs.PROGRAM
+    use Processes.PROCESS
 
     /// The most bytes in a call or a reply.
     LONGEST: word => 0x1_0000w
 
-    /// The most calls that a program can have waiting for an answer.
+    /// The most calls that a process can have waiting for an answer.
     MOST_CALLS: int => 64
 
-    /// The most bytes that a program can have in messages that haven't been received: the calls that it has made and
+    /// The most bytes that a process can have in messages that haven't been received: the calls that it has made and
     /// the answers that it has been sent. Each message counts as whole pages, and as at least one page. Calls that
     /// don't want an answer can only use half of this.
     MOST_BYTES: word => 0x10_0000w
 
-    /// The most handles that a program can have.
+    /// The most handles that a process can have.
     MOST_HANDLES: int => 1024
 
     /// The most handles in a call or a reply.
@@ -33,13 +33,13 @@ namespace Messages is
     NO_MEMORY: word => 4w
     CLOSED: word => 5w
 
-    // The kinds of event, and how an event is written in a program's buffer. The buffer starts with six words:
+    // The kinds of event, and how an event is written in a process's buffer. The buffer starts with six words:
     //
     // - the kind
     // - the handle of the port that was called, or that can't be called any more
     // - for CALLED, a handle to answer the call with. For ANSWERED and FAILED, the tag of the call
-    // - for CALLED and UNREACHABLE, the number of the service. For FAILED, the reason. For INTERRUPT, the handle of
-    //   the device. For ENDED, the handle of the program that ended
+    // - for CALLED and UNREACHABLE, the number of the service. For FAILED, the reason. For INTERRUPT, the handle of the
+    //   device. For ENDED, the handle of the process that exited
     // - how many bytes there are
     // - how many handles there are
     //
@@ -56,22 +56,22 @@ namespace Messages is
     BYTES: word => 256w
     BUFFER: word => BYTES + LONGEST
 
-    /// Something that a program can have a handle for.
+    /// Something that a process can have a handle for.
     class Thing abstract is
         init() is si
 
-        /// Whether a program can pass it to another program in a message.
+        /// Whether a process can pass it to another process in a message.
         can_pass: bool => true
 
-        /// Whether a program can give it to a program that it starts, even if it can't pass it in a message. The
-        /// program that gives it then doesn't have it any more.
+        /// Whether a process can give it to a process that it starts, even if it can't pass it in a message. The
+        /// process that gives it then doesn't have it any more.
         can_give: bool => false
 
-        /// Returns what a new program gets if the program that starts it gives it this. If the result is a different
-        /// object, the program that starts it keeps this one.
+        /// Returns what a new process gets if the process that starts it gives it this. If the result is a different
+        /// object, the process that starts it keeps this one.
         for_child() -> Thing => self
 
-        /// Whether passing it takes it away from the program that passes it.
+        /// Whether passing it takes it away from the process that passes it.
         is_moved: bool => false
 
         /// Called when another handle or message refers to it.
@@ -81,10 +81,10 @@ namespace Messages is
         close() is si
     si
 
-    /// The place that a service's calls arrive at. Only one program has it.
+    /// The place that a service's calls arrive at. Only one process has it.
     class PORT: Thing is
-        /// The program that receives the calls, or null if the port hasn't been given to one yet or is closed.
-        owner: PROGRAM? public
+        /// The process that receives the calls, or null if the port hasn't been given to one yet or is closed.
+        owner: PROCESS? public
 
         /// The handle that the owner has for the port.
         handle: word public
@@ -96,19 +96,19 @@ namespace Messages is
         can_pass: bool => false
 
         // A port can't be given away while it has calls waiting, because they would be lost.
-        can_give: bool => if let program = owner then !program.has_events_for(self) else false fi
+        can_give: bool => if let process = owner then !process.has_events_for(self) else false fi
 
         init() is super.init() si
 
         close() is
-            if let program = owner then
+            if let process = owner then
                 owner = null
-                program.refuse_calls(self)
+                process.refuse_calls(self)
             fi
         si
     si
 
-    /// The right to call the program that has a port. When the last handle for it is closed, that program gets an
+    /// The right to call the process that has a port. When the last handle for it is closed, that process gets an
     /// UNREACHABLE event.
     ///
     /// - port: the port that the calls arrive at
@@ -132,8 +132,8 @@ namespace Messages is
             _copies = _copies - 1
 
             if _copies == 0 then
-                if let program = port.owner then
-                    program.tell(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
+                if let process = port.owner then
+                    process.tell(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
                 fi
             fi
         si
@@ -170,17 +170,17 @@ namespace Messages is
         si
     si
 
-    /// Copies bytes from a program into the kernel's memory. Returns null if there isn't enough memory. The program's
+    /// Copies bytes from a process into the kernel's memory. Returns null if there isn't enough memory. The process's
     /// page tables must be in use.
     ///
-    /// - address: the address of the bytes in the program
+    /// - address: the address of the bytes in the process
     /// - length: how many there are
-    hold(address: word, length: word) -> BODY? is
+    assignment(address: word, length: word) -> BODY? is
         if length == 0w then
             return BODY(0w, 0w)
         fi
 
-        if Memory.free < Programs.RESERVE then
+        if Memory.free < Processes.RESERVE then
             return null
         fi
 
@@ -195,20 +195,20 @@ namespace Messages is
         BODY(run, length)
     si
 
-    /// A call that one program has made to another.
+    /// A call that one process has made to another.
     ///
-    /// - caller: the program that made it
+    /// - caller: the process that made it
     /// - tag: a number that the caller chose, which comes back with the answer so that it can tell which call was
     ///   answered. It is 0 if the caller doesn't want an answer
-    class CALL(caller: PROGRAM, tag: word) is
-        /// The period that the caller made the call in. See `Marks.SINCE`.
-        since: Marks.SINCE
+    class CALL(caller: PROCESS, tag: word) is
+        /// The period that the caller made the call in. See `Checkpoints.SINCE`.
+        since: Checkpoints.SINCE
 
         init(..) is since = caller.since si
 
-        // Whether the caller won't receive the answer: it didn't want one, it has ended, or it went back to before it
-        // made the call.
-        _is_forgotten: bool => tag == 0w \/ caller.ending? \/ since.is_undone
+        // Whether the caller won't receive the answer: it didn't want one, it has exited, or it rolled back to before
+        // it made the call.
+        _is_forgotten: bool => tag == 0w \/ caller.exit_status? \/ since.is_undone
 
         /// Sends the caller the answer. If the caller already has too many bytes waiting, the call fails with
         /// TOO_MANY instead.
@@ -238,35 +238,35 @@ namespace Messages is
         si
     si
 
-    /// Something that a program receives when it waits.
+    /// Something that a process receives when it waits.
     ///
     /// - kind: which kind of event it is, such as CALLED
     /// - call: the call, for CALLED, ANSWERED and FAILED
     /// - port: the port, for CALLED and UNREACHABLE
     /// - value: the number of the service, the reason that the call failed, or a handle, depending on the kind
     /// - body: the bytes of the message
-    /// - things: what the message passes to the program
+    /// - things: what the message passes to the process
     class EVENT(
         kind: word, call: CALL?, port: PORT?, value: word, body: BODY,
         things: Collections.List[Thing]
     ) is
-        /// Whether a program has to receive this event again if it goes back to its mark. It does for the result of a
-        /// call that it made before the mark, and for an UNREACHABLE event.
-        is_told_again(program: PROGRAM) -> bool is
-            if !(program.mark? /\ program.mark.is_active) then
+        /// Whether a process has to receive this event again if it rolls back to its checkpoint. It does for the result
+        /// of a call that it made before the checkpoint, and for an UNREACHABLE event.
+        is_told_again(process: PROCESS) -> bool is
+            if !(process.checkpoint? /\ process.checkpoint.is_active) then
                 false
             elif kind == UNREACHABLE then
                 true
             elif kind == ANSWERED \/ kind == FAILED then
-                call? /\ call.since != program.since
+                call? /\ call.since != process.since
             else
                 false
             fi
         si
 
-        /// Returns the event to deliver again after the program has gone back to its mark. This is usually the same
-        /// event. If the event passes something that only one program can have, such as the right to answer a call,
-        /// it can't be delivered twice. The result is then a FAILED event with the reason CLOSED.
+        /// Returns the event to deliver again after the process has rolled back to its checkpoint. This is usually the
+        /// same event. If the event passes something that only one process can have, such as the right to answer a
+        /// call, it can't be delivered twice. The result is then a FAILED event with the reason CLOSED.
         again() -> EVENT is
             if things |> Ghul.Pipes.any(t => t.is_moved) then
                 return EVENT(FAILED, call, null, CLOSED, BODY(0w, 0w), [])
@@ -279,7 +279,7 @@ namespace Messages is
             self
         si
 
-        /// Frees the bytes and closes what the message passes. Called when the program won't receive the event.
+        /// Frees the bytes and closes what the message passes. Called when the process won't receive the event.
         drop() is
             body.release()
             close_things()
@@ -293,7 +293,7 @@ namespace Messages is
         si
     si
 
-    /// The handles that one program has. A handle is a place in a list, with a count of how many times that place has
+    /// The handles that one process has. A handle is a place in a list, with a count of how many times that place has
     /// been used before.
     class HANDLES is
         // What the handle in each place refers to, or null if the place is free.
@@ -303,19 +303,20 @@ namespace Messages is
         // never refers to something else later.
         _uses: Collections.LIST[word]
 
-        // For each place, whether the program got the handle after its mark, and whether it has closed a handle that
-        // it had at the mark. Those that it has closed stay open in the kernel until the program can't go back.
+        // For each place, whether the process got the handle after its checkpoint, and whether it has closed a handle
+        // that it had at the checkpoint. Those that it has closed stay open in the kernel until the process can't roll
+        // back.
         _is_new: Collections.LIST[bool]
         _is_closed: Collections.LIST[bool]
 
-        // Whether the program has a mark that it can go back to.
-        _is_marked: bool
+        // Whether the process has a checkpoint that it can roll back to.
+        _has_checkpoint: bool
 
         // The first place that could be free. Every place before it is in use.
         _free: int
 
-        /// How many places are in use. This includes handles that the program closed but could get back by going back
-        /// to its mark.
+        /// How many places are in use. This includes handles that the process closed but could get back by rolling back
+        /// to its checkpoint.
         count: int
 
         init() is
@@ -325,7 +326,7 @@ namespace Messages is
             _is_closed = Collections.LIST[bool]()
         si
 
-        /// Returns a new handle for `thing`, or 0 if the program has too many handles.
+        /// Returns a new handle for `thing`, or 0 if the process has too many handles.
         add(thing: Thing) -> word is
             while _free < _things.count /\ _things[_free]? do
                 _free = _free + 1
@@ -349,7 +350,7 @@ namespace Messages is
             _uses[_free] * 0x1_0000w + word(_free) + 1w
         si
 
-        // Returns the place that a handle refers to, or -1 if the program doesn't have the handle or has closed it.
+        // Returns the place that a handle refers to, or -1 if the process doesn't have the handle or has closed it.
         _place(handle: word) -> int is
             let place = handle % 0x1_0000w - 1w
 
@@ -363,18 +364,18 @@ namespace Messages is
             -1
         si
 
-        /// Whether the program can have another handle.
+        /// Whether the process can have another handle.
         has_room: bool => count < MOST_HANDLES
 
-        /// Returns what a handle refers to, or null if the program doesn't have the handle.
+        /// Returns what a handle refers to, or null if the process doesn't have the handle.
         find(handle: word) -> Thing? is
             let place = _place(handle)
 
             return if place < 0 then null else _things[place] fi
         si
 
-        /// Takes a handle away from the program without closing what it refers to. Returns that, or null if the
-        /// program doesn't have the handle.
+        /// Takes a handle away from the process without closing what it refers to. Returns that, or null if the
+        /// process doesn't have the handle.
         remove(handle: word) -> Thing? is
             let place = _place(handle)
 
@@ -397,13 +398,13 @@ namespace Messages is
             thing
         si
 
-        /// Closes a handle. Returns false if the program doesn't have it.
+        /// Closes a handle. Returns false if the process doesn't have it.
         close(handle: word) -> bool is
             let place = _place(handle)
 
             if place < 0 then
                 return false
-            elif _is_marked /\ !_is_new[place] then
+            elif _has_checkpoint /\ !_is_new[place] then
                 _is_closed[place] = true
             else
                 _take(place)?.close()
@@ -412,21 +413,21 @@ namespace Messages is
             true
         si
 
-        /// Whether `matches` returns true for anything that the program has a handle for.
+        /// Whether `matches` returns true for anything that the process has a handle for.
         has_any(matches: Thing -> bool) -> bool => _things |> Ghul.Pipes.any(t => if let thing = t then matches(thing) else false fi)
 
-        /// Records which handles the program has, so that `go_back` can restore them.
-        mark() is
+        /// Records which handles the process has, so that `roll_back` can restore them.
+        checkpoint() is
             for i in 0.._things.count do
                 _is_new[i] = false
             od
 
-            _is_marked = true
+            _has_checkpoint = true
         si
 
-        /// Closes the handles that the program closed since `mark`. It can't get them back after this.
-        keep() is
-            _is_marked = false
+        /// Closes the handles that the process closed since `checkpoint`. It can't get them back after this.
+        commit() is
+            _has_checkpoint = false
 
             for i in 0.._things.count do
                 if _is_closed[i] then
@@ -435,10 +436,10 @@ namespace Messages is
             od
         si
 
-        /// Closes the handles that the program got since `mark`, and gives back those that it closed. It doesn't give
-        /// back a handle that was taken away when the program passed it on.
-        go_back() is
-            _is_marked = false
+        /// Closes the handles that the process got since `checkpoint`, and reopens those that it closed. It doesn't
+        /// give back a handle that was taken away when the process passed it on.
+        roll_back() is
+            _has_checkpoint = false
 
             for i in 0.._things.count do
                 if _is_new[i] then
@@ -449,7 +450,7 @@ namespace Messages is
             od
         si
 
-        /// Closes every handle. Called when the program has ended.
+        /// Closes every handle. Called when the process has exited.
         close_all() is
             for i in 0.._things.count do
                 if let thing = _things[i] then
@@ -460,19 +461,19 @@ namespace Messages is
         si
     si
 
-    /// Returns what a list of handles refers to, or null if the program can't pass all of them on. The list can't
+    /// Returns what a list of handles refers to, or null if the process can't pass all of them on. The list can't
     /// have the same handle twice if passing it takes it away.
     ///
-    /// - program: the program that passes them
-    /// - handles: the address of the list in the program's memory
+    /// - process: the process that passes them
+    /// - handles: the address of the list in the process's memory
     /// - count: how many there are
-    /// - is_start: whether they are for a program that it starts, which it can also give things like devices
-    named(program: PROGRAM, handles: word, count: int, is_start: bool) -> Collections.LIST[Thing]? is
+    /// - is_start: whether they are for a process that it starts, which it can also give things like devices
+    named(process: PROCESS, handles: word, count: int, is_start: bool) -> Collections.LIST[Thing]? is
         let things = Collections.LIST[Thing]()
 
         for i in 0..count do
             let handle = read[word](handles, i * 8)
-            let thing = program.handles.find(handle)
+            let thing = process.handles.find(handle)
 
             if !thing? \/ !(thing.can_pass \/ (is_start /\ thing.can_give)) then
                 return null
@@ -493,30 +494,30 @@ namespace Messages is
         things
     si
 
-    // Takes the handles that a message moves away from the program, and counts one more use of the others.
-    _pass(program: PROGRAM, handles: word, things: Collections.LIST[Thing]) is
+    // Takes the handles that a message moves away from the process, and counts one more use of the others.
+    _pass(process: PROCESS, handles: word, things: Collections.LIST[Thing]) is
         for i in 0..things.count do
             if things[i].is_moved then
-                program.handles.remove(read[word](handles, i * 8))
+                process.handles.remove(read[word](handles, i * 8))
             else
                 things[i].share()
             fi
         od
     si
 
-    /// Makes a call from the running program to another. Returns NONE, or the reason that the call couldn't be made.
-    /// The caller has checked that the program can read the bytes and the list of handles.
+    /// Makes a call from the running process to another. Returns NONE, or the reason that the call couldn't be made.
+    /// The caller has checked that the process can read the bytes and the list of handles.
     ///
-    /// - program: the running program
+    /// - process: the running process
     /// - handle: its handle for the service
-    /// - tag: a number that comes back with the answer, or 0 if the program doesn't want one. A call without an
+    /// - tag: a number that comes back with the answer, or 0 if the process doesn't want one. A call without an
     ///   answer doesn't count towards MOST_CALLS
     /// - address: the address of the bytes to send
     /// - length: how many there are
     /// - handles: the address of the list of handles to pass
     /// - count: how many handles there are
-    send(program: PROGRAM, handle: word, tag: word, address: word, length: word, handles: word, count: int) -> word is
-        let service = cast SERVICE?(program.handles.find(handle))
+    send(process: PROCESS, handle: word, tag: word, address: word, length: word, handles: word, count: int) -> word is
+        let service = cast SERVICE?(process.handles.find(handle))
 
         if !service? then
             return BAD_HANDLE
@@ -526,7 +527,7 @@ namespace Messages is
             return TOO_LONG
         fi
 
-        let things = named(program, handles, count, false)
+        let things = named(process, handles, count, false)
 
         if !things? then
             return BAD_HANDLE
@@ -540,43 +541,43 @@ namespace Messages is
 
         let cost = BODY(0w, length).cost
 
-        // A program can send a lot of text to the console without waiting for answers. Limiting it to half leaves
+        // A process can send a lot of text to the console without waiting for answers. Limiting it to half leaves
         // room for its other calls.
         let most = if tag == 0w then MOST_BYTES / 2w else MOST_BYTES fi
 
-        if tag != 0w /\ program.unanswered == MOST_CALLS \/ program.held + cost > most then
+        if tag != 0w /\ process.unanswered == MOST_CALLS \/ process.held + cost > most then
             return TOO_MANY
         fi
 
-        let body = hold(address, length)
+        let body = assignment(address, length)
 
         if !body? then
             return NO_MEMORY
         fi
 
         if tag != 0w then
-            program.unanswered = program.unanswered + 1
+            process.unanswered = process.unanswered + 1
         fi
 
-        program.held = program.held + cost
-        _pass(program, handles, things)
-        owner.tell(EVENT(CALLED, CALL(program, tag), service.port, service.number, body, things))
+        process.held = process.held + cost
+        _pass(process, handles, things)
+        owner.tell(EVENT(CALLED, CALL(process, tag), service.port, service.number, body, things))
 
         NONE
     si
 
-    /// Answers a call that the running program received. Returns NONE, or the reason that it couldn't. After an
-    /// answer is sent, the program doesn't have the handle any more. The caller has checked that the program can read
+    /// Answers a call that the running process received. Returns NONE, or the reason that it couldn't. After an
+    /// answer is sent, the process doesn't have the handle any more. The caller has checked that the process can read
     /// the bytes and the list of handles.
     ///
-    /// - program: the running program
+    /// - process: the running process
     /// - handle: its handle for answering the call
     /// - address: the address of the bytes of the answer
     /// - length: how many there are
     /// - handles: the address of the list of handles to pass
     /// - count: how many handles there are
-    reply(program: PROGRAM, handle: word, address: word, length: word, handles: word, count: int) -> word is
-        let found = cast REPLY?(program.handles.find(handle))
+    reply(process: PROCESS, handle: word, address: word, length: word, handles: word, count: int) -> word is
+        let found = cast REPLY?(process.handles.find(handle))
 
         if !found? then
             return BAD_HANDLE
@@ -586,17 +587,17 @@ namespace Messages is
             return TOO_LONG
         fi
 
-        let things = named(program, handles, count, false)
+        let things = named(process, handles, count, false)
 
         // The handle for answering the call can't be passed in the answer.
         if !things? \/ things |> Ghul.Pipes.any(t => t == found) then
             return BAD_HANDLE
         fi
 
-        program.handles.remove(handle)
+        process.handles.remove(handle)
 
-        if let body = hold(address, length) then
-            _pass(program, handles, things)
+        if let body = assignment(address, length) then
+            _pass(process, handles, things)
             found.call.answer(body, things)
         else
             found.call.fail(NO_MEMORY)
@@ -605,22 +606,22 @@ namespace Messages is
         NONE
     si
 
-    /// Writes a program's next event to its buffer, and returns whether there was one. The program's page tables must
+    /// Writes a process's next event to its buffer, and returns whether there was one. The process's page tables must
     /// be in use.
     ///
-    /// - program: the program
-    /// - buffer: the address of the buffer in the program, which has BUFFER bytes
-    receive(program: PROGRAM, buffer: word) -> bool is
-        while program.events.count > 0 do
-            let event = program.events.dequeue()
+    /// - process: the process
+    /// - buffer: the address of the buffer in the process, which has BUFFER bytes
+    receive(process: PROCESS, buffer: word) -> bool is
+        while process.events.count > 0 do
+            let event = process.events.dequeue()
             let count = event.things.count
-            let has_room = program.handles.count + count < MOST_HANDLES
+            let has_room = process.handles.count + count < MOST_HANDLES
             let kind = event.kind
-            let again = if event.is_told_again(program) then event.again() else null fi
+            let again = if event.is_told_again(process) then event.again() else null fi
             let name mut = 0w
 
             if again? then
-                program.mark?.was_told(again)
+                process.checkpoint?.was_told(again)
             fi
 
             // If the same event has to be received again, keep its bytes.
@@ -628,7 +629,7 @@ namespace Messages is
 
             if let call = event.call then
                 if kind == CALLED then
-                    if !call.caller.ending? then
+                    if !call.caller.exit_status? then
                         call.caller.held = call.caller.held - event.body.cost
                     fi
 
@@ -638,13 +639,13 @@ namespace Messages is
                         continue
                     fi
 
-                    name = program.handles.add(REPLY(call))
+                    name = process.handles.add(REPLY(call))
                 else
                     name = call.tag
-                    program.unanswered = program.unanswered - 1
+                    process.unanswered = process.unanswered - 1
 
                     if kind == ANSWERED /\ !is_kept then
-                        program.held = program.held - event.body.cost
+                        process.held = process.held - event.body.cost
                     fi
 
                     if !has_room /\ count > 0 then
@@ -666,7 +667,7 @@ namespace Messages is
             elif let port = event.port then
                 port.services = port.services - 1
             elif kind == INTERRUPT then
-                if let device: Devices.HOLD = program.handles.find(event.value) then
+                if let device: Devices.ASSIGNMENT = process.handles.find(event.value) then
                     device.is_told = false
                 fi
             fi
@@ -674,7 +675,7 @@ namespace Messages is
             let at mut = HANDLES_AT
 
             for thing in event.things do
-                write(buffer + at, 0, program.handles.add(thing))
+                write(buffer + at, 0, process.handles.add(thing))
                 at = at + 8w
             od
 

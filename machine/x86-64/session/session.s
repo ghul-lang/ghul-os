@@ -1,9 +1,9 @@
-# Functions that a program needs to link if it loads others while it runs, but that this system doesn't have. The
+# Functions that a process needs to link if it loads others while it runs, but that this system doesn't have. The
 # first cell of a session has everything in the runtime library that its types use, which includes the files,
-# connections and programs of Linux.
+# connections and processes of Linux.
 #
-# Calling one of these stops the program, with a message that names the function. They are weak symbols, so a program
-# with library/ uses the real functions that it has instead.
+# Calling one of these terminates the process, with a message that names the function. They are weak symbols, so a
+# process with library/ uses the real functions that it has instead.
 
 .macro lacks name
 .section .rodata

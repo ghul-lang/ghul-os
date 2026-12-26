@@ -1,0 +1,179 @@
+// Tests assigning handles. The first process assigns the serial port and a disk to services and other processes. Except
+// for the services, they are all this process, and the first argument says which it is. The kernel starts the first
+// from its image.
+use default
+use Collections.Iterable
+use Concurrency.Future
+use Ghul.Result
+use Messages.PORT
+use Messages.SERVICE
+use Processes.FILE
+use Processes.LIMITS
+
+// The number of one of the ranges of the disk's registers.
+REGISTERS: word => 4w
+
+serial() -> word => Program.handle("serial")
+device() -> word => Program.handle("device")
+has_device() -> bool => SystemCalls.read_device(device(), 0w) >= 0w
+
+load(name: string) -> Future[FILE] is
+    let files = (await FileSystems.connect(Program.service("files")))!
+
+    return (await FileSystems.load(files, name))!
+si
+
+/// Starts this process in another role, and assigns it a handle. It can have half of the memory that this one has left.
+assign(file: FILE, role: string, name: string, handle: word, others: Iterable[(name: string, service: SERVICE)]) -> Result[Processes.PROCESS, Processes.Refusal] =>
+    Processes.start(file, [role], LIMITS(SystemCalls.any(0x214w, 0w, 0w, 0w) / 2w, 0w), others, LIST[(name: string, port: PORT)](), [(name = name, handle = handle)])
+
+/// Starts a service, and assigns it a handle.
+start(file: FILE, name: string, handle: word) -> (process: Processes.PROCESS, service: SERVICE) is
+    let port = PORT.open()
+    let service = port.service(1w)
+    let process = Processes.start(
+        file, [], LIMITS(0x200_0000w, 0w), LIST[(name: string, service: SERVICE)](), [(name = "port", port = port)], [(name = name, handle = handle)]
+    )!
+
+    (process, service)
+si
+
+/// Assigns the serial port to a console service, and uses it again after the service exits.
+port_assigned(process: FILE) -> Future is
+    let page = SystemCalls.take_memory(Memory.PAGE)
+
+    write_line("the first writes: {SystemCalls.put_bytes(serial(), page, 0w)}")
+
+    let (console, service) = start(await load("console"), "serial", serial())
+
+    Console.write_to(service)
+
+    let terminal = (await Terminals.connect(service))!
+
+    write_line("typed at the console: {(await terminal.read_line("the console? "))!}")
+    write_line("while it is assigned: {SystemCalls.put_bytes(serial(), page, 0w)}, {SystemCalls.take_bytes(serial(), page, 1w)}")
+
+    case assign(process, "idle", "serial", serial(), [])
+    when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then write_line("assigned again: {failed.error.why}")
+    when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then write_line("assigned again")
+    esac
+
+    // Give the console time to write this before it is stopped.
+    (await terminal.write(Terminals.Line("the console's last line", Terminals.Style.PLAIN, null)))!
+    await Concurrency.sleep(100)
+    console.terminate()
+    await console.wait()
+    Console.write_to(null)
+
+    let (tag, arrival) = Events.expect(60_000)
+
+    Events.on_arrived = () is Events.finish(tag, Events.EVENT(Events.ARRIVED, tag, 0w, Messages.MESSAGE([], []))) si
+    write_line("the first?")
+
+    let has_arrived = (await arrival)?
+
+    write_line("typed at the first: {has_arrived}, {SystemCalls.take_bytes(serial(), page, 1w)}, {Ghul.Interop.read[ubyte](page, 0)}")
+si
+
+/// Assigns the disk to a disk service. Writes a block of `value` if that isn't 0, and returns the first byte of the
+/// block.
+use_disk(file: FILE, value: ubyte) -> Future[ubyte] is
+    let (process, service) = start(file, "device", device())
+    let disk = (await Disks.connect(service))!
+
+    if value != 0ub then
+        (await disk.write(5L, repeat(value, Files.BLOCK) |> LIST()))!
+    fi
+
+    let read = (await disk.read(5L, 1))!
+
+    process.terminate()
+    await process.wait()
+
+    return read[0]
+si
+
+device_assigned(process: FILE) -> Future is
+    // This process can use the disk before it assigns it and after it gets it back.
+    write_line("the same registers: {SystemCalls.map_device(device(), REGISTERS) != 0w}, {SystemCalls.map_device(device(), REGISTERS) == SystemCalls.map_device(device(), REGISTERS)}")
+    write_line("the same memory: {SystemCalls.take_device_memory(device(), 4096w).address == SystemCalls.take_device_memory(device(), 4096w).address}")
+
+    // What this writes in the device's memory must not be visible to the next process that has the device.
+    Ghul.Interop.write(SystemCalls.take_device_memory(device(), 4096w).address, 0, 1)
+
+    let service = await load("disk")
+
+    write_line("one disk service: {await use_disk(service, 77ub)}")
+    write_line("another after it: {await use_disk(service, 0ub)}, {has_device()}")
+
+    // Write it again, because the service had the device after the first time.
+    Ghul.Interop.write(SystemCalls.take_device_memory(device(), 4096w).address, 0, 1)
+
+    for role in ["assigns", "closes"] do
+        let other = assign(process, role, "device", device(), [(name = "files", service = Program.service("files"))])!
+
+        write_line("{role}: {await other.wait()}, {has_device()}")
+    od
+
+    // Assign the disk to a process that assigns it to another and then closes its own handle. The disk only comes back
+    // when the last process has finished with it. The last process calls this one before it exits.
+    let port = PORT.open()
+    let between = assign(process, "between", "device", device(), [(name = "files", service = Program.service("files")), (name = "first", service = port.service(1w))])!
+    let call = (await port.receive())!
+
+    write_line("the last has it: {call.message.bytes}, {has_device()}")
+    call.reply([])
+
+    let start = SystemCalls.milliseconds()
+
+    while !has_device() /\ SystemCalls.milliseconds() - start < 10_000w do
+        await Concurrency.sleep(10)
+    od
+
+    write_line("past the one between: {has_device()}")
+    between.terminate()
+    await between.wait()
+    write_line("still: {has_device()}")
+si
+
+entry(args: string[]) -> Future is
+    case Program.arguments[0]
+    when "first" then
+        let process = await load("program")
+
+        await port_assigned(process)
+        await device_assigned(process)
+        write_line("the first is done")
+    when "assigns" then
+        let registers = Machine.Registers(SystemCalls.map_device(device(), REGISTERS))
+
+        registers.get(0, 4)
+        assign(await load("program"), "idle", "device", device(), [])!
+        registers.get(0, 4)
+        SystemCalls.sleep(60_000w)
+    when "closes" then
+        let shared = SystemCalls.take_device_memory(device(), 4096w)
+
+        if Ghul.Interop.read[int](shared.address, 0) != 0 then
+            return
+        fi
+
+        SystemCalls.close(device())
+        Ghul.Interop.write(shared.address, 0, 1)
+    when "between" then
+        let last = assign(await load("program"), "last", "device", device(), [(name = "first", service = Program.service("first"))])
+
+        if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = last then
+            await Program.service("first").call(Text.Encoding.utf8.get_bytes(failed.error.why))
+        fi
+
+        SystemCalls.close(device())
+        await Concurrency.sleep(1_000_000)
+    when "last" then
+        // Wait until the process that assigned it has closed its own handle.
+        await Concurrency.sleep(100)
+        await Program.service("first").call([if has_device() then 1ub else 0ub fi])
+    else
+        await Concurrency.sleep(1_000_000)
+    esac
+si

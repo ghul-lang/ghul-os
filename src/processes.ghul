@@ -1,37 +1,37 @@
-// Runs programs. Each one has its own address space, and runs without the kernel's privileges. It gets everything
-// else that it needs through kernel calls.
+// Runs processes. Each one has its own address space, and runs without the kernel's privileges. It gets everything
+// else that it needs through system calls.
 //
-// Programs take turns to run while the kernel waits for one of them to end. The kernel only switches programs when it
-// isn't doing anything for the one that was running. So a function in the kernel is never interrupted half way
-// through by another program, and the kernel only needs one stack.
-namespace Programs is
+// The scheduler is preemptive and round-robin. It runs while the kernel waits for a process to exit. The kernel only
+// switches processes when it isn't doing anything for the one that was running. So a function in the kernel is never
+// interrupted half way through by another process, and the kernel only needs one stack.
+namespace Processes is
     use Ghul.Interop.read
 
-    /// How a program ended.
-    union Ending is
-        /// It asked to end, with this status.
+    /// How a process exited.
+    union ExitStatus is
+        /// It asked to exit, with this status.
         EXITED(status: int);
-        /// The kernel ended it. If that was for a fault or a limit, the kernel has written the reason to the serial
-        /// port.
-        STOPPED;
+        /// The kernel terminated it. If that was for a fault or a limit, the kernel has written the reason to the
+        /// serial port.
+        TERMINATED;
         /// The kernel couldn't start it, for the reason in `why`.
         REFUSED(why: string);
     si
 
-    // The layout of a program's addresses. The program itself is loaded at the start, then comes the memory that it
+    // The layout of a process's addresses. The process itself is loaded at the start, then comes the memory that it
     // asks for, and its stack is at the end.
     STACK_SIZE: word => 0x4_0000w
-    STACK_END: word => Machine.PROGRAMS_END - Memory.PAGE
+    STACK_END: word => Machine.USER_END - Memory.PAGE
     STACK_START: word => STACK_END - STACK_SIZE
-    HEAP_START: word => Machine.PROGRAMS_START + 0x40_0000_0000w
+    HEAP_START: word => Machine.USER_START + 0x40_0000_0000w
 
     // How many bytes of memory the kernel keeps for itself.
     RESERVE: word => 0x80_0000w
 
-    // How many milliseconds a program can run before the others get a turn.
-    TURN: word => 10w
+    // The length of a time slice, in milliseconds.
+    TIME_SLICE: word => 10w
 
-    /// The limits on what a program can use.
+    /// The limits on what a process can use.
     struct LIMITS(
         /// How many bytes of memory it can have.
         memory: word,
@@ -45,14 +45,14 @@ namespace Programs is
         si
     si
 
-    /// A block of a program's memory.
+    /// A block of a process's memory.
     ///
-    /// - address: its address in the program
+    /// - address: its address in the process
     /// - physical: its physical address
     /// - length: its length in bytes
     struct PIECE(address: word, physical: word, length: word)
 
-    /// An executable in the kernel's memory, or in the running program's.
+    /// An executable in the kernel's memory, or in the running process's.
     ///
     /// - address: where it starts
     /// - length: its length in bytes
@@ -69,12 +69,12 @@ namespace Programs is
         throw Ghul.Exception("the kernel has no program {name}")
     si
 
-    /// A program: its memory, its handles, and what it is doing.
+    /// A process: its memory, its handles, and what it is doing.
     ///
     /// - tables: its page tables
     /// - limits: what it can use
-    class PROGRAM(tables: Machine.PageTables, limits: LIMITS) is
-        /// The memory that only this program has.
+    class PROCESS(tables: Machine.PageTables, limits: LIMITS) is
+        /// The memory that only this process has.
         pieces: Collections.LIST[PIECE]
 
         /// The shared regions that it uses. `used` includes them.
@@ -87,11 +87,11 @@ namespace Programs is
         /// How many bytes of memory it has.
         used: word public
 
-        /// What the program that started this one uses to find out when it ends, or null if the kernel started it.
+        /// What the process that started this one uses to find out when it exits, or null if the kernel started it.
         child: Children.CHILD? public
 
-        /// How it ended, or null if it hasn't.
-        ending: Ending? public
+        /// How it exited, or null if it hasn't.
+        exit_status: ExitStatus? public
 
         /// The physical address of the page that holds its registers while it isn't running, or 0.
         state: word public
@@ -99,8 +99,8 @@ namespace Programs is
         /// The address that the storage for its thread ends at, or 0 if it doesn't have any.
         thread: word public
 
-        /// The address of the code that runs when it uses a null reference, or 0. While the program is running,
-        /// `Programs.null_handler` has this instead.
+        /// The address of the code that runs when it uses a null reference, or 0. While the process is running,
+        /// `Processes.null_handler` has this instead.
         null_handler: word public
 
         /// The earliest time that it can next run, as `Clock.milliseconds` measures it.
@@ -109,8 +109,8 @@ namespace Programs is
         /// How many microseconds it has run for.
         time: word public
 
-        /// How many turns it has had.
-        turns: word public
+        /// How many time slices it has had.
+        slices: word public
 
         /// Its handles.
         handles: Messages.HANDLES
@@ -130,19 +130,19 @@ namespace Programs is
         /// How many of its calls it hasn't received the result of.
         unanswered: int public
 
-        /// Its mark, which it can go back to, or null if it has never made one.
-        mark: Marks.MARK? public
+        /// Its checkpoint, which it can roll back to, or null if it has never made one.
+        checkpoint: Checkpoints.CHECKPOINT? public
 
-        /// What it has asked for that the kernel does once it isn't running: one of the constants in `Marks`.
+        /// What it has asked for that the kernel does once it isn't running: one of the constants in `Checkpoints`.
         /// `asked_for` is the number of milliseconds that it passed.
         asked: int public
         asked_for: word public
 
-        /// The reason that it is about to go back to its mark, or 0 if it isn't.
-        goes_back: word public
+        /// The reason that it is about to roll back to its checkpoint, or 0 if it isn't.
+        rolls_back_for: word public
 
-        /// The period that it is in now. See `Marks.SINCE`.
-        since: Marks.SINCE public
+        /// The period that it is in now. See `Checkpoints.SINCE`.
+        since: Checkpoints.SINCE public
 
         /// How many bytes it has in messages that haven't been received: calls that it has made and answers that it
         /// has been sent. `Messages.MOST_BYTES` is the limit.
@@ -155,12 +155,12 @@ namespace Programs is
             handles = Messages.HANDLES()
             events = Collections.QUEUE[Messages.EVENT]()
             given = Collections.LIST[(name: string, handle: word)]()
-            since = Marks.SINCE()
+            since = Checkpoints.SINCE()
         si
 
         /// Gives it a handle for something. Call this before it first runs.
         ///
-        /// - name: the name that the program finds the handle by
+        /// - name: the name that the process finds the handle by
         /// - thing: what the handle is for
         give(name: string, thing: Messages.Thing) is
             let handle = handles.add(thing)
@@ -170,8 +170,8 @@ namespace Programs is
             if let port: Messages.PORT = thing then
                 port.owner = self
                 port.handle = handle
-            elif let hold: Loans.HOLD = thing then
-                hold.start(self, handle)
+            elif let assignment: Assignments.ASSIGNMENT = thing then
+                assignment.start(self, handle)
             fi
 
             given.add((name, handle))
@@ -206,13 +206,13 @@ namespace Programs is
             od
         si
 
-        /// Puts its events in order when it goes back to its mark. It drops the answers to calls that the program
-        /// made after the mark. The program receives the events in `told` again, before the others.
+        /// Puts its events in order when it rolls back to its checkpoint. It drops the answers to calls that the
+        /// process made after the checkpoint. The process receives the events in `told` again, before the others.
         ///
-        /// - told: the events that it received after the mark and has to receive again, in order
-        go_back(told: Collections.LIST[Messages.EVENT]) is
+        /// - told: the events that it received after the checkpoint and has to receive again, in order
+        roll_back(told: Collections.LIST[Messages.EVENT]) is
             since.is_undone = true
-            since = Marks.SINCE()
+            since = Checkpoints.SINCE()
 
             let left = events.count
 
@@ -246,7 +246,7 @@ namespace Programs is
             event.drop()
 
             if let call = event.call then
-                if !call.caller.ending? then
+                if !call.caller.exit_status? then
                     call.caller.held = call.caller.held - event.body.cost
                 fi
 
@@ -264,7 +264,7 @@ namespace Programs is
         si
 
         /// Lets it use a shared region, and returns the address that it finds the region at. If it is already using
-        /// the region, it gets the same address. Returns 0 if there isn't enough memory, or if every program that
+        /// the region, it gets the same address. Returns 0 if there isn't enough memory, or if every process that
         /// used the region has closed it or ended.
         view(region: Shared.REGION) -> word is
             for view in views do
@@ -277,7 +277,7 @@ namespace Programs is
                 return 0w
             fi
 
-            let address = map(region.physical, region.length, Machine.Access.PROGRAM_READ_WRITE)
+            let address = map(region.physical, region.length, Machine.Access.USER_READ_WRITE)
 
             region.use_it()
             views.add(Shared.VIEW(address, region))
@@ -286,19 +286,19 @@ namespace Programs is
             address
         si
 
-        /// Stops counting a region as part of the memory that it uses. Call this once the program can't use the
+        /// Stops counting a region as part of the memory that it uses. Call this once the process can't use the
         /// region any more.
         drop_view(view: Shared.VIEW) is
             used = used - view.region.length
             view.region.leave_it()
         si
 
-        /// Adds zeroed memory to the program at `address`. Returns the physical address of that memory, which the
-        /// kernel can use to fill it, or 0 if the program would go over its limit or there isn't enough free memory.
+        /// Adds zeroed memory to the process at `address`. Returns the physical address of that memory, which the
+        /// kernel can use to fill it, or 0 if the process would go over its limit or there isn't enough free memory.
         ///
-        /// - address: where the program will find it, which has to be a multiple of `Memory.PAGE`
+        /// - address: where the process will find it, which has to be a multiple of `Memory.PAGE`
         /// - length: how many bytes. This is rounded up to whole pages
-        /// - access: how the program can use it
+        /// - access: how the process can use it
         add(address: word, length: word, access: Machine.Access) -> word is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
@@ -318,7 +318,7 @@ namespace Programs is
         si
 
         /// Frees all but the first `count` blocks of its memory. Loading an executable uses this to undo what it did
-        /// if it fails. The program must be the running one, and mustn't have used the memory.
+        /// if it fails. The process must be the running one, and mustn't have used the memory.
         drop_pieces(count: int) is
             while pieces.count > count do
                 let piece = pieces[pieces.count - 1]
@@ -335,7 +335,7 @@ namespace Programs is
         ///
         /// - physical: the physical address
         /// - length: how many bytes, which has to be a multiple of `Memory.PAGE`
-        /// - access: how the program can use it
+        /// - access: how the process can use it
         map(physical: word, length: word, access: Machine.Access) -> word is
             let address = next
 
@@ -345,7 +345,7 @@ namespace Programs is
             address
         si
 
-        /// Removes a mapping that `map` made. The program must be the running one.
+        /// Removes a mapping that `map` made. The process must be the running one.
         unmap(address: word, length: word) is
             let at mut = 0w
 
@@ -356,7 +356,7 @@ namespace Programs is
         si
 
         /// Frees memory that it asked for, or stops it using a shared region. Returns false if it doesn't have a
-        /// block or a region like that. The program must be the running one.
+        /// block or a region like that. The process must be the running one.
         ///
         /// - address: the address that the memory starts at
         /// - length: the length in bytes, which has to be all of it
@@ -374,7 +374,7 @@ namespace Programs is
 
                     pieces.remove_at(i)
 
-                    if !(mark? /\ mark.holds(piece)) then
+                    if !(checkpoint? /\ checkpoint.holds(piece)) then
                         Memory.give_back_run(piece.physical, piece.length)
                         used = used - piece.length
                     fi
@@ -391,7 +391,7 @@ namespace Programs is
                     unmap(address, size)
                     views.remove_at(i)
 
-                    if !(mark? /\ mark.holds(view)) then
+                    if !(checkpoint? /\ checkpoint.holds(view)) then
                         drop_view(view)
                     fi
 
@@ -402,7 +402,7 @@ namespace Programs is
             false
         si
 
-        /// Closes its handles and frees its memory, once it has ended. The processor must not be using its page
+        /// Closes its handles and frees its memory, once it has exited. The processor must not be using its page
         /// tables.
         release() is
             handles.close_all()
@@ -411,7 +411,7 @@ namespace Programs is
                 events.dequeue().drop()
             od
 
-            mark?.release()
+            checkpoint?.release()
 
             for piece in pieces do
                 Memory.give_back_run(piece.physical, piece.length)
@@ -433,50 +433,50 @@ namespace Programs is
         si
     si
 
-    /// The page tables that the kernel uses when no program is running.
+    /// The page tables that the kernel uses when no process is running.
     kernel_tables: Machine.PageTables public
 
-    // The program that is running, or null.
-    _current: PROGRAM?
+    // The process that is running, or null.
+    _current: PROCESS?
 
-    // The programs that haven't ended and aren't running, in the order of their turns.
-    _started: Collections.LIST[PROGRAM]
+    // The processes that haven't exited and aren't running, in the order that they next run.
+    _started: Collections.LIST[PROCESS]
 
-    // The programs that are to be ended before any program next runs.
-    _stopping: Collections.QUEUE[PROGRAM]
+    // The processes that are to be terminated before any process next runs.
+    _terminating: Collections.QUEUE[PROCESS]
 
-    // How many milliseconds are left of the running program's turn, or 0 if no program is running or its turn is
-    // over.
-    _turn: word
+    // How many milliseconds are left of the running process's time slice, or 0 if no process is running or its time
+    // slice is over.
+    _slice_left: word
 
-    /// Prepares to run programs. Call this once.
+    /// Prepares to run processes. Call this once.
     ///
     /// - tables: the kernel's page tables
     open(tables: Machine.PageTables) is
         kernel_tables = tables
-        _started = Collections.LIST[PROGRAM]()
-        _stopping = Collections.QUEUE[PROGRAM]()
+        _started = Collections.LIST[PROCESS]()
+        _terminating = Collections.QUEUE[PROCESS]()
         Machine.calls_on()
     si
 
-    /// Starts a program from an executable, and runs programs until it ends. It doesn't get any arguments, and has
+    /// Starts a process from an executable, and runs processes until it exits. It doesn't get any arguments, and has
     /// the default limits.
     ///
     /// - file: the executable
     /// - handles: the things that it is given handles for, and their names
-    run(file: FILE, handles: Collections.Iterable[(name: string, thing: Messages.Thing)]) -> Ending => wait_for(start(file, [], LIMITS(), handles))
+    run(file: FILE, handles: Collections.Iterable[(name: string, thing: Messages.Thing)]) -> ExitStatus => wait_for(start(file, [], LIMITS(), handles))
 
-    /// Starts a program from an executable, and returns it. It runs the next time that the kernel waits. If it can't
-    /// be started, the program that this returns has already ended, with REFUSED.
+    /// Starts a process from an executable, and returns it. It runs the next time that the kernel waits. If it can't be
+    /// started, the process that this returns has already exited, with REFUSED.
     ///
     /// - file: the executable
-    /// - arguments: what the program finds in `Program.arguments`
+    /// - arguments: what the process finds in `Program.arguments`
     /// - limits: what it can use
     /// - handles: the things that it is given handles for, and their names
     start(
         file: FILE, arguments: Collections.Iterable[string], limits: LIMITS,
         handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
-    ) -> PROGRAM is
+    ) -> PROCESS is
         let bytes = Arguments.encode(arguments)
         let held = if bytes.count == 0 then 0w else Memory.take_run(word(bytes.count)) fi
 
@@ -487,22 +487,22 @@ namespace Programs is
 
             Arguments.put(bytes, held)
 
-            let program = load(file, held, word(bytes.count), limits)
+            let process = load(file, held, word(bytes.count), limits)
 
             for (name, thing) in handles do
-                program.give(name, thing)
+                process.give(name, thing)
             od
 
-            begin(program)
+            begin(process)
 
-            return program
+            return process
         catch e: Executable.EXCEPTION
-            let program = PROGRAM(kernel_tables.for_program(), limits)
+            let process = PROCESS(kernel_tables.for_process(), limits)
 
-            program.ending = Ending.REFUSED(e.message)
-            program.release()
+            process.exit_status = ExitStatus.REFUSED(e.message)
+            process.release()
 
-            return program
+            return process
         finally
             if held != 0w then
                 Memory.give_back_run(held, word(bytes.count))
@@ -510,18 +510,18 @@ namespace Programs is
         yrt
     si
 
-    /// Adds a program from `load` to those that take turns to run.
-    begin(program: PROGRAM) is _started.add(program) si
+    /// Adds a process from `load` to those that the scheduler runs.
+    begin(process: PROCESS) is _started.add(process) si
 
-    /// Makes a program from an executable. It doesn't run until it is passed to `begin`. Throws an
+    /// Makes a process from an executable. It doesn't run until it is passed to `begin`. Throws an
     /// `Executable.EXCEPTION` if it can't be run.
     ///
-    /// - file: the executable, which can be in the running program's memory
-    /// - arguments: the address of the program's encoded arguments. The program gets a copy
+    /// - file: the executable, which can be in the running process's memory
+    /// - arguments: the address of the process's encoded arguments. The process gets a copy
     /// - length: their length in bytes
     /// - limits: what it can use
-    load(file: FILE, arguments: word, length: word, limits: LIMITS) -> PROGRAM is
-        let program = PROGRAM(kernel_tables.for_program(), limits)
+    load(file: FILE, arguments: word, length: word, limits: LIMITS) -> PROCESS is
+        let process = PROCESS(kernel_tables.for_process(), limits)
         let is_loaded mut = false
 
         try
@@ -529,52 +529,52 @@ namespace Programs is
                 throw Executable.EXCEPTION("its arguments are too long")
             fi
 
-            let start = Executable.load(program, file.address, file.length)
+            let start = Executable.load(process, file.address, file.length)
 
-            if program.add(STACK_START, STACK_SIZE, Machine.Access.PROGRAM_READ_WRITE) == 0w then
+            if process.add(STACK_START, STACK_SIZE, Machine.Access.USER_READ_WRITE) == 0w then
                 throw Executable.EXCEPTION("there isn't enough memory")
             fi
 
-            // The program can free this memory like any other.
-            let at = if length == 0w then 0w else program.next fi
+            // The process can free this memory like any other.
+            let at = if length == 0w then 0w else process.next fi
 
             if length > 0w then
-                let held = program.add(at, length, Machine.Access.PROGRAM_READ_WRITE)
+                let held = process.add(at, length, Machine.Access.USER_READ_WRITE)
 
                 if held == 0w then
                     throw Executable.EXCEPTION("there isn't enough memory")
                 fi
 
-                program.next = at + (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+                process.next = at + (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
                 Machine.copy(arguments, held, length)
             fi
 
-            program.state = Memory.take_page()
+            process.state = Memory.take_page()
 
             // The stack starts 8 bytes below a multiple of 16, as it does in a function that has just been called.
-            Machine.new_program_state(program.state, start, STACK_END - 8w, at, length, program.thread)
+            Machine.new_process_state(process.state, start, STACK_END - 8w, at, length, process.thread)
             is_loaded = true
         finally
             if !is_loaded then
-                program.release()
+                process.release()
             fi
         yrt
 
-        program
+        process
     si
 
-    /// Runs programs until `program` has ended, and returns how it ended.
-    wait_for(program: PROGRAM) -> Ending is
-        while !program.ending? do
+    /// Runs processes until `process` has exited, and returns its exit status.
+    wait_for(process: PROCESS) -> ExitStatus is
+        while !process.exit_status? do
             _run_next()
         od
 
-        _stop_those()
+        _terminate_those()
 
-        program.ending!
+        process.exit_status!
     si
 
-    /// Runs programs for at least `milliseconds`.
+    /// Runs processes for at least `milliseconds`.
     run_for(milliseconds: word) is
         let end = Clock.milliseconds + milliseconds
 
@@ -583,38 +583,39 @@ namespace Programs is
         od
     si
 
-    /// Ends a program at once, if it hasn't already ended. Call this only while no program is running.
-    stop(program: PROGRAM) is
-        stop_soon(program)
-        _stop_those()
+    /// Terminates a process at once, if it hasn't already exited. Call this only while no process is running.
+    terminate(process: PROCESS) is
+        terminate_soon(process)
+        _terminate_those()
     si
 
-    /// Marks a program to be ended before any program next runs. If it has already ended, this doesn't do anything.
-    /// It isn't ended at once, because ending it closes its handles, which can end the programs that it started, and
-    /// those that they started. Calling into each one could overflow the kernel's stack, so they wait in a queue.
-    stop_soon(program: PROGRAM) is
-        if !program.ending? then
-            _stopping.enqueue(program)
+    /// Queues a process to be terminated before any process next runs. If it has already exited, this doesn't do
+    /// anything. It isn't terminated at once, because that closes its handles, which can terminate the processes that
+    /// it started, and those that they started. Calling into each one could overflow the kernel's stack, so they wait in
+    /// a queue.
+    terminate_soon(process: PROCESS) is
+        if !process.exit_status? then
+            _terminating.enqueue(process)
         fi
     si
 
-    // Ends the programs that `stop_soon` queued.
-    _stop_those() is
-        while _stopping.count > 0 do
-            let program = _stopping.dequeue()
+    // Terminates the processes that `terminate_soon` queued.
+    _terminate_those() is
+        while _terminating.count > 0 do
+            let process = _terminating.dequeue()
 
-            if !program.ending? then
-                program.ending = Ending.STOPPED
-                _started.remove(program)
-                program.release()
+            if !process.exit_status? then
+                process.exit_status = ExitStatus.TERMINATED
+                _started.remove(process)
+                process.release()
             fi
         od
     si
 
-    // Sends the events for bytes and interrupts that have arrived, then runs the next program that can run for one
-    // turn. If no program can run, it waits for an interrupt.
+    // Sends the events for bytes and interrupts that have arrived, then runs the next process that can run for one
+    // time slice. If no process can run, it waits for an interrupt.
     _run_next() is
-        _stop_those()
+        _terminate_those()
         Serial.tell()
         Keyboard.tell()
         Mouse.tell()
@@ -623,16 +624,16 @@ namespace Programs is
         let now = Clock.milliseconds
 
         for i in 0.._started.count do
-            let program = _started[i]
+            let process = _started[i]
 
-            if program.ready_at <= now then
+            if process.ready_at <= now then
                 _started.remove_at(i)
-                _run(program)
+                _run(process)
 
-                if program.ending? then
-                    program.release()
+                if process.exit_status? then
+                    process.release()
                 else
-                    _started.add(program)
+                    _started.add(process)
                 fi
 
                 return
@@ -642,136 +643,136 @@ namespace Programs is
         Machine.wait()
     si
 
-    // Runs a program until its turn is over, or until it stops for another reason.
-    _run(program: PROGRAM) is
+    // Runs a process until its time slice is over, or until it stops for another reason.
+    _run(process: PROCESS) is
         let from = Clock.microseconds
 
-        _current = program
-        null_handler = program.null_handler
-        Marks.running = program.mark
-        _turn = TURN
-        program.tables.activate()
+        _current = process
+        null_handler = process.null_handler
+        Checkpoints.running = process.checkpoint
+        _slice_left = TIME_SLICE
+        process.tables.activate()
 
-        if program.buffer != 0w then
-            let is_told = Messages.receive(program, program.buffer)
+        if process.buffer != 0w then
+            let is_told = Messages.receive(process, process.buffer)
 
-            program.buffer = 0w
-            Machine.set_program_result(program.state, if is_told then 1w else 0w fi)
+            process.buffer = 0w
+            Machine.set_system_call_result(process.state, if is_told then 1w else 0w fi)
         fi
 
-        Machine.enter_program(program.state)
+        Machine.enter_user_mode(process.state)
         kernel_tables.activate()
-        _turn = 0w
-        Marks.running = null
-        program.null_handler = null_handler
-        program.turns = program.turns + 1w
-        program.time = program.time + Clock.microseconds - from
+        _slice_left = 0w
+        Checkpoints.running = null
+        process.null_handler = null_handler
+        process.slices = process.slices + 1w
+        process.time = process.time + Clock.microseconds - from
 
-        if !program.ending? /\ program.limits.time != 0w /\ program.time > program.limits.time * 1000w then
-            _report("stopped", "it ran for longer than it is allowed to", Machine.program_place(program.state))
-            _end(Ending.STOPPED)
-        elif let mark = program.mark /\ mark.is_late /\ program.goes_back == 0w then
-            _report("went back", "it ran for longer than it was to", Machine.program_place(program.state))
-            program.goes_back = Marks.OUT_OF_TIME
+        if !process.exit_status? /\ process.limits.time != 0w /\ process.time > process.limits.time * 1000w then
+            _report("terminated", "it used more CPU time than its limit", Machine.process_place(process.state))
+            _end(ExitStatus.TERMINATED)
+        elif let checkpoint = process.checkpoint /\ checkpoint.is_late /\ process.rolls_back_for == 0w then
+            _report("rolled back", "it used more CPU time than its checkpoint allows", Machine.process_place(process.state))
+            process.rolls_back_for = Checkpoints.OUT_OF_TIME
         fi
 
         _current = null
 
-        if !program.ending? then
-            _finish(program)
+        if !process.exit_status? then
+            _finish(process)
         fi
     si
 
-    // Does what a program asked for that can't be done while it is running: making a mark, or going back to it.
-    _finish(program: PROGRAM) is
-        let asked = program.asked
+    // Does what a process asked for that can't be done while it is running: making a checkpoint, or rolling back to it.
+    _finish(process: PROCESS) is
+        let asked = process.asked
 
-        program.asked = Marks.NOTHING
+        process.asked = Checkpoints.NOTHING
 
-        if program.goes_back != 0w then
-            let reason = program.goes_back
+        if process.rolls_back_for != 0w then
+            let reason = process.rolls_back_for
 
-            program.goes_back = 0w
-            program.mark!.go_back(reason)
-        elif asked == Marks.MARK_IT then
-            Marks.mark(program, program.asked_for)
+            process.rolls_back_for = 0w
+            process.checkpoint!.roll_back(reason)
+        elif asked == Checkpoints.CREATE then
+            Checkpoints.create(process, process.asked_for)
         fi
     si
 
-    /// Counts a millisecond of the running program's turn, and ends the turn if that was the last. The timer's
+    /// Counts a millisecond of the running process's time slice, and ends it if that was the last. The timer's
     /// interrupt calls this, so it must not allocate.
     tick() is
-        if _turn > 0w then
-            _turn = _turn - 1w
+        if _slice_left > 0w then
+            _slice_left = _slice_left - 1w
 
-            if _turn == 0w then
-                Machine.leave_program()
+            if _slice_left == 0w then
+                Machine.leave_user_mode()
             fi
         fi
     si
 
-    /// Ends the running program's turn, if there is one, so that a program that has something to do can run.
-    /// Interrupts call this, so it must not allocate.
-    give_way() is
-        if _turn > 0w then
-            _turn = 0w
-            Machine.leave_program()
+    /// Ends the running process's time slice, if there is one, so that a process that has something to do can
+    /// run. Interrupts call this, so it must not allocate.
+    preempt() is
+        if _slice_left > 0w then
+            _slice_left = 0w
+            Machine.leave_user_mode()
         fi
     si
 
-    /// Whether the running program handles null references itself, and there is room on its stack to call the code
+    /// Whether the running process handles null references itself, and there is room on its stack to call the code
     /// that does.
     ///
     /// - slot: the address on its stack that the return address would go at
     can_throw(slot: word) -> bool =>
         null_handler != 0w /\ slot % 8w == 0w /\ slot >= STACK_START /\ slot < STACK_END
 
-    /// The address of the code that runs when the running program uses a null reference, or 0. It is here, and not
-    /// only in the program, because the fault handler uses it. The fault handler mustn't use an object, because the
+    /// The address of the code that runs when the running process uses a null reference, or 0. It is here, and not
+    /// only in the process, because the fault handler uses it. The fault handler mustn't use an object, because the
     /// reference to that could be null.
     null_handler: word
 
-    /// Whether an address is in the 64 KB below a program's stack. A fault there usually means that the stack grew
+    /// Whether an address is in the 64 KB below a process's stack. A fault there usually means that the stack grew
     /// too large.
     is_below_stack(address: word) -> bool => address < STACK_START /\ address >= STACK_START - 0x1_0000w
 
-    /// Ends the running program for something that it did, once the kernel has finished what it is doing for it, and
-    /// reports why. If the program can go back to its mark, it goes back instead of ending.
+    /// Terminates the running process for something that it did, once the kernel has finished what it is doing for it,
+    /// and reports why. If the process can roll back to its checkpoint, it rolls back instead of being terminated.
     ///
     /// - why: the reason, for the report
-    /// - place: the address in the program where it happened
-    stop_for(why: string, place: word) is
-        if can_go_back then
-            _report("went back", why, place)
-            go_back(Marks.FAULTED)
+    /// - place: the address in the process where it happened
+    terminate_for(why: string, place: word) is
+        if can_roll_back then
+            _report("rolled back", why, place)
+            roll_back(Checkpoints.FAULTED)
         else
-            _report("stopped", why, place)
-            _end(Ending.STOPPED)
+            _report("terminated", why, place)
+            _end(ExitStatus.TERMINATED)
         fi
     si
 
-    /// Whether the running program has a mark that it can go back to.
-    can_go_back: bool => if let mark = Marks.running then mark.is_active else false fi
+    /// Whether the running process has a checkpoint that it can roll back to.
+    can_roll_back: bool => if let checkpoint = Checkpoints.running then checkpoint.is_active else false fi
 
-    /// Makes the running program go back to its mark, once the kernel has finished what it is doing for it. `reason`
-    /// is what the kernel call that made the mark returns.
-    go_back(reason: word) is
-        _current!.goes_back = reason
-        Machine.leave_program()
+    /// Makes the running process roll back to its checkpoint, once the kernel has finished what it is doing for it.
+    /// `reason` is what the system call that made the checkpoint returns.
+    roll_back(reason: word) is
+        _current!.rolls_back_for = reason
+        Machine.leave_user_mode()
     si
 
-    // Writes what happened to the running program, and where, to the serial port.
+    // Writes what happened to the running process, and where, to the serial port.
     _report(what: string, why: string, place: word) is
         Console.write_line("")
-        Console.write("program ")
+        Console.write("process ")
         Console.write(what)
         Console.write(": ")
         Console.write_line(why)
         Console.write("  at ")
 
-        if place >= Machine.PROGRAMS_START /\ place < HEAP_START then
+        if place >= Machine.USER_START /\ place < HEAP_START then
             Console.write("program+")
-            Console.write_address(place - Machine.PROGRAMS_START)
+            Console.write_address(place - Machine.USER_START)
         else
             Console.write_address(place)
         fi
@@ -779,35 +780,35 @@ namespace Programs is
         Console.write_line("")
     si
 
-    // Ends the running program, once the kernel has finished what it is doing for it.
-    _end(ending: Ending) is
-        _current!.ending = ending
-        Machine.leave_program()
+    // Terminates the running process, once the kernel has finished what it is doing for it.
+    _end(exit_status: ExitStatus) is
+        _current!.exit_status = exit_status
+        Machine.leave_user_mode()
     si
 
-    /// Stops the running program for at least `milliseconds`, or until it gets an event that it is waiting for. If
+    /// Blocks the running process for at least `milliseconds`, or until it gets an event that it is waiting for. If
     /// `milliseconds` is negative, only an event makes it run again.
-    pause(milliseconds: word) is
+    block(milliseconds: word) is
         let now = Clock.milliseconds
         let until = now + milliseconds
 
         _current!.ready_at = if milliseconds >= 0w /\ until >= now then until else 0x7FFF_FFFF_FFFF_FFFFw fi
-        Machine.leave_program()
+        Machine.leave_user_mode()
     si
 
-    /// How many programs haven't ended. This doesn't include the one that is running.
+    /// How many processes haven't exited. This doesn't include the one that is running.
     count: int => _started.count
 
-    /// The program that is running. There has to be one.
-    current: PROGRAM => _current!
+    /// The process that is running. There has to be one.
+    current: PROCESS => _current!
 
-    /// Ends the running program with a status, because it asked to. If it can go back to its mark, it goes back
-    /// instead.
+    /// Terminates the running process with a status, because it asked to. If it can roll back to its checkpoint, it
+    /// rolls back instead.
     end(status: int) is
-        if can_go_back then
-            go_back(Marks.EXITED | (word(status) & 0xFFFF_FFFFw))
+        if can_roll_back then
+            roll_back(Checkpoints.EXITED | (word(status) & 0xFFFF_FFFFw))
         else
-            _end(Ending.EXITED(status))
+            _end(ExitStatus.EXITED(status))
         fi
     si
 si

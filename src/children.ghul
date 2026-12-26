@@ -1,24 +1,24 @@
-// Programs that are started by other programs. The memory and time that a new program can use are taken from the
-// program that starts it, so a program can't get more by starting others. The new program runs until it ends, until
-// the program that started it ends, or until that program closes its handle.
+// Processes that are started by other processes. The memory and time that a new process can use are taken from the
+// process that starts it, so a process can't get more by starting others. The new process runs until it exits, until
+// the process that started it exits, or until that process closes its handle.
 namespace Children is
     use Ghul.Interop.read
     use Ghul.Interop.write
-    use Programs.PROGRAM
+    use Processes.PROCESS
 
-    /// The most bytes that the names of a new program's handles can take, with the zero byte after each.
+    /// The most bytes that the names of a new process's handles can take, with the zero byte after each.
     LONGEST_NAMES: word => 0x400w
 
-    // What the ENDING kernel call returns. EXITED has the exit status in its low 32 bits.
+    // What the EXIT_STATUS system call returns. EXITED has the exit status in its low 32 bits.
     IS_RUNNING: word => -1w
     EXITED: word => 0x1_0000_0000w
-    WAS_STOPPED: word => 0x2_0000_0000w
+    WAS_TERMINATED: word => 0x2_0000_0000w
 
-    /// The right to stop a program, and to find out how it ended.
+    /// The right to terminate a process, and to find out its exit status.
     ///
-    /// - program: the program that was started
-    /// - owner: the program that started it
-    class CHILD(program: PROGRAM, owner: PROGRAM): Messages.Thing is
+    /// - process: the process that was started
+    /// - owner: the process that started it
+    class CHILD(process: PROCESS, owner: PROCESS): Messages.Thing is
         super()
 
         /// The handle that the owner has for this.
@@ -28,12 +28,12 @@ namespace Children is
 
         can_pass: bool => false
 
-        /// How the program ended: IS_RUNNING if it hasn't, WAS_STOPPED, or EXITED combined with its exit status.
-        ending: word =>
-            if let how = program.ending then
+        /// How the process exited: IS_RUNNING if it hasn't, WAS_TERMINATED, or EXITED combined with its exit status.
+        exit_status: word =>
+            if let how = process.exit_status then
                 case how
-                when e: Programs.Ending.EXITED then EXITED | (word(e.status) & 0xFFFF_FFFFw)
-                else WAS_STOPPED
+                when e: Processes.ExitStatus.EXITED then EXITED | (word(e.status) & 0xFFFF_FFFFw)
+                else WAS_TERMINATED
                 esac
             else
                 IS_RUNNING
@@ -41,23 +41,23 @@ namespace Children is
 
         close() is
             _is_closed = true
-            Programs.stop_soon(program)
+            Processes.terminate_soon(process)
         si
 
-        /// Called once, when the program has ended and the kernel has freed its memory. It gives the memory, and any
-        /// time that the program didn't use, back to the owner. It then sends the owner an ENDED event, unless the
-        /// owner has closed its handle. If the owner has ended too, this doesn't do anything.
+        /// Called once, when the process has exited and the kernel has freed its memory. It gives the memory, and any
+        /// time that the process didn't use, back to the owner. It then sends the owner an ENDED event, unless the
+        /// owner has closed its handle. If the owner has exited too, this doesn't do anything.
         ended() is
-            if owner.ending? then
+            if owner.exit_status? then
                 return
             fi
 
-            owner.used = owner.used - program.limits.memory
+            owner.used = owner.used - process.limits.memory
 
             // What it didn't use of its time.
             if owner.limits.time != 0w then
-                // The time that the program didn't use.
-                let left = program.limits.time * 1000w - program.time
+                // The time that the process didn't use.
+                let left = process.limits.time * 1000w - process.time
 
                 owner.time = owner.time - (if left > 0w then left else 0w fi)
             fi
@@ -68,18 +68,18 @@ namespace Children is
         si
     si
 
-    /// Starts a program for the running program. Returns a handle for it, or 0 and the reason that it couldn't be
+    /// Starts a process for the running process. Returns a handle for it, or 0 and the reason that it couldn't be
     /// started.
     ///
-    /// - owner: the running program
+    /// - owner: the running process
     /// - what: the address of ten words in its memory:
     ///   - words 0 and 1: the address and length of the executable
-    ///   - words 2 and 3: the address and length of the bytes for the new program's arguments
+    ///   - words 2 and 3: the address and length of the bytes for the new process's arguments
     ///   - words 4 and 5: the most memory it can use, in bytes, and the most time, in milliseconds, or 0 for no limit
     ///   - words 6 and 7: the address and length of the names of its handles, with a zero byte after each name
     ///   - words 8 and 9: the address of the handles, and how many there are
-    start(owner: PROGRAM, what: word) -> (handle: word, why: string) is
-        let limits = Programs.LIMITS(read[word](what, 32), read[word](what, 40))
+    start(owner: PROCESS, what: word) -> (handle: word, why: string) is
+        let limits = Processes.LIMITS(read[word](what, 32), read[word](what, 40))
         let names = _names(read[word](what, 48), read[word](what, 56))
         let handles = read[word](what, 64)
         let count = int(read[word](what, 72))
@@ -110,8 +110,8 @@ namespace Children is
         fi
 
         try
-            let program = Programs.load(Programs.FILE(read[word](what, 0), read[word](what, 8)), read[word](what, 16), read[word](what, 24), limits)
-            let child = CHILD(program, owner)
+            let process = Processes.load(Processes.FILE(read[word](what, 0), read[word](what, 8)), read[word](what, 16), read[word](what, 24), limits)
+            let child = CHILD(process, owner)
 
             for i in 0..count do
                 let thing = things[i].for_child()
@@ -120,7 +120,7 @@ namespace Children is
                     owner.handles.remove(read[word](handles, i * 8))
                 fi
 
-                program.give(names[i], thing)
+                process.give(names[i], thing)
             od
 
             owner.used = owner.used + limits.memory
@@ -129,9 +129,9 @@ namespace Children is
                 owner.time = owner.time + limits.time * 1000w
             fi
 
-            program.child = child
+            process.child = child
             child.handle = owner.handles.add(child)
-            Programs.begin(program)
+            Processes.begin(process)
 
             return (child.handle, "")
         catch e: Executable.EXCEPTION
@@ -158,7 +158,7 @@ namespace Children is
         result
     si
 
-    /// Writes the reason that something failed to the running program's memory as UTF-8, and returns how many bytes
+    /// Writes the reason that something failed to the running process's memory as UTF-8, and returns how many bytes
     /// it wrote. It cuts off a reason that is too long.
     ///
     /// - address: where to write it

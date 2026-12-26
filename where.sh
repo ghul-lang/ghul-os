@@ -6,7 +6,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${OUT:-$here/out}"
 names=()
 program_names=()
-PROGRAMS_START=0x8000000000
+USER_START=0x8000000000
 
 while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" =~ (image|program)\+(0x[0-9a-f]+) ]]; then
@@ -19,7 +19,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         else
             [[ ${#program_names[@]} != 0 ]] || mapfile -t program_names < <(nm -n --defined-only "$out/program/program.elf" 2>/dev/null | grep -i ' t ')
             entries=("${program_names[@]}")
-            place=$((place + PROGRAMS_START))
+            place=$((place + USER_START))
         fi
 
         for entry in "${entries[@]}"; do

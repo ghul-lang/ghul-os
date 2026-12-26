@@ -1,0 +1,64 @@
+// Measures how long it takes to make a checkpoint, to write to pages after it, and to roll back. This isn't a test. Run
+// it with KVM:
+//
+// RUN=tests/time-checkpoints PROGRAM=tests/kernels/program ./build.sh && KVM=1 MEMORY=1024 TIMEOUT=120 ./run.sh
+use default
+use Ghul.Interop.write
+use Checkpoints.Return
+
+entry() is
+    for megabytes in [50, 260] do
+        let count = megabytes * 256
+        let block = SystemCalls.take_memory(word(count) * Memory.PAGE)
+
+        write_pages(block, count)
+
+        let start = SystemCalls.milliseconds()
+
+        Checkpoints.create(0w)
+        write_line("{megabytes} MB more: the first checkpoint took {SystemCalls.milliseconds() - start} ms")
+        Checkpoints.commit()
+        write_pages(block, count)
+
+        let written = SystemCalls.milliseconds()
+
+        write_pages(block, count)
+        write_line("  writing {count} pages without a checkpoint took {SystemCalls.milliseconds() - written} ms")
+        Checkpoints.create(0w)
+
+        for pages in [0, 100, 5_000, 12_800] do
+            time(block, pages, if pages < 5_000 then 1000 else 20 fi)
+        od
+
+        // Keep what this wrote, so that the next size starts without a checkpoint.
+        Checkpoints.commit()
+    od
+si
+
+time(block: word, pages: int, times: int) is
+    let start = SystemCalls.milliseconds()
+    let writing mut = 0
+
+    for i in 0..times do
+        case Checkpoints.create(0w)
+        when m: Return.CREATED then
+            let from = SystemCalls.milliseconds()
+
+            write_pages(block, pages)
+            Checkpoints.roll_back(int(SystemCalls.milliseconds() - from))
+        when asked: Return.ASKED then
+            writing = writing + asked.value
+        else
+        esac
+    od
+
+    let all = SystemCalls.milliseconds() - start
+
+    write_line("  {pages} pages, {times} times: {all * 1000w / word(times)} µs each, of which writing them took {writing * 1000 / times} µs")
+si
+
+write_pages(block: word, count: int) is
+    for i in 0..count do
+        write(block + word(i) * Memory.PAGE, 8, i)
+    od
+si

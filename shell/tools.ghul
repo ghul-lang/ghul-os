@@ -40,7 +40,7 @@ namespace Shell is
         was_interrupted: bool public
 
         // The program that is running, or null.
-        _running: Programs.PROGRAM?
+        _running: Processes.PROCESS?
 
         _path_of(name: string) -> string => "{DIRECTORY}/{name}"
 
@@ -80,7 +80,7 @@ namespace Shell is
         /// Stops the program that is running, if there is one.
         interrupt() is
             was_interrupted = true
-            _running?.stop()
+            _running?.terminate()
         si
 
         /// Runs a program until it ends. Returns what went wrong, or null.
@@ -93,8 +93,8 @@ namespace Shell is
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[string?] is
             return case await begin(path, arguments, uses, more)
-            when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then failed.error.why
-            when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then
+            when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then failed.error.why
+            when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then
                 await _wait(ok.value)
             esac
         si
@@ -103,25 +103,25 @@ namespace Shell is
         /// null.
         run_beside(name: string, arguments: Collections.Iterable[string], uses: USES) -> Future[string?] is
             return case await begin(_path_of(name), arguments, uses, [])
-            when failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] then failed.error.why
-            when ok: Result.OK[Programs.PROGRAM, Programs.Refusal] then _problem(await ok.value.wait())
+            when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then failed.error.why
+            when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then _problem(await ok.value.wait())
             esac
         si
 
-        _wait(program: Programs.PROGRAM) -> Future[string?] is
-            _running = program
+        _wait(process: Processes.PROCESS) -> Future[string?] is
+            _running = process
 
-            let ending = await program.wait()
+            let exit_status = await process.wait()
 
             _running = null
 
-            return _problem(ending)
+            return _problem(exit_status)
         si
 
-        _problem(ending: Programs.Ending) -> string? is
-            return case ending
-            when e: Programs.Ending.EXITED then if e.status == 0 then null else "exited with status {e.status}" fi
-            when s: Programs.Ending.STOPPED then "was terminated"
+        _problem(exit_status: Processes.ExitStatus) -> string? is
+            return case exit_status
+            when e: Processes.ExitStatus.EXITED then if e.status == 0 then null else "exited with status {e.status}" fi
+            when s: Processes.ExitStatus.TERMINATED then "was terminated"
             esac
         si
 
@@ -130,11 +130,11 @@ namespace Shell is
         /// - more: services to give to the program besides the console and the files, with their names
         begin(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
-        ) -> Future[Result[Programs.PROGRAM, Programs.Refusal]] is
+        ) -> Future[Result[Processes.PROCESS, Processes.Refusal]] is
             let loaded = await FileSystems.load(files, path)
 
-            if let failed: Result.ERROR[Programs.FILE, Error] = loaded then
-                return Result.ERROR(Programs.Refusal("can't be read: {failed.error}"))
+            if let failed: Result.ERROR[Processes.FILE, Error] = loaded then
+                return Result.ERROR(Processes.Refusal("can't be read: {failed.error}"))
             fi
 
             let file = loaded!
@@ -144,24 +144,24 @@ namespace Shell is
                 let shared = await files.share(uses.directory, uses.can_write)
 
                 if let failed: Result.ERROR[SERVICE, Error] = shared then
-                    return Result.ERROR(Programs.Refusal("can't have the files: {failed.error}"))
+                    return Result.ERROR(Processes.Refusal("can't have the files: {failed.error}"))
                 fi
 
                 let left = Memory.allowed() - OWN_MEMORY
 
                 if left <= 0w then
-                    return Result.ERROR(Programs.Refusal("wasn't started: the shell has too little memory left"))
+                    return Result.ERROR(Processes.Refusal("wasn't started: the shell has too little memory left"))
                 fi
 
-                let limits = Programs.LIMITS(if left < uses.memory then left else uses.memory fi, uses.milliseconds)
+                let limits = Processes.LIMITS(if left < uses.memory then left else uses.memory fi, uses.milliseconds)
                 let services = LIST[(name: string, service: SERVICE)]([(name = "console", service = uses.console), (name = "files", service = shared!)])
 
                 services.add_range(more)
 
-                let started = Programs.start(file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)]())
+                let started = Processes.start(file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)]())
 
-                if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = started then
-                    return Result.ERROR(Programs.Refusal("wasn't started: {failed.error.why}"))
+                if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = started then
+                    return Result.ERROR(Processes.Refusal("wasn't started: {failed.error.why}"))
                 fi
 
                 return started

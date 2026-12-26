@@ -52,7 +52,7 @@ library_set_error:
 "$ghul_host_wall_clock_milliseconds":
     jmp     host_date
 
-# The path of the program's own file. A program isn't given this, so it returns 0.
+# The path of the process's own file. A process isn't given this, so it returns 0.
 .globl "$ghul_host_process_path"
 "$ghul_host_process_path":
     xor     %eax, %eax
@@ -64,13 +64,13 @@ chmod:
     xor     %eax, %eax
     ret
 
-# This doesn't do anything. What a program writes is shown when it next waits, or when it ends.
+# This doesn't do anything. What a process writes is shown when it next waits, or when it exits.
 .globl "$ghul_host_flush"
 "$ghul_host_flush":
     ret
 
-# The first returns 0, because the program doesn't know how much memory it is using. The second doesn't do anything,
-# because the collector doesn't run while the program is idle.
+# The first returns 0, because the process doesn't know how much memory it is using. The second doesn't do anything,
+# because the collector doesn't run while the process is idle.
 .globl "$ghul_host_working_set_bytes"
 .globl "$ghul_host_gc_collect_when_idle"
 "$ghul_host_working_set_bytes":
@@ -79,8 +79,8 @@ chmod:
     xor     %eax, %eax
     ret
 
-# These functions don't exist here. Each stops the program, with a message that names the function. They are weak
-# symbols, so that a program can define its own.
+# These functions don't exist here. Each terminates the process, with a message that names the function. They are weak
+# symbols, so that a process can define its own.
 .irp name, fork, execv, waitpid, strdup, $ghul_host_process_begin, $ghul_host_process_add_argument, $ghul_host_process_run, $ghul_host_process_output, $ghul_host_process_error, $ghul_host_process_failure, $ghul_host_stdin_peek, $ghul_host_stdin_read, $ghul_host_stdin_read_line, $ghul_host_stdin_wait, $ghul_host_stdin_pending
 .section .rodata
 9:  .asciz  "the program used \name, which there isn't here"

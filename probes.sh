@@ -10,7 +10,7 @@ probe() {
     mkdir -p "$out"
 
     if OUT="$out" PROGRAM="$here/probes/$name" "$here/build.sh" > "$out/build.log" 2>&1; then
-        printf '%s: %s\n' "$name" "$(OUT="$out" "$here/run.sh" 2>&1 | tr -d '\r' | grep -E '^(probe|kernel stopped|run):' | tr '\n' ' ')"
+        printf '%s: %s\n' "$name" "$(OUT="$out" "$here/run.sh" 2>&1 | tr -d '\r' | grep -E '^(probe|kernel panic|run):' | tr '\n' ' ')"
     else
         missing="$(sed -n "s/.*undefined reference to \`\(.*\)'/\1/p" "$out/build.log" | sort -u | tr '\n' ' ')"
         printf '%s lacks: %s\n' "$name" "${missing:-$(grep -m1 error "$out/build.log")}"

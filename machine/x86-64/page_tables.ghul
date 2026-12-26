@@ -43,7 +43,7 @@ namespace Machine.X86_64 is
     /// One set of page tables.
     class PAGE_TABLES: PageTables is
         // Flags of an entry: it is used, it can be written, the processor doesn't cache it, writes to it are
-        // combined, it maps 2 MB, and programs can use it.
+        // combined, it maps 2 MB, and processes can use it.
         PRESENT: word static => 1w
         WRITABLE: word static => 2w
         NOT_CACHED: word static => 0x10w
@@ -51,7 +51,7 @@ namespace Machine.X86_64 is
         LARGE: word static => 0x80w
         PROGRAMS: word static => 4w
 
-        // The processor ignores this flag. `protect` sets it on a page that a program could write, when it makes
+        // The processor ignores this flag. `protect` sets it on a page that a process could write, when it makes
         // writing there a fault.
         PROTECTED: word static => 0x200w
 
@@ -80,11 +80,11 @@ namespace Machine.X86_64 is
                 when Access.READ_WRITE then WRITABLE | NOT_EXECUTABLE
                 when Access.EXECUTE then 0w
                 when Access.DEVICE then WRITABLE | NOT_EXECUTABLE | NOT_CACHED
-                when Access.PROGRAM_READ then PROGRAMS | NOT_EXECUTABLE
-                when Access.PROGRAM_READ_WRITE then PROGRAMS | WRITABLE | NOT_EXECUTABLE
-                when Access.PROGRAM_EXECUTE then PROGRAMS
-                when Access.PROGRAM_DEVICE then PROGRAMS | WRITABLE | NOT_EXECUTABLE | NOT_CACHED
-                when Access.PROGRAM_SCREEN then PROGRAMS | WRITABLE | NOT_EXECUTABLE | JOINED
+                when Access.USER_READ then PROGRAMS | NOT_EXECUTABLE
+                when Access.USER_READ_WRITE then PROGRAMS | WRITABLE | NOT_EXECUTABLE
+                when Access.USER_EXECUTE then PROGRAMS
+                when Access.USER_DEVICE then PROGRAMS | WRITABLE | NOT_EXECUTABLE | NOT_CACHED
+                when Access.USER_SCREEN then PROGRAMS | WRITABLE | NOT_EXECUTABLE | JOINED
                 esac)
             let done mut = 0w
 
@@ -116,13 +116,13 @@ namespace Machine.X86_64 is
 
         activate() is _activate(_root) si
 
-        // A program's own memory is all under one entry of the first level. The other entries are the kernel's, and
-        // point to the same tables, so what the kernel maps later is mapped for the program too.
-        for_program() -> PageTables is
+        // A process's own memory is all under one entry of the first level. The other entries are the kernel's, and
+        // point to the same tables, so what the kernel maps later is mapped for the process too.
+        for_process() -> PageTables is
             let result = PAGE_TABLES()
 
             for i in 0..512 do
-                if i != PROGRAM_SLOT then
+                if i != USER_SLOT then
                     write(result._root, i * 8, read[word](_root, i * 8))
                 fi
             od
@@ -130,11 +130,11 @@ namespace Machine.X86_64 is
             result
         si
 
-        // Which entry of the first level has a program's own memory.
-        PROGRAM_SLOT: int static => int(PROGRAMS_START / ROOT_ENTRY)
+        // Which entry of the first level has a process's own memory.
+        USER_SLOT: int static => int(USER_START / ROOT_ENTRY)
 
-        allows_program(address: word, length: word, is_writing: bool) -> bool is
-            if address < PROGRAMS_START \/ address > PROGRAMS_END \/ length < 0w \/ length > PROGRAMS_END - address then
+        allows_user(address: word, length: word, is_writing: bool) -> bool is
+            if address < USER_START \/ address > USER_END \/ length < 0w \/ length > USER_END - address then
                 return false
             fi
 
@@ -247,7 +247,7 @@ namespace Machine.X86_64 is
         si
 
         release() is
-            _release_under(read[word](_root, PROGRAM_SLOT * 8), 3)
+            _release_under(read[word](_root, USER_SLOT * 8), 3)
             Memory.give_back_run(_root, Memory.PAGE)
         si
 
@@ -300,7 +300,7 @@ namespace Machine.X86_64 is
             fi
 
             // The entry in the last level decides what is allowed. PROGRAMS is set here for all of them. It doesn't
-            // let a program use the kernel's memory, because the kernel's entries in the last level don't have it.
+            // let a process use the kernel's memory, because the kernel's entries in the last level don't have it.
             write(slot, 0, table | PRESENT | WRITABLE | PROGRAMS)
 
             table
@@ -316,7 +316,7 @@ namespace Machine is
         X86_64.PAGE_TABLES()
     si
 
-    /// Returns the physical address of the page at `address` if a program can't write to it because of
+    /// Returns the physical address of the page at `address` if a process can't write to it because of
     /// `PageTables.protect`, or 0. `table` is the `root` of the page tables. This must not allocate.
     protected_page(table: word, address: word) -> word is
         let slot = X86_64.last_entry(table, address)
@@ -335,7 +335,7 @@ namespace Machine is
         X86_64._forget(address)
     si
 
-    /// The start and end of the addresses that programs can use.
-    PROGRAMS_START: word => 0x80_0000_0000w
-    PROGRAMS_END: word => 0x100_0000_0000w
+    /// The start and end of the addresses that processes can use.
+    USER_START: word => 0x80_0000_0000w
+    USER_END: word => 0x100_0000_0000w
 si

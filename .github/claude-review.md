@@ -22,11 +22,11 @@ version or releases.
 ## What to watch for here
 
 - **The kernel trusts nothing from a program.** Every address, length, count and
-  handle in a kernel call is checked before it is used, sums that could overflow
+  handle in a system call is checked before it is used, sums that could overflow
   included. A program that gets one wrong is refused or stopped, and the kernel
   carries on.
 - **Nor does a service.** What a caller sends is data that can be wrong in any way.
-- **Every resource belongs to someone.** Memory, handles, calls in flight and lent
+- **Every resource belongs to someone.** Memory, handles, calls in flight and assigned
   devices all go back when a program ends, however it ends.
 - **What an interrupt or the collector reaches doesn't allocate or throw.** The
   names of those functions are in `NO_ALLOCATE` in `build.sh` and `tools.sh`, and
