@@ -32,7 +32,7 @@ cp "$root"/services/{files/files,console/terminal}.ghul "$tree/os/services"
 # Add the library for images, so that a line can make one and show it.
 read_manifest "$root/library/pictures"
 cp -r "${fetched_libraries[1]#*=}/src" "$tree/raster"
-cp "$here/cells/steps.ghul" "$tree/os/shell"
+cp "$here"/cells/{steps,sessions}.ghul "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree"/{os,raster} -type f ! -name '*.ghul' -delete
 rm -rf "${tree:?}"/os/{format,connection}/tests
@@ -58,9 +58,8 @@ as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/s
 cd "$tree"
 {
     # Remove the arguments for the object files, because only the first cell has those, and the address, because the
-    # shell gives each line its own. Turn optimization off, because a line usually runs only once, and optimizing
-    # takes longer than it saves.
-    sed -e '/^--native-input$/,+1d' -e '/^--x86-base$/,+1d' -e '/^--optimise$/{n;s/.*/0/}' arguments
+    # shell gives each line its own.
+    sed -e '/^--native-input$/,+1d' -e '/^--x86-base$/,+1d' arguments
     # Use the same options as `ghul repl`: write the errors as JSON, and keep the value of each line for later lines.
     # Turn off a warning that isn't useful for lines that you try out.
     printf '%s\n' --rtti-roots --json-diagnostics --cell-value cell_value --suppress impure-function-argument

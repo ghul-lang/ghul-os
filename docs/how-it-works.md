@@ -282,14 +282,23 @@ you see its first frame.
 A program can keep temporary files in `/tmp`, which is empty each time that a program starts. That directory is `system/temporary` on the
 disk.
 
-A program doesn't share anything with the lines that you type, so what it defines is gone when it ends. It takes much longer to compile than
-a line, because the compiler has to make the code of the libraries too.
+A program doesn't share anything with the lines that you type, so what it defines is gone when it ends.
+
+`run` uses the compiler that stays running, so it doesn't wait for the libraries to compile. The result only has the program's own code. The
+shell then starts the same program that the lines run in, which has the code of the libraries. That program loads yours and runs it
+(`shell/cells/sessions.ghul`).
+
+For a few programs, the shell has to compile the libraries too, which takes much longer. It does that if your program:
+
+- has a `pure` class, because the compiler doesn't accept one in code that is loaded this way
+- ends with an expression, because the compiler would add code to show its value
+- doesn't have any code to start with
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to the mark
 after each line. Going back takes about 50 ms.
 
-One program runs all the lines (`shell/cells/start.ghul`). It loads each line into itself, so later lines can use the functions, types and
+One program runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
 variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line
 uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the library and the editor from the
 [ghul-cli repository](https://github.com/ghul-lang/ghul-cli) when you build the shell.
@@ -308,7 +317,7 @@ The commands that start with `:` and the search for names come from the same lib
 doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
 starts a second compiler (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and returns answers to questions
 about text without compiling it to a program. It can have 768 MB. If there isn't enough memory for it, the shell says so and goes on without it.
-If `run` needs that memory to compile a program, the shell stops the second compiler, and starts it again when you next need it.
+If `run` needs that memory, the shell stops the second compiler, and starts it again when you next need it.
 
 ## exceptions and faults
 
