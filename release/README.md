@@ -22,5 +22,5 @@ parts have their own:
 
 - the ghūl compiler, on the disk, is under the GNU Affero General Public License, in `licenses/ghul`. It is version COMPILER_VERSION, and its source is
   [ghul-lang/ghul](https://github.com/ghul-lang/ghul/tree/vCOMPILER_VERSION)
-- the Fira Code fonts, in the kernel, are under the SIL Open Font License, in `licenses/fonts`
+- the Fira Code fonts, in the kernel and in ghul-raster on the disk, are under the SIL Open Font License, in `licenses/fonts`
 - the Rosetta Code programs are under the MIT license too, with their own copyright notice, in `licenses/rosetta`
