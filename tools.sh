@@ -122,8 +122,59 @@ find_library() {
     done
 }
 
-# compile_object <directory> <source>...: compiles to program.ll and program.o in the directory, with ghūl's own
-# collector. The code is for any x86-64 processor, because the firmware doesn't turn AVX on.
+# keep_built <file> <function> <argument>...: calls the function to make the file, with a path for the file and then the
+# arguments. The function has to use only the arguments, `library` and the options that are named below.
+#
+# Most of the tests build the same kernels, services and tools. So this keeps each file in out/kept, and copies it from
+# there if it is asked for the same again. The name there is a hash of everything that the file is made from, so a change to
+# any of that makes a new one. If several tests ask for the same at once, one makes it and the others wait. The compiler's
+# output stays beside the file, and so does program.ll.
+#
+# Bash doesn't stop at an error in the function, whatever the script's options are, because of how this calls it. So each
+# command there that can fail has to return.
+keep_built() {
+    local file="$1" key kept item; shift
+
+    # A response file names other files, and the key doesn't have what is in those.
+    for item in "$@"; do
+        [[ "$item" != @* ]] || { "$1" "$file" "${@:2}"; return; }
+    done
+
+    key="$(build_key "$@")" && [[ -n "$key" ]] || return 1
+    kept="$root/out/kept/$key"
+    mkdir -p "$kept" "$(dirname "$file")"
+    touch "$kept"
+    (
+        flock 9
+        # The file gets its name last, so if it is there, it is complete.
+        [[ -e "$kept/built" ]] || { rm -f "$kept"/making* && "$1" "$kept/making" "${@:2}" && mv "$kept/making" "$kept/built"; }
+    ) 9> "$kept/lock" || return 1
+    cp --remove-destination "$kept/built" "$file"
+}
+
+# build_key <function> <argument>...: prints a hash of what the function would use: the tools, this file, the options, and
+# the arguments. For a source, that is its name and contents, because a program can write the place that an exception came
+# from. For an object file it is only the contents, because each test has its own copy.
+build_key() {
+    local item sources=() objects=()
+    for item in "${library[@]}" "$@"; do
+        [[ -f "$item" ]] || continue
+        if [[ "$item" == *.o ]]; then objects+=("$item"); else sources+=("$item"); fi
+    done
+    (
+        set -eo pipefail
+        {
+            stat -L -c '%n %s %Y' "$GHUL_COMPILER" "$GHUL_LLVM" "$GHUL_LINK"
+            printf '%s\n' "${OPTIMISE:-}" "${NO_ALLOCATE:-}" "${NO_ALLOCATE_EXTERNS:-}" "$PROGRAM_BASE" "${library[@]}"
+            for item in "$@"; do [[ "$item" == *.o ]] || printf '%s\n' "$item"; done
+            sha256sum "$root/tools.sh" "${sources[@]}"
+            for item in "${objects[@]}"; do sha256sum < "$item"; done
+        } | sha256sum | cut -d' ' -f1
+    )
+}
+
+# compile_object <directory> <source>...: compiles to program.o in the directory, with ghūl's own collector. The code is for
+# any x86-64 processor, because the firmware doesn't turn AVX on.
 #
 # These variables are options:
 # - NO_ALLOCATE: the names of functions that must not allocate or throw, or call anything that does. The build fails
@@ -132,10 +183,15 @@ find_library() {
 # - LIBRARIES: directories of the sources to compile as libraries. A type with a finalizer has to be in one. The
 #   program's own global names can't be used in them
 compile_object() {
-    local directory="$1"; shift
-    local library name
+    local directory="$1" library; shift
     find_library
+    keep_built "$directory/program.o" make_object "$@"
+}
 
+# make_object <file> <source>...: does the work of compile_object. See keep_built.
+make_object() {
+    local file="$1" directory name; shift
+    directory="$(dirname "$file")"
     "$GHUL_COMPILER" --target native --no-line-tables --llvm-no-link --llvm-collector ghul \
         --llvm-output "$directory/program.ll" -o "$directory/unused" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
         || { cat "$directory/compile.log" >&2; return 1; }
@@ -162,11 +218,11 @@ compile_object() {
     #
     # whole-obj also links the C runtime. --keep keeps the object from before that, which is the one to use. The link
     # needs libghul-scan.a, which is otherwise only added with --collector=ghul.
-    "$GHUL_LLVM" --emit=ll --collector=ghul --cpu=x86-64 "-O${OPTIMISE:-2}" -o "$directory/rooted.ll" "$directory/program.ll"
+    "$GHUL_LLVM" --emit=ll --collector=ghul --cpu=x86-64 "-O${OPTIMISE:-2}" -o "$directory/rooted.ll" "$directory/program.ll" || return 1
     "$GHUL_LLVM" --emit=whole-obj --keep --cpu=x86-64 "-O${OPTIMISE:-2}" --passes=verify -o "$directory/whole.o" "$directory/rooted.ll" \
-        "$(dirname "$GHUL_LLVM")"/../lib/x86_64-unknown-linux-musl/libghul-scan.a
-    mv "$directory/whole.o.o" "$directory/program.o"
+        "$(dirname "$GHUL_LLVM")"/../lib/x86_64-unknown-linux-musl/libghul-scan.a || return 1
     rm -f "$directory/whole.o" "$directory/whole.o.bc" "$directory/rooted.ll"
+    mv "$directory/whole.o.o" "$file"
 }
 
 # compile_without_llvm <directory> <object>... -- <source>...: compiles and links program.elf in the directory, with
@@ -176,15 +232,27 @@ compile_object() {
 # - CELL: the compiler's options for a cell of a session
 # - FILE: a different name for program.elf
 compile_without_llvm() {
-    local directory="$1" library inputs=(); shift
+    local directory="$1" library; shift
+    find_library
+    # The compiler writes files about a cell beside its program, and the next cell needs them. So don't keep cells.
+    if [[ -n "${CELL:-}" ]]; then
+        make_without_llvm "$directory/${FILE:-program.elf}" "$@"
+    else
+        keep_built "$directory/${FILE:-program.elf}" make_without_llvm "$@"
+    fi
+}
+
+# make_without_llvm <file> <object>... -- <source>...: does the work of compile_without_llvm. See keep_built.
+make_without_llvm() {
+    local file="$1" log inputs=(); shift
+    log="$(dirname "$file")/compile.log"
     while [[ "$1" != -- ]]; do inputs+=(--native-input "$1"); shift; done
     shift
-    find_library
 
     "$GHUL_COMPILER" --target native --x86-no-llvm --x86-no-runtime --x86-base "$PROGRAM_BASE" --llvm-collector ghul \
         --no-line-tables --optimise "${OPTIMISE:-2}" \
-        ${CELL:-} "${inputs[@]}" -o "$directory/${FILE:-program.elf}" "${library[@]}" "$@" > "$directory/compile.log" 2>&1 \
-        || { cat "$directory/compile.log" >&2; return 1; }
+        ${CELL:-} "${inputs[@]}" -o "$file" "${library[@]}" "$@" > "$log" 2>&1 \
+        || { cat "$log" >&2; return 1; }
 }
 
 # build_program <directory> <folder, source or assembly>...: builds program.elf in the directory, for the system to
@@ -280,9 +348,13 @@ build_linux() {
     done
     runtime="$(cd "$GHUL_RUNTIME" && pwd)"
     mapfile -t library < <(find "$runtime/ghul-core/src" "$runtime/ghul-runtime/src" -name '*.ghul' | sort)
-    mkdir -p "$(dirname "$file")"
+    keep_built "$file" make_linux --library-source "ghul-runtime@0.0.0=$runtime" "${all[@]}"
+}
 
+# make_linux <file> <argument>...: does the work of build_linux. See keep_built.
+make_linux() {
+    local file="$1"; shift
     PATH="$(dirname "$GHUL_LLVM"):$PATH" "$GHUL_COMPILER" --target native --optimise "${OPTIMISE:-1}" \
-        --library-source "ghul-runtime@0.0.0=$runtime" "${library[@]}" "${all[@]}" -o "$file" > "$file.log" 2>&1 \
+        "${library[@]}" "$@" -o "$file" > "$file.log" 2>&1 \
         || { cat "$file.log" >&2; return 1; }
 }

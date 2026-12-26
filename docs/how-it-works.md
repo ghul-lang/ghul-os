@@ -360,6 +360,9 @@ function (`common/unwinder.ghul`). It reports CPU faults in the same way.
 them. It uses `../ghul-runtime` if that is an unchanged checkout of the release that it names, and `../ghul-link` if you have built it.
 Otherwise it downloads the releases that it names to `out/fetched`.
 
+The scripts keep most of what they build in `out/kept`, under a hash of the sources, options and tools, because many tests use the same kernel
+and services. You can delete that folder at any time.
+
 A new program needs a folder with a `ghul-project.json`. In folders that hold many programs, such as `tests/programs/`, the manifest above
 them has what they share. `projects.sh` checks that every project compiles, and that every source file is in one. `test.sh` runs it too.
 
