@@ -1,149 +1,154 @@
 # how ghul-os works
 
-The kernel, in `src/`, takes the machine over from the UEFI firmware. It maps memory with its own page tables, takes timer interrupts,
-and runs programs. It is ordinary ghūl, with ghūl's garbage collector and an unwinder of its own for exceptions. If something goes
-wrong in the kernel, it writes what went wrong and where to the first serial port, and stops.
+ghul-os has a microkernel. The kernel, in `src/`, takes over from the UEFI firmware. It does the scheduling, virtual memory, inter-process
+communication (IPC) and access to devices. It is ordinary ghūl, with ghūl's garbage collector and an unwinder of its own for exceptions.
+The disk driver, the file system, the display, the console and the shell are processes in user mode. If something goes wrong in the kernel,
+it writes a report to the first serial port, and halts.
 
-## programs
+## processes
 
-Each program has its own memory, heap and collector, and runs without the kernel's privileges. Programs take turns of 10 ms.
+Each program runs as a process, in user mode, with its own address space, heap and garbage collector. The scheduler is preemptive and
+round-robin, with a time slice of 10 ms.
 
-If a program does something that it isn't allowed to, or runs for longer than its limit, the kernel stops it, reports why, and carries
-on. The first programs are held in the kernel's image. Programs can start others from files.
+If a process causes a fault, makes an invalid system call or uses more CPU time than its limit, the kernel terminates it, reports why, and
+carries on. The executables of the first processes are in the kernel's image. Processes can start others from files.
 
-### starting a program
+### starting a process
 
-A program starts another with `Programs.start` (`program/programs.ghul`). `FileSystems.load` reads the executable from a file. The
-program that starts it decides:
+A process starts a child process with `Programs.start` (`program/programs.ghul`). `FileSystems.load` reads the executable from a file. The
+parent decides:
 
-- its arguments, a list of strings of at most 64 KB in all. The new program reads them from `Program.arguments`
+- the child's arguments, a list of strings of at most 64 KB in all. The child reads them from `Program.arguments`
 - which services it can call, and which ports it receives calls at
-- which devices it is lent
-- how much memory and time it can have
+- which devices are assigned to it
+- its limits for memory and CPU time
 
-The memory and time are taken from the program that starts it until the new one ends, so a program can't get more by starting others.
+This is capability-based access control: a process can use only the resources that it has a handle for. The child's memory and CPU time are
+taken from the parent's quota until the child exits, so a process can't get more by starting others.
 
-The kernel tells a program how each one that it started ended. A program can stop those that it started, and the kernel stops any that
-are still running when it ends.
+The kernel tells the parent the exit status of each child. A process can terminate its children, and the kernel terminates any that are
+still running when their parent exits.
 
-### going back
+### checkpoints
 
-A program can mark its state and later go back to it (`program/marks.ghul`, and `src/marks.ghul` in the kernel). Its own memory and registers
-are then as they were at the mark, and `Marks.mark` returns a second time, with the reason. A program goes back when:
+A process can make a checkpoint of its state and later roll back to it (`program/marks.ghul`, and `src/marks.ghul` in the kernel). The source
+calls a checkpoint a mark. Rolling back restores the process's private memory and registers, and `Marks.mark` returns a second time, with the
+reason. A process rolls back when:
 
 - it asks to
-- it ends, or the kernel would have stopped it for a fault
-- the time that it set has passed
-- the program that started it asks for that
+- it exits, or the kernel would have terminated it for a fault
+- the timeout that it set for the checkpoint has passed
+- its parent asks for that
 
-A program can also keep its changes, and then it can't go back.
+A process can also commit its changes with `Marks.keep`, which discards the checkpoint.
 
-Going back only undoes changes to the program itself. If it wrote a file, the file stays written. The kernel closes handles that the
-program was given after the mark, and opens again those that it closed. The program doesn't get the answers to calls that it made after
-the mark. If the answer to an earlier call arrived after the mark, the kernel delivers it again. A program can't make a mark while it has a
-device, or while a program that it started is running.
+Rolling back only undoes changes to the process itself. If it wrote a file, the file stays written. The kernel closes handles that the
+process was given after the checkpoint, and opens again those that it closed. The process doesn't get the replies to calls that it made after
+the checkpoint. If the reply to an earlier call arrived after the checkpoint, the kernel delivers it again. A process can't make a checkpoint
+while a device is assigned to it, or while it has a child process.
 
-The kernel copies a page the first time that the program writes to it after a mark. The copies count towards the program's memory.
-`tests/time-marks` measures how long marking and going back take.
+Checkpoints are copy-on-write: the kernel copies a page the first time that the process writes to it after a checkpoint. The copies count
+towards the process's memory limit. `tests/time-marks` measures how long making a checkpoint and rolling back take.
 
-### loading into a program
+### dynamic loading
 
-A program can load an executable into its own memory with `Additions.load` (`program/additions.ghul`), and run it. The compiler has to build
-the two as cells of one session, which is how ghūl's REPL compiles the lines that you type. The program is the first
-cell. `build_additions` in `tools.sh` does that. The code that is loaded uses the program's memory, collector, types and variables, and those
-of the code that was loaded before it. An exception can pass from one to the other.
+A process can load an executable into its own address space with `Additions.load` (`program/additions.ghul`), and run it. The compiler has
+to build the two as cells of one session, which is how ghūl's REPL compiles the lines that you type. The program that the process started
+with is the first cell. `build_additions` in `tools.sh` does that. The code that is loaded uses the process's heap, garbage collector, types
+and variables, and those of the code that was loaded before it. An exception can pass from one to the other.
 
-The compiler makes each executable for an address of its own. If there is already something at that address, the kernel refuses to load it, and
-the program stays as it was. A program can't unload code, but going back to a mark removes what it loaded after the mark.
+The compiler links each executable at a fixed address of its own. If something is already mapped at that address, the kernel refuses to load
+it, and the process stays as it was. A process can't unload code, but rolling back to a checkpoint removes what it loaded after the
+checkpoint.
 
 The first cell includes more of the runtime library than other programs do, because later cells can use any of it. Some of that library calls
-functions that this system doesn't have, such as those for sockets. If a program calls one, it stops (`machine/x86-64/session/session.s`).
+functions that this system doesn't have, such as those for sockets. If a process calls one, it terminates with an error that names the function (`machine/x86-64/session/session.s`).
 
 ## calls
 
-### from a program to the kernel
+### system calls
 
-A program puts a number in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and runs the `syscall` instruction. The kernel
-returns the result in `rax`. The number is 256 times the version of the calls, which is 2, plus the number of the call. `src/calls.ghul` lists
-them.
+A process puts the number of a system call in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and runs the `syscall` instruction.
+The kernel returns the result in `rax`. The number is 256 times the version of the system call interface, which is 2, plus the number of the
+call. `src/calls.ghul` lists them.
 
-### from one program to another
+### calls between processes
 
-A program calls another through a handle that it was given when it was started. The call and its answer are ghūl values. `connection/` and
-`format/` turn them into bytes and back, together with descriptions of their types, so programs that were built with different versions of
-a type can still call each other. The kernel copies the bytes and doesn't read them. The kernel's part is in `src/messages.ghul`. The
-program's part is in `program/messages.ghul`, and gives the answer as a future.
+A process calls another by IPC, through a handle that it was given when it was started. The arguments and the reply are ghūl values.
+`connection/` and `format/` serialize and deserialize them, together with descriptions of their types, so programs that were built with
+different versions of a type can still call each other. The kernel copies the bytes of a message and doesn't read them. The kernel's part is
+in `src/messages.ghul`. The user-mode part is in `program/messages.ghul`. Calls are asynchronous: it returns the reply as a future.
 
-A program can have 32 connections to a service (`Connections.MOST_CONNECTIONS`), unless the service sets another limit, so one program
-can't use up the connections that others need. The service counts connections by the handle that they were made through. If a program
+A client can have 32 connections to a service (`Connections.MOST_CONNECTIONS`), unless the service sets another limit, so one client
+can't use up the connections that others need. The service counts connections by the handle that they were made through. If a process
 passes its own handle on, the two share its 32.
 
 ### shared memory
 
-A message can have at most 64 KB, and the kernel copies it. To share more than that, such as a picture, two programs can use the same
-memory. One makes a region with `Shared.make` (`program/shared.ghul`) and sends its handle in a message. The other opens it with
+A message can have at most 64 KB, and the kernel copies it. To share more than that, such as a picture, two processes can use shared
+memory. One makes a region with `Shared.make` (`program/shared.ghul`) and sends its handle in a message. The other maps it with
 `Shared.open`.
 
-- Every program that has the handle can open the region, read and write all of it, and pass the handle on. The kernel doesn't stop two
-  programs from writing at the same time, so they have to agree on whose turn it is, for example with a call and its answer.
-- The region counts in full towards the memory of every program that has it open. If that is more than a program is allowed, it can't open the
-  region.
-- The region lasts until every program that opened it has closed it or ended. If the program that made it ends or is stopped, the others
-  keep it. A handle by itself doesn't keep the region.
-- Going back to a mark doesn't change what is in the region, because other programs use it too. If the program closed the region after
-  the mark, the region is open again at the same address. If it opened one after the mark, that one is closed.
+- Every process that has the handle can map the region, read and write all of it, and pass the handle on. The kernel doesn't synchronize
+  access to it, so the processes have to do that themselves, for example with a call and its reply.
+- The region counts in full towards the memory limit of every process that has it mapped. If that would put a process over its limit, it
+  can't map the region.
+- The kernel frees the region when every process that mapped it has unmapped it or exited. If the process that made it exits or is
+  terminated, the others keep it. A handle by itself doesn't keep the region.
+- Rolling back to a checkpoint doesn't change what is in the region, because other processes use it too. If the process unmapped the region
+  after the checkpoint, the region is mapped again at the same address. If it mapped one after the checkpoint, that one is unmapped.
 
 ## devices
 
-The kernel finds the devices on the PCI bus, but doesn't have drivers for them. A program that starts another can lend it a device. The
-new program can then use the device's registers, and a piece of memory that the device can use too, and the kernel tells it when the device
-interrupts (`src/devices.ghul`).
+The kernel enumerates the devices on the PCI bus, but doesn't have drivers for them. Drivers run in user mode. A process that starts a driver
+can assign a device to it. The driver can then use the device's memory-mapped registers and a buffer for direct memory access (DMA), and the
+kernel notifies it of the device's interrupts (`src/devices.ghul`).
 
-While a device or the serial port is lent, the program that lent it can't use it. It gets it back when the other program ends or closes its
-handle. So the first program can start the service for each device, and start a service again if it fails (`src/loans.ghul`).
+While a device or the serial port is assigned to a child process, its parent can't use it. The parent gets it back when the child exits or
+closes its handle. So the first process can start the service for each device, and restart a service if it fails (`src/loans.ghul`).
 
-A device can write to any memory, so a program that has one could change any other program or the kernel. Processors have a part that
-limits what a device can write to, which the kernel doesn't use yet.
+DMA can write to any physical memory, so a driver could change any other process or the kernel. An IOMMU can prevent that, but the kernel
+doesn't use it yet.
 
-The kernel gets the screen from the firmware, as an area of memory with four bytes for each pixel. It keeps the size that the firmware
-chose. A program can be lent the screen in the same way as the serial port, and then draws by writing to that memory (`src/screen.ghul`,
-`program/screen.ghul`). Some machines don't have a screen that works like this, and on those the program can't get a handle for
-one.
+The kernel gets a linear framebuffer from the firmware, with 32 bits for each pixel. It keeps the resolution that the firmware chose. The
+framebuffer can be assigned to a process in the same way as the serial port, and the process then draws by writing to it (`src/screen.ghul`,
+`program/screen.ghul`). Some machines don't have a framebuffer like this, and on those a process can't get a handle for one.
 
-The kernel looks for a PC's keyboard controller, which virtual machines and many laptops have. A program that is lent the keyboard gets the
-codes of the keys that are pressed and released (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel
-lends it separately (`src/mouse.ghul`). The kernel can't use a USB keyboard or mouse.
+The kernel looks for a PS/2 controller, which virtual machines and many laptops have. A process that the keyboard is assigned to gets its
+scan codes (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel assigns it separately (`src/mouse.ghul`). The kernel
+doesn't support USB keyboards or mice.
 
 ## files
 
-The disk is a virtio disk, which QEMU and other virtual machines provide. `services/disk` drives it, and `services/files` keeps files on
-it.
+The disk is a virtio block device, which QEMU and other virtual machines provide. `services/disk` is its driver, and `services/files` is the
+file system.
 
-A program is given a directory, as a handle to the file service. It can use what is in that directory, and can't use anything above it. It
-can pass on a directory inside its own, either to read or to change.
+A process is given a root directory, as a handle to the file service. It can use what is in that directory, and can't use anything above it.
+It can pass on a directory inside its own, either read-only or writable.
 
-Changes are written to the disk after `save`, or about a second later without it. If the machine loses power, the disk has everything as it
-was at one save, and never only part of a save. Every block has a checksum, so if the disk returns wrong data, the program gets an error.
-[files/FORMAT.md](../files/FORMAT.md) describes the format.
+The file system caches writes. It commits them to the disk when a process calls `save`, or about a second later without it. Commits are
+atomic: if the machine loses power, the disk has everything as it was at one commit, and never only part of a commit. Every block has a
+checksum, so if the disk returns corrupt data, the process gets an error. [files/FORMAT.md](../files/FORMAT.md) describes the format.
 
-## starting the system
+## booting
 
-The kernel starts one program, `services/first` (`src/system/system.ghul`). It gives that program the serial port, the screen, the
-keyboard, the mouse, every device that it found, and a view of the executables in the kernel's image. The first program:
+The kernel starts one process, `services/first` (`src/system/system.ghul`), which is the system's init process. The kernel gives it the
+serial port, the framebuffer, the keyboard, the mouse, every device that it found, and a view of the executables in the kernel's image. The
+init process:
 
-1. starts the display, the console, the disk and the files from the image, and lends them their devices. It doesn't start the display if there
-   isn't a screen
+1. starts the display, the console, the disk driver and the file system from the image, and assigns them their devices. It doesn't start the
+   display if there isn't a framebuffer
 2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces
 3. starts that program with the services `console`, `files` and `display`, and the memory that is left
-4. saves the disk and ends when that program ends. The machine then stops
+4. commits the file system and exits when that process exits. The machine then halts
 
-Most tests don't start the system like this. In those, the kernel starts the programs itself, so that it can check what happens to them, and
+Most tests don't boot the system like this. In those, the kernel starts the processes itself, so that it can check what happens to them, and
 that it has all its memory back afterwards.
 
 ## the display
 
-The display service (`services/display`) has the screen, the keyboard and the mouse. A program that is given the service `display` can show
-pictures and read keys:
+The display service (`services/display`) is the display server. The framebuffer, the keyboard and the mouse are assigned to it. A process
+that is given the service `display` can show pictures and read input events:
 
 ```ghul
 let view = (await Displays.open(Program.service("display"), Displays.Size(500, 300)))!
@@ -156,18 +161,18 @@ od
 await view.show(Displays.Area(0, 0, 500, 300))
 ```
 
-The picture is in memory that the program shares with the display. `show` copies the part that you name to the screen. `inputs` waits until
-a key or button is pressed or released, or the mouse moves (`services/display/display.ghul`).
+The picture is a buffer in memory that the process shares with the display. `show` copies the area that you name to the framebuffer. `inputs`
+waits for input events: a key or button is pressed or released, or the mouse moves (`services/display/display.ghul`).
 
-One view is in front at a time and gets the keys and the mouse. If it is smaller than the screen, it is in the middle of it. A new view is
-in front until the program closes it or ends. The most recently opened of the others is then in front. There can be four views, and the
-console's is one of them.
+One view is in the foreground at a time and has the keyboard and mouse focus. If it is smaller than the screen, it is in the middle of it. A
+new view is in the foreground until the process closes it or exits. The most recently opened of the others is then in the foreground. There
+can be four views, and the console's is one of them.
 
-To change which view is in front, press Ctrl-Alt with a function key: F1 for the console, F2 for the view that was opened after it, and so on.
+To switch views, press Ctrl-Alt with a function key: F1 for the console, F2 for the view that was opened after it, and so on.
 
 The display draws the mouse's pointer over the views. The pointer appears when you move the mouse, and disappears when you press a key.
 
-The display turns the codes from the keyboard into keys, with the layout of a keyboard from the United States
+The display translates scan codes into keys, with the US keyboard layout
 (`services/display/keyboard.ghul`).
 
 The shell gives the display to the programs in `tools/`, but not to the lines that you type.
@@ -176,44 +181,46 @@ The shell gives the display to the programs in `tools/`, but not to the lines th
 
 [ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. To use it in a program on the
 system, add `windows/windows.ghul` to your sources, define `without_x11` in the manifest, and call `Windows.use_display()` before you open a
-window. The program needs the service `display`. `tests/windows` is an example.
+window. The process needs the service `display`. `tests/windows` is an example.
 
 Each window is a view of its own, in the middle of the screen. Press Alt-F4 to close it.
 
 ## typing at the console
 
 The console service lets you edit the line that you are typing. The left and right arrows, home, end, backspace and delete work as usual, and
-so do Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows go through the lines that you gave the program before. The console
-keeps them in memory, separately for each program, until the program ends. If a program reads a line with `read_line_once`, the console
-doesn't keep it.
+so do Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows go through the input history, which is the lines that you gave the
+process before. The console keeps a history in memory for each process, until the process exits. If a process reads a line with
+`read_line_once`, the console doesn't add it to the history.
 
-Ctrl-C drops the line that you are typing. Every program that was reading a line gets the error `Terminals.INTERRUPTED`. A program can also
-wait for Ctrl-C with `interrupted`. This is how the shell ends whatever is running.
+Ctrl-C drops the line that you are typing. Every process that was reading a line gets the error `Terminals.INTERRUPTED`. A process can also
+wait for Ctrl-C with `interrupted`. This is how the shell interrupts whatever is running.
 
-A program that completes names reads with `edit_line` instead. It can give the line some text to start with, and it gets the line back when
-you press Tab as well as when you press Enter. The program can then write the choices, and read the line again with more text already in
+A process that completes names reads with `edit_line` instead. It can give the line some text to start with, and it gets the line back when
+you press Tab as well as when you press Enter. The process can then write the choices, and read the line again with more text already in
 it. In other programs, Tab doesn't do anything.
 
 A line that is wider than the terminal can be drawn wrongly while you edit it.
 
-A program can take the keyboard to itself, as an editor does (`take_keys` in `services/console/terminal.ghul`). It then gets every key,
-Ctrl-C included, and what you type isn't shown unless the program writes it. The console keeps what other programs write until the
-program gives the keyboard back or ends. It also puts the cursor and colors back, and leaves the screen for programs that use all of it. If
-the program hasn't read a key for 2 seconds, Ctrl-C takes the keyboard from it. The shell asks for Ctrl-C to always be a key.
+A process can put the console in raw mode, as an editor does (`take_keys` in `services/console/terminal.ghul`). It then gets every key,
+Ctrl-C included, and the console doesn't echo what you type. The console buffers what other processes write until the process leaves raw mode
+or exits. It also resets the cursor and colors, and leaves the alternate screen. If the process hasn't read a key for 2 seconds, Ctrl-C ends
+raw mode. The shell asks for Ctrl-C to always be a key.
 
 `IO.Keyboard` of the runtime library works this way in a program that has `library/keys/` among its sources. The program can also read lines
-from standard input, which are those that you type at the console. Press Ctrl-D at the start of a line to end the input. If whoever starts
-the program gives it a service with the name `input`, the lines come from there instead (`library/keys/lines.ghul`).
+from standard input, which are those that you type at the console. Press Ctrl-D at the start of a line for end of file. If the parent process
+gives it a service with the name `input`, the lines come from there instead (`library/keys/lines.ghul`).
 
 ## the console on the screen
 
-If the machine has a screen, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/` that
-leaves room for 160 columns, or the smallest if no font does. It keeps the last 1000 lines that left the top of the screen.
+If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/`
+that leaves room for 160 columns, or the smallest if no font does. It has a scrollback buffer of 1000 lines.
 
-Like other terminals, it accepts escape sequences that move the cursor, clear part of the screen, and set colors. It also has a second
-screen for programs that use all of it. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it doesn't know.
+The console is a terminal emulator. It accepts ANSI escape sequences that move the cursor, clear part of the screen, and set colors. It also
+has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
+doesn't know.
 
-Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol, unless the cursor is in them. A program can write these to change that:
+Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol (a ligature), unless the cursor is in them. A program can write these
+to change that:
 
 | Sequence | What it does |
 | --- | --- |
@@ -224,9 +231,9 @@ Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol, unless t
 
 You can type at the keyboard as well as at the serial port. The console turns each key into the bytes that a terminal sends for it
 (`services/console/keys.ghul`). Press Shift with page up or page down to scroll half a screen. On a machine without a
-screen, you can only type at the serial port.
+framebuffer, you can only type at the serial port.
 
-The console draws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
+The console redraws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
 
 ### pictures among the text
 
@@ -258,19 +265,20 @@ directories and files whose names end with `.ghul`. The up arrow brings back wha
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
 
 If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts the program
-`tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool can read every file but can't change any, and it
-has 32 MB and a minute.
+`tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool has read-only access to every file, and
+its limits are 32 MB of memory and a minute of CPU time.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) with the console's screen and keys
-(`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and its time isn't limited.
+(`tools/edit`). It can change files, but can only use the directory of the file that you name. Its memory limit is 128 MB, and its CPU time
+isn't limited.
 
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). Leave out the second argument for all of
 its names, and leave out both arguments for the names in the top directory.
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
-type, and can use the screen. It can change files, but can only use the directory that its source is in. It can have 512 MB, and its time
-isn't limited. Press Ctrl-C to stop it, or to stop the compiler. If the program ends with a status other than 0, the shell shows it.
+type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
+CPU time isn't limited. Press Ctrl-C to terminate it, or the compiler. If the exit status isn't 0, the shell shows it.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
 
@@ -282,11 +290,11 @@ you see its first frame.
 A program can keep temporary files in `/tmp`, which is empty each time that a program starts. That directory is `system/temporary` on the
 disk.
 
-A program doesn't share anything with the lines that you type, so what it defines is gone when it ends.
+A program runs in a process of its own, separate from the lines that you type, so what it defines is gone when it exits.
 
-`run` uses the compiler that stays running, so it doesn't wait for the libraries to compile. The result only has the program's own code. The
-shell then starts the same program that the lines run in, which has the code of the libraries. That program loads yours and runs it
-(`shell/cells/sessions.ghul`).
+`run` uses the compiler process that stays running, so it doesn't wait for the libraries to compile. The result only has the program's own
+code. The shell then starts another process from the executable that the lines run in, which has the code of the libraries. That process
+loads your program and runs it (`shell/cells/sessions.ghul`).
 
 The compiler has stricter rules for code that is loaded this way. For example, it doesn't allow `await` outside a function, or `pure` classes.
 So if it reports anything, or your program ends with a value, the shell compiles the program again with the libraries, and shows what the
@@ -294,10 +302,10 @@ compiler reports then. That takes much longer.
 The shell doesn't need to do that if one file has mistakes in its syntax, or uses a name that doesn't exist.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
-expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to the mark
-after each line. Going back takes about 50 ms.
+expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to
+it after each line. Rolling back takes about 50 ms.
 
-One program runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
+One process runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
 variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line
 uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the library and the editor from the
 [ghul-cli repository](https://github.com/ghul-lang/ghul-cli) when you build the shell.
@@ -305,7 +313,7 @@ uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the libr
 If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
 stays, and later lines can use what it defined.
 
-The program marks its state before each line. The program goes back to the mark if the line causes a fault, uses all of the stack or memory,
+The process makes a checkpoint before each line. It rolls back if the line causes a fault, overflows the stack, runs out of memory,
 calls `exit` or takes longer than a minute, or if you press Ctrl-C. The minute includes the time that the line waits for you to type. The
 variables then have the values that they had before the line, and later lines can't use what the line defined. Changes that it made to files
 on the disk stay.
@@ -314,13 +322,13 @@ If a line declares a type again, earlier functions and variables go on using the
 
 The commands that start with `:` and the search for names come from the same library, so they are the same as in ghūl's REPL. The shell
 doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
-starts a second compiler (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and returns answers to questions
-about text without compiling it to a program. It can have 768 MB. If there isn't enough memory for it, the shell says so and goes on without it.
-If `run` needs that memory, the shell stops the second compiler, and starts it again when you next need it.
+starts a second compiler process (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and returns answers to
+questions about text without compiling it to a program. Its memory limit is 768 MB. If there isn't enough memory for it, the shell says so
+and goes on without it. If `run` needs that memory, the shell terminates the second compiler, and restarts it when you next need it.
 
 ## exceptions and faults
 
-When an exception isn't caught, the report has the calls that led to it:
+When an exception isn't caught, the report has a stack trace:
 
 ```text
 kernel stopped: an exception wasn't caught
@@ -330,8 +338,8 @@ kernel stopped: an exception wasn't caught
   called from image+0x2f73  kernel_main
 ```
 
-`run.sh` adds the names. The kernel finds the calls, and the code that handles an exception, in the tables that the compiler writes for each
-function (`common/unwinder.ghul`). It reports faults from the processor in the same way.
+`run.sh` adds the names. To unwind the stack and find exception handlers, the kernel uses the unwind tables that the compiler writes for each
+function (`common/unwinder.ghul`). It reports CPU faults in the same way.
 
 ## building
 
