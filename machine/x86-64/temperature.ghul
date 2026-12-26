@@ -1,0 +1,60 @@
+// The processor's own temperature sensor. Only Intel's processors have the registers that this reads. A virtual machine
+// usually says that it doesn't have a sensor.
+namespace Machine.X86_64.Temperature is
+    /// Returns one of the registers that the `cpuid` instruction sets: 0 for eax, 1 for ebx, 2 for ecx and 3 for edx.
+    ///
+    /// - leaf: what to ask the processor for
+    @extern("", "processor_id")
+    _processor_id(leaf: int, register: int) -> word
+
+    // "Genu", which only Intel's name for itself starts with.
+    INTEL: word => 0x756E_6547w
+
+    // The leaf with facts about temperature, and the bit of its eax for a sensor.
+    THERMAL_LEAF: int => 6
+    HAS_SENSOR: word => 1w
+
+    // Every processor with this leaf also has the LIMIT register.
+    NEWER_LEAF: word => 11w
+
+    // Registers: settings, the temperature now, and the highest temperature that the processor allows itself.
+    SETTINGS: int => 0x1A0
+    NOW: int => 0x19C
+    LIMIT: int => 0x1A2
+
+    // Bits of SETTINGS and NOW: the processor slows down when it is too hot, and the reading can be used.
+    SLOWS_WHEN_HOT: word => 0x8w
+    IS_VALID: word => 0x8000_0000w
+
+    _is_there() -> bool =>
+        _processor_id(0, 1) == INTEL /\
+        _processor_id(0, 0) >= NEWER_LEAF /\
+        _processor_id(THERMAL_LEAF, 0) & HAS_SENSOR != 0w
+
+    /// Returns the temperature in degrees Celsius, or -1 if the processor doesn't have a sensor that this can read.
+    read() -> int is
+        if !_is_there() then
+            return -1
+        fi
+
+        let now = _model_register(NOW)
+
+        if now & IS_VALID == 0w then
+            return -1
+        fi
+
+        // The sensor counts down from the limit.
+        int((_model_register(LIMIT) >> 16) & 0xFFw) - int((now >> 16) & 0x7Fw)
+    si
+
+    /// Whether the processor has a sensor but the firmware left it set not to slow down when it is too hot.
+    is_unprotected() -> bool => _is_there() /\ _model_register(SETTINGS) & SLOWS_WHEN_HOT == 0w
+si
+
+namespace Machine is
+    /// Returns the processor's temperature in degrees Celsius, or -1 if it isn't known. This doesn't allocate.
+    temperature() -> int => X86_64.Temperature.read()
+
+    /// Whether the processor is known not to slow itself down when it is too hot.
+    is_unprotected_from_heat() -> bool => X86_64.Temperature.is_unprotected()
+si

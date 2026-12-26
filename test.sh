@@ -34,6 +34,7 @@
 # - system: the whole system. The kernel starts only the first program
 # - edit: the text editor changes a file
 # - pc: the whole system on a machine with no serial port and no virtio disk. The disk is in the kernel's image
+# - keys: a kernel shows the codes of the keys that are pressed, to try a real keyboard with
 # - pc-fault: on a machine like that, the kernel shows a report of a fault on the screen, keeps it in memory and restarts
 # - library: a program uses files through the runtime library, as it does on Linux. Its output must be the same as
 #   there
@@ -238,6 +239,7 @@ check() {
                  mapfile -t expected < "$here/tests/edit/expected" ;;
         pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
                  mapfile -t expected < "$here/tests/pc/expected" ;;
+        keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; expected=('keys: 1E, status *' 'keys: 9E, status *') ;;
         pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=2
                  mapfile -t expected < <(cat "$here/tests/pc/expected-fault"; sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
         calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
@@ -349,7 +351,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system pc pc-fault shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system pc pc-fault keys shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

@@ -56,6 +56,23 @@ firmware_call:
     ret
     .cfi_endproc
 
+# word processor_id(leaf, register): runs cpuid, and returns eax, ebx, ecx or edx for a register of 0, 1, 2 or 3.
+.globl processor_id
+processor_id:
+    mov     %rbx, %r8
+    mov     %edi, %eax
+    xor     %ecx, %ecx
+    cpuid
+    mov     %ebx, %r9d
+    mov     %r8, %rbx
+    cmp     $1, %esi
+    cmove   %r9d, %eax
+    cmp     $2, %esi
+    cmove   %ecx, %eax
+    cmp     $3, %esi
+    cmove   %edx, %eax
+    ret
+
 # word machine_workspace(): returns the address of 16 KB of zeroed memory, aligned to 16 bytes.
 .globl machine_workspace
 machine_workspace:
