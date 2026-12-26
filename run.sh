@@ -52,7 +52,8 @@ fi
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
 
 kind="q35,accel=$accelerator"
-processor=qemu64,+rdrand
+# Leave out svm, because QEMU writes a warning about it on an Intel processor.
+processor=qemu64,-svm,+rdrand
 stopper=(-device isa-debug-exit,iobase=0x501,iosize=4)
 if [[ "${PC:-}" == 1 ]]; then
     [[ -n "${TYPE:-}${SCREEN:-}" ]] || { echo "run: PC=1 needs TYPE or SCREEN" >&2; exit 1; }
