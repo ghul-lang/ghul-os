@@ -2,7 +2,8 @@
 // kernel's image. It starts the display, console, disk and file services from there. Then it reads the file `start` on
 // the disk, and starts the process that this names. When that process exits, this one exits too, and the machine stops.
 // If the kernel's image has a disk in it, the system uses that one and leaves the machine's own disks alone. Otherwise,
-// it uses the first virtio disk, and if there is a second one, the files on it are in the directory `saved`.
+// it uses the first virtio disk. If there is a second one, or a USB stick with the file ghul-os.files, the files on that are
+// in the directory `saved`.
 use default
 use Collections.Iterable
 use Concurrency.Future
@@ -95,6 +96,18 @@ start_disks(image: Processes.IMAGE, console: SERVICE) -> LIST[(name: string, ser
     od
 
     result
+si
+
+/// Returns the USB service that has a stick with a disk on it, or null. The services wait until what is plugged in was
+/// started.
+find_stick(controllers: LIST[(own: SERVICE, others: SERVICE)]) -> Future[SERVICE?] is
+    for controller in controllers do
+        if await Disks.connect(controller.own)? then
+            return controller.others
+        fi
+    od
+
+    return null
 si
 
 /// The handles of the machine's devices. The kernel numbers them from 0.
@@ -208,21 +221,31 @@ entry() -> Future is
     Console.write_to(console)
 
     // The keyboard and the mouse could be on USB.
+    let controllers = LIST[(own: SERVICE, others: SERVICE)]()
+
     if let display = shown_by /\ image.file("usb")? then
         for controller in devices() |> filter(d => SystemCalls.read_device(d, 8w) >> 8 == USB) do
-            start_service(image, "usb", USB_MEMORY, [(name = "console", service = others_console), (name = "display", service = display)], [(name = "device", handle = controller)])
+            controllers.add(start_service(image, "usb", USB_MEMORY, [(name = "console", service = others_console), (name = "display", service = display)], [(name = "device", handle = controller)]))
         od
     fi
 
     let terminal = (await Terminals.connect(console))!
     let how mut = ""
 
-    if image.file(DISK_IN_IMAGE)? then
-        (await terminal.write(Terminals.Line("first: the disk is in memory, so what you save is lost when the machine stops", Terminals.Style.PLAIN, null)))!
-    fi
-
     try
         let for_files = start_disks(image, others_console)
+
+        if !(for_files |> any(d => d.name =~ "saved")) then
+            if let stick = await find_stick(controllers) then
+                for_files.add((name = "saved", service = stick))
+            fi
+        fi
+
+        if image.file(DISK_IN_IMAGE)? then
+            let what = if for_files.count > 1 then "only what you save in saved/ is kept" else "what you save is lost" fi
+
+            (await terminal.write(Terminals.Line("first: the disk is in memory, so {what} when the machine stops", Terminals.Style.PLAIN, null)))!
+        fi
 
         for_files.add((name = "console", service = others_console))
 

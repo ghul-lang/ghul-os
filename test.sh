@@ -36,6 +36,9 @@
 # - pictures: pictures among the text on the console
 # - system: the whole system. The kernel starts only the first program
 # - saved: the files on a second disk, after the machine is turned off while a program writes them
+# - fat: finding a file on images of USB sticks. This runs on Linux
+# - stick: the same as saved, with a file on a USB stick, which is also behind a hub and unplugged. Nothing else on the stick
+#   changes
 # - edit: the text editor changes a file
 # - pc: the whole system on a machine with no serial port and no virtio disk. The disk is in the kernel's image
 # - hangs: a kernel that never ends stops at its time limit, and then restarts the machine
@@ -100,16 +103,27 @@ put_tools() (
 )
 export -f put_tools
 
-# put_system <directory> <disk>: makes a disk with the program of tests/system, for the system to start.
+# put_system <directory> <disk> <folder>: makes a disk with the program in that folder of tests, for the system to start.
 put_system() (
     set -e
     source "$here/tools.sh"
-    RTTI=1 build_program "$1/started" "$here/tests/system"
+    RTTI=1 build_program "$1/started" "$here/tests/$3"
     "$here/files/image.sh" "$2" make 1024
     "$here/files/image.sh" "$2" put program "$1/started/program.elf"
-    "$here/files/image.sh" "$2" put start "$here/tests/system/start"
+    "$here/files/image.sh" "$2" put start "$here/tests/$3/start"
 )
 export -f put_system
+
+# check_stick <directory>: checks the file on a stick for damage, and that nothing else on the stick has changed.
+check_stick() (
+    set -e
+    OUT="$1/tool" "$here/services/usb/test.sh" get "$1/stick.img" "$1/after.img"
+    "$here/files/image.sh" "$1/after.img" check
+    cp "$1/stick.img" "$1/restored.img"
+    OUT="$1/tool" "$here/services/usb/test.sh" put "$1/restored.img" "$1/before.img"
+    cmp "$1/restored.img" "$1/new-stick.img"
+)
+export -f check_stick
 
 # put_editor <directory> <image>: puts the shell, the editor and a directory with a file on the disk.
 put_editor() (
@@ -146,12 +160,12 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= restart=60 limit=0 memory= additions=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= additions=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat ]]; then
         mkdir -p "$out"
-        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
+        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
             return 1
         fi
@@ -240,6 +254,9 @@ check() {
         saved)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; disk2="$out/disk2.img"
                  run="$here/tests/saved"
                  mapfile -t expected < "$here/tests/saved/expected" ;;
+        stick)   file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; stick="$out/stick.img"
+                 type="$here/tests/saved/typed-unplug"; usb_options=p3=0
+                 mapfile -t expected < "$here/tests/saved/expected-stick" ;;
         library) file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/tests/library"
                  mapfile -t expected < "$here/tests/library/expected" ;;
@@ -273,7 +290,7 @@ check() {
     esac
 
     mkdir -p "$out"
-    if [[ -n "$in_kernel" ]] && ! put_system "$out" "$in_kernel" > "$out/system.log" 2>&1; then
+    if [[ -n "$in_kernel" ]] && ! put_system "$out" "$in_kernel" "$([[ "$name" == stick ]] && echo saved || echo system)" > "$out/system.log" 2>&1; then
         echo "failed: $name:"; tail -5 "$out/system.log"
         return 1
     fi
@@ -314,8 +331,22 @@ check() {
         fi
     fi
 
+    # Start it with a fast stick and turn it off while it writes, then with a slow one behind a hub. The last time is below.
+    if [[ "$name" == stick ]]; then
+        {
+            "$here/files/image.sh" "$out/before.img" make 1024
+            OUT="$out/tool" "$here/services/usb/test.sh" make "$out/new-stick.img" "$out/before.img"
+            cp "$out/new-stick.img" "$stick"
+        } > "$out/stick.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/stick.log"; return 1; }
+
+        OUT="$out" STICK="$stick" TYPE="$here/tests/saved/typed" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/turned-off" 2>&1
+        check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, after the machine was turned off: $(cat "$out/check" "$out/turned-off")"; return 1; }
+        OUT="$out" STICK="$stick" USB="usb-hub,port=1 usb-storage,drive=stick,id=stick,port=1.2" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/behind-hub" 2>&1
+        check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, behind a hub: $(cat "$out/check" "$out/behind-hub")"; return 1; }
+    fi
+
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" USB="$usb" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
@@ -324,6 +355,11 @@ check() {
 
     # The expected lines are from both times that this test starts the machine.
     [[ "$name" == saved ]] && serial+=$'\n'"$(tr -d '\r' < "$out/turned-off")"
+
+    if [[ "$name" == stick ]]; then
+        serial+=$'\n'"$(cat "$out/turned-off" "$out/behind-hub" | tr -d '\r')"
+        check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, after it was unplugged: $(cat "$out/check")"; return 1; }
+    fi
 
     for line in "${expected[@]}"; do
         found=
@@ -381,7 +417,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows pictures additions system saved pc pc-fault usb keys hangs shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

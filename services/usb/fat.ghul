@@ -1,0 +1,351 @@
+// Finds a file on a disk that has a FAT32 file system, as USB sticks do, and works out which of the disk's sectors have its
+// bytes. This only reads. It doesn't use the kernel, so its tests run on Linux.
+namespace Fat is
+    use default
+    use Concurrency.Future
+
+    /// How many bytes a sector has.
+    SECTOR: int => 512
+
+    // How many sectors a block of the file has, and how many bytes that is.
+    IN_BLOCK: int => 8
+    BLOCK: int => 4096
+
+    /// Thrown if the file is there but can't be used.
+    class FAT_EXCEPTION(message: string): Ghul.Exception is
+        super(message)
+    si
+
+    /// A disk that can read its sectors.
+    trait Sectors is
+        /// How many sectors the disk has.
+        sectors: long;
+
+        /// Reads up to 8 sectors. Throws an exception if the disk can't.
+        read_sectors(start: long, count: int) -> Future[LIST[ubyte]];
+    si
+
+    /// Blocks of a file that are next to each other on the disk.
+    ///
+    /// - block: the first of them, counted from the start of the file
+    /// - sector: the first sector that they are in
+    struct RUN(block: long public, sector: long public, count: long public);
+
+    /// Where a file's blocks are on the disk.
+    ///
+    /// - runs: in the order of the blocks
+    /// - blocks: how many whole blocks the file has
+    class PLACE(runs: LIST[RUN] public, blocks: long public) is
+        // Returns the run that has a block.
+        _run(block: long) -> RUN is
+            let from mut = 0
+            let to mut = runs.count
+
+            while to - from > 1 do
+                let middle = (from + to) / 2
+
+                if runs[middle].block <= block then
+                    from = middle
+                else
+                    to = middle
+                fi
+            od
+
+            runs[from]
+        si
+
+        /// Returns the first sector of a block, and how many of the `count` blocks from there are next to each other. The
+        /// file has to have all of them.
+        find(block: long, count: int) -> (sector: long, count: int) is
+            let run = _run(block)
+            let after = block - run.block
+            let left = run.count - after
+
+            (sector = run.sector + after * long(IN_BLOCK), count = if left < long(count) then int(left) else count fi)
+        si
+
+        /// Whether the file has all of these sectors.
+        has(sector: long, count: int) -> bool =>
+            count > 0 /\ (runs |> any(r => sector >= r.sector /\ sector + long(count) <= r.sector + r.count * long(IN_BLOCK)))
+    si
+
+    // Returns the number that `size` bytes make, with the lowest first.
+    _number(bytes: LIST[ubyte], at: int, size: int) -> long is
+        let result mut = 0L
+
+        for i in 0..size do
+            result = result | (long(bytes[at + i]) << (8 * i))
+        od
+
+        result
+    si
+
+    _is_text(bytes: LIST[ubyte], at: int, text: string) -> bool => 0..text.length |> all(i => int(bytes[at + i]) == int(text[i]))
+
+    // A FAT32 file system.
+    //
+    // - fat: the first sector of its table, which has the number of the next cluster for each cluster
+    // - data: the first sector of cluster 2, which is the first one
+    // - size: how many sectors a cluster has
+    // - clusters: how many there are
+    // - root: the first cluster of the top directory
+    class FILE_SYSTEM(disk: Sectors, fat: long, data: long, size: int, clusters: long, root: long) is
+        // The part of the table that was read last, and its first sector.
+        _part: LIST[ubyte]?
+        _part_at: long
+
+        // Returns the first sector of a cluster.
+        _sector(cluster: long) -> long is
+            if cluster < 2L \/ cluster >= clusters + 2L then
+                throw FAT_EXCEPTION("its file system is damaged")
+            fi
+
+            data + (cluster - 2L) * long(size)
+        si
+
+        // Returns the cluster after this one, or 0 if it is the last.
+        _next(cluster: long) -> Future[long] is
+            let at = cluster / 1024L * 8L
+
+            if !_part? \/ _part_at != at then
+                _part = await disk.read_sectors(fat + at, IN_BLOCK)
+                _part_at = at
+            fi
+
+            let result = _number(_part, int(cluster % 1024L) * 4, 4) & 0x0FFF_FFFFL
+
+            return if result >= 0x0FFF_FFF8L then 0L else result fi
+        si
+
+        // How many entries a directory can have. A damaged one could go round for ever.
+        MOST_CLUSTERS: int static => 65536
+
+        /// Returns where a file in the top directory is, or null if it isn't there. Its name has to be one that needs a
+        /// long name, because this doesn't look at the short ones.
+        find(name: string) -> Future[PLACE?] is
+            let cluster mut = root
+            let long_name = LONG_NAME()
+
+            for cluster_count in 0..MOST_CLUSTERS do
+                let first = _sector(cluster)
+
+                for i in 0..(size + 7) / 8 do
+                    let part = i * 8
+                    let count = min(8, size - part)
+                    let bytes = await disk.read_sectors(first + long(part), count)
+
+                    for entry in 0..count * SECTOR / 32 do
+                        let at = entry * 32
+
+                        if bytes[at] == 0ub then
+                            return null
+                        elif long_name.take(bytes, at, name) then
+                            return await _place(_number(bytes, at + 26, 2) | (_number(bytes, at + 20, 2) << 16), _number(bytes, at + 28, 4))
+                        fi
+                    od
+                od
+
+                cluster = await _next(cluster)
+
+                if cluster == 0L then
+                    return null
+                fi
+            od
+
+            return null
+        si
+
+        // Follows a file's clusters.
+        _place(start: long, length: long) -> Future[PLACE] is
+            if size < IN_BLOCK then
+                throw FAT_EXCEPTION("its allocation units are smaller than 4 KB")
+            fi
+
+            let blocks = length / long(BLOCK)
+            let in_cluster = long(size / IN_BLOCK)
+            let runs = LIST[RUN]()
+            let cluster mut = start
+            let block mut = 0L
+
+            while block < blocks do
+                let sector = _sector(cluster)
+                let count = if blocks - block < in_cluster then blocks - block else in_cluster fi
+
+                if runs.count > 0 /\ (let last = runs[runs.count - 1]; last.sector + last.count * long(IN_BLOCK) == sector) then
+                    let last = runs[runs.count - 1]
+
+                    runs[runs.count - 1] = RUN(last.block, last.sector, last.count + count)
+                else
+                    runs.add(RUN(block, sector, count))
+                fi
+
+                block = block + count
+
+                if block < blocks then
+                    cluster = await _next(cluster)
+                fi
+            od
+
+            // In a damaged file system, two blocks could be in the same place.
+            let sorted = runs |> LIST()
+
+            sorted.sort((a, b) => a.sector <> b.sector)
+
+            for i in 1..sorted.count do
+                if sorted[i - 1].sector + sorted[i - 1].count * long(IN_BLOCK) > sorted[i].sector then
+                    throw FAT_EXCEPTION("its file system is damaged")
+                fi
+            od
+
+            return PLACE(runs, blocks)
+        si
+    si
+
+    // Reads the entries of a directory. A long name is in several entries before the file's own, with the end of the name
+    // first.
+    class LONG_NAME is
+        // How many characters each entry has, and where they are.
+        IN_ENTRY: int static => 13
+        PLACES: int[] static => [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30]
+
+        // The characters so far, the number of the entry before, and the checksum of the short name that they belong to.
+        _text: string
+        _number_before: int
+        _sum: ubyte
+
+        init() is _text = "" si
+
+        /// Reads an entry. Returns true if it is for a file with this name.
+        take(bytes: LIST[ubyte], at: int, name: string) -> bool is
+            let kind = int(bytes[at + 11])
+            let number = int(bytes[at])
+
+            if kind & 0x3F == 0x0F /\ number != 0xE5 then
+                if number & 0x40 != 0 then
+                    _text = ""
+                    _number_before = (number & 0x3F) + 1
+                    _sum = bytes[at + 13]
+                fi
+
+                if number & 0x3F == _number_before - 1 /\ bytes[at + 13] == _sum then
+                    let part = PLACES |> map(p => char(int(_number(bytes, at + p, 2)))) |> take_while(c => int(c) != 0) |> string()
+
+                    _text = "{part}{_text}"
+                    _number_before = _number_before - 1
+                else
+                    _number_before = 0
+                fi
+
+                return false
+            fi
+
+            let result = kind & 0x18 == 0 /\ _number_before == 1 /\ _sum == _checksum(bytes, at) /\ _text.to_lower() =~ name.to_lower()
+
+            _number_before = 0
+            result
+        si
+
+        // Returns the checksum of an entry's short name.
+        _checksum(bytes: LIST[ubyte], at: int) -> ubyte static is
+            let result mut = 0
+
+            for i in 0..11 do
+                result = (((result & 1) << 7) + (result >> 1) + int(bytes[at + i])) & 0xFF
+            od
+
+            ubyte(result)
+        si
+    si
+
+    // Returns the file system that starts at a sector, or null if there isn't one that this can use.
+    _open(disk: Sectors, start: long) -> Future[FILE_SYSTEM?] is
+        if start < 0L \/ start >= disk.sectors then
+            return null
+        fi
+
+        let first = await disk.read_sectors(start, 1)
+        let size = int(first[13])
+        let reserved = _number(first, 14, 2)
+        let tables = _number(first, 16, 1)
+        let all = _number(first, 32, 4)
+        let table = _number(first, 36, 4)
+        let flags = int(_number(first, 40, 2))
+
+        // The sizes of the older kinds of FAT are 0 in FAT32.
+        if _number(first, 510, 2) != 0xAA55L \/ _number(first, 11, 2) != long(SECTOR) \/ size == 0 \/ (size & (size - 1)) != 0 \/
+            reserved == 0L \/ tables == 0L \/ table == 0L \/ _number(first, 17, 2) != 0L \/ _number(first, 22, 2) != 0L then
+            return null
+        fi
+
+        let before = reserved + tables * table
+
+        if all <= before \/ all > disk.sectors - start then
+            return null
+        fi
+
+        // If the tables aren't copies of each other, the flags say which one is used.
+        let used = if flags & 0x80 != 0 then long(flags & 15) else 0L fi
+        let clusters = min((all - before) / long(size), table * 128L - 2L)
+
+        return if used >= tables then null else FILE_SYSTEM(disk, start + reserved + used * table, start + before, size, clusters, _number(first, 44, 4)) fi
+    si
+
+    // Returns the sectors where a file system could start. A disk can have one table of its partitions, or the newer kind, or
+    // only a file system.
+    _starts(disk: Sectors) -> Future[LIST[long]] is
+        let first = await disk.read_sectors(0L, 1)
+        let result = [0L] |> LIST()
+
+        if _number(first, 510, 2) != 0xAA55L then
+            return result
+        fi
+
+        for i in 0..4 do
+            let at = 446 + i * 16
+
+            if first[at + 4] == 0xEE`ub then
+                await _add_newer_starts(disk, result)
+            elif first[at + 4] != 0ub then
+                result.add(_number(first, at + 8, 4))
+            fi
+        od
+
+        return result
+    si
+
+    // Adds the partitions of a GUID partition table.
+    _add_newer_starts(disk: Sectors, result: LIST[long]) -> Future is
+        let header = await disk.read_sectors(1L, 1)
+        let at = _number(header, 72, 8)
+        let count = _number(header, 80, 4)
+        let size = _number(header, 84, 4)
+
+        if !_is_text(header, 0, "EFI PART") \/ size != 128L \/ at < 2L \/ at >= disk.sectors then
+            return
+        fi
+
+        for i in 0..int((min(count, 128L) + 3L) / 4L) do
+            let entries = await disk.read_sectors(at + long(i), 1)
+
+            for j in 0..4 do
+                if 0..16 |> any(k => entries[j * 128 + k] != 0ub) then
+                    result.add(_number(entries, j * 128 + 32, 8))
+                fi
+            od
+        od
+    si
+
+    /// Returns where a file is that is in the top directory of a FAT32 file system on the disk, or null if there isn't
+    /// one. Throws a FAT_EXCEPTION if the file is there but can't be used.
+    find(disk: Sectors, name: string) -> Future[PLACE?] is
+        for start in await _starts(disk) do
+            if let files = await _open(disk, start) then
+                if let place = await files.find(name) then
+                    return place
+                fi
+            fi
+        od
+
+        return null
+    si
+si

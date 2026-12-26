@@ -204,6 +204,20 @@ Then add `DISK2=out/saved.img` to the `run.sh` command. The system shows the fil
 IO.File.write_all_text("saved/notes.txt", "remember this")
 ```
 
+### keeping your files on a USB stick
+
+The system can also keep the folder `saved` on a USB stick with a FAT32 file system. Add `usb` to `SERVICES`, make the disk as above, and copy it to the
+top folder of the stick with the name `ghul-os.files`. The system only writes to the blocks of that file. If there is a second disk too, it uses the
+disk instead of the stick.
+
+In QEMU, you can use an image of a stick. This makes one that contains the disk:
+
+```sh
+services/usb/test.sh make out/stick.img out/saved.img
+```
+
+Then add `STICK=out/stick.img` to the `run.sh` command.
+
 ## running your own program
 
 You write a program in ordinary ghūl. This one is `tests/programs/hello`:

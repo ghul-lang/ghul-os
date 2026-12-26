@@ -1,5 +1,5 @@
 // The disk service. It reads and writes the blocks of a disk for processes that have a handle for the service. Usually,
-// that is only the file service.
+// that is only the file service. The USB service uses this file too, for a disk on a stick.
 namespace Disks is
     use default
     use Concurrency.Future
@@ -69,34 +69,26 @@ namespace Disks is
         return Result.OK(About(disk.blocks, disk.is_read_only))
     si
 
-    /// The disk that the process was given: the device that it has as "device", or else the disk in the kernel's image,
-    /// which it can read with the handle "image".
-    _open() -> Disk is
-        let device = Program.handle("device")
-
-        if device != 0w then
-            return VIRTIO_DISK(device)
-        fi
-
-        let file = Processes.image(Program.handle("image"))?.file(IN_IMAGE)
-
-        if !file? then
-            throw DISK_EXCEPTION("the disk service wasn't given a disk")
-        fi
-
-        MEMORY_DISK(file.address, file.length)
+    // Does an operation on the disk, or returns why there isn't one.
+    _use[T](find: () -> Future[Result[Disk, Error]], work: (Disk) -> Future[Result[T, Error]]) -> Future[Result[T, Error]] is
+        return
+            case await find()
+            when ok: Result.OK[Disk, Error] then await work(ok.value)
+            when failed: Result.ERROR[Disk, Error] then Result.ERROR[T, Error](failed.error)
+            esac
     si
 
-    /// Answers calls for the disk that the process was given, until its port is closed.
-    run() -> Future is
-        let disk = _open()
+    /// Answers calls for a disk until the port is closed.
+    ///
+    /// - find: returns the disk, or why there isn't one. Every call uses it, and waits for it
+    serve(port: Messages.PORT, find: () -> Future[Result[Disk, Error]]) -> Future is
         let operations = Connections.OPERATIONS()
 
-        operations.operation[int, About]("about", (client, _) => _about(disk))
-        operations.operation[Range, Bytes]("read", (client, range) => _read(disk, range))
-        operations.operation[Piece, int]("write", (client, piece) => _write(disk, piece))
-        operations.operation[int, int]("flush", (client, _) => _flush(disk))
+        operations.operation[int, About]("about", (client, _) => _use(find, disk => _about(disk)))
+        operations.operation[Range, Bytes]("read", (client, range) => _use(find, disk => _read(disk, range)))
+        operations.operation[Piece, int]("write", (client, piece) => _use(find, disk => _write(disk, piece)))
+        operations.operation[int, int]("flush", (client, _) => _use(find, disk => _flush(disk)))
 
-        await Connections.SERVER(Program.port("port"), operations, (text: ubyte[]) is si).serve()
+        await Connections.SERVER(port, operations, (text: ubyte[]) is si).serve()
     si
 si

@@ -1,0 +1,342 @@
+// Tests of finding a file on a FAT32 disk, and a tool that makes images of sticks. ../test.sh describes the commands.
+use default
+use Concurrency.Future
+
+/// The name of the file.
+NAME: string => "ghul-os.files"
+
+/// A disk in memory.
+class IMAGE(bytes: LIST[ubyte]): Fat.Sectors is
+    sectors: long => long(bytes.count / Fat.SECTOR)
+    read_sectors(start: long, count: int) -> Future[LIST[ubyte]] => Future.from_result(bytes.get_range(int(start) * Fat.SECTOR, count * Fat.SECTOR))
+
+    set_number(at: int, size: int, value: long) is
+        for i in 0..size do
+            bytes[at + i] = ubyte((value >> (8 * i)) & 0xFFL)
+        od
+    si
+
+    set_text(at: int, text: string) is
+        for i in 0..text.length do
+            bytes[at + i] = ubyte(int(text[i]))
+        od
+    si
+si
+
+/// What an image has before its file system.
+enum Before is
+    NOTHING,
+    PARTITIONS,
+    NEWER_PARTITIONS
+si
+
+/// Makes an image with a FAT32 file system, whose table gives each file's clusters.
+///
+/// - before: what is before the file system
+/// - size: how many sectors a cluster has
+/// - clusters: how many there are
+class MAKER(before: Before, size: int, clusters: int) is
+    // These aren't multiples of 8, so that the blocks of a file aren't at multiples of 4 KB on the disk.
+    RESERVED: int static => 33
+
+    image: IMAGE
+
+    _start: int
+    _table: int
+    _data: int
+    _next: int
+
+    init(..) is
+        _start = if before == Before.NOTHING then 0 else 63 fi
+        _table = (clusters + 2 + 127) / 128
+        _data = _start + RESERVED + 2 * _table
+        _next = 3
+
+        let all = _data - _start + clusters * size
+
+        image = IMAGE(repeat(0ub, (_start + all + 40) * Fat.SECTOR) |> LIST())
+
+        if before == Before.PARTITIONS then
+            image.bytes[446 + 4] = 0x0C`ub
+            image.set_number(446 + 8, 4, long(_start))
+            image.set_number(446 + 12, 4, long(all))
+            image.set_number(510, 2, 0xAA55L)
+        elif before == Before.NEWER_PARTITIONS then
+            image.bytes[446 + 4] = 0xEE`ub
+            image.set_number(446 + 8, 4, 1L)
+            image.set_number(510, 2, 0xAA55L)
+            image.set_text(512, "EFI PART")
+            image.set_number(512 + 72, 8, 2L)
+            image.set_number(512 + 80, 4, 128L)
+            image.set_number(512 + 84, 4, 128L)
+            // The first entry isn't used.
+            image.set_number(1024 + 128, 8, 1234L)
+            image.set_number(1024 + 128 + 32, 8, long(_start))
+        fi
+
+        let at = _start * Fat.SECTOR
+
+        image.set_number(at, 3, 0x9058EBL)
+        image.set_text(at + 3, "MSWIN4.1")
+        image.set_number(at + 11, 2, long(Fat.SECTOR))
+        image.bytes[at + 13] = ubyte(size)
+        image.set_number(at + 14, 2, long(RESERVED))
+        image.bytes[at + 16] = 2ub
+        image.bytes[at + 21] = 0xF8`ub
+        image.set_number(at + 28, 4, long(_start))
+        image.set_number(at + 32, 4, long(all))
+        image.set_number(at + 36, 4, long(_table))
+        image.set_number(at + 44, 4, 2L)
+        image.set_number(at + 48, 2, 0xFFFFL)
+        image.set_number(at + 50, 2, 0xFFFFL)
+        image.bytes[at + 66] = 0x29`ub
+        image.set_text(at + 71, "NO NAME    FAT32   ")
+        image.set_number(at + 510, 2, 0xAA55L)
+        set_next(0, 0x0FFF_FFF8L)
+        set_next(1, 0x0FFF_FFFFL)
+        set_next(2, 0x0FFF_FFFFL)
+    si
+
+    /// Sets the entry of a cluster in both tables.
+    set_next(cluster: int, value: long) is
+        image.set_number((_start + RESERVED) * Fat.SECTOR + cluster * 4, 4, value)
+        image.set_number((_start + RESERVED + _table) * Fat.SECTOR + cluster * 4, 4, value)
+    si
+
+    /// The clusters that `add` gave to the last file.
+    last: LIST[int]
+
+    /// The entry of the last file, which has its short name.
+    last_entry: int => _data * Fat.SECTOR + (_entry - 1) * 32
+
+    // How many entries the top directory has.
+    _entry: int
+
+    /// Adds a file to the top directory, in as many pieces as `pieces`, with a free cluster after each. If there are more
+    /// than two, the second one is the last on the disk.
+    add(name: string, bytes: LIST[ubyte], pieces: int) is
+        let in_cluster = size * Fat.SECTOR
+        let count = (bytes.count + in_cluster - 1) / in_cluster
+        let own = LIST[int]()
+
+        last = own
+
+        for i in 0..count do
+            own.add(_next)
+            _next = _next + (if (i + 1) % (count / pieces + 1) == 0 then 2 else 1 fi)
+        od
+
+        if pieces > 2 then
+            let piece = count / pieces + 1
+            let second = own.get_range(piece, piece)
+
+            own.remove_range(piece, piece)
+            own.add_range(second)
+        fi
+
+        for i in 0..count do
+            set_next(own[i], if i + 1 < count then long(own[i + 1]) else 0x0FFF_FFFFL fi)
+
+            let at = (_data + (own[i] - 2) * size) * Fat.SECTOR
+
+            for j in 0..min(in_cluster, bytes.count - i * in_cluster) do
+                image.bytes[at + j] = bytes[i * in_cluster + j]
+            od
+        od
+
+        _add_entry(name, own[0], bytes.count)
+    si
+
+    _add_entry(name: string, cluster: int, length: int) is
+        let short = "FILE{_entry:D4}DAT"
+        let sum mut = 0
+
+        for c in short do
+            sum = (((sum & 1) << 7) + (sum >> 1) + int(c)) & 0xFF
+        od
+
+        let parts = (name.length + 12) / 13
+
+        for i in 0..parts do
+            let number = parts - i
+            let at = _take_entry()
+
+            image.bytes[at] = ubyte(number | (if i == 0 then 0x40 else 0 fi))
+            image.bytes[at + 11] = 0x0F`ub
+            image.bytes[at + 13] = ubyte(sum)
+
+            for j in 0..13 do
+                let index = (number - 1) * 13 + j
+
+                image.set_number(at + Fat.LONG_NAME.PLACES[j], 2, if index < name.length then long(int(name[index])) elif index == name.length then 0L else 0xFFFFL fi)
+            od
+        od
+
+        let at = _take_entry()
+
+        image.set_text(at, short)
+        image.bytes[at + 11] = 0x20`ub
+        image.set_number(at + 20, 2, long(cluster >> 16))
+        image.set_number(at + 26, 2, long(cluster & 0xFFFF))
+        image.set_number(at + 28, 4, long(length))
+    si
+
+    _take_entry() -> int is
+        _entry = _entry + 1
+        (_data * Fat.SECTOR) + (_entry - 1) * 32
+    si
+si
+
+failures: LIST[string] => _failures!
+_failures: LIST[string]?
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        write_line("failed: {what}")
+        _failures!.add(what)
+    fi
+si
+
+/// Returns bytes that are different in each block.
+pattern(count: int) -> LIST[ubyte] => 0..count |> map(i => ubyte((i * 7 + (i >> 12) * 13) & 0xFF)) |> LIST()
+
+read(image: IMAGE, place: Fat.PLACE) -> LIST[ubyte] is
+    let result = LIST[ubyte]()
+    let block mut = 0L
+
+    while block < place.blocks do
+        let (sector, count) = place.find(block, 1000)
+
+        result.add_range(image.bytes.get_range(int(sector) * Fat.SECTOR, count * Fat.BLOCK))
+        block = block + long(count)
+    od
+
+    result
+si
+
+finds(what: string, maker: MAKER, pieces: int) -> Future is
+    let bytes = pattern(300 * Fat.BLOCK)
+
+    maker.add("some other file with a long name.txt", pattern(100), 1)
+    maker.add(NAME, bytes, pieces)
+
+    if let place = await Fat.find(maker.image, NAME) then
+        let had = read(maker.image, place)
+
+        check("{what}: the right bytes", had.count == bytes.count /\ (0..had.count |> all(i => had[i] == bytes[i])))
+        check("{what}: {place.runs.count} runs", place.runs.count == pieces)
+
+        for run in place.runs do
+            let end = run.sector + run.count * 8L
+
+            check("{what}: has its own sectors", place.has(run.sector, 8) /\ place.has(end - 8L, 8))
+            check("{what}: has others", !place.has(run.sector - 1L, 8) /\ !place.has(end - 7L, 8) /\ !place.has(run.sector, 0))
+        od
+    else
+        check("{what}: found", false)
+    fi
+si
+
+fails(what: string, image: IMAGE, expected: string) -> Future is
+    try
+        let place = await Fat.find(image, NAME)
+
+        check("{what}: {if place? then "found it" else "nothing" fi}", expected =~ "" /\ !place?)
+    catch e: Fat.FAT_EXCEPTION
+        check("{what}: {e.message}", e.message =~ expected)
+    yrt
+si
+
+tests() -> Future is
+    let damaged = "its file system is damaged"
+
+    await finds("in one piece", MAKER(Before.PARTITIONS, 8, 2000), 1)
+    await finds("in pieces", MAKER(Before.PARTITIONS, 8, 2000), 3)
+    await finds("large clusters", MAKER(Before.NOTHING, 64, 500), 1)
+    await finds("the newer partitions", MAKER(Before.NEWER_PARTITIONS, 16, 1000), 1)
+
+    let without = MAKER(Before.PARTITIONS, 8, 2000)
+
+    without.add("another file.files", pattern(100), 1)
+    await fails("without the file", without.image, "")
+    await fails("without a file system", IMAGE(repeat(0ub, 0x1_0000) |> LIST()), "")
+
+    // Whatever is on the disk, it has to end.
+    await fails("full of ones", IMAGE(repeat(0xFF`ub, 0x1_0000) |> LIST()), "")
+
+    let small = MAKER(Before.PARTITIONS, 4, 4000)
+
+    small.add(NAME, pattern(300 * Fat.BLOCK), 1)
+    await fails("small clusters", small.image, "its allocation units are smaller than 4 KB")
+
+    for (what, value) in [("a short chain", 0x0FFF_FFFFL), ("a chain that leads nowhere", 0x00FF_FFFFL), ("a free cluster", 0L)] do
+        let maker = MAKER(Before.PARTITIONS, 8, 2000)
+
+        maker.add(NAME, pattern(300 * Fat.BLOCK), 1)
+        maker.set_next(maker.last[100], value)
+        await fails(what, maker.image, damaged)
+    od
+
+    let round = MAKER(Before.PARTITIONS, 8, 2000)
+
+    round.add(NAME, pattern(300 * Fat.BLOCK), 1)
+    round.set_next(round.last[100], long(round.last[50]))
+    await fails("a chain that goes round", round.image, damaged)
+
+    // The name belongs to a short name that isn't there any more.
+    let left_over = MAKER(Before.PARTITIONS, 8, 2000)
+
+    left_over.add(NAME, pattern(300 * Fat.BLOCK), 1)
+    left_over.image.bytes[left_over.last_entry] = 0x58`ub
+    await fails("a long name without its file", left_over.image, "")
+si
+
+image_place(image: IMAGE) -> Future[Fat.PLACE] is
+    return (await Fat.find(image, NAME))!
+si
+
+run(args: string[]) -> Future is
+    if args[0] =~ "make" then
+        let file = LIST[ubyte](IO.File.read_all_bytes(args[2]))
+        let maker = MAKER(Before.PARTITIONS, 8, file.count / Fat.BLOCK + 5000)
+
+        maker.add("notes about this stick.txt", Text.Encoding.utf8.get_bytes("keep this") |> LIST(), 1)
+        maker.add(NAME, file, 3)
+        maker.add("another file.dat", pattern(100_000), 1)
+        IO.File.write_all_bytes(args[1], maker.image.bytes.to_array())
+        return
+    fi
+
+    let image = IMAGE(LIST[ubyte](IO.File.read_all_bytes(args[1])))
+    let place = await image_place(image)
+
+    if args[0] =~ "get" then
+        IO.File.write_all_bytes(args[2], read(image, place).to_array())
+    elif args[0] =~ "put" then
+        let bytes = IO.File.read_all_bytes(args[2])
+
+        for i in 0..bytes.count do
+            let (sector, _) = place.find(long(i / Fat.BLOCK), 1)
+
+            image.bytes[int(sector) * Fat.SECTOR + i % Fat.BLOCK] = bytes[i]
+        od
+
+        IO.File.write_all_bytes(args[1], image.bytes.to_array())
+    fi
+si
+
+entry(args: string[]) -> Future[int] is
+    if args.count == 3 then
+        await run(args)
+        return 0
+    fi
+
+    _failures = LIST[string]()
+    await tests()
+
+    if failures.count == 0 then
+        write_line("all tests of files on a stick passed")
+    fi
+
+    return if failures.count == 0 then 0 else 1 fi
+si

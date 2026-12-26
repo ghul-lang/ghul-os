@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes the archive for starting the system on a real PC from a USB stick, from one that pack.sh made. Everything is in
-# the kernel, including the disk. To keep that small, the disk only has the Rosetta Code programs that are rated highest,
+# the kernel, including the disk, and the archive also has an empty ghul-os.files for the files in saved/. To keep the kernel small, the disk only has the Rosetta Code programs that are rated highest,
 # and less free space.
 #
 #   release/pc.sh <ghul-os-x86-64.tar.xz> <archive.tar.xz>
@@ -24,6 +24,7 @@ to="$work/ghul-os-pc"
 mkdir -p "$to/EFI/BOOT"
 cp "$work/kernel/esp/EFI/BOOT/BOOTX64.EFI" "$to/EFI/BOOT"
 mv "$work/ghul-os/licenses" "$to"
+"$root/files/image.sh" "$to/ghul-os.files" make 16384
 {
     cat "$here/README-pc.md"
     echo
