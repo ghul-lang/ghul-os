@@ -263,6 +263,9 @@ has 32 MB and a minute.
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) with the console's screen and keys
 (`tools/edit`). It can change files, but can only use the directory of the file that you name. It has 128 MB, and its time isn't limited.
 
+`list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). Leave that out for all of its names, and
+leave out both arguments for the names in the top directory.
+
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
 type, and can use the screen. It can change files, but can only use the directory that its source is in. It can have 512 MB, and its time

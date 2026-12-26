@@ -1,0 +1,83 @@
+// Lists what is in a directory: list("programs") at the shell's prompt, or list() for the top one. list("programs", "sort") lists
+// only the names that have "sort" in them.
+use default
+
+WIDTH: int => 80
+GAP: int => 2
+
+width() -> int is
+    let size = (Terminals.connect(Program.service("console")).result!).size().result
+
+    return if size? then size!.columns else WIDTH fi
+si
+
+name_of(path: string) -> string => IO.Path.get_file_name(path) ?? path
+
+// How wide each column is with that many of them, where the names go down and then across.
+widths(names: string[], across: int) -> int[] is
+    let down = (names.count + across - 1) / across
+
+    [(names |> skip(column * down) |> take(down) |> map(n => n.length) |> max() ?? 0) + GAP for column in 0..across]
+si
+
+/// Gives the names in as many columns as fit.
+in_columns(names: string[], width: int) -> string{} is
+    let most = Ghul.Math.min(names.count, Ghul.Math.max(1, width / (GAP + 1)))
+    let across = 1::most |> filter(n => widths(names, n) |> sum() <= width + GAP) |> reduce(1, (_, n) => n)
+    let each = widths(names, across)
+    let down = (names.count + across - 1) / across
+
+    for row in 0..down do
+        let line = Text.StringBuilder()
+
+        for column in 0..across do
+            let at = row + column * down
+
+            if at < names.count then
+                line.append(names[at].pad_right(each[column]))
+            fi
+        od
+
+        yield line.to_string().trim_end()
+    od
+si
+
+entry(args: string[]) -> int is
+    if args.count > 2 then
+        write_line("name a directory, and part of a name if you like, as in list(\"programs\", \"sort\")")
+        return 2
+    fi
+
+    let directory = if args.count > 0 /\ args[0].length > 0 then args[0] else "." fi
+    let part = if args.count > 1 then args[1] else "" fi
+
+    if !IO.Directory.exists(directory) then
+        write_line("there is no directory {directory}")
+        return 1
+    fi
+
+    let names = LIST[string]()
+
+    for path in IO.Directory.get_directories(directory) do
+        names.add("{name_of(path)}/")
+    od
+
+    for path in IO.Directory.get_files(directory) do
+        names.add(name_of(path))
+    od
+
+    let wanted = names |> filter(name => name.contains(part)) |> sort() |> ARRAY()
+
+    if wanted.count == 0 then
+        write_line(if part.length > 0 then "no name in {directory} has {part} in it" else "{directory} is empty" fi)
+        return 0
+    fi
+
+    in_columns(wanted, width()) |> each(line => write_line(line))
+
+    if wanted.count > 20 then
+        write_line("{wanted.count} names")
+    fi
+
+    0
+si

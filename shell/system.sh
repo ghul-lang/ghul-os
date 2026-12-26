@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Makes a disk image with the shell, the text editor, and everything that the system needs to compile what you type.
+# Makes a disk image with the shell, its tools, and everything that the system needs to compile what you type.
 #
-#   shell/system.sh <image> [<file>...]   puts each file on the disk too: in `tools` if its name ends with .elf, and
-#                                         otherwise in the top directory
+#   shell/system.sh <image> [<file>...]   puts each file or directory on the disk too: in `tools` if its name ends
+#                                         with .elf, and otherwise in the top directory. 48 MB are left free
 #
 # If the compiler isn't in $BUILT (default: out/compiler), this builds it first. That takes minutes, and 5 GB of
 # memory. To start the system afterwards:
@@ -20,7 +20,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
-RTTI=1 OPTIMISE=1 build_program "$built/edit" "$root/tools/edit"
+for tool in edit list; do RTTI=1 OPTIMISE=1 build_program "$built/$tool" "$root/tools/$tool"; done
 
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
@@ -45,7 +45,7 @@ cd "$tree"
 {
     sed '/^--native-input$/,+1d' arguments | grep -v '\.ghul$'
     for file in parts/*.o; do printf '%s\n' --native-input "$file"; done
-    echo --rtti-roots
+    printf '%s\n' --rtti-roots --suppress impure-function-argument
     for name in format connection library services; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
     printf '%s\n' --library-source "${fetched_libraries[1]%%=*}=raster"
     grep '\.ghul$' arguments
@@ -78,16 +78,21 @@ cd - > /dev/null
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
 
-"$root/files/image.sh" "$image" make 16384
 echo shell > "$work/start"
+mkdir "$work/tools"
+for tool in edit list; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
+
+others=()
+for file in "$@"; do
+    if [[ "$file" == *.elf ]]; then cp "$file" "$work/tools/$(basename "$file" .elf)"; else others+=("$file"); fi
+done
+
+# In blocks of 4 KB, which no two files share.
+used="$(find "$work" "$built/shell/program.elf" "${others[@]}" -printf '%s\n' | awk '{ blocks += int(($1 + 4095) / 4096) + 1 } END { print blocks }')"
+"$root/files/image.sh" "$image" make $((used + 12288))
+
 put start "$work/start"
 put shell "$built/shell/program.elf"
 put system "$tree"
-mkdir "$work/tools"
-cp "$built/edit/program.elf" "$work/tools/edit"
-
-for file in "$@"; do
-    if [[ "$file" == *.elf ]]; then cp "$file" "$work/tools/$(basename "$file" .elf)"; else put "$(basename "$file")" "$file"; fi
-done
-
 put tools "$work/tools"
+for file in "${others[@]}"; do put "$(basename "$file")" "$file"; done

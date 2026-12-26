@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Collects the solutions of https://github.com/ghul-lang/ghul-rosetta-code that work on the system, for the shell's disk.
+#
+#   shell/rosetta.sh <directory>      which it makes. Then: shell/system.sh <image> <directory>
+#
+# Each task has a directory with its source, the files it reads and what it writes (`run.expected`). Some also have `run.in`,
+# which is typed input, `run.session`, which is input to type yourself, or `run.args`, with an argument in each line.
+#
+# rosetta-without lists the tasks that are left out. Those are all that failed when every task was run on the system, at $COMMIT.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/../tools.sh"
+
+COMMIT=826b7e66ad77c2fa91dbb70af7ebd40d3aea30bc
+
+[[ $# == 1 && ! -e "$1" ]] || { echo "name a directory that isn't there yet" >&2; exit 2; }
+to="$1"
+from="$root/out/fetched/ghul-rosetta-code-$COMMIT"
+
+if [[ ! -d "$from" ]]; then
+    echo "fetching ghul-rosetta-code" >&2
+    rm -rf "${from:?}.part"
+    git init --quiet "$from.part"
+    git -C "$from.part" fetch --quiet --depth 1 https://github.com/ghul-lang/ghul-rosetta-code "$COMMIT"
+    git -C "$from.part" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    mv "$from.part" "$from"
+fi
+
+declare -A without
+while read -r name _; do
+    [[ -z "$name" || "$name" == "#"* ]] || without["$name"]=1
+done < "$here/rosetta-without"
+
+# A task with several solutions has a directory for each, and each of them is a task here.
+mapfile -t tasks < <(cd "$from/tasks" && find . -name run.expected -printf '%h\n' | sed 's#^\./##' | sort)
+declare -A is_task
+for task in "${tasks[@]}"; do is_task["$task"]=1; done
+
+count=0
+for task in "${tasks[@]}"; do
+    [[ -z "${without[$task]:-}" ]] || continue
+    mkdir -p "$to/$task"
+    count=$((count + 1))
+
+    while IFS= read -r file; do
+        inside="$file"
+        while [[ "$inside" == */* ]]; do
+            inside="${inside%/*}"
+            [[ -z "${is_task[$task/$inside]:-}" ]] || continue 2
+        done
+
+        case "$file" in
+            run.expected|run.in|run.session|run.args) ;;
+            *.expected*|*.ghulproj|*.grep|test.json|task.json|run.*|ghul-project.json|tags|notes.md|wiki-output.txt|playground-*|*-exempt|*-capture) continue ;;
+            *.keep|*.gitkeep) mkdir -p "$to/$task/$(dirname "${file#fixture/}")"; continue ;;
+        esac
+
+        # The files that a task starts with are beside its source when it runs.
+        mkdir -p "$to/$task/$(dirname "${file#fixture/}")"
+        cp "$from/tasks/$task/$file" "$to/$task/${file#fixture/}"
+    done < <(cd "$from/tasks/$task" && find . -type f -o -type l | sed 's#^\./##')
+done
+
+cp "$from/LICENSE" "$to/LICENSE"
+echo "$count tasks in $to"
