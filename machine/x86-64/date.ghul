@@ -1,0 +1,88 @@
+// The PC's clock, which keeps the date while the machine is off.
+namespace Machine.X86_64 is
+    /// Reads the PC's clock. It only counts whole seconds, and the year has two digits.
+    class CLOCK is
+        // Write the number of one of the clock's registers to the first port, and then use the second one.
+        CHOOSE: int static => 0x70
+        VALUE: int static => 0x71
+
+        // The registers. UPDATING has a bit that is set just before the others change, and FORMAT has bits that say
+        // how the clock writes numbers.
+        SECOND: int static => 0
+        MINUTE: int static => 2
+        HOUR: int static => 4
+        DAY: int static => 7
+        MONTH: int static => 8
+        YEAR: int static => 9
+        UPDATING: int static => 0x0A
+        FORMAT: int static => 0x0B
+
+        IS_UPDATING: int static => 0x80
+        IS_BINARY: int static => 4
+        HAS_24_HOURS: int static => 2
+        IS_AFTERNOON: int static => 0x80
+
+        // How often to try to read the clock, in case the machine doesn't have one.
+        MOST_TRIES: int static => 1_000_000
+
+        init() is si
+
+        _get(register: int) -> int static is
+            Ports.out(CHOOSE, register)
+
+            Ports.`in(VALUE)
+        si
+
+        _read_all() -> int[] static => [_get(register) for register in [SECOND, MINUTE, HOUR, DAY, MONTH, YEAR]]
+
+        /// Returns how many seconds passed from the start of 1970 to the clock's time, or 0 if it can't be read. This
+        /// takes the time to be UTC.
+        read() -> long static is
+            let last: int[] mut = []
+
+            // The clock can change while this reads it, so read it until two results are the same.
+            for i in 0..MOST_TRIES do
+                if _get(UPDATING) & IS_UPDATING == 0 then
+                    let now = _read_all()
+
+                    if last.count > 0 /\ 0..now.count |> Ghul.Pipes.all(j => now[j] == last[j]) then
+                        return _seconds(now, _get(FORMAT))
+                    fi
+
+                    last = now
+                fi
+            od
+
+            0L
+        si
+
+        _seconds(values: int[], format: int) -> long static is
+            // Each digit has four bits, unless the clock counts in binary.
+            let number = (value: int) => if format & IS_BINARY != 0 then value else (value >> 4) * 10 + (value & 15) fi
+            let is_afternoon = values[2] & IS_AFTERNOON != 0
+            let hour mut = number(values[2] & 0x7F)
+
+            if format & HAS_24_HOURS == 0 then
+                hour = hour % 12 + if is_afternoon then 12 else 0 fi
+            fi
+
+            let days = _days(2000 + number(values[5]), number(values[4]), number(values[3]))
+
+            ((days * 24L + long(hour)) * 60L + long(number(values[1]))) * 60L + long(number(values[0]))
+        si
+
+        // Returns how many days there are from the start of 1970 to a date after it.
+        _days(year: int, month: int, day: int) -> long static is
+            // Count from March, so that the extra day of a leap year is the last day of the year.
+            let y = if month > 2 then year else year - 1 fi
+            let m = (month + 9) % 12
+
+            long(y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468)
+        si
+    si
+si
+
+namespace Machine is
+    /// Returns how many seconds passed from the start of 1970 until now, or 0 if the machine doesn't know the date.
+    date() -> long => X86_64.CLOCK.read()
+si

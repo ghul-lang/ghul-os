@@ -47,11 +47,10 @@ library_set_error:
     mov     %edi, error(%rip)
     ret
 
-# On Linux this returns milliseconds since 1970. Here it returns milliseconds since the machine started, because the
-# kernel doesn't know the date.
+# Returns milliseconds since the start of 1970.
 .globl "$ghul_host_wall_clock_milliseconds"
 "$ghul_host_wall_clock_milliseconds":
-    jmp     host_milliseconds
+    jmp     host_date
 
 # The path of the program's own file. A program isn't given this, so it returns 0.
 .globl "$ghul_host_process_path"
