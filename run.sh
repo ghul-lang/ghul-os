@@ -15,6 +15,7 @@
 #                       the text to wait for is looked for on the screen, and text to type has to be keys
 #                       it prints the text on the screen each time it takes a picture, and stops after the last line
 #                       `log` prints the log that the kernel keeps in memory, and `restart` waits until it restarts
+#   USB=<devices>     add a USB controller and these of QEMU's devices, such as "usb-kbd usb-mouse"
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
 #                     empty. The second can be:
 #                       text to type, with \n and other escapes as in printf
@@ -62,6 +63,13 @@ if [[ "${PC:-}" == 1 ]]; then
     processor+=,-hypervisor
     stopper=()
     serial=(-serial none "${serial[@]:2}")
+fi
+
+# The controller interrupts in the way that real ones do (MSI). The machine has no other keyboard or mouse.
+if [[ -n "${USB:-}" ]]; then
+    kind+=,i8042=off
+    disk+=(-device qemu-xhci,id=usb,msix=off,msi=on)
+    for device in $USB; do disk+=(-device "$device,bus=usb.0"); done
 fi
 
 # The firmware loads the kernel from a virtio disk. From a disk on the machine's SATA controller, it can wait forever

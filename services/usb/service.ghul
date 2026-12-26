@@ -1,0 +1,141 @@
+// The USB service. It drives the machine's USB controller, and sends what USB keyboards and mice do to the display
+// service. It doesn't support hubs or any other devices yet.
+namespace Usb is
+    use default
+    use Concurrency.Future
+
+    // The class of a hub.
+    HUB: int => 9
+
+    // The protocols of a keyboard and a mouse.
+    IS_KEYBOARD: int => 1
+    IS_MOUSE: int => 2
+
+    /// The devices that are plugged in to one controller.
+    ///
+    /// - input: the display service
+    class BUS(device: word, input: Displays.INPUT) is
+        _controller: CONTROLLER
+
+        // For each port with a device, what to do when it is unplugged.
+        _plugged_in: MAP[int, () -> Future]
+
+        // The ports that are being looked at now, and those that changed meanwhile.
+        _busy: SET[int]
+        _changed: SET[int]
+
+        init(..) is
+            _plugged_in = MAP[int, () -> Future]()
+            _busy = SET[int]()
+            _changed = SET[int]()
+            _controller = CONTROLLER(device, port is look(port) si)
+        si
+
+        ports: int => _controller.ports
+
+        /// Looks at a port, because something could have been plugged in or unplugged there.
+        look(port: int) is
+            if _busy.contains(port) then
+                _changed.add(port)
+            else
+                _busy.add(port)
+                Concurrency.detach(_look(port))
+            fi
+        si
+
+        _look(port: int) -> Future is
+            do
+                _changed.remove(port)
+                _controller.clear_changes(port)
+
+                try
+                    if _plugged_in.contains_key(port) then
+                        if !_controller.is_plugged_in(port) then
+                            let unplug = _plugged_in[port]
+
+                            _plugged_in.remove(port)
+                            await unplug()
+                        fi
+                    elif _controller.is_plugged_in(port) then
+                        await _start(port)
+                    fi
+                catch e: Ghul.Exception
+                    write_line("usb: port {port}: {e.message}")
+                yrt
+
+                if !_changed.contains(port) then
+                    break
+                fi
+            od
+
+            _busy.remove(port)
+        si
+
+        // Starts the device at a port.
+        _start(port: int) -> Future is
+            let speed = await _controller.turn_on(port)
+
+            if speed == 0 then
+                write_line("usb: port {port}: it didn't turn on")
+                return
+            fi
+
+            let device = DEVICE(_controller, port, speed)
+
+            _plugged_in[port] = () => device.stop()
+            await device.start()
+
+            if device.`class == HUB then
+                write_line("usb: port {port}: {device.name} is a hub, and hubs aren't supported yet")
+                return
+            fi
+
+            let sources = await device.start_sources()
+
+            if sources.count == 0 then
+                write_line("usb: port {port}: {device.name} isn't a keyboard or a mouse")
+                return
+            fi
+
+            let keyboard = KEYBOARD(bytes is input.keys(bytes) si)
+
+            _plugged_in[port] = () -> Future is
+                keyboard.release()
+                await device.stop()
+            si
+
+            await device.listen(sources, (source, bytes) is
+                if source.protocol == IS_KEYBOARD then
+                    keyboard.take(bytes)
+                elif source.protocol == IS_MOUSE then
+                    if let moved = mouse_bytes(bytes) then
+                        input.mouse(moved)
+                    fi
+                fi
+            si)
+
+            let what = sources |> map(s => if s.protocol == IS_KEYBOARD then "a keyboard" elif s.protocol == IS_MOUSE then "a mouse" else "something else" fi) |> join(" and ")
+
+            write_line("usb: port {port}: {device.name} is {what}")
+        si
+    si
+
+    /// Drives the controller that the process was given as "device".
+    run() -> Future is
+        try
+            let input = (await Displays.connect_input(Program.service("display")))!
+            let bus = BUS(Program.handle("device"), input)
+
+            write_line("usb: a controller with {bus.ports} ports")
+
+            for port in 1::bus.ports do
+                bus.look(port)
+            od
+
+            // The process ends when nothing waits any more, so wait for something that doesn't happen.
+            await Future[int]()
+        catch e: Ghul.Exception
+            write_line("usb: {e.message}")
+        yrt
+    si
+si

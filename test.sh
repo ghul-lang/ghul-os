@@ -142,7 +142,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= restart=60 limit=0 memory= additions=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= restart=60 limit=0 memory= additions=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == memory ]]; then
@@ -240,6 +240,9 @@ check() {
                  mapfile -t expected < "$here/tests/edit/expected" ;;
         pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
                  mapfile -t expected < "$here/tests/pc/expected" ;;
+        usb)     file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
+                 usb="usb-kbd usb-mouse"
+                 mapfile -t expected < "$here/tests/pc/expected-usb" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=2; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;
         keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; expected=('keys: 1E, status *' 'keys: 9E, status *') ;;
@@ -294,7 +297,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" USB="$usb" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"

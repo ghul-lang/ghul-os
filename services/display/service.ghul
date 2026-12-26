@@ -295,6 +295,10 @@ namespace Displays is
         si
     si
 
+    // The number in the first process's handle for this service. Only drivers are given that one, so other processes
+    // can't pretend to be a keyboard.
+    FOR_DRIVERS: word => 1w
+
     /// Shares the screen that the process was given as "screen", and answers calls until its port is closed.
     run() -> Future is
         let display = SHARED_DISPLAY(Machine.screen(Program.handle("screen"))!)
@@ -325,6 +329,22 @@ namespace Displays is
         operations.operation[Size, Opened]("open", (client, size) => display.open(client, size))
         operations.operation[Area, int]("show", (client, area) => display.show(client, area))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
+
+        // Calls `use_it` with each byte that a driver sent.
+        let take_sent = (client: CLIENT, sent: Sent, use_it: (ubyte) -> void) -> Future[Ghul.Result[int, Error]] is
+            if client.opener != FOR_DRIVERS then
+                return await fail[int]("only a driver can send input")
+            fi
+
+            for value in sent.bytes do
+                use_it(value)
+            od
+
+            return Ghul.Result.OK(sent.bytes.count)
+        si
+
+        operations.operation[Sent, int]("keys", (client, sent) => take_sent(client, sent, value => keyboard.code(value)))
+        operations.operation[Sent, int]("mouse", (client, sent) => take_sent(client, sent, value => mouse.byte(value)))
 
         await Connections.SERVER(Program.port("port"), operations, (_: ubyte[]) is si).serve()
     si

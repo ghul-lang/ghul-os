@@ -1,6 +1,6 @@
 // Devices on the PCI bus. The firmware has already given each device its addresses. A device interrupts the processor
 // by writing to an address that belongs to the interrupt controller. A table in the device's own registers says which
-// address and what to write (this is MSI-X). So the interrupts don't use a wire.
+// address and what to write (this is MSI-X), or its configuration does (MSI). So the interrupts don't use a wire.
 namespace Machine.X86_64 is
     use Collections.LIST
     use Ghul.Interop.read
@@ -35,6 +35,20 @@ namespace Machine.X86_64 is
         IS_ON: word static => 0x8000_0000w
         IS_MASKED: word static => 0x4000_0000w
 
+        // The number of the older capability, which has the address and what to write in the configuration. The bits
+        // turn it on, say how many interrupts the device can use, and say that the address has 8 bytes.
+        ONE_INTERRUPT: word static => 5w
+        ONE_IS_ON: word static => 0x1_0000w
+        ONE_COUNT: word static => 0x70_0000w
+        ONE_IS_LONG: word static => 0x80_0000w
+
+        // Intel's USB controller of 2014, and the offsets of four words of its configuration. Each port can belong to
+        // it or to an older controller beside it. A MINE word has the ports that are given to it, and the word after
+        // that has those that can be.
+        INTEL_USB: word static => 0x9CB1_8086w
+        MINE: int static => 0xD0
+        FAST_MINE: int static => 0xD8
+
         // The address and length of each range of registers. The length is 0 if processes can't use the range. This is
         // empty until the device is first started.
         _ranges: LIST[(address: word, length: word)]
@@ -42,6 +56,7 @@ namespace Machine.X86_64 is
         // The offset of the interrupt capability in the configuration, the number of the range that has the table of
         // interrupts, or -1, and the address that the kernel uses the table at, or 0.
         _interrupts: int
+        _one_interrupt: int
         _table_range: int
         _table: word
 
@@ -137,6 +152,10 @@ namespace Machine.X86_64 is
                     fi
                 fi
 
+                if capability & 0xFFw == ONE_INTERRUPT then
+                    _one_interrupt = at
+                fi
+
                 at = int((capability >> 8) & 0xFCw)
                 left = left - 1
             od
@@ -174,6 +193,11 @@ namespace Machine.X86_64 is
 
             _set_command(0w, MEMORY | MASTER)
 
+            if kind == INTEL_USB then
+                _set_config(FAST_MINE, config(FAST_MINE + 4))
+                _set_config(MINE, config(MINE + 4))
+            fi
+
             if _table != 0w then
                 // The first entry of the table has the address to write to, what to write, and whether the interrupt
                 // is stopped.
@@ -182,12 +206,26 @@ namespace Machine.X86_64 is
                 write(_table, 8, uint(FIRST_DEVICE + index))
                 write(_table, 12, 0u)
                 _set_config(_interrupts, config(_interrupts) & \IS_MASKED | IS_ON)
+            elif _one_interrupt != 0 then
+                let settings = config(_one_interrupt)
+                let is_long = settings & ONE_IS_LONG != 0w
+
+                _set_config(_one_interrupt + 4, 0xFEE0_0000w | (_controller!.id << 12))
+
+                if is_long then
+                    _set_config(_one_interrupt + 8, 0w)
+                fi
+
+                _set_config(_one_interrupt + (if is_long then 12 else 8 fi), word(FIRST_DEVICE + index))
+                _set_config(_one_interrupt, settings & \ONE_COUNT | ONE_IS_ON)
             fi
         si
 
         stop() is
             if _table != 0w then
                 _set_config(_interrupts, config(_interrupts) & \IS_ON)
+            elif _one_interrupt != 0 then
+                _set_config(_one_interrupt, config(_one_interrupt) & \ONE_IS_ON)
             fi
 
             _set_command(MEMORY | MASTER, 0w)
