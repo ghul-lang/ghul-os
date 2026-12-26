@@ -26,21 +26,24 @@ namespace KernelText is
     _cells: word
 
     /// The physical address of a log that stays in memory when the machine restarts, for another system to read, and
-    /// its length. The machine might not have memory there. It is far from the memory that firmware
-    /// usually uses.
+    /// its length. The machine might not have memory there. It is far from the memory that firmware usually uses.
     ///
-    /// The log starts with LOG_MARK, and then how many bytes of text have been written, as two words. The rest is for
-    /// the text. Each byte is at its number modulo the length of that part, so the log has the last of the text.
+    /// The log starts with four words: LOG_MARK, how many bytes of text have been written, the sum of the bytes of text
+    /// that the log has, and the date when the kernel started, in seconds since the start of 1970. The rest is for the
+    /// text. Each byte is at its number modulo the length of that part, so the log has the last of the text.
     LOG: word => 0x2_0000_0000w
     LOG_LENGTH: word => 0x10_0000w
 
     // "ghul-log" in ASCII.
     LOG_MARK: word => 0x676F_6C2D_6C75_6867w
-    LOG_HEADER: int => 16
+    LOG_HEADER: int => 32
     LOG_TEXT: int => int(LOG_LENGTH) - LOG_HEADER
 
     /// Whether the machine has free memory at LOG, so that this writes the log.
     is_kept: bool
+
+    // The sum of the bytes of text in the log.
+    _sum: word
 
     _scale: int
     _columns: int
@@ -90,12 +93,33 @@ namespace KernelText is
 
         if is_kept then
             for at in 0.._written do
-                write(LOG, LOG_HEADER + at, read[ubyte](Machine.kept_text(), at % MOST_KEPT))
+                _log(at, read[ubyte](Machine.kept_text(), at % MOST_KEPT))
             od
 
+            write(LOG, 24, 0w)
             write(LOG, 0, LOG_MARK)
-            write(LOG, 8, word(_written))
         fi
+    si
+
+    /// Puts the date when the kernel started in the log, as seconds since the start of 1970.
+    set_date(seconds: word) is
+        if is_kept then
+            write(LOG, 24, seconds)
+        fi
+    si
+
+    // Puts a byte in the log. `at` is how many bytes were written before it.
+    _log(at: int, value: ubyte) is
+        let place = LOG_HEADER + at % LOG_TEXT
+
+        if at >= LOG_TEXT then
+            _sum = _sum - word(read[ubyte](LOG, place))
+        fi
+
+        _sum = _sum + word(value)
+        write(LOG, place, value)
+        write(LOG, 8, word(at + 1))
+        write(LOG, 16, _sum)
     si
 
     /// Clears the screen, and shows the last text that the kernel wrote and what it writes from now on. If it already
@@ -132,8 +156,7 @@ namespace KernelText is
         write(Machine.kept_text(), _written % MOST_KEPT, ubyte(value))
 
         if is_kept then
-            write(LOG, LOG_HEADER + _written % LOG_TEXT, ubyte(value))
-            write(LOG, 8, word(_written + 1))
+            _log(_written, ubyte(value))
         fi
 
         _written = _written + 1
