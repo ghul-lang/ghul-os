@@ -16,6 +16,8 @@
 #   DISK            a disk image to put in the kernel, for a machine without a virtio disk (default: none). The system
 #                   then uses it from memory. files/image.sh and shell/system.sh make disk images
 #   RESTART_SECONDS how long the kernel waits before it restarts a real PC, after it stops (default: 60)
+#   TIME_LIMIT      how many seconds the kernel can run for before it stops, so that a real PC restarts even if a
+#                   program hangs. It doesn't count while interrupts are off (default: 0, for no limit)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, to find mistakes (default: 0)
@@ -35,7 +37,7 @@ read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 # text won't throw an exception.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write Checkpoints._allow" \
 NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out machine_clear machine_copy page_tables_forget model_register model_register_set \
-    machine_font machine_kept_text" \
+    machine_font machine_kept_text machine_time_limit machine_stop" \
     compile_object "$out" "${sources[@]}"
 
 objects=("$out/program.o")
@@ -64,7 +66,7 @@ fi
 
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" -I "$out" -I "$here" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" -I "$out" -I "$here" "$file" -o "$object"
     objects+=("$object")
 done
 

@@ -56,6 +56,12 @@ firmware_call:
     ret
     .cfi_endproc
 
+# word machine_time_limit(): returns how many milliseconds the kernel can run for, or 0 for no limit.
+.globl machine_time_limit
+machine_time_limit:
+    mov     $TIME_LIMIT * 1000, %eax
+    ret
+
 # word processor_id(leaf, register): runs cpuid, and returns eax, ebx, ecx or edx for a register of 0, 1, 2 or 3.
 .globl processor_id
 processor_id:

@@ -93,8 +93,11 @@ take_picture() {
 # read_log: prints the log that the kernel keeps in memory. The machine needs more than 8 GB of memory to have it.
 read_log() {
     rm -f "$out/log.memory"
-    echo "pmemsave 0x200000000 1048576 $out/log.memory" > "$out/monitor.in"
-    until [[ "$(stat -c %s "$out/log.memory" 2>/dev/null)" == 1048576 ]]; do sleep 0.1; done
+    echo "pmemsave 0x200000000 1048576 \"$out/log.memory\"" > "$out/monitor.in"
+    until [[ "$(stat -c %s "$out/log.memory" 2>/dev/null)" == 1048576 ]]; do
+        [[ -e "$out/typing" ]] || { echo "run: QEMU ended before it saved the log" >&2; return; }
+        sleep 0.1
+    done
     "$here/kept-log.sh" "$out/log.memory"
 }
 
