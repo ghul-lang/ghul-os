@@ -1,4 +1,5 @@
-// The right to draw on the screen, which the kernel can give to one process. The kernel doesn't draw anything itself.
+// The right to draw on the screen, which the kernel can give to one process. The kernel itself only draws its own text,
+// and only while no process uses the screen (`KernelText`).
 // The firmware chose the screen's size, and `Firmware` has the address of its pixels.
 namespace Screen is
     use Processes.PROCESS
@@ -31,6 +32,8 @@ namespace Screen is
         /// Lets the running process use the screen's pixels, and returns the address that it finds them at.
         map(process: PROCESS) -> word is
             if _address == 0w then
+                KernelText.hide()
+                _drawer = process
                 _address = process.map(Firmware.screen, _length, Machine.Access.USER_SCREEN)
             fi
 
@@ -38,8 +41,29 @@ namespace Screen is
         si
     si
 
+    // The last process that started to use the screen's pixels.
+    _drawer: PROCESS?
+
+    /// Shows the kernel's text again if this process was the last one to use the screen. The kernel calls this when it
+    /// terminates a process that failed. If a process exits by itself, what it drew stays on the screen.
+    leave_failed(process: PROCESS) is
+        if process == _drawer then
+            KernelText.show()
+        fi
+    si
+
     // The size of the screen's memory in bytes, rounded up to whole pages.
     _length: word => (Firmware.screen_length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+    /// Lets the kernel draw on the screen with these page tables, each address mapped to itself. If the screen's memory
+    /// is at addresses that processes use, the kernel can't, so this stops it from showing its text.
+    map(tables: Machine.PageTables) is
+        if Firmware.screen < Machine.USER_END /\ Firmware.screen + _length > Machine.USER_START then
+            KernelText.close()
+        elif Firmware.screen != 0w then
+            tables.map(Firmware.screen, Firmware.screen, _length, Machine.Access.SCREEN)
+        fi
+    si
 
     /// Returns a right to draw on the screen, or null if the machine doesn't have one that can be drawn on.
     find() -> DEVICE? => if Firmware.screen == 0w then null else DEVICE() fi

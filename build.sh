@@ -13,6 +13,8 @@
 #   ADDITIONS       ghūl sources that RUN can load while it runs, in the order that they use each other (default:
 #                   none). RUN then has to be a single source. The kernel has each under the name of its source
 #   SERVICES        the names of programs in services/ to include in the kernel (default: none)
+#   DISK            a disk image to put in the kernel, for a machine without a virtio disk (default: none). The system
+#                   then uses it from memory. files/image.sh and shell/system.sh make disk images
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, to find mistakes (default: 0)
@@ -31,7 +33,8 @@ read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 # that reports a fault mustn't allocate either, but that can't be checked, because LLVM can't tell that reading its
 # text won't throw an exception.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write Checkpoints._allow" \
-NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out machine_clear machine_copy page_tables_forget model_register model_register_set" \
+NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out machine_clear machine_copy page_tables_forget model_register model_register_set \
+    machine_font machine_kept_text" \
     compile_object "$out" "${sources[@]}"
 
 objects=("$out/program.o")
@@ -54,9 +57,13 @@ for name in ${SERVICES:-}; do
     echo "program \"$name\", \"$out/$name/program.elf\"" >> "$out/programs.inc"
 done
 
+if [[ -n "${DISK:-}" ]]; then
+    echo "program \"disk-image\", \"$(realpath "$DISK")\"" >> "$out/programs.inc"
+fi
+
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" -I "$out" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" -I "$out" -I "$here" "$file" -o "$object"
     objects+=("$object")
 done
 

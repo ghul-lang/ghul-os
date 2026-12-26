@@ -8,7 +8,11 @@ namespace Firmware is
     BOOT_SERVICES: int => 96
     GET_MEMORY_MAP: int => 56
     EXIT_BOOT_SERVICES: int => 232
-    LOCATE_PROTOCOL: int => 320
+    HANDLE_PROTOCOL: int => 152
+    LOCATE_HANDLES: int => 312
+
+    // What LOCATE_HANDLES looks for: the handles that have a protocol.
+    BY_PROTOCOL: word => 2w
 
     // Offsets in `Machine.workspace`, where `leave` keeps four values and then the memory map.
     MAP_SIZE: int => 0
@@ -21,9 +25,13 @@ namespace Firmware is
     // How many times `leave` tries.
     ATTEMPTS: int => 4
 
-    // Offsets in UEFI's structures for graphics. MODE is in the graphics protocol, MODE_ABOUT, MODE_ADDRESS and
-    // MODE_LENGTH are in its mode structure, and the rest are in the information about the mode.
+    // Offsets in UEFI's structures for graphics. QUERY_MODE, SET_MODE and MODE are in the graphics protocol, MODE_COUNT,
+    // MODE_ABOUT, MODE_ADDRESS and MODE_LENGTH are in its mode structure, and the rest are in the information about
+    // the mode.
+    QUERY_MODE: int => 0
+    SET_MODE: int => 8
     MODE: int => 24
+    MODE_COUNT: int => 0
     MODE_ABOUT: int => 8
     MODE_ADDRESS: int => 24
     MODE_LENGTH: int => 32
@@ -31,6 +39,10 @@ namespace Firmware is
     ABOUT_HEIGHT: int => 8
     ABOUT_FORMAT: int => 12
     ABOUT_LINE: int => 32
+
+    // The most pixels that the kernel wants on a screen. A screen with more has so many that drawing them is slow.
+    MOST_WIDTH: int => 1920
+    MOST_HEIGHT: int => 1080
 
     /// The physical address of the screen's pixels, with four bytes for each, or 0 if the machine doesn't have a
     /// screen that can be drawn on.
@@ -61,16 +73,35 @@ namespace Firmware is
         let space = Machine.workspace()
 
         // UEFI's identifier for its graphics protocol, 9042a9de-23dc-4a38-96fb-7aded080516a, and then a place for the
-        // firmware to write the protocol's address.
+        // firmware to write how many handles have it, the address of those handles, and the address of a protocol.
         write(space, 0, 0x4A38_23DC_9042_A9DEw)
         write(space, 8, 0x6A51_80D0_DE7A_FB96w)
         write(space, 16, 0w)
 
-        if Machine.firmware_call(read[word](services, LOCATE_PROTOCOL), space, 0w, space + 16w, 0w, 0w) != 0w \/ read[word](space, 16) == 0w then
+        if Machine.firmware_call(read[word](services, LOCATE_HANDLES), BY_PROTOCOL, space, 0w, space + 16w, space + 24w) != 0w then
             return
         fi
 
-        let mode = read[word](read[word](space, 16), MODE)
+        let count = int(read[word](space, 16))
+        let handles = read[word](space, 24)
+
+        // There can be more than one, and some can only be drawn on by calling the firmware.
+        for i in 0..count do
+            if Machine.firmware_call(read[word](services, HANDLE_PROTOCOL), read[word](handles, i * 8), space, space + 32w, 0w, 0w) == 0w /\ _use_screen(read[word](space, 32), space + 40w) then
+                return
+            fi
+        od
+    si
+
+    // Sets the `screen` properties from a graphics protocol, and returns whether the kernel can draw on its screen.
+    // `space` is 16 bytes that this can use.
+    _use_screen(graphics: word, space: word) -> bool is
+        let mode = read[word](graphics, MODE)
+
+        if read[int](read[word](mode, MODE_ABOUT), ABOUT_WIDTH) > MOST_WIDTH then
+            _use_smaller_mode(graphics, mode, space)
+        fi
+
         let about = read[word](mode, MODE_ABOUT)
         let address = read[word](mode, MODE_ADDRESS)
         let length = read[word](mode, MODE_LENGTH)
@@ -82,11 +113,11 @@ namespace Firmware is
         // In the other formats, the colors are at other bits of the pixel, or the pixels can only be changed by
         // calling the firmware.
         if format < 0 \/ format > 1 \/ width <= 0 \/ height <= 0 \/ line < width \/ line > 0x1_0000 then
-            return
+            return false
         fi
 
         if address <= 0w \/ address % 4096w != 0w \/ length < word(line) * 4w * word(height) \/ length > 0x1000_0000w then
-            return
+            return false
         fi
 
         screen = address
@@ -95,6 +126,23 @@ namespace Firmware is
         screen_height = height
         screen_line = line * 4
         screen_has_red_first = format == 0
+        true
+    si
+
+    // Changes the screen to MOST_WIDTH by MOST_HEIGHT, if the firmware has a mode like that. The firmware writes the
+    // length and address of what it says about each mode in `space`.
+    _use_smaller_mode(graphics: word, mode: word, space: word) is
+        for number in 0..read[int](mode, MODE_COUNT) do
+            if Machine.firmware_call(read[word](graphics, QUERY_MODE), graphics, word(number), space, space + 8w, 0w) == 0w then
+                let about = read[word](space, 8)
+                let format = read[int](about, ABOUT_FORMAT)
+
+                if read[int](about, ABOUT_WIDTH) == MOST_WIDTH /\ read[int](about, ABOUT_HEIGHT) == MOST_HEIGHT /\ (format == 0 \/ format == 1) then
+                    Machine.firmware_call(read[word](graphics, SET_MODE), graphics, word(number), 0w, 0w, 0w)
+                    return
+                fi
+            fi
+        od
     si
 
     /// Ends the firmware's control of the machine, and returns whether that worked. After it has, the kernel can't

@@ -1,12 +1,27 @@
-// The first serial port of a PC. The kernel writes its own text here, and `Serial` gives it to processes.
+// The first serial port of a PC, if it has one. The kernel writes its own text here and on the screen, and `Serial`
+// gives the port to processes.
 namespace Console is
     PORT: int => 0x3F8
     LINE_STATUS: int => PORT + 5
     READY_TO_SEND: int => 0x20
     HAS_ARRIVED: int => 1
+    SPARE: int => PORT + 7
 
-    /// Sets the port to 115200 baud, with 8 bits, no parity and no interrupts.
+    /// Whether the machine has the port.
+    is_there: bool
+
+    /// Finds out whether the port is there, and sets it to 115200 baud, with 8 bits, no parity and no interrupts.
     open() is
+        // The port has a register that only keeps what is written to it. If there isn't a port, nothing keeps it.
+        Ports.out(SPARE, 0x5A)
+        is_there = Ports.`in(SPARE) == 0x5A
+        Ports.out(SPARE, 0xA5)
+        is_there = is_there /\ Ports.`in(SPARE) == 0xA5
+
+        if !is_there then
+            return
+        fi
+
         Ports.out(PORT + 1, 0)
         Ports.out(PORT + 3, 0x80)
         Ports.out(PORT, 1)
@@ -15,8 +30,11 @@ namespace Console is
         Ports.out(PORT + 2, 7)
     si
 
-    /// Writes a byte, and waits until the port can take it. Writes a carriage return before each new line.
+    /// Writes a byte of the kernel's own text to the screen, if the kernel can use it now, and to the port. Waits until
+    /// the port can take it. Writes a carriage return before each new line.
     write_byte(value: int) is
+        KernelText.put(value)
+
         if value == 10 then
             _send(13)
         fi
@@ -36,12 +54,16 @@ namespace Console is
     si
 
     /// How many bytes the port can take now: 16 if its buffer is empty, or 0. The port doesn't say how much room
-    /// there is in between.
-    room: int => if Ports.`in(LINE_STATUS) & READY_TO_SEND == 0 then 0 else 16 fi
+    /// there is in between. If there isn't a port, this is always 16, and what is written is lost.
+    room: int => if is_there /\ Ports.`in(LINE_STATUS) & READY_TO_SEND == 0 then 0 else 16 fi
 
     /// Writes a byte without changing it. Only call this if there is room.
-    put_byte(value: int) is Ports.out(PORT, value) si
+    put_byte(value: int) is
+        if is_there then
+            Ports.out(PORT, value)
+        fi
+    si
 
     /// Returns the next byte that has arrived, or -1 if there isn't one.
-    take_byte() -> int => if Ports.`in(LINE_STATUS) & HAS_ARRIVED == 0 then -1 else Ports.`in(PORT) fi
+    take_byte() -> int => if !is_there \/ Ports.`in(LINE_STATUS) & HAS_ARRIVED == 0 then -1 else Ports.`in(PORT) fi
 si

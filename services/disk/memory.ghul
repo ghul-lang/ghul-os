@@ -1,0 +1,96 @@
+// A disk that is in the kernel's image, for a machine whose own disks have no driver here. What is written to it is
+// lost when the machine stops.
+namespace Disks is
+    use default
+    use Concurrency.Future
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// The name of the disk's contents in the kernel's image.
+    IN_IMAGE: string => "disk-image"
+
+    /// A disk whose contents are in memory that can't be changed. Blocks that are written are kept in other memory,
+    /// which this takes when it needs it.
+    ///
+    /// - address: where the contents are
+    /// - length: their length in bytes
+    class MEMORY_DISK(address: word, length: long): Disk is
+        // How many blocks this takes memory for at once.
+        PIECE: int static => 64
+
+        // How much of the process's memory to leave for everything else.
+        LEFT: word static => 0x80_0000w
+
+        // The addresses of the blocks that have been written.
+        _changed: MAP[long, word]
+
+        // The memory for the next blocks that are written, and how many blocks fit in it.
+        _next: word
+        _room: int
+
+        blocks: long => length / long(Files.BLOCK)
+        is_read_only: bool => false
+
+        init(..) is _changed = MAP[long, word]() si
+
+        read_blocks(start: long, count: int) -> Future[LIST[ubyte]?] is
+            let result = LIST[ubyte](count * Files.BLOCK)
+
+            for i in 0..count do
+                let block = start + long(i)
+                let from = if _changed.contains_key(block) then _changed[block] else address + word(block) * word(Files.BLOCK) fi
+
+                for j in 0..Files.BLOCK do
+                    result.add(read[ubyte](from, j))
+                od
+            od
+
+            return result
+        si
+
+        write_blocks(start: long, bytes: LIST[ubyte]) -> Future[bool] is
+            for i in 0..bytes.count / Files.BLOCK do
+                let to = _place(start + long(i))
+
+                if to == 0w then
+                    return false
+                fi
+
+                for j in 0..Files.BLOCK do
+                    write(to, j, bytes[i * Files.BLOCK + j])
+                od
+            od
+
+            return true
+        si
+
+        flush() -> Future[bool] is return true si
+
+        // Returns the address to write a block at, or 0 if there isn't enough memory.
+        _place(block: long) -> word is
+            if _changed.contains_key(block) then
+                return _changed[block]
+            fi
+
+            if _room == 0 then
+                let size = word(PIECE * Files.BLOCK)
+
+                _next = if Memory.allowed() < LEFT + size then 0w else SystemCalls.take_memory(size) fi
+
+                if _next == 0w then
+                    return 0w
+                fi
+
+                _room = PIECE
+            fi
+
+            let result = _next
+
+            _changed[block] = result
+            _next = _next + word(Files.BLOCK)
+            _room = _room - 1
+
+            result
+        si
+    si
+si

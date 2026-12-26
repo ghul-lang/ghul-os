@@ -1,4 +1,4 @@
-// The disk service. It drives the disk, and reads and writes blocks for processes that have a handle for it. Usually,
+// The disk service. It reads and writes the blocks of a disk for processes that have a handle for the service. Usually,
 // that is only the file service.
 namespace Disks is
     use default
@@ -6,7 +6,28 @@ namespace Disks is
     use Connections.Error
     use Ghul.Result
 
-    _read(disk: VIRTIO_DISK, range: Range) -> Future[Result[Bytes, Error]] is
+    /// What the service needs from a disk.
+    trait Disk is
+        /// How many blocks the disk has.
+        blocks: long;
+
+        /// Whether the disk can't be written.
+        is_read_only: bool;
+
+        /// Whether one operation can use these blocks: the disk has them, and there are at most MOST_BLOCKS.
+        allows(start: long, count: int) -> bool => count > 0 /\ count <= MOST_BLOCKS /\ start >= 0L /\ start <= blocks - long(count)
+
+        /// Reads blocks. Returns null if the disk couldn't. The caller has to check them with `allows` first.
+        read_blocks(start: long, count: int) -> Future[LIST[ubyte]?];
+
+        /// Writes blocks, and returns whether that worked. The caller has to check them with `allows` first.
+        write_blocks(start: long, bytes: LIST[ubyte]) -> Future[bool];
+
+        /// Makes the disk keep what was written, even if the power goes off. Returns whether that worked.
+        flush() -> Future[bool];
+    si
+
+    _read(disk: Disk, range: Range) -> Future[Result[Bytes, Error]] is
         if !disk.allows(range.start, range.count) then
             return Result.ERROR(Error.FAILED("the disk doesn't have {range.count} blocks from {range.start}, or that is too many"))
         fi
@@ -18,7 +39,7 @@ namespace Disks is
         return Result.ERROR(Error.FAILED("the disk couldn't read {range.count} blocks from {range.start}"))
     si
 
-    _write(disk: VIRTIO_DISK, piece: Piece) -> Future[Result[int, Error]] is
+    _write(disk: Disk, piece: Piece) -> Future[Result[int, Error]] is
         let count = piece.bytes.count / Files.BLOCK
 
         if disk.is_read_only then
@@ -36,7 +57,7 @@ namespace Disks is
         return Result.ERROR(Error.FAILED("the disk couldn't write {count} blocks from {piece.start}"))
     si
 
-    _flush(disk: VIRTIO_DISK) -> Future[Result[int, Error]] is
+    _flush(disk: Disk) -> Future[Result[int, Error]] is
         if await disk.flush() then
             return Result.OK(0)
         fi
@@ -44,13 +65,31 @@ namespace Disks is
         return Result.ERROR(Error.FAILED("the disk couldn't keep what was written"))
     si
 
-    _about(disk: VIRTIO_DISK) -> Future[Result[About, Error]] is
+    _about(disk: Disk) -> Future[Result[About, Error]] is
         return Result.OK(About(disk.blocks, disk.is_read_only))
     si
 
-    /// Drives the disk that the process was given as "device", and answers calls until its port is closed.
+    /// The disk that the process was given: the device that it has as "device", or else the disk in the kernel's image,
+    /// which it can read with the handle "image".
+    _open() -> Disk is
+        let device = Program.handle("device")
+
+        if device != 0w then
+            return VIRTIO_DISK(device)
+        fi
+
+        let file = Processes.image(Program.handle("image"))?.file(IN_IMAGE)
+
+        if !file? then
+            throw DISK_EXCEPTION("the disk service wasn't given a disk")
+        fi
+
+        MEMORY_DISK(file.address, file.length)
+    si
+
+    /// Answers calls for the disk that the process was given, until its port is closed.
     run() -> Future is
-        let disk = VIRTIO_DISK(Program.handle("device"))
+        let disk = _open()
         let operations = Connections.OPERATIONS()
 
         operations.operation[int, About]("about", (client, _) => _about(disk))

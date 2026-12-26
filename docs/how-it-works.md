@@ -3,7 +3,7 @@
 ghul-os has a microkernel. The kernel, in `src/`, takes over from the UEFI firmware. It does the scheduling, virtual memory, inter-process
 communication (IPC) and access to devices. It is ordinary ghūl, with ghūl's garbage collector and an unwinder of its own for exceptions.
 The disk driver, the file system, the display, the console and the shell are processes in user mode. If something goes wrong in the kernel,
-it writes a report to the first serial port, and halts.
+it writes a report to the first serial port and to the screen, and halts.
 
 ## processes
 
@@ -116,6 +116,10 @@ process can assign the framebuffer to its child in the same way as the serial po
 (`src/screen.ghul`, `program/screen.ghul`). Some machines don't have a framebuffer like this, and on those a process can't get a handle for
 one.
 
+The kernel also draws its own text on the framebuffer, because many PCs don't have a serial port. The text says what
+the kernel finds as it starts, and has its reports of faults (`src/kernel_text.ghul`). It stops drawing when a process maps the framebuffer. If that process is terminated, or the
+kernel halts, the kernel clears the screen and shows the last of its text again.
+
 The kernel looks for a PS/2 controller, which virtual machines and many laptops have. A process that the keyboard is assigned to gets its
 scan codes (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel assigns it separately (`src/mouse.ghul`). The kernel
 doesn't support USB keyboards or mice.
@@ -124,6 +128,9 @@ doesn't support USB keyboards or mice.
 
 The disk is a virtio block device, which QEMU and other virtual machines provide. `services/disk` is its driver, and `services/files` is the
 file system.
+
+If the kernel's image contains a disk image, the system uses that instead, and ignores the machine's disks. The disk service then keeps each
+changed block in memory (`services/disk/memory.ghul`), so changes are lost when the machine stops.
 
 A process is given a root directory, as a handle to the file service. It can use what is in that directory, and can't use anything above it.
 It can pass on a directory inside its own, either read-only or writable.

@@ -26,6 +26,8 @@ namespace Kernel is
     start(image: word, system_table: word) is
         Console.open()
         Firmware.find_screen(system_table)
+        KernelText.open()
+        Console.write_line("starting: the kernel")
 
         if !Firmware.leave(image, system_table) then
             Console.write_line("the firmware didn't hand over the machine")
@@ -37,10 +39,13 @@ namespace Kernel is
         Memory.start()
         Machine.start_collector()
         Exceptions.open()
+        Console.write_line("starting: {Memory.free / 0x10_0000w} MB of memory is free")
 
         let tables = Machine.page_tables()
 
+        Screen.map(tables)
         Memory.protect(tables)
+        Console.write_line("starting: {if Firmware.screen == 0w then "no screen" else "a screen of {Firmware.screen_width} by {Firmware.screen_height} pixels" fi}")
         Clock.start(Machine.start_timer(tables))
         Processes.open(tables)
         Serial.open()
@@ -48,17 +53,22 @@ namespace Kernel is
         Mouse.open()
         Devices.open(tables)
 
+        Console.write_line("starting: {_there(Console.is_there)} serial port, {_there(Keyboard.is_there)} keyboard, {_there(Mouse.find()?)} mouse")
+        Console.write_line("starting: devices {Devices.kinds |> Ghul.Pipes.join(" ")}")
+
         // This has to come last. The interrupt handlers use everything that is set up above, and one of them would
         // take the mouse's replies while `Mouse.open` waits for them.
         Machine.interrupts_on()
     si
+
+    _there(is_there: bool) -> string => if is_there then "a" else "no" fi
 
     /// Writes the text that the kernel's own code writes to standard output or standard error. The runtime library
     /// calls this.
     ///
     /// - units: the address of the text's UTF-16 code units
     /// - count: how many code units there are
-    /// - stream: which of the two it is for. Both go to the serial port
+    /// - stream: which of the two it is for. Both go to the serial port and the screen
     @export("host_write")
     write(units: word, count: int, stream: int) is
         Console.write_units(units, count)

@@ -19,7 +19,7 @@ OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files
 # the typing.
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log" 2>&1 || true
 
-LC_ALL=C awk -f "$here/shown.awk" "$out/log" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' > "$out/shown"
+LC_ALL=C awk -f "$here/shown.awk" "$out/log" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' > "$out/shown"
 diff "$root/tests/shell/lines-expected" "$out/shown" || { echo "failed: shell/test.sh"; exit 1; }
 "$root/files/image.sh" "$out/disk.img" check
 echo "passed: shell/test.sh"

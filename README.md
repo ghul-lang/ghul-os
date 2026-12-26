@@ -25,7 +25,7 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-It hasn't been tried on a real PC yet. It doesn't support networking or multiprocessing (SMP).
+The kernel has started on one real PC, but the rest of the system hasn't been tried on one yet. It doesn't support networking or multiprocessing (SMP).
 
 ## running a release
 
@@ -91,6 +91,10 @@ DISK=out/shell.img MEMORY=3072 KEYBOARD=1 KVM=1 ./run.sh
 
 The first command takes several minutes, because it builds the ghūl compiler as a program for the system. That needs about 5 GB of
 memory. If you don't have access to `/dev/kvm`, leave out `KVM=1`.
+
+If the machine doesn't have a virtio disk, add `DISK=out/shell.img` to the `build.sh` command. The disk image is then part of the kernel, and
+what you save is lost when the machine stops. With `PC=1` and `SCREEN=gtk`, `run.sh` starts a machine without a serial port or the disk, as many
+PCs are.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 

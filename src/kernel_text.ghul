@@ -1,0 +1,187 @@
+// Shows the kernel's own text on the screen, for a machine without a serial port. The kernel draws there until a process
+// uses the screen, and again if that process fails or the kernel stops. It keeps the last of its text,
+// so that it can show what it wrote while a process had the screen.
+//
+// A report of a fault uses this, so nothing here allocates. It also doesn't use the screen if the kernel couldn't.
+namespace KernelText is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // The size of a character in the font, in pixels. The screen shows it at `_scale` times that size.
+    WIDTH: int => 8
+    HEIGHT: int => 16
+
+    // The width of a screen that shows characters at twice the size.
+    WIDE: int => 2560
+
+    // The cell of the font for a character that it doesn't have.
+    MISSING: int => 0
+
+    // How many bytes of text this keeps.
+    MOST_KEPT: int => 4096
+
+    // The ranges of characters in the font's file, how many there are, and its first cell.
+    _ranges: word
+    _range_count: int
+    _cells: word
+
+    _scale: int
+    _columns: int
+    _rows: int
+    _column: int
+    _row: int
+
+    // The part of a character that has arrived, and how many more bytes it has.
+    _character: int
+    _bytes_left: int
+
+    // How many bytes have been written. The last MOST_KEPT of them are kept, each at its number modulo MOST_KEPT.
+    _written: int
+
+    // Whether the kernel's text goes to the screen now, and whether a character is being drawn.
+    _is_shown: bool
+    _is_drawing: bool
+
+    /// Starts to show text at the top of the screen, if there is one. Call this after `Firmware.find_screen`.
+    open() is
+        let file = Machine.font()
+
+        // The file starts with 12 bytes that say what it is, and a header of six numbers.
+        let ligatures = word(read[int](file, 28))
+        let notice = word(read[int](file, 32))
+
+        _range_count = read[int](file, 24)
+        _ranges = file + 36w
+        _cells = _ranges + word(_range_count) * 12w + ligatures * 28w + notice
+        _scale = if Firmware.screen_width >= WIDE then 2 else 1 fi
+        _columns = Firmware.screen_width / (WIDTH * _scale)
+        _rows = Firmware.screen_height / (HEIGHT * _scale)
+
+        show()
+    si
+
+    /// Clears the screen, and shows the last text that the kernel wrote and what it writes from now on. If it already
+    /// shows it, this doesn't do anything.
+    show() is
+        if _is_shown \/ _columns == 0 \/ _rows == 0 then
+            return
+        fi
+
+        Machine.clear(Firmware.screen, word(Firmware.screen_line) * word(Firmware.screen_height))
+        _column = 0
+        _row = 0
+        _is_shown = true
+
+        let at mut = if _written > MOST_KEPT then _written - MOST_KEPT else 0 fi
+
+        while at < _written do
+            _draw(int(read[ubyte](Machine.kept_text(), at % MOST_KEPT)))
+            at = at + 1
+        od
+    si
+
+    /// Stops showing the text, because a process is going to draw on the screen.
+    hide() is _is_shown = false si
+
+    /// Stops showing the text for good, because the kernel can't use the screen's memory.
+    close() is
+        _is_shown = false
+        _columns = 0
+    si
+
+    /// Writes one byte of UTF-8. The screen shows a box for each character that the font doesn't have.
+    put(value: int) is
+        write(Machine.kept_text(), _written % MOST_KEPT, ubyte(value))
+        _written = _written + 1
+
+        // Drawing can itself cause a fault, and then the report of that has to do without the screen.
+        if _is_shown /\ !_is_drawing then
+            _is_drawing = true
+            _draw(value)
+            _is_drawing = false
+        fi
+    si
+
+    // Draws a character when its last byte arrives.
+    _draw(value: int) is
+        if value == 10 then
+            _start_row(_row + 1)
+        elif value >= 0xC0 then
+            _bytes_left = if value < 0xE0 then 1 elif value < 0xF0 then 2 else 3 fi
+            _character = value & (0x3F >> _bytes_left)
+        elif value >= 0x80 then
+            _character = _character * 0x40 + (value & 0x3F)
+            _bytes_left = _bytes_left - 1
+
+            if _bytes_left == 0 then
+                _add(_character)
+            fi
+        elif value >= 32 then
+            _add(value)
+        fi
+    si
+
+    // Draws a character at the current place, and moves to the next.
+    _add(character: int) is
+        if _column == _columns then
+            _start_row(_row + 1)
+        fi
+
+        _draw_cell(_cell(character))
+        _column = _column + 1
+    si
+
+    // Goes to the start of a row, or of the first one after the last. Reading the screen's memory is too slow to move
+    // the text up, so new rows replace the old ones from the top. The row after the new one is left empty, to show
+    // where the text ends.
+    _start_row(row: int) is
+        _row = if row < _rows then row else 0 fi
+        _column = 0
+        _clear_row(_row)
+
+        if _row + 1 < _rows then
+            _clear_row(_row + 1)
+        fi
+    si
+
+    _clear_row(row: int) is
+        let length = word(HEIGHT * _scale) * word(Firmware.screen_line)
+
+        Machine.clear(Firmware.screen + word(row) * length, length)
+    si
+
+    // Returns the cell of the font for a character.
+    _cell(character: int) -> int is
+        for i in 0.._range_count do
+            let range = _ranges + word(i) * 12w
+            let first = read[int](range, 0)
+
+            if character >= first /\ character < first + read[int](range, 4) then
+                return read[int](range, 8) + character - first
+            fi
+        od
+
+        MISSING
+    si
+
+    // Draws a cell of the font at the current row and column, in white on black. Each byte of it is two pixels.
+    _draw_cell(cell: int) is
+        let from = _cells + word(cell) * word(WIDTH / 2 * HEIGHT)
+        let to = Firmware.screen +
+            word(_row * HEIGHT * _scale) * word(Firmware.screen_line) +
+            word(_column * WIDTH * _scale * 4)
+
+        for y in 0..HEIGHT * _scale do
+            let line = to + word(y) * word(Firmware.screen_line)
+            let source = if _scale == 2 then y / 2 else y fi
+
+            for x in 0..WIDTH * _scale do
+                let column = if _scale == 2 then x / 2 else x fi
+                let pair = int(read[ubyte](from, source * (WIDTH / 2) + column / 2))
+                let level = if column % 2 == 0 then pair >> 4 else pair & 15 fi
+
+                write(line, x * 4, uint(level * 0x11_1111))
+            od
+        od
+    si
+si

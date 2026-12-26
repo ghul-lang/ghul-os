@@ -120,9 +120,15 @@ port_in_long:
     ret
 
 # machine_stop(status): stops the machine. If QEMU has the isa-debug-exit device, it ends with the exit status 2 *
-# status + 1. Otherwise the processor stops for good.
+# status + 1. Otherwise the processor stops for good. On a real PC, another device could be at that device's port, so
+# this only uses it if the processor says that it is virtual.
 .globl machine_stop
 machine_stop:
+    mov     $1, %eax
+    xor     %ecx, %ecx
+    cpuid                                   # this changes rbx, but machine_stop doesn't return
+    bt      $31, %ecx
+    jnc     1f
     mov     $0x501, %edx
     mov     %edi, %eax
     outl    %eax, %dx
