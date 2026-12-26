@@ -139,6 +139,9 @@ file system.
 If the kernel's image contains a disk image, the system uses that instead, and ignores the machine's disks. The disk service then keeps each
 changed block in memory (`services/disk/memory.ghul`), so changes are lost when the machine stops.
 
+If there is a second virtio disk, the file system shows its files in the directory `saved`. Each disk has its own driver process and its
+own commits, so a slow disk doesn't delay the other one. You can't move a file from one disk to the other, but you can copy it.
+
 A process is given a root directory, as a handle to the file service. It can use what is in that directory, and can't use anything above it.
 It can pass on a directory inside its own, either read-only or writable.
 

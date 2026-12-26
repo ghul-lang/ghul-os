@@ -35,6 +35,7 @@
 # - two-windows: moves, covers and closes the windows of a program that has two
 # - pictures: pictures among the text on the console
 # - system: the whole system. The kernel starts only the first program
+# - saved: the files on a second disk, after the machine is turned off while a program writes them
 # - edit: the text editor changes a file
 # - pc: the whole system on a machine with no serial port and no virtio disk. The disk is in the kernel's image
 # - hangs: a kernel that never ends stops at its time limit, and then restarts the machine
@@ -236,6 +237,9 @@ check() {
         system)  file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
                  run="$here/tests/system"
                  mapfile -t expected < "$here/tests/system/expected" ;;
+        saved)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; disk2="$out/disk2.img"
+                 run="$here/tests/saved"
+                 mapfile -t expected < "$here/tests/saved/expected" ;;
         library) file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/tests/library"
                  mapfile -t expected < "$here/tests/library/expected" ;;
@@ -285,6 +289,13 @@ check() {
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == system ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
+        elif [[ "$name" == saved ]]; then
+            "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/saved/start" &&
+                "$here/files/image.sh" "$disk2" make 1024 || return 1
+            OUT="$out" DISK="$disk" DISK2="$disk2" TYPE="$here/tests/saved/typed" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/turned-off" 2>&1
+            for image in "$disk" "$disk2"; do
+                "$here/files/image.sh" "$image" check > "$out/check" 2>&1 || { echo "failed: $name, after the machine was turned off: $(cat "$out/check")"; return 1; }
+            done
         elif [[ "$name" == shell ]]; then
             put_tools "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == edit ]]; then
@@ -310,6 +321,9 @@ check() {
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
 
     [[ -n "$pc" ]] || serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
+
+    # The expected lines are from both times that this test starts the machine.
+    [[ "$name" == saved ]] && serial+=$'\n'"$(tr -d '\r' < "$out/turned-off")"
 
     for line in "${expected[@]}"; do
         found=
@@ -367,7 +381,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows pictures additions system pc pc-fault usb keys hangs shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows pictures additions system saved pc pc-fault usb keys hangs shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

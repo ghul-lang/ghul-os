@@ -20,6 +20,7 @@
 #                     empty. The second can be:
 #                       text to type, with \n and other escapes as in printf
 #                       @name, to take a picture of the screen, as out/name.ppm
+#                       !command, to give QEMU's monitor a command, such as !quit to turn the machine off at once
 #                       @ and a space, then keys to press, with their names in QEMU's sendkey command, such as
 #                       `@ a shift-b ctrl-c`. move:30:-5 there moves the mouse to the right and up. button:1 holds its
 #                       left button, button:2 the middle one, button:4 the right one, and button:0 none
@@ -153,7 +154,7 @@ type_from() {
             sleep 0.1
         done
         at=$((at + ${found%%:*} + ${#wait}))
-        if [[ "$text" == "@ "* ]]; then press ${text#@ }; elif [[ "$text" == @* ]]; then take_picture "$out/${text#@}.ppm"; else printf "$text"; fi
+        if [[ "$text" == ![a-z]* ]]; then echo "${text#!}" > "$out/monitor.in"; elif [[ "$text" == "@ "* ]]; then press ${text#@ }; elif [[ "$text" == @* ]]; then take_picture "$out/${text#@}.ppm"; else printf "$text"; fi
     done < "$1"
 
     # Keep the input open until the machine stops, because a program could do something when its input ends.
@@ -172,6 +173,8 @@ act_on_screen() {
         done
         if [[ "$text" == "@ "* ]]; then
             press ${text#@ }
+        elif [[ "$text" == ![a-z]* ]]; then
+            echo "${text#!}" > "$out/monitor.in"
         elif [[ "$text" == "log" ]]; then
             read_log
         elif [[ "$text" == "restart" ]]; then
