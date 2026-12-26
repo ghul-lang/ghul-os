@@ -190,6 +190,20 @@ example of input. You can type your own, or use the file: `run_with_input("roset
 
 Type `exit()` or `:quit` to shut the system down, or press Ctrl-A and then X to stop the virtual machine. What you save stays in `out/shell.img`.
 
+### keeping your files on a second disk
+
+When you make a new `out/shell.img`, you lose the files that you saved in the old one. To keep them, make a second disk, here with 64 MB:
+
+```sh
+files/image.sh out/saved.img make 16384
+```
+
+Then add `DISK2=out/saved.img` to the `run.sh` command. The system shows the files on that disk in the folder `saved`:
+
+```ghul
+IO.File.write_all_text("saved/notes.txt", "remember this")
+```
+
 ## running your own program
 
 You write a program in ordinary ghūl. This one is `tests/programs/hello`:

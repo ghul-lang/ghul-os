@@ -1,7 +1,8 @@
 // The first process. It is the only one that the kernel starts, and it can use every device and the processes in the
 // kernel's image. It starts the display, console, disk and file services from there. Then it reads the file `start` on
 // the disk, and starts the process that this names. When that process exits, this one exits too, and the machine stops.
-// If the kernel's image has a disk in it, the system uses that one and leaves the machine's own disks alone.
+// If the kernel's image has a disk in it, the system uses that one and leaves the machine's own disks alone. Otherwise,
+// it uses the first virtio disk, and if there is a second one, the files on it are in the directory `saved`.
 use default
 use Collections.Iterable
 use Concurrency.Future
@@ -62,29 +63,42 @@ start_service(image: Processes.IMAGE, name: string, memory: word, services: Iter
     (own, others)
 si
 
-/// Starts the disk service, and returns the handle that this process has for it.
-start_disk(image: Processes.IMAGE, console: SERVICE) -> SERVICE is
-    let in_image = image.file(DISK_IN_IMAGE)
+/// Starts the disk service for the disk in the kernel's image, and returns the handle that this process has for it.
+start_disk_in_image(image: Processes.IMAGE, console: SERVICE, length: word) -> SERVICE is
     let most = Memory.allowed() / 8w
 
-    // A disk in the image needs memory for the blocks that are written.
-    let changes = if !in_image? then 0w elif word(in_image.length) < most then word(in_image.length) else most fi
-    let given = if in_image? then (name = "image", handle = Program.handle("image")) else (name = "device", handle = find_disk()) fi
+    // The service needs memory for the blocks that are written.
+    let changes = if length < most then length else most fi
 
-    start_service(image, "disk", DISK_MEMORY + changes, [(name = "console", service = console)], [given]).own
+    start_service(image, "disk", DISK_MEMORY + changes, [(name = "console", service = console)], [(name = "image", handle = Program.handle("image"))]).own
+si
+
+/// Starts a disk service for each of the machine's disks that the system uses, and returns the handles for them, with the
+/// names that the file service knows them by.
+start_disks(image: Processes.IMAGE, console: SERVICE) -> LIST[(name: string, service: SERVICE)] is
+    if let in_image = image.file(DISK_IN_IMAGE) then
+        return [(name = "disk", service = start_disk_in_image(image, console, word(in_image.length)))] |> LIST()
+    fi
+
+    let disks = devices() |> filter(d => SystemCalls.read_device(d, 0w) == DISK) |> take(2) |> LIST()
+
+    if disks.count == 0 then
+        throw Ghul.Exception("the machine has no disk that this can use")
+    fi
+
+    let result = LIST[(name: string, service: SERVICE)]()
+
+    for disk in disks do
+        let service = start_service(image, "disk", DISK_MEMORY, [(name = "console", service = console)], [(name = "device", handle = disk)]).own
+
+        result.add((name = if result.count == 0 then "disk" else "saved" fi, service = service))
+    od
+
+    result
 si
 
 /// The handles of the machine's devices. The kernel numbers them from 0.
 devices() -> LIST[word] => from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w) |> LIST()
-
-/// Returns the handle of the first disk.
-find_disk() -> word is
-    if let disk = devices() |> find(d => SystemCalls.read_device(d, 0w) == DISK) then
-        return disk
-    fi
-
-    throw Ghul.Exception("the machine has no disk that this can use")
-si
 
 // The smallest piece of memory to take.
 LEAST_HELD: word => 0x10_0000w
@@ -208,10 +222,11 @@ entry() -> Future is
     fi
 
     try
-        let disk = start_disk(image, others_console)
-        let (own_files, files) = start_service(
-            image, "files", files_memory(), [(name = "console", service = others_console), (name = "disk", service = disk)], LIST[(name: string, handle: word)]()
-        )
+        let for_files = start_disks(image, others_console)
+
+        for_files.add((name = "console", service = others_console))
+
+        let (own_files, files) = start_service(image, "files", files_memory(), for_files, LIST[(name: string, handle: word)]())
         let directory = (await FileSystems.connect(own_files))!
 
         for_others.add((name = "files", service = files))

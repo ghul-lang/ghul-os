@@ -1,0 +1,77 @@
+// Uses a second disk, whose files are in `saved`. The first time, it writes there until the machine is turned off. After
+// that, it checks what is left.
+use default
+use Connections.Error
+use Concurrency.Future
+use FileSystems.Directory
+use Ghul.Result
+
+bytes(text: string) -> LIST[ubyte] => LIST[ubyte](Text.Encoding.utf8.get_bytes(text))
+text(bytes: LIST[ubyte]) -> string => Text.Encoding.utf8.get_string(bytes.to_array())
+
+why[T](result: Result[T, Error]) -> string =>
+    case result
+    when ok: Result.OK[T, Error] then "worked"
+    when failed: Result.ERROR[T, Error] then "{failed.error}"
+    esac
+
+names(files: Directory, path: string) -> Future[string] is
+    return (await files.list(path, ""))! |> map(e => if e.is_directory then "{e.name}/" else e.name fi) |> join(" ")
+si
+
+// How many bytes the file has that is written again and again. They are all the same, and each round has others.
+SIZE: int => 20_000
+
+uses(files: Directory) -> Future is
+    write_line("top: {await names(files, "")}")
+    write_line("about: {(await files.about("saved/"))!}")
+
+    (await files.make_directory("saved/letters"))!
+    (await files.write("/saved/letters/a", 0L, bytes("remember this")))!
+    (await files.write("here", 0L, bytes("this too")))!
+    (await files.move("saved/letters/a", "saved/letters/b"))!
+    write_line("saved: {await names(files, "saved")}, {await names(files, "saved/letters")}")
+
+    write_line("missing: {why(await files.read("saved/letters/a", 0L, 1))}")
+    write_line("in use: {why(await files.remove("saved/letters"))}")
+    write_line("the disk itself: {why(await files.remove("saved"))}, {why(await files.make_directory("saved"))}, {why(await files.write("saved", 0L, bytes("x")))}")
+    write_line("to the other disk: {why(await files.move("here", "saved/here"))}, {why(await files.move("saved/letters", "letters"))}")
+    write_line("not that name: {why(await files.about("saved2"))}")
+
+    let letters = (await FileSystems.connect((await files.share("saved/letters", true))!))!
+
+    (await letters.write("c", 0L, bytes("shared")))!
+    write_line("shared: {await names(letters, "")}, {why(await letters.read("saved/letters/b", 0L, 1))}")
+
+    // The directory `saved` is only in the top one.
+    (await files.make_directory("inside"))!
+
+    let inside = (await FileSystems.connect((await files.share("inside", true))!))!
+
+    write_line("inside: {why(await inside.about("saved"))}")
+    (await files.save())!
+
+    for round in from(1) do
+        (await files.write("saved/rounds", 0L, repeat(ubyte(round & 0xFF), SIZE) |> LIST()))!
+        (await files.save())!
+        write_line("round {round}")
+    od
+si
+
+checks(files: Directory) -> Future is
+    let rounds = (await files.read("saved/rounds", 0L, SIZE + 1))!
+
+    write_line("kept: {text((await files.read("saved/letters/b", 0L, 100))!)}")
+    write_line("on the other disk: {why(await files.about("here"))}")
+    write_line("whole: {rounds.count == SIZE /\ (rounds |> all(b => b == rounds[0]))}, at least 20: {rounds[0] >= 20ub}")
+si
+
+entry() -> Future is
+    let files = (await FileSystems.connect(Program.service("files")))!
+
+    if (await files.about("saved/rounds"))? then
+        await checks(files)
+    else
+        await uses(files)
+    fi
+si
