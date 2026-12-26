@@ -25,6 +25,22 @@ namespace KernelText is
     _range_count: int
     _cells: word
 
+    /// The physical address of a log that stays in memory when the machine restarts, for another system to read, and
+    /// its length. The machine might not have memory there. It is far from the memory that firmware usually uses.
+    ///
+    /// The log starts with LOG_MARK, and then how many bytes of text have been written, as two words. The rest is for
+    /// the text. Each byte is at its number modulo the length of that part, so the log has the last of the text.
+    LOG: word => 0x2_0000_0000w
+    LOG_LENGTH: word => 0x10_0000w
+
+    // "ghul-log" in ASCII.
+    LOG_MARK: word => 0x676F_6C2D_6C75_6867w
+    LOG_HEADER: int => 16
+    LOG_TEXT: int => int(LOG_LENGTH) - LOG_HEADER
+
+    /// Whether the machine has free memory at LOG, so that this writes the log.
+    is_kept: bool
+
     _scale: int
     _columns: int
     _rows: int
@@ -60,6 +76,27 @@ namespace KernelText is
         show()
     si
 
+    /// Starts the log, with the text so far, if the memory at LOG is free. Call this after `Firmware.leave`, and before
+    /// `Memory.start`, which leaves that memory alone.
+    keep() is
+        for i in 0..Firmware.range_count do
+            let start = Firmware.range_start(i)
+
+            if Firmware.range_kind(i) == Firmware.FREE /\ start <= LOG /\ LOG + LOG_LENGTH <= start + Firmware.range_length(i) then
+                is_kept = true
+            fi
+        od
+
+        if is_kept then
+            for at in 0.._written do
+                write(LOG, LOG_HEADER + at, read[ubyte](Machine.kept_text(), at % MOST_KEPT))
+            od
+
+            write(LOG, 0, LOG_MARK)
+            write(LOG, 8, word(_written))
+        fi
+    si
+
     /// Clears the screen, and shows the last text that the kernel wrote and what it writes from now on. If it already
     /// shows it, this doesn't do anything.
     show() is
@@ -92,6 +129,12 @@ namespace KernelText is
     /// Writes one byte of UTF-8. The screen shows a box for each character that the font doesn't have.
     put(value: int) is
         write(Machine.kept_text(), _written % MOST_KEPT, ubyte(value))
+
+        if is_kept then
+            write(LOG, LOG_HEADER + _written % LOG_TEXT, ubyte(value))
+            write(LOG, 8, word(_written + 1))
+        fi
+
         _written = _written + 1
 
         // Drawing can itself cause a fault, and then the report of that has to do without the screen.

@@ -14,6 +14,7 @@
 #                     it is virtual. This needs TYPE or SCREEN, and with TYPE:
 #                       the text to wait for is looked for on the screen, and text to type has to be keys
 #                       it prints the text on the screen each time it takes a picture, and stops after the last line
+#                       `log` prints the log that the kernel keeps in memory, and `restart` waits until it restarts
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
 #                     empty. The second can be:
 #                       text to type, with \n and other escapes as in printf
@@ -89,6 +90,14 @@ take_picture() {
     rm -f "$1.before"
 }
 
+# read_log: prints the log that the kernel keeps in memory. The machine needs more than 8 GB of memory to have it.
+read_log() {
+    rm -f "$out/log.memory"
+    echo "pmemsave 0x200000000 65536 $out/log.memory" > "$out/monitor.in"
+    until [[ "$(stat -c %s "$out/log.memory" 2>/dev/null)" == 65536 ]]; do sleep 0.1; done
+    "$here/kept-log.sh" "$out/log.memory"
+}
+
 # take_one_picture <file>: saves one picture. The start of the file has its width and height, and there are three
 # bytes for each pixel, so this can tell when the whole file is there.
 take_one_picture() {
@@ -152,6 +161,13 @@ act_on_screen() {
         done
         if [[ "$text" == "@ "* ]]; then
             press ${text#@ }
+        elif [[ "$text" == "log" ]]; then
+            read_log
+        elif [[ "$text" == "restart" ]]; then
+            # QEMU ends when the machine restarts.
+            while [[ -e "$out/typing" ]]; do sleep 0.1; done
+            echo "restarted"
+            return
         elif [[ "$text" == @* ]]; then
             take_picture "$out/${text#@}.ppm"
             "$here/fonts/read.sh" "$out/${text#@}.ppm"

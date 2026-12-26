@@ -15,6 +15,7 @@
 #   SERVICES        the names of programs in services/ to include in the kernel (default: none)
 #   DISK            a disk image to put in the kernel, for a machine without a virtio disk (default: none). The system
 #                   then uses it from memory. files/image.sh and shell/system.sh make disk images
+#   RESTART_SECONDS how long the kernel waits before it restarts a real PC, after it stops (default: 60)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, to find mistakes (default: 0)
@@ -63,7 +64,7 @@ fi
 
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" -I "$out" -I "$here" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" -I "$out" -I "$here" "$file" -o "$object"
     objects+=("$object")
 done
 

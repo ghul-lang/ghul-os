@@ -34,7 +34,7 @@
 # - system: the whole system. The kernel starts only the first program
 # - edit: the text editor changes a file
 # - pc: the whole system on a machine with no serial port and no virtio disk. The disk is in the kernel's image
-# - pc-fault: the kernel shows a report of a fault on the screen of a machine like that
+# - pc-fault: on a machine like that, the kernel shows a report of a fault on the screen, keeps it in memory and restarts
 # - library: a program uses files through the runtime library, as it does on Linux. Its output must be the same as
 #   there
 # - calls: a program starts a service from the disk and calls it
@@ -140,7 +140,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= memory= additions=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= restart=60 memory= additions=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == memory ]]; then
@@ -238,7 +238,7 @@ check() {
                  mapfile -t expected < "$here/tests/edit/expected" ;;
         pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
                  mapfile -t expected < "$here/tests/pc/expected" ;;
-        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"
+        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=2
                  mapfile -t expected < <(cat "$here/tests/pc/expected-fault"; sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
         calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/calls/asker"
@@ -259,7 +259,7 @@ check() {
         return 1
     fi
 
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi

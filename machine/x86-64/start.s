@@ -120,21 +120,75 @@ port_in_long:
     ret
 
 # machine_stop(status): stops the machine. If QEMU has the isa-debug-exit device, it ends with the exit status 2 *
-# status + 1. Otherwise the processor stops for good. On a real PC, another device could be at that device's port, so
-# this only uses it if the processor says that it is virtual.
+# status + 1. Another device could be at that device's port on a real PC, so this only uses it if the processor says
+# that it is virtual. A real PC restarts after RESTART_SECONDS, so that there is time to read the screen.
 .globl machine_stop
 machine_stop:
+    mov     $1, %r12d
+    jmp     stop
+
+# stop_silently(status): does the same without running any ghūl code, so it doesn't write that the PC restarts.
+stop_silently:
+    xor     %r12d, %r12d
+
+stop:
+    cli
     mov     $1, %eax
     xor     %ecx, %ecx
     cpuid                                   # this changes rbx, but machine_stop doesn't return
     bt      $31, %ecx
-    jnc     1f
+    jnc     2f
     mov     $0x501, %edx
     mov     %edi, %eax
     outl    %eax, %dx
 1:  cli
     hlt
     jmp     1b
+
+2:  lea     stack_top(%rip), %rsp
+    test    %r12d, %r12d
+    jz      6f
+    mov     $RESTART_SECONDS, %edi
+    call    kernel_is_restarting
+
+    # Count the changes of the seconds in the PC's clock. Each wait is for at most 2^34 of the processor's cycles, which
+    # is a few seconds, in case the clock doesn't count.
+6:  mov     $RESTART_SECONDS, %ebx
+3:  call    read_second
+    mov     %eax, %esi
+    rdtsc
+    shl     $32, %rdx
+    or      %rax, %rdx
+    mov     %rdx, %r8
+4:  pause
+    call    read_second
+    cmp     %eax, %esi
+    jne     5f
+    rdtsc
+    shl     $32, %rdx
+    or      %rax, %rdx
+    sub     %r8, %rdx
+    shr     $34, %rdx
+    jz      4b
+5:  dec     %ebx
+    jnz     3b
+
+    # Write what is in the caches to memory, for the log that `KernelText` keeps. Then restart the processor and the
+    # devices, without turning the power off: that would clear the memory.
+    wbinvd
+    mov     $0xCF9, %edx
+    mov     $2, %al
+    outb    %al, %dx
+    mov     $6, %al
+    outb    %al, %dx
+    jmp     1b
+
+# read_second(): returns the seconds of the PC's clock in eax.
+read_second:
+    xor     %eax, %eax
+    outb    %al, $0x70
+    inb     $0x71, %al
+    ret
 
 # machine_panic(text): writes text that ends with a zero byte to the first serial port, and stops the machine. It
 # doesn't use the stack or any ghūl code.
@@ -154,7 +208,7 @@ machine_panic:
     outb    %al, %dx
     jmp     1b
 3:  mov     $2, %edi
-    jmp     machine_stop
+    jmp     stop_silently
 
 .section .rodata
 bad_relocation:
