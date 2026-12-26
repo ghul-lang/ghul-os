@@ -1,5 +1,5 @@
 // The USB service. It drives the machine's USB controller, and sends what USB keyboards and mice do to the display
-// service. It supports hubs, but not any other devices yet.
+// service. If the file ghul-os.files is on a stick, this is the disk service for that file too. It also supports hubs.
 namespace Usb is
     use default
     use Concurrency.Future
@@ -14,7 +14,8 @@ namespace Usb is
     /// - ports: its own ports, or a hub's
     /// - starting: lets one device start at a time, because every device has the same address until it is given one
     /// - input: the display service
-    class BUS(controller: CONTROLLER, ports: Ports, starting: TURNS, input: Displays.INPUT) is
+    /// - storage: what to do with a stick
+    class BUS(controller: CONTROLLER, ports: Ports, starting: TURNS, input: Displays.INPUT, storage: STORAGE) is
         // How many hubs can be between a device and the controller.
         MOST_HUBS: int static => 5
 
@@ -28,6 +29,9 @@ namespace Usb is
         _busy: SET[int]
         _changed: SET[int]
 
+        // What is plugged in to the hubs at these ports.
+        _under: MAP[int, BUS]
+
         // Whether these are the ports of a hub that was unplugged.
         _has_ended: bool
 
@@ -35,8 +39,12 @@ namespace Usb is
             _plugged_in = MAP[int, () -> Future]()
             _devices = MAP[int, DEVICE]()
             _busy = SET[int]()
+            _under = MAP[int, BUS]()
             _changed = SET[int]()
         si
+
+        /// Whether something that is plugged in is still being started.
+        is_busy: bool => _busy.count > 0 \/ (_under.values |> any(b => b.is_busy))
 
         /// Looks at every port.
         start() is
@@ -100,6 +108,7 @@ namespace Usb is
             let unplug = _plugged_in[port]
 
             _plugged_in.remove(port)
+            _under.remove(port)
             await unplug()
         si
 
@@ -177,7 +186,7 @@ namespace Usb is
             await hub.start(milliseconds)
             write_line("usb: {name}: {device.name} is a hub with {count} ports")
 
-            let under = BUS(controller, hub, starting, input)
+            let under = BUS(controller, hub, starting, input, storage)
 
             _plugged_in[port] = () -> Future is
                 await under.stop()
@@ -185,6 +194,7 @@ namespace Usb is
             si
 
             bus = under
+            _under[port] = under
             under.start()
         si
 
@@ -193,7 +203,7 @@ namespace Usb is
             let sources = await device.start_sources()
 
             if sources.count == 0 then
-                write_line("usb: {name}: {device.name} isn't a keyboard or a mouse")
+                await _start_stick(port, device)
                 return
             fi
 
@@ -218,6 +228,24 @@ namespace Usb is
 
             write_line("usb: {name}: {device.name} is {what}")
         si
+
+        _start_stick(port: int, device: DEVICE) -> Future is
+            let found = await device.start_stick()
+
+            if !found? then
+                write_line("usb: {device.place.name}: {device.name} isn't a keyboard, a mouse or a stick")
+                return
+            fi
+
+            let stick = STICK(device, found.part, found.from, found.to)
+
+            _plugged_in[port] = () -> Future is
+                storage.unplug(stick)
+                await device.stop()
+            si
+
+            write_line("usb: {device.place.name}: {device.name} is {await storage.offer(stick)}")
+        si
     si
 
     /// Drives the controller that the process was given as "device".
@@ -228,6 +256,9 @@ namespace Usb is
             let (_, never) = Events.expect()
             let input = (await Displays.connect_input(Program.service("display")))!
             let bus: BUS? mut = null
+            let storage = STORAGE()
+
+            Concurrency.detach(Disks.serve(Program.port("port"), () => storage.disk()))
 
             let controller = CONTROLLER(Program.handle("device"), port is
                 if let known = bus then
@@ -235,10 +266,11 @@ namespace Usb is
                 fi
             si)
 
-            let own = BUS(controller, OWN_PORTS(controller), TURNS(), input)
+            let own = BUS(controller, OWN_PORTS(controller), TURNS(), input, storage)
 
             write_line("usb: a controller with {controller.ports} ports")
             bus = own
+            storage.is_busy = () => own.is_busy
             own.start()
             await never
         catch e: Ghul.Exception

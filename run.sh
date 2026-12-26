@@ -16,6 +16,8 @@
 #                       it prints the text on the screen each time it takes a picture, and stops after the last line
 #                       `log` prints the log that the kernel keeps in memory, and `restart` waits until it restarts
 #   USB=<devices>     add a USB controller and these of QEMU's devices, such as "usb-kbd usb-mouse"
+#   USB_OPTIONS=<...> more options for the controller, such as p3=0 to leave out the ports for the fastest devices
+#   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
 #                     empty. The second can be:
 #                       text to type, with \n and other escapes as in printf
@@ -67,9 +69,14 @@ if [[ "${PC:-}" == 1 ]]; then
 fi
 
 # The controller interrupts in the way that real ones do (MSI). The machine has no other keyboard or mouse.
+if [[ -n "${STICK:-}" ]]; then
+    # With io_uring, QEMU 10.2.1 never answers a request to a USB stick.
+    disk+=(-drive "if=none,id=stick,format=raw,aio=threads,file=$STICK")
+    [[ "${USB:-}" == *drive=stick* ]] || USB="${USB:-} usb-storage,drive=stick,id=stick"
+fi
 if [[ -n "${USB:-}" ]]; then
     kind+=,i8042=off
-    disk+=(-device qemu-xhci,id=usb,msix=off,msi=on)
+    disk+=(-device "qemu-xhci,id=usb,msix=off,msi=on${USB_OPTIONS:+,$USB_OPTIONS}")
     for device in $USB; do disk+=(-device "$device,bus=usb.0"); done
 fi
 

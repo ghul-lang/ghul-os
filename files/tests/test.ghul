@@ -512,6 +512,58 @@ overwritten() -> Future is
     check("what was saved is still there", (await opened.read(VOLUME.find(opened.root, "a")!, 0L, 150 * BLOCK))? /\ !opened.why_read_only?)
 si
 
+/// A disk that stops working.
+///
+/// - under: where the blocks are
+class FAILING(under: Files.MEMORY_BLOCKS): Files.Blocks is
+    /// How many more times it can be written to or flushed.
+    left: int public
+
+    init(..) is left = int.max_value si
+
+    count: long => under.count
+
+    read(start: long, count: int) -> Future[Result[LIST[ubyte], Files.Error]] => under.read(start, count)
+
+    write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Files.Error]] =>
+        if _works() then under.write(start, bytes) else Future.from_result(_failed()) fi
+
+    flush() -> Future[Result[int, Files.Error]] => if _works() then under.flush() else Future.from_result(_failed()) fi
+
+    _works() -> bool is
+        left = left - 1
+
+        return left >= 0
+    si
+
+    _failed() -> Result[int, Files.Error] => Result.ERROR(Files.Error.DISK("it stopped working"))
+si
+
+/// Tests that after a save fails, the next one doesn't say that everything is saved.
+failed_saves() -> Future is
+    let has_worked mut = false
+    let after mut = 0
+
+    while !has_worked do
+        let disk = FAILING(Files.MEMORY_BLOCKS(empty(400)))
+        let volume = (await VOLUME.create(disk))!
+        let directory = volume.make(volume.root, "letters", true)!
+        let file = volume.make(directory, "a", false)!
+
+        (await volume.write(file, 0L, repeat(1ub, 3 * BLOCK) |> LIST()))!
+        disk.left = after
+        has_worked = (await volume.save())?
+
+        if !has_worked then
+            check("a save after one that failed at {after}", !(await volume.save())?)
+        fi
+
+        after = after + 1
+    od
+
+    check("saves failed at each step", after > 4)
+si
+
 cant_be_written(volume: VOLUME) -> bool => !volume.make(volume.root, "new", false)? /\ VOLUME.find(volume.root, "sparse")?
 
 /// Measures how fast the file system is, with a disk in memory.
@@ -548,6 +600,7 @@ entry() -> Future[int] is
     await damage()
     await limits()
     await overwritten()
+    await failed_saves()
     await timed()
     write_line("{checks} checks, {failures} failed")
 

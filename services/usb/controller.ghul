@@ -18,9 +18,11 @@ namespace Usb is
     /// - code: the standard's number for the result, or NO_ANSWER. WORKED and WAS_SHORT are the good ones
     /// - left: for a transfer, how many of the bytes that were asked for didn't come
     /// - slot: for a command, the slot that it was for
-    struct OUTCOME(code: int public, left: int public, slot: int public) is
+    /// - entry: the controller's address of the entry in the ring, or 0
+    struct OUTCOME(code: int public, left: int public, slot: int public, entry: word public) is
         NO_ANSWER: int static => 0
         WORKED: int static => 1
+        STALLED: int static => 6
         WAS_SHORT: int static => 13
 
         has_worked: bool => code == WORKED \/ code == WAS_SHORT
@@ -39,6 +41,7 @@ namespace Usb is
         CONFIGURE_ENDPOINTS: int => 12
         EVALUATE_CONTEXT: int => 13
         RESET_ENDPOINT: int => 14
+        STOP_ENDPOINT: int => 15
         MOVE_ENDPOINT: int => 16
         TRANSFER_EVENT: int => 32
         COMMAND_EVENT: int => 33
@@ -51,6 +54,9 @@ namespace Usb is
     /// - physical: the address of the page, for the controller
     class RING(memory: word, physical: word) is
         ENTRIES: int static => 255
+
+        /// The bit of an entry's control that says that the next entry is for the same transfer.
+        IS_PART: uint static => 0x10u
 
         _next: int
 
@@ -75,9 +81,10 @@ namespace Usb is
 
             _put(value, length, control)
 
-            // The last entry tells the controller to go back to the first, and to change the value of the bit.
+            // The last entry tells the controller to go back to the first, and to change the value of the bit. If the
+            // transfer goes on after this entry, the last one has to say that too.
             if _next == ENTRIES then
-                _put(physical, 0u, uint(Kinds.LINK << 10) | 2u)
+                _put(physical, 0u, uint(Kinds.LINK << 10) | 2u | (control & IS_PART))
                 _next = 0
                 _cycle = _cycle ^ 1u
             fi
@@ -374,7 +381,7 @@ namespace Usb is
                 if kind == Kinds.PORT_EVENT then
                     changed(int(value >> 24) & 0xFF)
                 elif kind == Kinds.COMMAND_EVENT \/ kind == Kinds.TRANSFER_EVENT then
-                    let outcome = OUTCOME(int(about >> 24), int(about & 0xFF_FFFFw), slot)
+                    let outcome = OUTCOME(int(about >> 24), int(about & 0xFF_FFFFw), slot, value)
                     let endpoint = slot * 32 + int((control >> 16) & 0x1Fw)
 
                     if kind == Kinds.COMMAND_EVENT /\ _waiting.contains_key(value) then

@@ -14,6 +14,21 @@ namespace Usb is
     /// - interval: how often to ask, as the device says it
     struct SOURCE(part: int public, protocol: int public, number: int public, size: int public, interval: int public);
 
+    /// An endpoint of a USB stick, for bytes in one direction.
+    ///
+    /// - number: the endpoint's number
+    /// - is_in: whether the stick sends through it
+    /// - size: the most bytes in one packet
+    /// - burst: how many more packets a fast device can take at once
+    /// - ring: its ring
+    class PIPE(number: int, is_in: bool, size: int, burst: int public, ring: RING) is
+        /// The number of its context.
+        index: int => number * 2 + (if is_in then 1 else 0 fi)
+
+        /// How requests name it.
+        address: int => number | (if is_in then 0x80 else 0 fi)
+    si
+
     /// A device.
     ///
     /// - controller: the controller that it is plugged in to
@@ -21,6 +36,7 @@ namespace Usb is
     /// - speed: from `CONTROLLER.turn_on`
     class DEVICE(controller: CONTROLLER, place: PLACE public, speed: int public) is
         // Requests that every device has, and two that keyboards and mice have.
+        CLEAR_FEATURE: int static => 1
         GET_DESCRIPTOR: int static => 6
         SET_CONFIGURATION: int static => 9
         SET_IDLE: int static => 10
@@ -31,18 +47,25 @@ namespace Usb is
         TO_DEVICE: int static => 0
         TO_PART: int static => 0x21
         FROM_DEVICE: int static => 0x80
+        TO_ENDPOINT: int static => 2
 
         // The kinds of descriptor.
         ABOUT_DEVICE: int static => 1
         ABOUT_CONFIGURATION: int static => 2
         ABOUT_PART: int static => 4
         ABOUT_ENDPOINT: int static => 5
+        ABOUT_BURST: int static => 0x30
 
         // The class of keyboards and mice, and the subclass of those that can use the simple protocol that firmware
         // uses.
         HUB: int static => 9
         FOR_PEOPLE: int static => 3
         IS_SIMPLE: int static => 1
+
+        // The class of a USB stick, the subclass of one that takes the usual commands, and the protocol that they all have.
+        FOR_STORAGE: int static => 8
+        TAKES_COMMANDS: int static => 6
+        ONE_AT_A_TIME: int static => 0x50
 
         // What a hub's own descriptor is, and who the request for it is for.
         ABOUT_HUB: int static => 0x29
@@ -84,13 +107,24 @@ namespace Usb is
         _is_gone: bool
         _request: Future[OUTCOME]?
 
+        // The transfer to or from a stick that it is doing now, and the entries in the ring that are for it.
+        _transfer: Future[OUTCOME]?
+        _entries: LIST[word]
+
         init(..) is
             name = "a device"
             _pages = LIST[(memory: word, physical: word)]()
+            _entries = LIST[word]()
             _input = _page()
             _data = _page()
             _requests = _ring()
         si
+
+        /// Whether the device was unplugged or stopped answering.
+        is_gone: bool => _is_gone
+
+        /// Takes a page of the memory that the process and the controller share. `stop` gives it back.
+        take_page() -> (memory: word, physical: word) => _page()
 
         _page() -> (memory: word, physical: word) is
             let result = controller.take_page()
@@ -237,7 +271,11 @@ namespace Usb is
             _is_gone = true
 
             if let request = _request then
-                request.try_set_result(OUTCOME(OUTCOME.NO_ANSWER, 0, slot))
+                request.try_set_result(OUTCOME(OUTCOME.NO_ANSWER, 0, slot, 0w))
+            fi
+
+            if let transfer = _transfer then
+                transfer.try_set_result(OUTCOME(OUTCOME.NO_ANSWER, 0, slot, 0w))
             fi
         si
 
@@ -405,6 +443,158 @@ namespace Usb is
             if !_is_gone then
                 write_line("usb: {name}: reading endpoint {source.number} failed with code {outcome.code}")
             fi
+        si
+
+        /// Finds the two endpoints of a USB stick and starts them. Returns the number of the part that has them, and
+        /// null if the device isn't a stick.
+        start_stick() -> Future[(part: int, from: PIPE, to: PIPE)?] is
+            await _read(ABOUT_CONFIGURATION, 9)
+
+            let length = min(pair(2), PAGE)
+
+            await _read(ABOUT_CONFIGURATION, length)
+
+            let found = _find_pipes(length)
+
+            if !found? then
+                return null
+            fi
+
+            await ask(TO_DEVICE, SET_CONFIGURATION, _byte(5), 0, 0)
+            await _set_pipes([found.from, found.to], false)
+
+            return found
+        si
+
+        // Looks for the endpoints of a stick in the descriptors in `_data`.
+        _find_pipes(length: int) -> (part: int, from: PIPE, to: PIPE)? is
+            let at mut = 0
+            let part mut = 0
+            let is_wanted mut = false
+            let from: PIPE? mut = null
+            let to: PIPE? mut = null
+            let last: PIPE? mut = null
+
+            while at + 2 <= length /\ _byte(at) >= 2 do
+                let kind = _byte(at + 1)
+
+                if kind == ABOUT_PART then
+                    // Some sticks have a newer protocol too, as another setting of the same part. Only the first setting is on.
+                    is_wanted = !(from? /\ to?) /\ _byte(at + 3) == 0 /\ _byte(at + 5) == FOR_STORAGE /\ _byte(at + 6) == TAKES_COMMANDS /\ _byte(at + 7) == ONE_AT_A_TIME
+
+                    if is_wanted then
+                        part = _byte(at + 2)
+                        from = null
+                        to = null
+                    fi
+                elif kind == ABOUT_ENDPOINT /\ is_wanted /\ _byte(at + 3) & 3 == 2 then
+                    let pipe = PIPE(_byte(at + 2) & 15, _byte(at + 2) & 0x80 != 0, pair(at + 4) & 0x7FF, 0, _ring())
+
+                    if pipe.is_in then
+                        from = pipe
+                    else
+                        to = pipe
+                    fi
+
+                    last = pipe
+                elif kind == ABOUT_BURST /\ is_wanted then
+                    if let pipe = last then
+                        pipe.burst = _byte(at + 2) & 15
+                    fi
+                fi
+
+                at = at + _byte(at)
+            od
+
+            if from? /\ to? then (part = part, from = from, to = to) else null fi
+        si
+
+        // Starts endpoints of a stick, or starts them again.
+        _set_pipes(pipes: PIPE[], again: bool) -> Future is
+            let flags = pipes |> reduce(0, (a, p) => a | (1 << p.index))
+
+            write(_input.memory, 0, uint(if again then flags else 0 fi))
+            write(_input.memory, 4, uint(flags | 1))
+            _set_slot(pipes |> reduce(1, (a, p) => max(a, p.index)), 0, 0, 0)
+
+            for pipe in pipes do
+                let at = _context(pipe.index)
+
+                write(_input.memory, at, 0u)
+                write(_input.memory, at + 4, uint((pipe.size << 16) | (pipe.burst << 8) | ((if pipe.is_in then 6 else 2 fi) << 3) | (3 << 1)))
+                write(_input.memory, at + 8, pipe.ring.next)
+                write(_input.memory, at + 16, uint(PAGE))
+                controller.on_transfer(slot, pipe.index, outcome is _end_transfer(outcome) si)
+            od
+
+            let outcome = await controller.command(Kinds.CONFIGURE_ENDPOINTS, _input.physical, slot, 0)
+
+            write(_input.memory, 0, 0u)
+            _check("starting its endpoints", outcome)
+        si
+
+        // The controller also tells of the last entry of a transfer that ended early, after it told of the earlier one. This
+        // could come during the next transfer.
+        _end_transfer(outcome: OUTCOME) is
+            if let transfer = _transfer /\ _entries.contains(outcome.entry) then
+                _transfer = null
+                transfer.try_set_result(outcome)
+            fi
+        si
+
+        /// Sends bytes to a stick or gets them, and returns how that ended. Only one transfer can happen at a time. It has no
+        /// time limit, so the caller has to call `give_up` if it takes too long.
+        ///
+        /// - pages: where the bytes are, from `take_page`
+        /// - length: how many bytes there are
+        transfer(pipe: PIPE, pages: LIST[(memory: word, physical: word)], length: int) -> Future[OUTCOME] is
+            if _is_gone then
+                return OUTCOME(OUTCOME.NO_ANSWER, 0, slot, 0w)
+            fi
+
+            let done = Future[OUTCOME]()
+            let left mut = length
+            let i mut = 0
+
+            _entries.clear()
+
+            while left > 0 do
+                let size = min(left, PAGE)
+
+                left = left - size
+
+                // Each entry says how many packets come after it.
+                let packets = min((left + pipe.size - 1) / pipe.size, 31)
+                let control = uint((Kinds.NORMAL << 10) | 4) | (if left > 0 then RING.IS_PART else 0x20u fi)
+
+                _entries.add(pipe.ring.add(pages[i].physical, uint(size | (packets << 17)), control))
+                i = i + 1
+            od
+
+            _transfer = done
+            controller.ring_bell(slot, pipe.index)
+
+            return await done
+        si
+
+        /// Lets an endpoint go on after the stick refused a transfer.
+        clear_stall(pipe: PIPE) -> Future is
+            await controller.command(Kinds.RESET_ENDPOINT, 0w, slot, pipe.index)
+            await controller.command(Kinds.MOVE_ENDPOINT, pipe.ring.next, slot, pipe.index)
+            await ask(TO_ENDPOINT, CLEAR_FEATURE, 0, pipe.address, 0)
+        si
+
+        /// Starts both endpoints of a stick again, whatever they were doing.
+        restart(from: PIPE, to: PIPE) -> Future is
+            for pipe in [from, to] do
+                await controller.command(Kinds.STOP_ENDPOINT, 0w, slot, pipe.index)
+            od
+
+            await _set_pipes([from, to], true)
+
+            for pipe in [from, to] do
+                await ask(TO_ENDPOINT, CLEAR_FEATURE, 0, pipe.address, 0)
+            od
         si
 
         /// Lets the controller forget the device, after it was unplugged.

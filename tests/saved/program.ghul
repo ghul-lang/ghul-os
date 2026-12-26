@@ -1,5 +1,5 @@
-// Uses a second disk, whose files are in `saved`. The first time, it writes there until the machine is turned off. After
-// that, it checks what is left.
+// Uses a second disk, whose files are in `saved`. The first time, it writes there until the machine is turned off. The second
+// time, it checks what is left. After that, it writes until the disk is unplugged.
 use default
 use Connections.Error
 use Concurrency.Future
@@ -64,12 +64,39 @@ checks(files: Directory) -> Future is
     write_line("kept: {text((await files.read("saved/letters/b", 0L, 100))!)}")
     write_line("on the other disk: {why(await files.about("here"))}")
     write_line("whole: {rounds.count == SIZE /\ (rounds |> all(b => b == rounds[0]))}, at least 20: {rounds[0] >= 20ub}")
+    (await files.write("saved/checked", 0L, bytes("yes")))!
+si
+
+is_unplugged(files: Directory) -> Future is
+    write_line("checked: {text((await files.read("saved/checked", 0L, 100))!)}")
+
+    let problem: string? mut = null
+
+    for round in from(1) do
+        try
+            (await files.write("saved/rounds", 0L, repeat(ubyte(round & 0xFF), SIZE) |> LIST()))!
+            (await files.save())!
+        catch e: Ghul.Exception
+            problem = e.message
+        yrt
+
+        if problem? then
+            break
+        fi
+
+        write_line("again {round}")
+    od
+
+    write_line("unplugged: {problem}")
+    write_line("still here: {why(await files.write("other", 0L, bytes("x")))}, {why(await files.save())}")
 si
 
 entry() -> Future is
     let files = (await FileSystems.connect(Program.service("files")))!
 
-    if (await files.about("saved/rounds"))? then
+    if (await files.about("saved/checked"))? then
+        await is_unplugged(files)
+    elif (await files.about("saved/rounds"))? then
         await checks(files)
     else
         await uses(files)

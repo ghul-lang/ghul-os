@@ -1,0 +1,502 @@
+// Reads and writes a USB stick. It takes the commands that SCSI disks have, one at a time. Each has three transfers: the
+// command, its bytes, and how it ended.
+namespace Usb is
+    use default
+    use Concurrency.Future
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // How a command ended. After BROKEN, the command can be tried again.
+    enum Answer is
+        WORKED,
+        REFUSED,
+        BROKEN
+    si
+
+    /// A stick.
+    ///
+    /// - device: the stick, after `DEVICE.start_stick`
+    /// - part: the number of the part of it that has the pipes
+    class STICK(device: DEVICE, part: int, from: PIPE, to: PIPE): Fat.Sectors is
+        // The commands.
+        IS_READY: int static => 0
+        WHY: int static => 3
+        WHAT: int static => 0x12
+        SIZE: int static => 0x25
+        READ: int static => 0x28
+        WRITE: int static => 0x2A
+        FLUSH: int static => 0x35
+
+        // Why a stick refuses a command: it isn't ready yet, it doesn't have that command, or something happened to it.
+        NOT_READY: int static => 2
+        NOT_KNOWN: int static => 5
+        HAS_CHANGED: int static => 6
+
+        // What can have happened, or be wrong: there is another card in a card reader, or none.
+        IS_ANOTHER: int static => 0x28
+        IS_MISSING: int static => 0x3A
+
+        // A request that resets the stick, but not its address.
+        RESET: int static => 0xFF
+
+        // The lengths of a command and of how it ended, and what they start with.
+        COMMAND_LENGTH: int static => 31
+        END_LENGTH: int static => 13
+        COMMAND_MARK: uint static => 0x4342_5355u
+        END_MARK: uint static => 0x5342_5355u
+
+        // How often to try a command, and how long to wait for a stick that isn't ready and for one transfer, in milliseconds.
+        TRIES: int static => 3
+        LONGEST_START: word static => 5000w
+        LONGEST_TRANSFER: word static => 20_000w
+
+        // The most sectors in one command, and the pages for their bytes.
+        MOST_SECTORS: int static => 64
+        DATA_PAGES: int static => 8
+        PAGE: int static => 4096
+
+        sectors: long
+
+        _command: LIST[(memory: word, physical: word)]
+        _end: LIST[(memory: word, physical: word)]
+        _data: LIST[(memory: word, physical: word)]
+        _turns: TURNS
+        _tag: uint
+
+        // Why the last command was refused.
+        _why: int
+        _more: int
+
+        // The file that can be written, or null.
+        _file: Fat.PLACE?
+
+        // When the transfer that is happening started, or 0.
+        _started: word
+
+        init(..) is
+            _command = [device.take_page()] |> LIST()
+            _end = [device.take_page()] |> LIST()
+            _data = LIST[(memory: word, physical: word)]()
+
+            for i in 0..DATA_PAGES do
+                _data.add(device.take_page())
+            od
+
+            _turns = TURNS()
+        si
+
+        /// Whether the stick can still be used.
+        is_gone: bool => device.is_gone
+
+        // Ends a transfer that takes too long.
+        _watch() -> Future is
+            while !device.is_gone do
+                await Concurrency.sleep(1000)
+
+                if _started != 0w /\ SystemCalls.milliseconds() - _started > LONGEST_TRANSFER then
+                    write_line("usb: {device.place.name}: {device.name} stopped answering")
+                    device.give_up()
+                fi
+            od
+        si
+
+        _transfer(pipe: PIPE, pages: LIST[(memory: word, physical: word)], length: int) -> Future[OUTCOME] is
+            _started = SystemCalls.milliseconds()
+
+            let result = await device.transfer(pipe, pages, length)
+
+            _started = 0w
+
+            return result
+        si
+
+        // Sends a command once.
+        //
+        // - command: its bytes
+        // - length: how many bytes of data it has, which are in `_data`
+        // - is_in: whether the stick sends them
+        _send(command: LIST[int], length: int, is_in: bool) -> Future[Answer] is
+            let at = _command[0].memory
+
+            _tag = _tag + 1u
+
+            for i in 0..PAGE / 8 do
+                write(at, i * 8, 0w)
+            od
+
+            write(at, 0, COMMAND_MARK)
+            write(at, 4, _tag)
+            write(at, 8, uint(length))
+            write(at, 12, if is_in then 0x80`ub else 0ub fi)
+            write(at, 14, ubyte(command.count))
+
+            for i in 0..command.count do
+                write(at, 15 + i, ubyte(command[i]))
+            od
+
+            if (await _transfer(to, _command, COMMAND_LENGTH)).code != OUTCOME.WORKED then
+                return await _reset()
+            fi
+
+            let is_whole mut = true
+
+            if length > 0 then
+                let pipe = if is_in then from else to fi
+                let moved = await _transfer(pipe, _data, length)
+
+                // A stick can refuse the data, and then say why.
+                if moved.code == OUTCOME.STALLED then
+                    await device.clear_stall(pipe)
+                elif !moved.has_worked then
+                    return await _reset()
+                fi
+
+                is_whole = moved.code == OUTCOME.WORKED
+            fi
+
+            let ended mut = await _transfer(from, _end, END_LENGTH)
+
+            if ended.code == OUTCOME.STALLED then
+                await device.clear_stall(from)
+                ended = await _transfer(from, _end, END_LENGTH)
+            fi
+
+            let end = _end[0].memory
+
+            if ended.code != OUTCOME.WORKED \/ read[uint](end, 0) != END_MARK \/ read[uint](end, 4) != _tag then
+                return await _reset()
+            fi
+
+            // How many bytes the stick didn't use, and how the command ended.
+            let left = read[uint](end, 8)
+            let status = read[ubyte](end, 12)
+
+            return
+                if status == 1ub then Answer.REFUSED
+                elif status != 0ub then await _reset()
+                elif command[0] != WHAT /\ command[0] != WHY /\ (!is_whole \/ left != 0u) then Answer.BROKEN
+                else Answer.WORKED
+                fi
+        si
+
+        // Starts the stick again after something went wrong.
+        _reset() -> Future[Answer] is
+            if device.is_gone then
+                throw USB_EXCEPTION("it was unplugged")
+            fi
+
+            await device.ask(DEVICE.TO_PART, RESET, 0, part, 0)
+            await device.restart(from, to)
+
+            return Answer.BROKEN
+        si
+
+        // Sends a command until it works, or it can't. Returns whether it worked. If it didn't, `_why` says why, or is 0.
+        _do(command: LIST[int], length: int, is_in: bool) -> Future[bool] is
+            let start = SystemCalls.milliseconds()
+            let tries mut = 0
+
+            while tries < TRIES do
+                let answer = await _send(command, length, is_in)
+
+                if answer == Answer.WORKED then
+                    return true
+                fi
+
+                tries = tries + 1
+                _why = 0
+                _more = 0
+
+                if answer == Answer.REFUSED then
+                    await _ask_why()
+
+                    if _more == IS_ANOTHER /\ _file? \/ _more == IS_MISSING then
+                        device.give_up()
+                        throw USB_EXCEPTION(if _more == IS_MISSING then "there isn't a card in it" else "the card in it was changed" fi)
+                    elif _why == NOT_READY /\ SystemCalls.milliseconds() - start < LONGEST_START then
+                        await Concurrency.sleep(100)
+                        tries = 0
+                    elif _why != HAS_CHANGED /\ _why != NOT_READY then
+                        return false
+                    fi
+                fi
+            od
+
+            return false
+        si
+
+        // Asks why the stick refused the last command. The answer goes where the data of that command is. This puts the data
+        // back afterwards, because a command that writes could be sent again.
+        _ask_why() -> Future is
+            let kept = [read[word](_data[0].memory, i * 8) for i in 0..3]
+
+            if await _send(_bytes(WHY, 0L, 18, 6), 18, true) == Answer.WORKED then
+                _why = int(read[ubyte](_data[0].memory, 2)) & 15
+                _more = int(read[ubyte](_data[0].memory, 12))
+            fi
+
+            for i in 0..3 do
+                write(_data[0].memory, i * 8, kept[i])
+            od
+        si
+
+        // Returns the bytes of a command.
+        //
+        // - at: the first sector
+        // - count: how many sectors, or how many bytes for a command of 6 bytes
+        // - length: how many bytes the command has
+        _bytes(command: int, at: long, count: int, length: int) -> LIST[int] static =>
+            if length == 6 then
+                [command, 0, 0, 0, count, 0] |> LIST()
+            else
+                let byte_of = (n: long, i: int) => int((n >> (8 * i)) & 0xFFL) in
+                [command, 0, byte_of(at, 3), byte_of(at, 2), byte_of(at, 1), byte_of(at, 0), 0, byte_of(long(count), 1), byte_of(long(count), 0), 0] |> LIST()
+            fi
+
+        // Returns four bytes of the data as a number, with the highest first.
+        _number(at: int) -> long =>
+            0..4 |> reduce(0L, (result, i) => (result << 8) | long(read[ubyte](_data[0].memory, at + i)))
+
+        /// Gets the stick ready, and reads its size. Returns why it can't be used, or null if it can.
+        start() -> Future[string?] is
+            Concurrency.detach(_watch())
+
+            // Only a disk can be used, and not a CD.
+            if !await _do(_bytes(WHAT, 0L, 36, 6), 36, true) then
+                return "it doesn't say what it is"
+            fi
+
+            if read[ubyte](_data[0].memory, 0) != 0ub then
+                return "it isn't a disk"
+            fi
+
+            if !await _do(_bytes(IS_READY, 0L, 0, 6), 0, true) then
+                return "it isn't ready"
+            fi
+
+            if !await _do(_bytes(SIZE, 0L, 0, 10), 8, true) then
+                return "it doesn't say how large it is"
+            fi
+
+            if _number(4) != long(Fat.SECTOR) then
+                return "its sectors have {_number(4)} bytes, and only 512 will do"
+            fi
+
+            sectors = _number(0) + 1L
+
+            return null
+        si
+
+        /// Lets `write` change this file, and nothing else.
+        allow(file: Fat.PLACE) is _file = file si
+
+        read_sectors(start: long, count: int) -> Future[LIST[ubyte]] is
+            let result = LIST[ubyte](count * Fat.SECTOR)
+
+            await _turns.take(() -> Future is
+                _check(start, count)
+
+                if !await _do(_bytes(READ, start, count, 10), count * Fat.SECTOR, true) then
+                    throw USB_EXCEPTION("it couldn't read {count} sectors from {start}")
+                fi
+
+                for i in 0..count * Fat.SECTOR do
+                    result.add(read[ubyte](_data[i / PAGE].memory, i % PAGE))
+                od
+            si)
+
+            return result
+        si
+
+        _check(start: long, count: int) is
+            if device.is_gone then
+                throw USB_EXCEPTION("it was unplugged")
+            fi
+
+            assert start >= 0L /\ count > 0 /\ count <= MOST_SECTORS /\ start + long(count) <= sectors else "the stick doesn't have these sectors"
+        si
+
+        /// Writes sectors of the file that `allow` was given. This is the only function that sends the command to write.
+        ///
+        /// - from: the first of the bytes to write
+        write_sectors(start: long, count: int, bytes: LIST[ubyte], from: int) -> Future =>
+            _turns.take(() -> Future is
+                _check(start, count)
+
+                if !_file? \/ !_file.has(start, count) then
+                    throw USB_EXCEPTION("these sectors aren't part of the file")
+                fi
+
+                for i in 0..count * Fat.SECTOR do
+                    write(_data[i / PAGE].memory, i % PAGE, bytes[from + i])
+                od
+
+                if !await _do(_bytes(WRITE, start, count, 10), count * Fat.SECTOR, false) then
+                    throw USB_EXCEPTION("it couldn't write {count} sectors from {start}")
+                fi
+            si)
+
+        /// Waits until the stick has kept everything that was written.
+        flush() -> Future =>
+            _turns.take(() -> Future is
+                _check(0L, 1)
+
+                // A stick that doesn't know the command doesn't have anything to keep.
+                if !await _do(_bytes(FLUSH, 0L, 0, 10), 0, false) /\ _why != NOT_KNOWN then
+                    throw USB_EXCEPTION("it couldn't keep what was written")
+                fi
+            si)
+    si
+
+    /// The file on a stick, as a disk for the file service.
+    class STICK_DISK(stick: STICK, file: Fat.PLACE): Disks.Disk is
+        blocks: long => file.blocks
+        is_read_only: bool => false
+
+        read_blocks(start: long, count: int) -> Future[LIST[ubyte]?] is
+            let result = LIST[ubyte](count * Files.BLOCK)
+
+            return if await _try(() -> Future is
+                while result.count < count * Files.BLOCK do
+                    let done = result.count / Files.BLOCK
+                    let (sector, some) = file.find(start + long(done), count - done)
+
+                    result.add_range(await stick.read_sectors(sector, some * Fat.IN_BLOCK))
+                od
+            si) then result else null fi
+        si
+
+        write_blocks(start: long, bytes: LIST[ubyte]) -> Future[bool] =>
+            _try(() -> Future is
+                let count = bytes.count / Files.BLOCK
+                let done mut = 0
+
+                while done < count do
+                    let (sector, some) = file.find(start + long(done), count - done)
+
+                    await stick.write_sectors(sector, some * Fat.IN_BLOCK, bytes, done * Files.BLOCK)
+                    done = done + some
+                od
+            si)
+
+        flush() -> Future[bool] => _try(() => stick.flush())
+
+        /// Whether it is known already that the stick is gone.
+        has_said: bool public
+
+        // Does some work, and returns whether it worked. If it didn't, this says why.
+        _try(work: () -> Future) -> Future[bool] is
+            try
+                await work()
+
+                return true
+            catch e: USB_EXCEPTION
+                if !has_said then
+                    write_line("usb: {stick.device.place.name}: {e.message}")
+                fi
+
+                has_said = has_said \/ stick.is_gone
+
+                return false
+            yrt
+        si
+    si
+
+    /// Finds the file on the sticks that are plugged in, and lets the file service use it as a disk.
+    class STORAGE is
+        // The name of the file, and what one of its first two blocks has to start with.
+        NAME: string static => "ghul-os.files"
+        MARK: string static => "ghulfile"
+
+        // How long to wait for a stick: at least this long for the ports to notice what is plugged in, and at most this long
+        // for all of it to start, in milliseconds.
+        LEAST_WAIT: word static => 1500w
+        MOST_WAIT: word static => 15_000w
+
+        _disk: STICK_DISK?
+        _start: word
+
+        /// Whether something that is plugged in is still being started.
+        is_busy: () -> bool public
+
+        init() is
+            _start = SystemCalls.milliseconds()
+            is_busy = () => true
+        si
+
+        /// Uses a stick if the file is on it. Returns what to say about it.
+        offer(stick: STICK) -> Future[string] is
+            if let why = await stick.start() then
+                return "a disk that can't be used, because {why}"
+            fi
+
+            let size = "a stick with {stick.sectors / 2048L} MB"
+            let place: Fat.PLACE? mut = null
+
+            try
+                place = await Fat.find(stick, NAME)
+            catch e: Fat.FAT_EXCEPTION
+                return "{size}, but its {NAME} can't be used, because {e.message}"
+            yrt
+
+            if !place? then
+                return "{size}, but its top folder doesn't have {NAME}, or it isn't FAT32"
+            fi
+
+            let file: Fat.PLACE = place
+
+            if !await _has_mark(stick, file) then
+                return "{size}, but its {NAME} isn't one for this system"
+            fi
+
+            if _disk? then
+                return "{size} and {NAME}, but another disk is already used for that"
+            fi
+
+            stick.allow(file)
+            _disk = STICK_DISK(stick, file)
+
+            return "{size}, and its {NAME} is used for saved/"
+        si
+
+        _has_mark(stick: STICK, file: Fat.PLACE) -> Future[bool] is
+            for block in 0..2 do
+                if file.blocks > long(block) then
+                    let bytes = await stick.read_sectors(file.find(long(block), 1).sector, 1)
+
+                    if 0..MARK.length |> all(i => int(bytes[i]) == int(MARK[i])) then
+                        return true
+                    fi
+                fi
+            od
+
+            return false
+        si
+
+        /// Says that a stick was unplugged. If its file is used, it can't be used again until the system restarts, because
+        /// the file could have been changed since.
+        unplug(stick: STICK) is
+            if let disk = _disk /\ disk.stick == stick then
+                disk.has_said = true
+                write_line("usb: {stick.device.place.name}: the stick with saved/ was unplugged. To use saved/ again, plug it in and restart the system")
+            fi
+        si
+
+        /// Returns the disk, or an error if no stick has the file. This waits until everything that is plugged in was looked at.
+        disk() -> Future[Ghul.Result[Disks.Disk, Connections.Error]] is
+            do
+                if let found = _disk then
+                    return Ghul.Result.OK(found)
+                fi
+
+                let waited = SystemCalls.milliseconds() - _start
+
+                if waited > MOST_WAIT \/ (waited > LEAST_WAIT /\ !is_busy()) then
+                    return Ghul.Result.ERROR(Connections.Error.FAILED("there isn't a stick with {NAME}"))
+                fi
+
+                await Concurrency.sleep(50)
+            od
+        si
+    si
+si
