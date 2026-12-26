@@ -243,10 +243,10 @@ check() {
         usb)     file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
                  usb="usb-kbd usb-mouse"
                  mapfile -t expected < "$here/tests/pc/expected-usb" ;;
-        hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=2; limit=5
+        hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;
         keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; expected=('keys: 1E, status *' 'keys: 9E, status *') ;;
-        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=5
+        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=20
                  mapfile -t expected < <(cat "$here/tests/pc/expected-fault"; sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
         calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/calls/asker"

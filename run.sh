@@ -167,7 +167,7 @@ act_on_screen() {
     while IFS= read -r line; do
         wait="${line%%=>*}"; text="${line#*=>}"
         while [[ -n "$wait" ]] && ! { take_one_picture "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm"; } 2> /dev/null | grep -qF -- "$wait"; do
-            [[ -e "$out/typing" ]] || return
+            [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the screen had '$wait'" >&2; return; }
             sleep 0.3
         done
         if [[ "$text" == "@ "* ]]; then
