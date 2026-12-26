@@ -13,6 +13,9 @@ round-robin, with a time slice of 10 ms.
 If a process causes a fault, makes an invalid system call or uses more CPU time than its limit, the kernel terminates it, reports why, and
 carries on. The executables of the first processes are in the kernel's image. Processes can start others from files.
 
+The kernel also counts the time when no process can run. `Totals.read` (`program/totals.ghul`) returns that time and the time since the kernel
+started, and how much memory the machine has and how much of it is free. Any process can call it.
+
 ### starting a process
 
 A process starts a child process with `Processes.start` (`program/processes.ghul`). `FileSystems.load` reads the executable from a file. The
@@ -194,6 +197,7 @@ The shell gives the display to the programs in `tools/`, but not to the lines th
 
 [ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. A program that you start with `run`
 can use it, and so can the programs in `examples/`. They have the same source as on Linux.
+If a program has to do something differently on ghūl OS, put `@IF.ghul_os()` before the definition, as in `examples/monitor/machine.ghul`.
 
 To build a program with windows yourself, add the `.ghul` files in `windows/` to your sources, and define `without_x11` in the manifest. The code
 that runs before your program then makes `open_window` use the display. The process needs the service `display`. `tests/windows` is an example.
