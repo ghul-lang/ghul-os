@@ -62,6 +62,17 @@ machine_time_limit:
     mov     $TIME_LIMIT * 1000, %eax
     ret
 
+# int machine_screen_width() and machine_screen_height(): return the size that the kernel is built to ask for, or 0.
+.globl machine_screen_width
+machine_screen_width:
+    mov     $SCREEN_WIDTH, %eax
+    ret
+
+.globl machine_screen_height
+machine_screen_height:
+    mov     $SCREEN_HEIGHT, %eax
+    ret
+
 # int machine_screen_trial(): returns whether the kernel is built to try the sizes of the screen.
 .globl machine_screen_trial
 machine_screen_trial:

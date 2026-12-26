@@ -9,6 +9,7 @@
 #   MEMORY=<number>   how many megabytes of memory the machine has (default: 256)
 #   SCREEN=<display>  show the screen in a window. The value is for QEMU's -display option, such as gtk or vnc=:1.
 #                     Type in the window, or with KEYBOARD=1 at the serial port too
+#   SCREEN_MEMORY=<n> how many megabytes of memory the screen has. A screen of 3840 by 2160 pixels needs 64
 #   PC=1              run it on a machine that is more like a real PC: it has a screen and a keyboard, but no serial
 #                     port, no original timer, and nothing that lets the kernel end QEMU. The processor doesn't say that
 #                     it is virtual. This needs TYPE or SCREEN, and with TYPE:
@@ -43,6 +44,8 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
     -drive "if=none,format=raw,read-only=on,aio=io_uring,file=$out/vars.fd" <<< quit > /dev/null 2>&1 && way=io_uring
 
 disk=()
+screen=()
+[[ -n "${SCREEN_MEMORY:-}" ]] && screen=(-vga none -device "VGA,vgamem_mb=$SCREEN_MEMORY")
 [[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,aio=$way,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
 [[ -n "${DISK2:-}" ]] && disk+=(-drive "if=none,id=disk2,format=raw,aio=$way,file=$DISK2" -device virtio-blk-pci,drive=disk2,disable-legacy=on)
 
@@ -89,7 +92,7 @@ machine() {
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \
-        "${stopper[@]}" "${disk[@]}" "${serial[@]}"
+        "${stopper[@]}" "${screen[@]}" "${disk[@]}" "${serial[@]}"
 }
 
 # take_picture <file>: saves a picture of the screen. The screen can still be changing after the text is on the serial
