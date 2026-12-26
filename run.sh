@@ -187,11 +187,37 @@ act_on_screen() {
     echo quit > "$out/monitor.in"
 }
 
-if [[ "${PC:-}" == 1 && -n "${TYPE:-}" ]]; then
-    : > "$out/typing"
-    { machine "${TIMEOUT:-20}" < /dev/null > "$out/qemu.log" 2>&1; echo $? > "$out/status"; rm "$out/typing"; } &
+# watch_time: if the machine is still running 5 seconds before its time limit, writes what it is doing to `stuck`: some of
+# the processor's registers, three times, and the last output. HLT=1 means that the processor is waiting.
+watch_time() {
+    local end=$((SECONDS + ${TIMEOUT:-20} - 5)) i
+    while ((SECONDS < end)); do
+        [[ -e "$out/typing" ]] || return
+        sleep 0.5
+    done
+    for i in 1 2 3; do
+        echo "info registers" > "$out/monitor.in"
+        sleep 1
+    done
+    {
+        echo "run: the registers, three times:"
+        tr -d '\r' < "$out/monitor.log" | grep -aE '^(RIP=|RSI=|CS =|CR0=)' | tail -12
+        echo "run: the last output:"
+        tail -c 1000 "$out/serial" | tr -d '\r' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'
+    } > "$out/stuck"
+}
+
+if [[ -n "${TYPE:-}" ]]; then
+    rm -f "$out/stuck"
+    : > "$out/typing"; : > "$out/serial"
     # QEMU stops if nothing reads what its monitor prints, which is a lot after many pictures.
     cat "$out/monitor.out" > "$out/monitor.log" &
+    reader=$!
+    watch_time &
+fi
+
+if [[ "${PC:-}" == 1 && -n "${TYPE:-}" ]]; then
+    { machine "${TIMEOUT:-20}" < /dev/null > "$out/qemu.log" 2>&1; echo $? > "$out/status"; rm "$out/typing"; } &
     act_on_screen "$TYPE" | OUT="$out" "$here/where.sh"
     wait
     # QEMU ends with 0 when it is told to stop, and the lines below expect 1 for that.
@@ -200,9 +226,11 @@ elif [[ "${KEYBOARD:-}" == 1 || ( -n "${SCREEN:-}" && -z "${TYPE:-}" ) ]]; then
     machine 0
     status=$?
 elif [[ -n "${TYPE:-}" ]]; then
-    : > "$out/serial"; : > "$out/typing"
     type_from "$TYPE" | { machine "${TIMEOUT:-20}"; status=$?; rm "$out/typing"; exit $status; } | tee "$out/serial" | OUT="$out" "$here/where.sh"
     status=${PIPESTATUS[1]}
+    # The pipe never opens if QEMU couldn't start.
+    kill "$reader" 2> /dev/null
+    wait
 else
     machine "${TIMEOUT:-20}" < /dev/null | OUT="$out" "$here/where.sh"
     status=${PIPESTATUS[0]}
@@ -210,6 +238,9 @@ fi
 
 case $status in
     1)   exit 0 ;;
-    124) echo "run: the kernel didn't stop in time" >&2; exit 124 ;;
+    124)
+        echo "run: the kernel didn't stop in time" >&2
+        [[ -s "$out/stuck" ]] && cat "$out/stuck" >&2
+        exit 124 ;;
     *)   echo "run: the kernel stopped with status $(( (status - 1) / 2 ))" >&2; exit 1 ;;
 esac
