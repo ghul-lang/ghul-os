@@ -165,7 +165,7 @@ build_key() {
         set -eo pipefail
         {
             stat -L -c '%n %s %Y' "$GHUL_COMPILER" "$GHUL_LLVM" "$GHUL_LINK"
-            printf '%s\n' "${OPTIMISE:-}" "${NO_ALLOCATE:-}" "${NO_ALLOCATE_EXTERNS:-}" "${CELL:-}" "$PROGRAM_BASE" "${library[@]}"
+            printf '%s\n' "${OPTIMISE:-}" "${NO_ALLOCATE:-}" "${NO_ALLOCATE_EXTERNS:-}" "$PROGRAM_BASE" "${library[@]}"
             for item in "$@"; do [[ "$item" == *.o ]] || printf '%s\n' "$item"; done
             sha256sum "$root/tools.sh" "${sources[@]}"
             for item in "${objects[@]}"; do sha256sum < "$item"; done
@@ -234,7 +234,12 @@ make_object() {
 compile_without_llvm() {
     local directory="$1" library; shift
     find_library
-    keep_built "$directory/${FILE:-program.elf}" make_without_llvm "$@"
+    # The compiler writes files about a cell beside its program, and the next cell needs them. So don't keep cells.
+    if [[ -n "${CELL:-}" ]]; then
+        make_without_llvm "$directory/${FILE:-program.elf}" "$@"
+    else
+        keep_built "$directory/${FILE:-program.elf}" make_without_llvm "$@"
+    fi
 }
 
 # make_without_llvm <file> <object>... -- <source>...: does the work of compile_without_llvm. See keep_built.
