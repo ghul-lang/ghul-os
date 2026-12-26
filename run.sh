@@ -45,6 +45,8 @@ disk=()
 serial=(-serial stdio -monitor none)
 if [[ -n "${TYPE:-}" ]]; then
     rm -f "$out"/monitor.{in,out}; mkfifo "$out"/monitor.{in,out}
+    # Keep the pipe open, so that writing to it doesn't wait for ever after QEMU has ended.
+    exec 8<> "$out/monitor.in"
     serial=(-serial stdio -chardev "pipe,id=monitor,path=$out/monitor" -mon chardev=monitor)
 fi
 [[ "${KEYBOARD:-}" == 1 ]] && serial=(-serial mon:stdio)
