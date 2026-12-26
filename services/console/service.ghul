@@ -41,6 +41,12 @@ namespace Terminals is
         // The processes that are waiting to be told about control-C.
         _watchers: LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]
 
+        // The processes that have been told about a control-C, and haven't waited for the next one yet. Another process's
+        // line that the control-C ended is in `_ended` until then. A process that is told can undo what the other one is
+        // doing, and it couldn't if the other one had already gone on.
+        _told: LIST[CLIENT]
+        _ended: LIST[READING]
+
         // The process that has taken the keyboard, if there is one. It gets all the keys.
         _taken: TAKEN_KEYS?
 
@@ -54,6 +60,8 @@ namespace Terminals is
             _histories = MAP[CLIENT, HISTORY]()
             _ahead = QUEUE[ubyte]()
             _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
+            _told = LIST[CLIENT]()
+            _ended = LIST[READING]()
         si
 
         _put(bytes: ubyte[]) is
@@ -307,11 +315,13 @@ namespace Terminals is
             fi
 
             let had = _readers.count > 0 /\ _readers[0].client == client
-            let gone = _readers |> filter(r => r.client == client) |> LIST()
+            let gone = _readers ++ _ended |> filter(r => r.client == client) |> LIST()
 
             _readers = _readers |> filter(r => r.client != client) |> LIST()
             _watchers = _watchers |> filter(w => w.client != client) |> LIST()
             _histories.remove(client)
+            _ended = _ended |> filter(r => r.client != client) |> LIST()
+            _has_acted(client)
 
             for reading in gone do
                 reading.line.set_result(Ghul.Result.ERROR(Error.FAILED("the process has ended")))
@@ -338,12 +348,35 @@ namespace Terminals is
 
             client.on_closed = () is _forget(client) si
             _watchers.add((client, told))
+            _has_acted(client)
 
             return await told
         si
 
+        // Lets the lines that control-C ended go back to the processes that were reading them, except where another process
+        // that was told about it hasn't acted yet.
+        _return_ended() is
+            let ended = _ended
+
+            _ended = LIST[READING]()
+
+            for reading in ended do
+                if _told |> any(c => c != reading.client) then
+                    _ended.add(reading)
+                else
+                    reading.line.set_result(Ghul.Result.ERROR(INTERRUPTED))
+                fi
+            od
+        si
+
+        // Call this when a process that was told about control-C has done what it wants to about it.
+        _has_acted(client: CLIENT) is
+            _told = _told |> filter(c => c != client) |> LIST()
+            _return_ended()
+        si
+
         // Handles control-C. Drops what has been typed, and tells every process that is reading a line or waiting for
-        // control-C.
+        // control-C. The first ones to know are those that are waiting for it.
         _interrupt() is
             let readers = _readers
             let watchers = _watchers
@@ -355,13 +388,18 @@ namespace Terminals is
             _readers = LIST[READING]()
             _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
 
+            // Don't wait any longer for a process that hasn't acted on the last control-C.
+            _told.clear()
+            _return_ended()
+
+            _told = watchers |> map(w => w.client) |> LIST()
+            _ended = readers
+
             for watcher in watchers do
                 watcher.told.set_result(Ghul.Result.OK(watchers.count))
             od
 
-            for reading in readers do
-                reading.line.set_result(Ghul.Result.ERROR(INTERRUPTED))
-            od
+            _return_ended()
         si
 
         /// Reads the keys that have arrived at the serial port, and handles them.
