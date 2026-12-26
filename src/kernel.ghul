@@ -28,6 +28,7 @@ namespace Kernel is
         Firmware.find_screen(system_table)
         KernelText.open()
         Console.write_line("starting: the kernel")
+        Firmware.write_sizes()
 
         if !Firmware.leave(image, system_table) then
             Console.write_line("the firmware didn't hand over the machine")
@@ -36,10 +37,15 @@ namespace Kernel is
 
         Machine.interrupts_off()
         Machine.faults_on()
-        Memory.start()
+        KernelText.keep()
+        Memory.start(KernelText.LOG, if KernelText.is_kept then KernelText.LOG_LENGTH else 0w fi)
         Machine.start_collector()
         Exceptions.open()
         Console.write_line("starting: {Memory.free / 0x10_0000w} MB of memory is free")
+
+        if KernelText.is_kept then
+            Console.write_line("starting: a log is kept in memory")
+        fi
 
         let tables = Machine.page_tables()
 
@@ -47,6 +53,8 @@ namespace Kernel is
         Memory.protect(tables)
         Console.write_line("starting: {if Firmware.screen == 0w then "no screen" else "a screen of {Firmware.screen_width} by {Firmware.screen_height} pixels" fi}")
         Clock.start(Machine.start_timer(tables))
+        KernelText.set_date(Clock.date / 1000w)
+        _write_temperature()
         Processes.open(tables)
         Serial.open()
         Keyboard.open()
@@ -59,6 +67,32 @@ namespace Kernel is
         // This has to come last. The interrupt handlers use everything that is set up above, and one of them would
         // take the mouse's replies while `Mouse.open` waits for them.
         Machine.interrupts_on()
+    si
+
+    /// Writes that the machine is about to restart. `machine_stop` calls this. It is also called after a fault, so it
+    /// doesn't allocate.
+    @export("kernel_is_restarting")
+    is_restarting(seconds: int) is
+        KernelText.show()
+        _write_temperature()
+        Console.write("kernel: the machine restarts in ")
+        Console.write_number(word(seconds))
+        Console.write_line(" seconds")
+    si
+
+    // Writes how hot the processor is, if it can tell. This doesn't allocate, because `is_restarting` calls it.
+    _write_temperature() is
+        let temperature = Machine.temperature()
+
+        if temperature >= 0 then
+            Console.write("kernel: the processor is at ")
+            Console.write_number(word(temperature))
+            Console.write_line(" degrees")
+        fi
+
+        if Machine.is_unprotected_from_heat() then
+            Console.write_line("kernel: warning: the processor doesn't slow down when it is too hot")
+        fi
     si
 
     _there(is_there: bool) -> string => if is_there then "a" else "no" fi
