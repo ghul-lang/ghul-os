@@ -85,18 +85,39 @@ namespace Shell is
         si
     si
 
+    /// A program that was compiled.
+    ///
+    /// - directory: the directory of its source, which it can use
+    /// - is_quick: whether the first cell has to load it. Otherwise it is an executable of its own
+    class READY(directory: string public, is_quick: bool public);
+
     /// Handles calls such as `run("hello.ghul", "an argument")`. Compiles the file, or all the source files in a
     /// directory and the directories below it, and then runs the program. The program starts in the directory of the
     /// file, and can change the files there.
     ///
+    /// `run` waits until the program ends. `start` doesn't. That program can't read what is typed, and can't show pictures
+    /// between the lines of the console.
+    ///
     /// - session: has the compiler that stays running
-    class PROGRAMS(files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES) is
+    /// - started: keeps the programs that `start` starts
+    class PROGRAMS(files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES, started: STARTED_PROGRAMS) is
         RUN: string static => "run"
 
         /// Does the same as `RUN`, but the first argument is a file that the program reads as its input.
         RUN_WITH_INPUT: string static => "run_with_input"
 
-        /// The most memory that a program can use. Its time isn't limited, because you can stop it with control-C.
+        START: string static => "start"
+
+        /// Does the same as `START`, but the first argument is the most memory that the program can use, in MB.
+        START_WITH_MEMORY: string static => "start_with_memory"
+
+        /// The most memory that a program can use after `START`.
+        START_MEMORY: word static => 0x400_0000w
+
+        // The most memory that `START_WITH_MEMORY` takes, in MB.
+        MOST_MEGABYTES: int static => 0x1_0000
+
+        /// The most memory that a program can use after `RUN`. Its time isn't limited, because you can stop it with control-C.
         MEMORY: word static => 0x2000_0000w
 
         SYSTEM: string static => "system"
@@ -130,6 +151,9 @@ namespace Shell is
 
         _output: OUTPUT
         _input: INPUT
+
+        // The input of the programs that `start` starts, which doesn't have any lines.
+        _no_input: INPUT
         _shows: SHOWS
 
         // Whether the program that was copied last might open a window. That needs the namespace `Gui`, so its name is in
@@ -140,13 +164,17 @@ namespace Shell is
             _output = OUTPUT()
             _shows = SHOWS(tools)
             _input = INPUT()
+            _no_input = INPUT()
         si
 
         /// Whether this handles a call.
-        has(call: CALL) -> bool => call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT
+        has(call: CALL) -> bool =>
+            call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT \/ call.name =~ START \/ call.name =~ START_WITH_MEMORY
 
         run(call: CALL) -> Future is
-            if let problem = await _run(call) then
+            let is_run = call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT
+
+            if let problem = await if is_run then _run(call) else _start(call) fi then
                 write_line("{call.name} {problem}")
             fi
         si
@@ -171,70 +199,25 @@ namespace Shell is
                 return "needs the program's file or directory"
             fi
 
-            let path = given[0].trim_end(['/'])
-            let entry = await files.about(path)
+            let ready = await _prepare(given[0])
 
-            if !entry? then
-                return "can't find {path}"
-            fi
-
-            let end = path.last_index_of('/')
-            let directory = if entry!.is_directory then path elif end > 0 then path.substring(0, end) else "" fi
-            let names = LIST[string]()
-
-            if entry!.is_directory then
-                if let why = await _find(directory, "", names) then
-                    return "can't use {path}: {why}"
-                fi
-            elif path.ends_with(".ghul") then
-                names.add(path.substring(end + 1))
-            else
-                return "needs a file whose name ends with .ghul"
-            fi
-
-            if names.count == 0 then
-                return "found no .ghul files in {path}"
-            fi
-
-            if let why = await _copy(directory, names) then
-                return why
-            fi
-
-            tools.was_interrupted = false
-
-            let quick = await session.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{SOURCES}/{name}"))
-
-            // Control-C doesn't stop that compiler, so check for it here.
-            if tools.was_interrupted then
-                return "was terminated"
-            fi
-
-            if quick? then
-                _show(quick.diagnostics |> Ghul.Pipes.map(d => _rendered(d)))
-
-                if !quick.is_made then
-                    return CANNOT_COMPILE
-                fi
-            elif let why = await _build(names) then
-                return why
+            if let failed: Result.ERROR[READY, string] = ready then
+                return failed.error
             fi
 
             given.remove_at(0)
-            _shows.directory = directory
-            await _remove("{SYSTEM}/{TEMPORARY}")
-            await files.make_directory("{SYSTEM}/{TEMPORARY}")
 
-            if let temporary: Result.OK[SERVICE, Error] = await files.share("{SYSTEM}/{TEMPORARY}", true) then
-                more.add((name = "temporary", service = temporary.value))
-            fi
+            let temporary = "{SYSTEM}/{TEMPORARY}"
 
+            await remove_all(files, temporary)
+            _shows.directory = ready!.directory
             more.add((name = "pictures", service = _shows.service))
-
-            let uses = USES(directory, true, MEMORY, 0w, tools.console)
-
+            await _add_temporary(temporary, more)
             await session.make_room(MEMORY)
 
-            if !quick? then
+            let uses = USES(ready!.directory, true, MEMORY, 0w, tools.console)
+
+            if !ready!.is_quick then
                 return await tools.run_program("{SYSTEM}/{MADE}", given, uses, more)
             fi
 
@@ -247,6 +230,139 @@ namespace Shell is
             more.add((name = Sessions.PROGRAM, service = made!))
 
             return await tools.run_program(SESSION_LINES.first_cell, given, uses, more)
+        si
+
+        // Starts a program, and doesn't wait for it to end. Everything that it reads later is in a directory of its own, so
+        // the shell can compile other programs in the meantime.
+        _start(call: CALL) -> Future[string?] is
+            let given = LIST[string](call.arguments)
+            let memory mut = START_MEMORY
+
+            if call.name =~ START_WITH_MEMORY then
+                let megabytes mut = 0
+
+                if given.count < 2 \/ !int.try_parse(given[0], megabytes ref) \/ megabytes < 1 \/ megabytes > MOST_MEGABYTES then
+                    return "needs the memory in MB and the program's file or directory"
+                fi
+
+                memory = word(megabytes) << 20
+                given.remove_at(0)
+            elif given.count == 0 then
+                return "needs the program's file or directory"
+            fi
+
+            let path = given[0]
+            let prepared = await _prepare(path)
+
+            if let failed: Result.ERROR[READY, string] = prepared then
+                return failed.error
+            fi
+
+            given.remove_at(0)
+
+            let ready = prepared!
+            let own = await started.next_directory()
+            let more = LIST[(name: string, service: SERVICE)](tools.others)
+
+            await _add_temporary("{own}/{TEMPORARY}", more)
+            more.add((name = "input", service = _no_input.service))
+
+            if ready.is_quick then
+                if let why = await _copy_code(own) then
+                    return "can't use the compiled program: {why}"
+                fi
+
+                let made = await files.share(own, false)
+
+                if let failed: Result.ERROR[SERVICE, Error] = made then
+                    return "can't use the compiled program: {failed.error}"
+                fi
+
+                more.add((name = Sessions.PROGRAM, service = made!))
+            fi
+
+            await session.make_room(memory)
+
+            let uses = USES(ready.directory, true, memory, 0w, started.console_for_next())
+            let process = await tools.begin(if ready.is_quick then SESSION_LINES.first_cell else "{SYSTEM}/{MADE}" fi, given, uses, more)
+
+            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = process then
+                return failed.error.why
+            fi
+
+            started.add(path.trim_end(['/']), process!)
+
+            return null
+        si
+
+        // Copies the program that the first cell runs to `directory`. Returns the reason if it can't, or null.
+        _copy_code(directory: string) -> Future[string?] is
+            return case await FileSystems.read_all(files, "{SESSION_LINES.cells_directory}/{LOADED}", MOST_BYTES)
+            when failed: Result.ERROR[LIST[ubyte], Error] then "{failed.error}"
+            when ok: Result.OK[LIST[ubyte], Error] then await write_all(files, "{directory}/{LOADED}", ok.value)
+            esac
+        si
+
+        // Makes an empty directory for a program to have as /tmp, and adds the service for it to `services`.
+        _add_temporary(path: string, services: LIST[(name: string, service: SERVICE)]) -> Future is
+            let _ = await files.make_directory(path)
+
+            if let shared: Result.OK[SERVICE, Error] = await files.share(path, true) then
+                services.add((name = "temporary", service = shared.value))
+            fi
+        si
+
+        // Compiles a program from its file or directory. If that goes wrong, the result has the reason.
+        _prepare(given: string) -> Future[Result[READY, string]] is
+            let path = given.trim_end(['/'])
+            let entry = await files.about(path)
+
+            if !entry? then
+                return Result.ERROR("can't find {path}")
+            fi
+
+            let end = path.last_index_of('/')
+            let directory = if entry!.is_directory then path elif end > 0 then path.substring(0, end) else "" fi
+            let names = LIST[string]()
+
+            if entry!.is_directory then
+                if let why = await _find(directory, "", names) then
+                    return Result.ERROR("can't use {path}: {why}")
+                fi
+            elif path.ends_with(".ghul") then
+                names.add(path.substring(end + 1))
+            else
+                return Result.ERROR("needs a file whose name ends with .ghul")
+            fi
+
+            if names.count == 0 then
+                return Result.ERROR("found no .ghul files in {path}")
+            fi
+
+            if let why = await _copy(directory, names) then
+                return Result.ERROR(why)
+            fi
+
+            tools.was_interrupted = false
+
+            let quick = await session.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{SOURCES}/{name}"))
+
+            // Control-C doesn't stop that compiler, so check for it here.
+            if tools.was_interrupted then
+                return Result.ERROR("was terminated")
+            fi
+
+            if quick? then
+                _show(quick.diagnostics |> Ghul.Pipes.map(d => _rendered(d)))
+
+                if !quick.is_made then
+                    return Result.ERROR(CANNOT_COMPILE)
+                fi
+            elif let why = await _build(names) then
+                return Result.ERROR(why)
+            fi
+
+            return Result.OK(READY(directory, quick?))
         si
 
         _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi
@@ -283,33 +399,12 @@ namespace Shell is
             od
         si
 
-        // Removes a directory and everything in it, if it exists.
-        _remove(path: string) -> Future is
-            do
-                let some = await files.list(path, "")
-
-                if !some? \/ some!.count == 0 then
-                    break
-                fi
-
-                for entry in some! do
-                    if entry.is_directory then
-                        await _remove("{path}/{entry.name}")
-                    elif let failed: Result.ERROR[int, Error] = await files.remove("{path}/{entry.name}") then
-                        return
-                    fi
-                od
-            od
-
-            let _ = await files.remove(path)
-        si
-
         // Copies the files in `directory` to where the compiler can read them. Returns the reason if it can't, or null.
         _copy(directory: string, names: LIST[string]) -> Future[string?] is
             let copies = "{SYSTEM}/{SOURCES}"
 
             _might_open_windows = false
-            await _remove(copies)
+            await remove_all(files, copies)
             let _ = await files.make_directory(copies)
 
             for name in names do

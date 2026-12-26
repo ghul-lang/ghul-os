@@ -13,12 +13,15 @@ namespace Shell is
     ///
     /// - session: completes names, and says what they are
     /// - file_names: completes the paths of files
-    class TYPING(terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES) is
+    /// - started, beside: the programs that run beside the shell, and what they write
+    class TYPING(
+        terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES, started: STARTED_PROGRAMS, beside: BESIDE_OUTPUT
+    ) is
         _screen: EDITED_SCREEN
         _editor: CELL_EDITOR
 
         init(..) is
-            _screen = EDITED_SCREEN(terminal)
+            _screen = EDITED_SCREEN(terminal, started, beside)
 
             _editor = CELL_EDITOR(
                 (text, line, column) => _names(text, line, column),
@@ -75,7 +78,14 @@ namespace Shell is
     si
 
     // The console, as the editor uses it. The editor takes the keyboard while you type.
-    class EDITED_SCREEN(terminal: Terminals.Terminal): EditorTerminal is
+    class EDITED_SCREEN(terminal: Terminals.Terminal, started: STARTED_PROGRAMS, beside: BESIDE_OUTPUT): EditorTerminal is
+        // How often to look for text from other programs while waiting for a key.
+        MILLISECONDS: int static => 100
+
+        // What the editor writes just before it draws the cell again. The cursor is then where the cell starts, and the rest of
+        // the screen is empty.
+        CLEARED: string static => "\r\u001b[J"
+
         // The size to use if the console doesn't know it, as for a terminal on the serial port.
         USUAL: Terminals.Size static => Terminals.Size(80, 24)
 
@@ -97,9 +107,33 @@ namespace Shell is
 
         end() is LibraryKeys.release() si
 
-        read() -> EditorInput? => if let key = IO.Keyboard.read() then EditorInput.KEY(key) else null fi
+        read() -> EditorInput? is
+            while started.is_any \/ beside.has_text do
+                if let key = IO.Keyboard.read(MILLISECONDS) then
+                    return EditorInput.KEY(key)
+                elif IO.Keyboard.available then
+                    // A key arrived just now, or the input has ended. The read below can tell which.
+                    break
+                elif beside.has_text then
+                    // The editor doesn't use this, but it draws the cell again, and `write` adds the text there.
+                    return EditorInput.OTHER
+                fi
+            od
 
-        write(text: string) is IO.Std.write(text) si
+            return if let key = IO.Keyboard.read() then EditorInput.KEY(key) else null fi
+        si
+
+        write(text: string) is
+            let at = if beside.has_text then text.index_of(CLEARED) else -1 fi
+
+            if at < 0 then
+                IO.Std.write(text)
+            else
+                let start = at + CLEARED.length
+
+                IO.Std.write("{text.substring(0, start)}{beside.take()}{text.substring(start)}")
+            fi
+        si
 
         width: int => _size.columns
         height: int => _size.rows
