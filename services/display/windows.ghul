@@ -1,0 +1,361 @@
+// Which window is in front, which one has the keyboard, and what the mouse does to them. This doesn't draw anything or
+// use the kernel.
+namespace Displays is
+    use default
+    use IO.KeyCode
+
+    /// The height of a window's title bar, and the width of the border on its other sides, in pixels.
+    TITLE: int => 24
+    BORDER: int => 1
+
+    /// A window, or the background.
+    ///
+    /// - is_background: whether it fills the screen behind the windows, without a frame
+    /// - pixels: the address of its picture
+    /// - put: called with what the user does in it
+    class WINDOW(title: string, size: Size, is_background: bool, pixels: word, put: (Input) -> void) is
+        /// Where the top left corner of its picture is on the screen.
+        x: int public
+        y: int public
+
+        /// How many bytes there are from the start of one line of its picture to the next.
+        line: int => size.width * 4
+
+        /// Where its picture is on the screen.
+        inside: Area => Area(x, y, size.width, size.height)
+
+        /// Where the window is on the screen, with its frame.
+        outside: Area => if is_background then inside else Area(x - BORDER, y - TITLE, size.width + BORDER * 2, size.height + TITLE + BORDER) fi
+
+        /// Where its title bar is. This is empty for the background.
+        title_bar: Area => if is_background then Area(0, 0, 0, 0) else Area(x - BORDER, y - TITLE, size.width + BORDER * 2, TITLE) fi
+
+        /// Where the button that closes it is, at the right end of the title bar. This is empty for the background.
+        close_button: Area => overlap(title_bar, Area(x + size.width + BORDER - TITLE, y - TITLE, TITLE, TITLE))
+    si
+
+    /// What is at a place on the screen.
+    enum Part is
+        /// There isn't a window or a background.
+        NONE,
+        /// The window's own picture.
+        PICTURE,
+        TITLE_BAR,
+        CLOSE_BUTTON,
+        /// A border, which doesn't do anything.
+        BORDER,
+    si
+
+    /// The windows on a screen, with the background behind them.
+    ///
+    /// - changed: called with each area of the screen that has to be drawn again
+    class WINDOWS(screen: Size, changed: (Area) -> void) is
+        // How far each new window is below and to the right of the last one, and after how many it starts again.
+        STEP: int static => 28
+        STEPS: int static => 8
+
+        // How much of a window's width always stays on the screen when the user moves it.
+        LEAST: int static => 32
+
+        // In the order that they were opened, except that the background is the first.
+        _opened: LIST[WINDOW]
+
+        // From front to back. The background is the last.
+        _order: LIST[WINDOW]
+
+        // How many steps from the middle the next window opens.
+        _steps: int
+
+        // For each key that is held, the window that had the keyboard when it was pressed.
+        _pressed_in: MAP[int, WINDOW]
+
+        // How many of the mouse's buttons are held, and what the first one was pressed on. All that the mouse does
+        // until the last one is released is for that window. It is null if the window has closed.
+        _buttons: int
+        _held: Part
+        _held_in: WINDOW?
+
+        // Where in the window the button was pressed.
+        _held_x: int
+        _held_y: int
+
+        /// The window that has the keyboard, or null if there isn't a window or a background.
+        focused: WINDOW?
+
+        /// Where the mouse's pointer is on the screen.
+        pointer_x: int
+        pointer_y: int
+
+        init(..) is
+            _opened = LIST[WINDOW]()
+            _order = LIST[WINDOW]()
+            _pressed_in = MAP[int, WINDOW]()
+            pointer_x = screen.width / 2
+            pointer_y = screen.height / 2
+        si
+
+        /// How many there are, with the background.
+        count: int => _opened.count
+
+        /// Whether there is a background.
+        has_background: bool => _opened.count > 0 /\ _opened[0].is_background
+
+        /// Adds a window in front of the others, and gives it the keyboard. The background is added behind them.
+        add(window: WINDOW) is
+            if window.is_background then
+                _opened.insert(0, window)
+                _order.add(window)
+                changed(window.outside)
+
+                if !focused? then
+                    focused = window
+                fi
+
+                return
+            fi
+
+            // The windows start from the middle of the screen. If one is too large for that, its title bar is still on
+            // the screen.
+            window.x = max(BORDER, min((screen.width - window.size.width) / 2 + _steps * STEP, screen.width - window.size.width - BORDER))
+            window.y = max(TITLE, min((screen.height - window.size.height) / 2 + _steps * STEP, screen.height - window.size.height - BORDER))
+            _steps = (_steps + 1) % STEPS
+
+            _opened.add(window)
+            _order.insert(0, window)
+            changed(window.outside)
+            _focus(window)
+        si
+
+        /// Removes a window. If it had the keyboard, the one that is in front now gets it.
+        remove(window: WINDOW) is
+            _opened.remove(window)
+            _order.remove(window)
+            changed(window.outside)
+
+            for key in _pressed_in.keys |> filter(k => _pressed_in[k] == window) |> LIST() do
+                _pressed_in.remove(key)
+            od
+
+            if _held_in == window then
+                _held = Part.BORDER
+                _held_in = null
+            fi
+
+            if _order.count == 0 \/ _order[0].is_background then
+                _steps = 0
+            fi
+
+            if focused == window then
+                focused = null
+
+                if _order.count > 0 then
+                    _focus(_order[0])
+                fi
+            fi
+        si
+
+        // Gives a window the keyboard. The color of its title bar shows that.
+        _focus(window: WINDOW) is
+            if focused == window then
+                return
+            fi
+
+            if let old = focused then
+                changed(old.title_bar)
+            fi
+
+            focused = window
+            changed(window.title_bar)
+        si
+
+        /// Brings a window to the front, and gives it the keyboard. The background stays behind the windows.
+        bring(window: WINDOW) is
+            if !window.is_background /\ _order[0] != window then
+                _order.remove(window)
+                _order.insert(0, window)
+                changed(window.outside)
+            fi
+
+            _focus(window)
+        si
+
+        /// Calls `draw` for each part of an area of the screen, with the window that is visible there, or null if
+        /// there isn't one. The parts don't overlap.
+        visible(area: Area, draw: (WINDOW?, Area) -> void) is
+            _visible(overlap(area, Area(0, 0, screen.width, screen.height)), 0, draw)
+        si
+
+        // Does this for the windows from `at` in the order, for an area where those before it aren't visible.
+        _visible(area: Area, at: int, draw: (WINDOW?, Area) -> void) is
+            if area.is_empty() then
+                return
+            elif at == _order.count then
+                draw(null, area)
+                return
+            fi
+
+            let window = _order[at]
+            let part = overlap(area, window.outside)
+
+            if part.is_empty() then
+                _visible(area, at + 1, draw)
+                return
+            fi
+
+            draw(window, part)
+
+            let part_right = part.x + part.width, part_bottom = part.y + part.height
+
+            // What is above it, below it, to the left and to the right.
+            _visible(Area(area.x, area.y, area.width, part.y - area.y), at + 1, draw)
+            _visible(Area(area.x, part_bottom, area.width, area.y + area.height - part_bottom), at + 1, draw)
+            _visible(Area(area.x, part.y, part.x - area.x, part.height), at + 1, draw)
+            _visible(Area(part_right, part.y, area.x + area.width - part_right, part.height), at + 1, draw)
+        si
+
+        /// Returns what is at a place on the screen.
+        at(x: int, y: int) -> (window: WINDOW?, part: Part) is
+            for window in _order do
+                if window.inside.contains(x, y) then
+                    return (window, Part.PICTURE)
+                elif window.close_button.contains(x, y) then
+                    return (window, Part.CLOSE_BUTTON)
+                elif window.title_bar.contains(x, y) then
+                    return (window, Part.TITLE_BAR)
+                elif window.outside.contains(x, y) then
+                    return (window, Part.BORDER)
+                fi
+            od
+
+            (null, Part.NONE)
+        si
+
+        /// Handles a key that was pressed or released.
+        ///
+        /// - number: which key of the keyboard it is
+        key(input: Input, number: int) is
+            if let down: Input.KEY_DOWN = input then
+                if !_is_command(down.key) then
+                    if let window = focused then
+                        _pressed_in[number] = window
+                        window.put(input)
+                    fi
+                fi
+            elif _pressed_in.contains_key(number) then
+                // Another window can have the keyboard now. There isn't a window here if the key was a command.
+                let window = _pressed_in[number]
+
+                _pressed_in.remove(number)
+                window.put(input)
+            fi
+        si
+
+        // If a key is a command for the display, does it. Returns whether it is one.
+        _is_command(key: Key) -> bool is
+            if !key.alt then
+                return false
+            elif key.control then
+                let place = function_number(key.code)
+
+                if place > 0 /\ place <= _opened.count then
+                    bring(_opened[place - 1])
+                fi
+
+                return place > 0
+            elif key.code == KeyCode.TAB then
+                if let i = 0.._opened.count |> find(i => _opened[i] == focused) then
+                    bring(_opened[(i + 1) % _opened.count])
+                fi
+
+                return true
+            elif key.code == KeyCode.F4 then
+                if let window = focused /\ !window.is_background then
+                    window.put(Input.CLOSE)
+                fi
+
+                return true
+            fi
+
+            false
+        si
+
+        /// Handles a movement of the mouse, by a number of pixels.
+        move(right: int, down: int) is
+            pointer_x = max(0, min(pointer_x + right, screen.width - 1))
+            pointer_y = max(0, min(pointer_y + down, screen.height - 1))
+
+            if _buttons == 0 then
+                let (window, part) = at(pointer_x, pointer_y)
+
+                if window? /\ part == Part.PICTURE then
+                    window.put(Input.POINTER_MOVE(pointer_x - window.x, pointer_y - window.y))
+                fi
+            elif let window = _held_in then
+                if _held == Part.PICTURE then
+                    window.put(Input.POINTER_MOVE(pointer_x - window.x, pointer_y - window.y))
+                elif _held == Part.TITLE_BAR then
+                    _move(window, pointer_x - _held_x, pointer_y - _held_y)
+                fi
+            fi
+        si
+
+        // Moves a window, but keeps some of its title bar on the screen.
+        _move(window: WINDOW, x: int, y: int) is
+            let new_x = max(LEAST - window.size.width, min(x, screen.width - LEAST))
+            let new_y = max(TITLE, min(y, screen.height))
+
+            if new_x != window.x \/ new_y != window.y then
+                changed(window.outside)
+                window.x = new_x
+                window.y = new_y
+                changed(window.outside)
+            fi
+        si
+
+        /// Handles a button of the mouse that was pressed or released.
+        press(button: int, is_down: bool) is
+            if is_down then
+                _buttons = _buttons + 1
+
+                if _buttons == 1 then
+                    _hold(button)
+                fi
+
+                if _held == Part.PICTURE /\ _held_in? then
+                    _held_in.put(Input.POINTER_DOWN(pointer_x - _held_in.x, pointer_y - _held_in.y, button))
+                fi
+
+                return
+            fi
+
+            _buttons = max(0, _buttons - 1)
+
+            if let window = _held_in then
+                if _held == Part.PICTURE then
+                    window.put(Input.POINTER_UP(pointer_x - window.x, pointer_y - window.y, button))
+                elif _held == Part.CLOSE_BUTTON /\ _buttons == 0 /\ window.close_button.contains(pointer_x, pointer_y) then
+                    window.put(Input.CLOSE)
+                fi
+            fi
+
+            if _buttons == 0 then
+                _held = Part.NONE
+                _held_in = null
+            fi
+        si
+
+        // Handles the first button that is pressed. Only the left one, which is 1, can use the title bar.
+        _hold(button: int) is
+            let (window, part) = at(pointer_x, pointer_y)
+
+            _held = if part == Part.PICTURE \/ button == 1 then part else Part.BORDER fi
+            _held_in = window
+
+            if window? then
+                _held_x = pointer_x - window.x
+                _held_y = pointer_y - window.y
+                bring(window)
+            fi
+        si
+    si
+si

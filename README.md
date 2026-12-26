@@ -147,8 +147,8 @@ run("examples/monitor")
 
 The monitor shows how busy the processor is, and how much memory is in use.
 
-Press Alt-F4 to close the window. To see how one works, open its source in the editor, as in `edit("examples/clock/face.ghul")`. You can change it
-and run it again.
+You can drag the window by its title bar. To close it, click the button at the right of the title bar or press Alt-F4. To see how
+one works, open its source in the editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
 

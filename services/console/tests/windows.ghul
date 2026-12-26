@@ -1,0 +1,225 @@
+// Tests which window is in front, which one has the keyboard, and what has to be drawn again.
+namespace WindowTests is
+    use default
+    use Displays.Area
+    use Displays.Input
+    use Displays.Key
+    use Displays.Part
+    use Displays.Size
+    use Displays.WINDOW
+    use Displays.WINDOWS
+    use IO.KeyCode
+
+    // Windows that write what is sent to them in `log`.
+    class DESK(size: Size) is
+        log: LIST[string]
+        changes: LIST[Area]
+        windows: WINDOWS
+
+        init(..) is
+            log = LIST[string]()
+            changes = LIST[Area]()
+            windows = WINDOWS(size, area => changes.add(area))
+        si
+
+        add(name: string, width: int, height: int, is_background: bool) -> WINDOW is
+            let window = WINDOW(name, Size(width, height), is_background, 0w, input => log.add("{name} {describe(input)}"))
+
+            windows.add(window)
+            return window
+        si
+
+        describe(input: Input) -> string =>
+            case input
+            when down: Input.KEY_DOWN then "{down.key.character}"
+            when up: Input.KEY_UP then "up"
+            when move: Input.POINTER_MOVE then "move {move.x} {move.y}"
+            when down: Input.POINTER_DOWN then "down {down.x} {down.y}"
+            when up: Input.POINTER_UP then "up {up.x} {up.y}"
+            when Input.CLOSE then "close"
+            esac
+
+        // Moves the pointer to a place.
+        to(x: int, y: int) is windows.move(x - windows.pointer_x, y - windows.pointer_y) si
+
+        click(x: int, y: int) is
+            to(x, y)
+            windows.press(1, true)
+            windows.press(1, false)
+        si
+
+        drag(x: int, y: int, to_x: int, to_y: int) is
+            to(x, y)
+            windows.press(1, true)
+            to(to_x, to_y)
+            windows.press(1, false)
+        si
+
+        // Presses a key and releases it.
+        types(character: char) is keys(Key(KeyCode.CHARACTER, character, false, false, false)) si
+
+        keys(key: Key) is
+            windows.key(Input.KEY_DOWN(key), 1)
+            windows.key(Input.KEY_UP(key), 1)
+        si
+
+        // Returns what was sent since the last time.
+        take() -> string is
+            let result = log |> join(", ")
+
+            log.clear()
+            return result
+        si
+
+        focused: string => if let window = windows.focused then window.title else "none" fi
+    si
+
+    run(check: (string, string, string) -> void) is
+        let place = (window: WINDOW) => "{window.x} {window.y}"
+        let alt = (code: KeyCode, control: bool) => Key(code, ' ', false, control, true)
+
+        let desk = DESK(Size(400, 300))
+
+        check("windows: a key without a window", (desk.types('a'); desk.take()), "")
+
+        let back = desk.add("back", 400, 300, true)
+
+        check("windows: the background has the keyboard", (desk.types('a'); desk.take()), "back a, back up")
+
+        let one = desk.add("one", 200, 100, false)
+        let two = desk.add("two", 200, 100, false)
+
+        check("windows: where they open", "{place(one)}, {place(two)}", "100 100, 128 128")
+        check("windows: the newest has the keyboard", (desk.types('b'); desk.take()), "two b, two up")
+
+        // The pointer.
+        check("windows: the pointer in the one in front", (desk.to(130, 130); desk.take()), "two move 2 2")
+        check("windows: the pointer in the one behind", (desk.to(110, 130); desk.take()), "one move 10 30")
+        check("windows: moving the pointer doesn't move the keyboard", desk.focused, "two")
+        check("windows: a title bar isn't in the window", (desk.to(200, 110); desk.take()), "")
+        check("windows: a click brings a window to the front", (desk.click(110, 130); "{desk.take()}; {desk.focused}"), "one move 10 30, one down 10 30, one up 10 30; one")
+        check("windows: the one in front covers the other", (desk.to(130, 130); desk.take()), "one move 30 30")
+        check("windows: a held button keeps the pointer", (desk.drag(110, 130, 10, 20); desk.take()), "one move 10 30, one down 10 30, one move -90 -80, one up -90 -80")
+        check("windows: a click on the background", (desk.click(5, 5); desk.types('c'); desk.take()), "back move 5 5, back down 5 5, back up 5 5, back c, back up")
+        check("windows: the background stays behind", (desk.to(130, 130); desk.take()), "one move 30 30")
+
+        // Moving a window.
+        check("windows: dragging the title bar", (desk.drag(110, 90, 60, 60); "{place(one)}; {desk.take()}; {desk.focused}"), "50 70; ; one")
+        check("windows: it can't go above the screen", (desk.drag(60, 60, 60, 0); place(one)), "50 24")
+        check("windows: it can't go below the screen", (desk.drag(60, 10, 60, 299); place(one)), "50 300")
+        check("windows: it can't go off the side", (desk.drag(60, 290, 399, 290); desk.drag(380, 290, 399, 290); place(one)), "368 300")
+        check("windows: another button doesn't move it", (desk.to(375, 290); desk.windows.press(3, true); desk.to(100, 100); desk.windows.press(3, false); place(one)), "368 300")
+
+        desk.drag(375, 290, 107, 90)
+        check("windows: back again", place(one), "100 100")
+        desk.take()
+
+        // Closing one.
+        check("windows: the close button", (desk.click(290, 85); desk.take()), "one close")
+        check("windows: releasing outside the close button", (desk.drag(290, 85, 5, 5); desk.take()), "")
+        check("windows: Alt-F4", (desk.keys(alt(KeyCode.F4, false)); desk.take()), "one close")
+        check("windows: Alt-F4 on the background", (desk.click(5, 5); desk.take(); desk.keys(alt(KeyCode.F4, false)); desk.take()), "")
+
+        // Changing window with keys.
+        desk.keys(alt(KeyCode.TAB, false))
+        check("windows: Alt-Tab", desk.focused, "one")
+        desk.keys(alt(KeyCode.TAB, false))
+        check("windows: Alt-Tab again", desk.focused, "two")
+        desk.keys(alt(KeyCode.TAB, false))
+        check("windows: Alt-Tab from the last", desk.focused, "back")
+        desk.keys(alt(KeyCode.F2, true))
+        check("windows: Control-Alt-F2", desk.focused, "one")
+        desk.keys(alt(KeyCode.F9, true))
+        check("windows: Control-Alt-F9 without that many", "{desk.focused}; {desk.take()}", "one; ")
+
+        // A key that is held while the keyboard moves.
+        desk.windows.key(Input.KEY_DOWN(Key(KeyCode.CHARACTER, 'd', false, false, false)), 7)
+        desk.windows.bring(two)
+        desk.windows.key(Input.KEY_UP(Key(KeyCode.CHARACTER, 'd', false, false, false)), 7)
+        check("windows: a key is released where it was pressed", desk.take(), "one d, one up")
+
+        // A window that goes while something is held in it.
+        desk.to(140, 110)
+        desk.windows.press(1, true)
+        desk.windows.remove(two)
+        desk.take()
+        desk.to(110, 130)
+        desk.windows.press(1, false)
+        check("windows: it goes while it is dragged", "{desk.focused}; {desk.take()}", "one; ")
+        desk.windows.remove(one)
+        check("windows: the last one goes", (desk.types('e'); desk.take()), "back e, back up")
+        check("windows: the next one starts from the middle", place(desk.add("three", 200, 100, false)), "100 100")
+        check("windows: one that is larger than the screen", place(desk.add("four", 400, 300, false)), "1 24")
+        check("windows: the background goes", (desk.windows.remove(back); "{desk.windows.has_background}"), "false")
+
+        for seed in 0..60 do drawn(check, seed) od
+    si
+
+    // Does things at random, and only draws the areas that WINDOWS says have changed. Then the screen has to be the same
+    // as if all of it was drawn.
+    drawn(check: (string, string, string) -> void, seed: int) is
+        let random = Ghul.Random(seed)
+        let size = Size(90, 80)
+        let desk = DESK(size)
+        let open = LIST[WINDOW]()
+        let shown = repeat("", size.width * size.height) |> LIST()
+
+        // Returns what should be at a place.
+        wanted(x: int, y: int) -> string is
+            let (window, part) = desk.windows.at(x, y)
+
+            return if window? then "{window.title} {x - window.x} {y - window.y} {(part == Part.TITLE_BAR \/ part == Part.CLOSE_BUTTON) /\ desk.windows.focused == window}" else "" fi
+        si
+
+        for step in 0..40 do
+            let window = if open.count > 0 then open[random.next(open.count)] else null fi
+
+            case random.next(8)
+            when 0, 1 then
+                if open.count < 5 then
+                    open.add(desk.add("{step}", 1 + random.next(80), 1 + random.next(60), !desk.windows.has_background /\ random.next(2) == 0))
+                fi
+            when 2 then
+                if window? /\ random.next(2) == 0 then
+                    desk.windows.remove(window)
+                    open.remove(window)
+                fi
+            when 3 then
+                if window? then desk.windows.bring(window) fi
+            when 4 then
+                desk.click(random.next(size.width), random.next(size.height))
+            else
+                desk.drag(random.next(size.width), random.next(size.height), random.next(size.width), random.next(size.height))
+            esac
+
+            let changes = Displays.CHANGES()
+
+            desk.changes |> each(area => changes.add(area))
+            desk.changes.clear()
+
+            let times = repeat(0, shown.count) |> LIST()
+
+            for area in changes.take() do
+                desk.windows.visible(area, (there, part) is
+                    for y in part.y..part.y + part.height do
+                        for x in part.x..part.x + part.width do
+                            let at = y * size.width + x
+
+                            times[at] = times[at] + 1
+                            shown[at] = if there? then "{there.title} {x - there.x} {y - there.y} {there.title_bar.contains(x, y) /\ desk.windows.focused == there}" else "" fi
+                        od
+                    od
+                si)
+            od
+
+            let wrong = 0..shown.count |> find(at => times[at] > 1 \/ !(shown[at] =~ wanted(at % size.width, at / size.width)))
+
+            if let at = wrong then
+                let x = at % size.width, y = at / size.width
+
+                check("windows: seed {seed}, step {step}, {x} {y}, drawn {times[at]} times", shown[at], wanted(x, y))
+                return
+            fi
+        od
+    si
+si

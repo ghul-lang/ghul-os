@@ -167,7 +167,7 @@ The display service (`services/display`) is the display server. The framebuffer,
 that is given the service `display` can show pictures and read input events:
 
 ```ghul
-let view = (await Displays.open(Program.service("display"), Displays.Size(500, 300)))!
+let view = (await Displays.open(Program.service("display"), "Orange", Displays.Size(500, 300)))!
 let picture = view.picture
 
 for x in 0..500 do
@@ -178,15 +178,28 @@ await view.show(Displays.Area(0, 0, 500, 300))
 ```
 
 The picture is a buffer in memory that the process shares with the display. `show` copies the area that you name to the framebuffer. `inputs`
-waits for input events: a key or button is pressed or released, or the mouse moves (`services/display/display.ghul`).
+waits for input events: a key or button is pressed or released, the mouse moves, or you ask to close the window
+(`services/display/display.ghul`).
 
-One view is in the foreground at a time and has the keyboard and mouse focus. If it is smaller than the screen, it is in the middle of it. A
-new view is in the foreground until the process closes it or exits. The most recently opened of the others is then in the foreground. There
-can be four views, and the console's is one of them.
+Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen behind the
+windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their pictures.
 
-To switch views, press Ctrl-Alt with a function key: F1 for the console, F2 for the view that was opened after it, and so on.
+One window at a time has the keyboard focus, and its title bar is blue. A new window opens in front of the others and gets the focus. If you
+click a window, it comes to the front and gets the focus. If you click the console, you can type there, and the windows stay in front of it.
+To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
+focus.
 
-The display draws the mouse's pointer over the views. The pointer appears when you move the mouse, and disappears when you press a key.
+You can also use these keys:
+
+- Alt-Tab goes to the next window, or to the console after the last one
+- Ctrl-Alt with a function key goes to one of them: F1 for the console, F2 for the window that was opened first, and so on
+- Alt-F4 asks the program to close its window, as the button does
+
+`services/display/windows.ghul` decides which window an event is for, and which parts of the screen to draw again. It doesn't use the kernel, so
+`services/console/tests` can test it on Linux. The display draws the parts that changed, at most once every 16 milliseconds, and copies only the
+pixels that you can see.
+
+The display draws the mouse's pointer in front of the windows. The pointer appears when you move the mouse, and disappears when you press a key.
 
 The display translates scan codes into keys, with the US keyboard layout
 (`services/display/keyboard.ghul`).
@@ -202,7 +215,7 @@ If a program has to do something differently on ghūl OS, put `@IF.ghul_os()` be
 To build a program with windows yourself, add the `.ghul` files in `windows/` to your sources, and define `without_x11` in the manifest. The code
 that runs before your program then makes `open_window` use the display. The process needs the service `display`. `tests/windows` is an example.
 
-Each window is a view of its own, in the middle of the screen. Press Alt-F4 to close it.
+A program can open several windows, and each is a view of its own.
 
 ## typing at the console
 

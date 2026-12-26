@@ -1,4 +1,4 @@
-// The display service. It shares the screen between processes, and sends what the user does to the view in front.
+// The display service. It shares the screen between processes, and sends what the user does to the right one.
 namespace Displays is
     use default
     use Concurrency.Future
@@ -7,8 +7,9 @@ namespace Displays is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// How many views there can be. Each takes as much memory as its picture.
-    MOST_VIEWS: int => 4
+    /// How many views there can be. Each takes as much memory as its picture, so if they are large, there is only
+    /// enough memory for fewer.
+    MOST_VIEWS: int => 8
 
     /// How many inputs to keep for a process that doesn't ask for them. Later ones are dropped.
     MOST_INPUTS: int => 256
@@ -27,17 +28,18 @@ namespace Displays is
     ///
     /// - client: the connection that opened it
     /// - region: the memory that its picture is in
-    /// - x, y: where its top left corner is on the screen
-    class SHOWN(client: CLIENT, region: Shared.REGION, size: Size, x: int, y: int) is
-        /// How many bytes there are from the start of one line of the picture to the next.
-        line: int => size.width * 4
+    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool) is
+        window: WINDOW
 
         _inputs: LIST[Input]
 
         // The call that is waiting for input, or null.
         _waiting: Future[Ghul.Result[Inputs, Error]]?
 
-        init(..) is _inputs = LIST[Input]() si
+        init(..) is
+            _inputs = LIST[Input]()
+            window = WINDOW(title, size, is_background, region.address, input => add(input))
+        si
 
         /// Adds something that the user did.
         add(input: Input) is
@@ -81,129 +83,146 @@ namespace Displays is
 
     /// The screen, and the views on it.
     class SHARED_DISPLAY(screen: Machine.Screen) is
-        // The views, in the order that they were opened, and the one in front.
+        // The least time between drawing twice, in milliseconds.
+        BETWEEN: word static => 16w
+
         _views: LIST[SHOWN]
-        _front: SHOWN?
+        _windows: WINDOWS
+        _frames: FRAMES
 
         // The mouse's pointer. It appears when the user moves the mouse or presses a button, and disappears when they
         // press a key.
         _pointer: POINTER
+        _is_pointing: bool
 
-        // For each key or button that is held, the view that was in front when it was pressed. A button has a
-        // negative number.
-        _pressed_in: MAP[int, SHOWN]
+        // What has to be drawn, when something was last drawn, whether that will be done after a wait, and what
+        // completes when it is done.
+        _changes: CHANGES
+        _last: word
+        _is_waiting: bool
+        _drawn: Future
 
         init(..) is
-            _pressed_in = MAP[int, SHOWN]()
-            _pointer = POINTER(screen)
             _views = LIST[SHOWN]()
-            _clear()
+            _changes = CHANGES()
+            _windows = WINDOWS(Size(screen.width, screen.height), area => _changes.add(area))
+            _frames = FRAMES(screen, title_font())
+            _pointer = POINTER(screen)
+            _drawn = Future()
+            _changes.add(Area(0, 0, screen.width, screen.height))
+            update()
         si
 
-        // Makes the whole screen black.
-        _clear() is
-            for y in 0..screen.height do
-                let line = screen.address + word(y) * word(screen.line)
-
-                for x in 0..screen.width do
-                    write(line, x * 4, 0u)
-                od
-            od
-        si
-
-        // Copies part of a view to the screen, without the parts of `area` that are outside its picture.
-        _copy(view: SHOWN, area: Area) is
-            let left = max(area.x, 0), right = min(area.x + min(area.width, view.size.width), view.size.width)
-            let top = max(area.y, 0), bottom = min(area.y + min(area.height, view.size.height), view.size.height)
-            let is_covered = _pointer.is_in(Area(view.x + left, view.y + top, right - left, bottom - top))
-
-            if is_covered then
-                _pointer.hide()
+        /// Draws what has changed, now or soon.
+        update() is
+            if _is_waiting \/ _changes.is_empty then
+                return
             fi
 
-            for y in top..bottom do
-                let from = view.region.address + word(y * view.line)
-                let to = screen.address + word(view.y + y) * word(screen.line) + word(view.x * 4)
-                let at mut = left * 4
+            let passed = SystemCalls.milliseconds() - _last
 
-                while at + 8 <= right * 4 do
+            if passed >= BETWEEN then
+                _draw()
+            else
+                _is_waiting = true
+                Concurrency.detach(_draw_later(int(BETWEEN - passed)))
+            fi
+        si
+
+        _draw_later(milliseconds: int) -> Future is
+            await Concurrency.sleep(milliseconds)
+            _is_waiting = false
+            _draw()
+        si
+
+        _draw() is
+            let drawn = _drawn
+
+            _last = SystemCalls.milliseconds()
+            _drawn = Future()
+
+            for area in _changes.take() do
+                _windows.visible(area, (window, part) => _draw_part(window, part))
+
+                if _is_pointing then
+                    _pointer.draw(_windows.pointer_x, _windows.pointer_y, overlap(area, Area(0, 0, screen.width, screen.height)))
+                fi
+            od
+
+            drawn.state.complete()
+        si
+
+        // Draws an area where one window is visible, or the background, or neither.
+        _draw_part(window: WINDOW?, area: Area) is
+            if !window? then
+                fill(screen, area, 0u)
+                return
+            fi
+
+            _copy(window, overlap(area, window.inside))
+
+            if !window.is_background then
+                _frames.draw(window, window == _windows.focused, area)
+            fi
+        si
+
+        // Copies part of a window's picture to an area of the screen.
+        _copy(window: WINDOW, area: Area) is
+            for y in area.y..area.y + area.height do
+                let from = window.pixels + word((y - window.y) * window.line) + word((area.x - window.x) * 4)
+                let to = screen.address + word(y) * word(screen.line) + word(area.x * 4)
+                let at mut = 0
+
+                while at + 8 <= area.width * 4 do
                     write(to, at, read[word](from, at))
                     at = at + 8
                 od
 
-                if at < right * 4 then
+                if at < area.width * 4 then
                     write(to, at, read[uint](from, at))
                 fi
             od
-
-            if is_covered then
-                _pointer.show()
-            fi
-        si
-
-        // Brings a view to the front. If it is null, there isn't a view, and the screen is black.
-        _bring(view: SHOWN?) is
-            if view == _front then
-                return
-            fi
-
-            let is_pointing = _pointer.is_shown
-
-            _front = view
-            _pointer.hide()
-
-            if !view? \/ view.size.width < screen.width \/ view.size.height < screen.height then
-                _clear()
-            fi
-
-            if view? then
-                _copy(view, Area(0, 0, view.size.width, view.size.height))
-            fi
-
-            if is_pointing then
-                _pointer.show()
-            fi
         si
 
         // Returns the view that a connection opened, or null.
         _of(client: CLIENT) -> SHOWN? => _views |> find(v => v.client == client)
 
-        /// Opens a view, for the "open" operation. A width or height of 0 is that of the screen.
-        open(client: CLIENT, size: Size) -> Future[Ghul.Result[Opened, Error]] is
-            let width = if size.width == 0 then screen.width else size.width fi
-            let height = if size.height == 0 then screen.height else size.height fi
+        /// Opens a view, for the "open" operation.
+        open(client: CLIENT, wanted: Wanted) -> Future[Ghul.Result[Opened, Error]] is
+            let size = if wanted.is_background then Size(screen.width, screen.height) else wanted.size fi
 
             if _of(client)? then
                 return await fail[Opened]("the connection has a view already")
-            elif width < 0 \/ height < 0 \/ width > screen.width \/ height > screen.height then
+            elif wanted.is_background /\ _windows.has_background then
+                return await fail[Opened]("there is a background already")
+            elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width \/ size.height > screen.height then
                 return await fail[Opened]("the screen is {screen.width} by {screen.height}")
             elif _views.count == MOST_VIEWS then
                 return await fail[Opened]("there are {MOST_VIEWS} views, which is the most there can be")
             fi
 
-            let region = Shared.make(word(height) * word(width * 4))
+            let region = Shared.make(word(size.height) * word(size.width * 4))
 
             if !region? then
                 return await fail[Opened]("there isn't enough memory for the picture")
             fi
 
-            let view = SHOWN(client, region, Size(width, height), (screen.width - width) / 2, (screen.height - height) / 2)
+            let view = SHOWN(client, region, wanted.title, size, wanted.is_background)
 
             client.on_closed = () is _close(view) si
             _views.add(view)
-            _bring(view)
+            _windows.add(view.window)
+            update()
 
-            return Ghul.Result.OK(Opened(width, height, view.line, screen.has_red_first, Messages.SERVICE(region.handle)))
+            return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, Messages.SERVICE(region.handle)))
         si
 
         // Removes a view whose connection has ended.
         _close(view: SHOWN) is
             _views.remove(view)
+            _windows.remove(view.window)
             view.region.close()
-
-            if _front == view then
-                _bring(if _views.count > 0 then _views[_views.count - 1] else null fi)
-            fi
+            update()
         si
 
         /// Shows part of a view, for the "show" operation.
@@ -214,8 +233,21 @@ namespace Displays is
                 return await fail[int]("the connection has no view")
             fi
 
-            if view == _front then
-                _copy(view, area)
+            let window = view.window
+            let part = overlap(area, Area(0, 0, window.size.width, window.size.height))
+            let drawn = _drawn
+            let is_visible mut = false
+
+            _windows.visible(Area(window.x + part.x, window.y + part.y, part.width, part.height), (there, visible) is
+                if there == window then
+                    is_visible = true
+                    _changes.add(visible)
+                fi
+            si)
+
+            if is_visible then
+                update()
+                await drawn
             fi
 
             return Ghul.Result.OK(0)
@@ -228,70 +260,34 @@ namespace Displays is
             return if view? then await view.inputs() else await fail[Inputs]("the connection has no view") fi
         si
 
-        /// Handles a key that was pressed or released.
+        // Hides the mouse's pointer, or draws it where it is now.
+        _point(is_pointing: bool) is
+            _is_pointing = is_pointing
+            _changes.add(_pointer.area(_windows.pointer_x, _windows.pointer_y))
+        si
+
+        /// Handles a key that was pressed or released. Call `update` after this and the next two.
         ///
         /// - number: which key of the keyboard it is
-        add(input: Input, number: int) is
-            if let up: Input.KEY_UP = input then
-                _released(number, _ => input)
-                return
+        key(input: Input, number: int) is
+            if _is_pointing /\ isa Input.KEY_DOWN(input) then
+                _point(false)
             fi
 
-            _pointer.hide()
-
-            if let down: Input.KEY_DOWN = input /\ down.key.control /\ down.key.alt then
-                let place = function_number(down.key.code)
-
-                if place > 0 then
-                    if place <= _views.count then
-                        _bring(_views[place - 1])
-                    fi
-
-                    return
-                fi
-            fi
-
-            _pressed(number, _ => input)
-        si
-
-        // Sends something that was pressed to the view in front, and remembers which view that was.
-        _pressed(number: int, input: (SHOWN) -> Input) is
-            if let front = _front then
-                _pressed_in[number] = front
-                front.add(input(front))
-            fi
-        si
-
-        // Sends a release to the view that was in front when the key or button was pressed. Another view can be in
-        // front now.
-        _released(number: int, input: (SHOWN) -> Input) is
-            // There isn't a view here if none was open when the key or button was pressed.
-            if _pressed_in.contains_key(number) then
-                let view = _pressed_in[number]
-
-                _pressed_in.remove(number)
-                view.add(input(view))
-            fi
+            _windows.key(input, number)
         si
 
         /// Handles a movement of the mouse.
         move(right: int, down: int) is
-            _pointer.move(right, down)
-
-            if let front = _front then
-                front.add(Input.POINTER_MOVE(_pointer.x - front.x, _pointer.y - front.y))
-            fi
+            _point(false)
+            _windows.move(right, down)
+            _point(true)
         si
 
         /// Handles a button that was pressed or released.
         press(button: int, is_down: bool) is
-            // Use a negative number, so that it isn't the same as a key's.
-            if is_down then
-                _pointer.show()
-                _pressed(-button, view => Input.POINTER_DOWN(_pointer.x - view.x, _pointer.y - view.y, button))
-            else
-                _released(-button, view => Input.POINTER_UP(_pointer.x - view.x, _pointer.y - view.y, button))
-            fi
+            _point(true)
+            _windows.press(button, is_down)
         si
     si
 
@@ -302,7 +298,7 @@ namespace Displays is
     /// Shares the screen that the process was given as "screen", and answers calls until its port is closed.
     run() -> Future is
         let display = SHARED_DISPLAY(Machine.screen(Program.handle("screen"))!)
-        let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.add(input, number))
+        let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.key(input, number))
         let mouse = MOUSE((right, down) => display.move(right, down), (button, is_down) => display.press(button, is_down))
         let page = SystemCalls.take_memory(Memory.PAGE)
 
@@ -322,11 +318,12 @@ namespace Displays is
         Events.on_arrived = () is
             take(Program.handle("keyboard"), value => keyboard.code(value))
             take(Program.handle("mouse"), value => mouse.byte(value))
+            display.update()
         si
 
         let operations = Connections.OPERATIONS()
 
-        operations.operation[Size, Opened]("open", (client, size) => display.open(client, size))
+        operations.operation[Wanted, Opened]("open", (client, wanted) => display.open(client, wanted))
         operations.operation[Area, int]("show", (client, area) => display.show(client, area))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
 
