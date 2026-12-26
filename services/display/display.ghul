@@ -9,13 +9,11 @@ namespace Displays is
     @reflected()
     struct Inputs(inputs: LIST[Input] public);
 
-    /// A size in pixels.
+    /// What a process asks for when it opens a view.
+    ///
+    /// - size: the size of its picture. The display doesn't use this for the background, which has the size of the screen
     @reflected()
-    struct Size(width: int public, height: int public);
-
-    /// Part of a picture, in pixels.
-    @reflected()
-    struct Area(x: int public, y: int public, width: int public, height: int public);
+    struct Wanted(title: string public, size: Size public, is_background: bool public);
 
     /// A new view.
     ///
@@ -25,24 +23,28 @@ namespace Displays is
     @reflected()
     struct Opened(width: int public, height: int public, line: int public, has_red_first: bool public, pixels: Messages.SERVICE public);
 
-    /// A picture that a process shows. The view in front has the whole screen. If it is smaller than the screen, it
-    /// is in the middle.
+    /// A picture that a process shows: in a window, or as the background, which fills the screen behind the windows.
     ///
-    /// A new view opens in front of the others. When it closes, the newest of the others comes to the front. The user
-    /// can bring a view to the front with Control, Alt and a function key: F1 for the view that was opened first, F2
-    /// for the second, and so on.
+    /// A window has a title bar and a border around its picture. A new window opens in front of the others and has the
+    /// keyboard. When it closes, the next window gets the keyboard, or the background if there isn't one. The user can
+    /// use the mouse to move windows, bring them to the front and ask to close them. These keys do that too:
+    ///
+    /// - Control, Alt and a function key: F1 gives the keyboard to the background, F2 to the window that was opened
+    ///   first, and so on
+    /// - Alt and Tab: gives the keyboard to the next window, or to the background after the last one
+    /// - Alt and F4: asks to close the window
     trait View is
         /// The picture to draw in. It is ordinary memory, so you can read it too. The screen doesn't change until you
         /// call `show`.
         picture: Machine.Screen;
 
-        /// Copies part of the picture to the screen, and returns when that is done. If another view is in front, this
-        /// doesn't do anything.
+        /// Shows part of the picture on the screen, and returns when that is done. Don't write to that part before then.
+        /// If other windows cover all of it, this doesn't do anything.
         show(area: Area) -> Future[Result[int, Error]];
 
-        /// Waits for the user to do something while this view is in front. Returns everything that they did since the
-        /// last call. When a key or button is released, the view that was in front when it was pressed gets that,
-        /// even if another is in front now.
+        /// Waits for the user to do something in this view. Returns everything that they did since the last call. The
+        /// view that had the keyboard when a key was pressed also gets its release. After a button is pressed in the
+        /// picture, the view gets everything that the mouse does until it is released.
         inputs() -> Future[Result[LIST[Input], Error]];
 
         /// Closes the view.
@@ -66,15 +68,21 @@ namespace Displays is
         si
     si
 
-    /// Opens a view.
+    /// Opens a window.
     ///
     /// - service: the display service
-    /// - size: the size of the picture, which can't be larger than the screen. If it is null, the view has the size
-    ///   of the screen
-    open(service: Messages.SERVICE, size: Size?) -> Future[Result[View, Error]] is
+    /// - size: the size of the picture, which can't be larger than the screen
+    open(service: Messages.SERVICE, title: string, size: Size) -> Future[Result[View, Error]] =>
+        _open(service, Wanted(title, size, false))
+
+    /// Opens the background. There can only be one.
+    open_background(service: Messages.SERVICE) -> Future[Result[View, Error]] =>
+        _open(service, Wanted("", Size(0, 0), true))
+
+    _open(service: Messages.SERVICE, wanted: Wanted) -> Future[Result[View, Error]] is
         let operations = Connections.OPERATIONS()
 
-        operations.operation[Size, Opened]("open")
+        operations.operation[Wanted, Opened]("open")
         operations.operation[Area, int]("show")
         operations.operation[int, Inputs]("inputs")
 
@@ -85,7 +93,7 @@ namespace Displays is
         fi
 
         let connection = connected!
-        let answer = await connection.call[Size, Opened]("open", size ?? Size(0, 0))
+        let answer = await connection.call[Wanted, Opened]("open", wanted)
 
         if let failed: Result.ERROR[Opened, Error] = answer then
             connection.close()

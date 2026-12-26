@@ -1,0 +1,72 @@
+// Opens two windows, and writes what the user does in each to the console. test.sh compares pictures of the screen.
+use default
+use Concurrency.Future
+use Displays.Input
+use Displays.View
+
+// - on_p: called when the user types p
+class SHOWN(title: string, view: View, red: int) is
+    on_p: (() -> void)? public
+
+    // Fills the window with a pattern.
+    draw(green: int) -> Future is
+        let picture = view.picture
+
+        for y in 0..picture.height do
+            for x in 0..picture.width do
+                Ghul.Interop.write(picture.address + word(y * picture.line), x * 4, picture.pixel(red, green, (x ^ y) & 255))
+            od
+        od
+
+        (await view.show(Displays.Area(0, 0, picture.width, picture.height)))!
+    si
+
+    // Handles what the user does, until they close the window.
+    run() -> Future is
+        do
+            for input in (await view.inputs())! do
+                if let down: Input.KEY_DOWN = input then
+                    write_line("{title}: {down.key.character}")
+
+                    if down.key.character == 'p' /\ on_p? then
+                        on_p()
+                    fi
+                elif isa Input.CLOSE(input) then
+                    view.close()
+                    write_line("{title} closed")
+                    return
+                fi
+            od
+        od
+    si
+si
+
+open(title: string, red: int) -> Future[SHOWN] is
+    let shown = SHOWN(title, (await Displays.open(Program.service("display"), title, Displays.Size(400, 240)))!, red)
+
+    await shown.draw(0)
+    return shown
+si
+
+entry() -> Future is
+    let terminal = (await Terminals.connect(Program.service("console")))!
+    let one = await open("One", 200)
+    let two = await open("Two", 0)
+
+    // Window One draws while part of it is behind window Two.
+    two.on_p = () is
+        Concurrency.detach((() -> Future is
+            await one.draw(200)
+            write_line("One drew")
+        si)())
+    si
+
+    write_line("both are open")
+
+    let first = one.run(), second = two.run()
+
+    await first
+    await second
+    write_line("typed: {(await terminal.read_line("a line? "))!}")
+    await terminal.read_line("the end? ")
+si

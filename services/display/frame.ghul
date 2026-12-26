@@ -1,0 +1,104 @@
+// Draws the windows' frames.
+namespace Displays is
+    use default
+    use Fonts.FONT
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // Returns the address of the font's length. The font is after it.
+    @extern("", "display_font")
+    _font() -> word
+
+    /// Reads the font for the title bars.
+    title_font() -> FONT is
+        let at = _font()
+        let length = int(read[word](at, 0))
+
+        FONT([read[ubyte](at + 8w, i) for i in 0..length] |> ARRAY())
+    si
+
+    /// Fills an area of the screen with one color.
+    fill(screen: Machine.Screen, area: Area, pixel: uint) is
+        for y in area.y..area.y + area.height do
+            let line = screen.address + word(y) * word(screen.line)
+
+            for x in area.x..area.x + area.width do
+                write(line, x * 4, pixel)
+            od
+        od
+    si
+
+    /// Draws title bars and borders.
+    class FRAMES(screen: Machine.Screen, font: FONT) is
+        // The colors of the title bar and its text, for the window that has the keyboard and for the others, and the
+        // color of the border.
+        FOCUSED: int static => 0x2F5D8C
+        FOCUSED_TEXT: int static => 0xFFFFFF
+        OTHER: int static => 0x3C3C3C
+        OTHER_TEXT: int static => 0xA8A8A8
+        EDGE: int static => 0x5A5A5A
+
+        // The space before the title.
+        BEFORE: int static => 8
+
+        /// Draws the part of a window's frame that is in `area`, which is an area of the screen where the window is
+        /// visible.
+        draw(window: WINDOW, is_focused: bool, area: Area) is
+            let outside = window.outside, bar = window.title_bar, button = window.close_button
+            let paper = if is_focused then FOCUSED else OTHER fi
+            let ink = if is_focused then FOCUSED_TEXT else OTHER_TEXT fi
+            let below = outside.height - bar.height
+
+            _fill(area, Area(outside.x, outside.y + bar.height, BORDER, below), EDGE)
+            _fill(area, Area(outside.x + outside.width - BORDER, outside.y + bar.height, BORDER, below), EDGE)
+            _fill(area, Area(outside.x, outside.y + outside.height - BORDER, outside.width, BORDER), EDGE)
+
+            if overlap(area, bar).is_empty() then
+                return
+            fi
+
+            _fill(area, bar, paper)
+
+            let top = bar.y + (bar.height - font.height) / 2
+            let left mut = bar.x + BEFORE
+
+            for character in window.title do
+                if left + font.width > button.x then
+                    break
+                fi
+
+                _draw(area, left, top, character, ink, paper)
+                left = left + font.width
+            od
+
+            _draw(area, button.x + (button.width - font.width) / 2, top, '×', ink, paper)
+        si
+
+        _fill(area: Area, part: Area, color: int) is fill(screen, overlap(area, part), _pixel(color)) si
+
+        // Draws the part of a character that is in `area`.
+        _draw(area: Area, x: int, y: int, character: char, ink: int, paper: int) is
+            let cell = font.cell(int(character))
+            let part = overlap(area, Area(x, y, font.width, font.height))
+
+            for py in part.y..part.y + part.height do
+                for px in part.x..part.x + part.width do
+                    let level = font.pixel(cell, px - x, py - y)
+
+                    if level > 0 then
+                        write(screen.address + word(py) * word(screen.line), px * 4, _pixel(_between(ink, paper, level)))
+                    fi
+                od
+            od
+        si
+
+        // Returns the color that is `level` fifteenths of the way from `paper` to `ink`.
+        _between(ink: int, paper: int, level: int) -> int is
+            let part = (shift: int) => ((((ink >> shift) & 255) * level + ((paper >> shift) & 255) * (15 - level) + 7) / 15) << shift
+
+            part(16) | part(8) | part(0)
+        si
+
+        _pixel(color: int) -> uint => screen.pixel((color >> 16) & 255, (color >> 8) & 255, color & 255)
+    si
+si
