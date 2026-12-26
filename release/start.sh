@@ -4,18 +4,45 @@
 #
 #   MEMORY=<number>   how many megabytes of memory the machine has (default: 3072). With less than 2560, some programs
 #                     can't be compiled on the system
-#   SCREEN=gtk        show the system's screen in a window too. This needs the package qemu-system-gui
+#   SCREEN=<display>  gtk shows the system's screen in a window, and none doesn't. By default, there is a window if you are in a
+#                     desktop session and QEMU can open one, which needs the package qemu-system-gui. Without a window, the
+#                     system doesn't have a screen, so it can't show pictures
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
 command -v qemu-system-x86_64 > /dev/null || { echo "QEMU isn't installed. On Debian or Ubuntu, install the package qemu-system-x86" >&2; exit 1; }
 [[ -e /usr/share/OVMF/OVMF_CODE_4M.fd ]] || { echo "The UEFI firmware isn't installed. On Debian or Ubuntu, install the package ovmf" >&2; exit 1; }
 
+# The firmware clears the terminal when it starts. So wait after a message, to leave time to read it, and show all of the
+# messages again at the end, with QEMU's own.
+messages="$(mktemp)"
+trap 'rm -f "$messages"' EXIT
+tell() { echo "$1" | tee -a "$messages" >&2; }
+
 accelerator=kvm
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-    echo "You don't have access to /dev/kvm, so the system will run much more slowly." >&2
+    tell "You don't have access to /dev/kvm, so the system runs much more slowly."
     accelerator=tcg
 fi
+
+screen="${SCREEN:-}"
+if [[ -z "$screen" ]]; then
+    screen=none
+    if [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+        tell "You aren't in a desktop session, so the system runs without a screen and can't show pictures."
+    elif ! qemu-system-x86_64 -display help | grep -x gtk > /dev/null; then
+        tell "QEMU can't open a window, so the system can't show pictures. On Debian or Ubuntu, install the package qemu-system-gui."
+    else
+        screen=gtk
+    fi
+fi
+
+# Without a window, leave out the graphics card too. Programs then don't expect a screen that nobody can see, and the editor
+# fits a terminal of 80 by 24 characters.
+graphics=()
+[[ "$screen" == none ]] && graphics=(-vga none)
+
+[[ -s "$messages" ]] && sleep 3
 
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
 
@@ -26,14 +53,15 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
     -drive if=none,format=raw,read-only=on,aio=io_uring,file=vars.fd <<< quit > /dev/null 2>&1 && way=io_uring
 
 qemu-system-x86_64 \
-    -machine "q35,accel=$accelerator" -cpu qemu64,+rdrand -m "${MEMORY:-3072}" -display "${SCREEN:-none}" -net none -no-reboot \
+    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -m "${MEMORY:-3072}" -display "$screen" "${graphics[@]}" -net none -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=vars.fd \
     -drive if=none,id=boot,format=raw,file=fat:rw:esp -device virtio-blk-pci,drive=boot,disable-legacy=off \
     -device isa-debug-exit,iobase=0x501,iosize=4 \
     -drive "if=none,id=disk,format=raw,aio=$way,file=shell.img" -device virtio-blk-pci,drive=disk,disable-legacy=on \
-    -serial mon:stdio
+    -serial mon:stdio 2>> "$messages"
 status=$?
+[[ -s "$messages" ]] && { echo; cat "$messages"; } >&2
 
 # The kernel writes a number to the device at 0x501 when it stops, and QEMU then exits with an odd status. That is 1 if
 # the system shut down normally. 0 is for Ctrl-A and then x.

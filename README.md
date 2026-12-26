@@ -33,7 +33,7 @@ Each [release](https://github.com/ghul-lang/ghul-os/releases) has the kernel and
 You need a Linux computer with an x86-64 processor, QEMU and the OVMF firmware. On Debian or Ubuntu, run:
 
 ```sh
-sudo apt-get install ovmf qemu-system-x86
+sudo apt-get install ovmf qemu-system-gui qemu-system-x86
 curl -fLO https://github.com/ghul-lang/ghul-os/releases/latest/download/ghul-os-x86-64.tar.xz
 tar -xf ghul-os-x86-64.tar.xz
 ghul-os/start.sh
@@ -41,6 +41,9 @@ ghul-os/start.sh
 
 The download is about 15 MB, and the files take about 185 MB. The disk also has about 1,700 [Rosetta Code programs](#rosetta-code-programs).
 [At the prompt](#at-the-prompt) has things to try.
+
+The system's screen is in a window, and you can type there or in the terminal. If you don't want a window, set `SCREEN=none` and leave out
+`qemu-system-gui`. The system then doesn't have a screen, so it can't show pictures.
 
 The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
 2560, the system can run out of memory when it compiles some programs.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks an archive that pack.sh made: unpacks it, starts the system, runs one of the Rosetta Code programs, and shuts the
-# system down.
+# Checks an archive that pack.sh made: unpacks it, starts the system without a window, runs one of the Rosetta Code programs,
+# shows pictures, and shuts the system down.
 #
 #   release/test.sh <archive.tar.xz>
 set -euo pipefail
@@ -27,15 +27,23 @@ status=0
     wait_for "1> "; printf 'let n = 6 * 7\r'
     wait_for "2> "; printf 'run("rosetta/fizzbuzz")\r'
     wait_for "FizzBuzz"
-    wait_for "2> "; printf 'exit()\r'
+    wait_for "2> "; printf 'show(Raster.IMAGE(20, 10)); show(Raster.IMAGE(30, 10))\r'
+    wait_for "[a picture, 30 by 10]"
+    wait_for "3> "; printf 'exit()\r'
     # Keep the input open until the machine stops.
     while [[ ! -e "$work/stopped" ]]; do sleep 0.2; done
-} | { timeout --foreground "${TIMEOUT:-300}" "$work/ghul-os/start.sh" || echo "$?" > "$work/status"; touch "$work/stopped"; } > "$work/log" 2>&1 || status=$?
+} | { timeout --foreground "${TIMEOUT:-300}" env -u SCREEN -u DISPLAY -u WAYLAND_DISPLAY "$work/ghul-os/start.sh" || echo "$?" > "$work/status"; touch "$work/stopped"; } > "$work/log" 2>&1 || status=$?
 
 [[ ! -e "$work/status" ]] || status="$(cat "$work/status")"
 if [[ $status != 0 ]] || ! grep -aq "shell exited with status 0" "$work/log"; then
     tail -20 "$work/log" >&2
     echo "failed: release/test.sh, with status $status" >&2
+    exit 1
+fi
+
+# The console says how to get a screen after the first picture, and not after the second.
+if [[ "$(grep -ac "There isn't a screen" "$work/log")" != 1 ]]; then
+    echo "failed: release/test.sh: the log doesn't have the line about the screen once" >&2
     exit 1
 fi
 echo "passed: release/test.sh"

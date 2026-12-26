@@ -4,11 +4,14 @@ This is a build of [ghul-os](https://github.com/ghul-lang/ghul-os), a small oper
 compiler and about 1,700 Rosetta Code programs. You run it in QEMU, on Linux. On Debian or Ubuntu, install QEMU and the UEFI firmware:
 
 ```sh
-sudo apt-get install ovmf qemu-system-x86
+sudo apt-get install ovmf qemu-system-gui qemu-system-x86
 ```
 
-Then run `./start.sh`, and type ghūl at the prompt. `:help` lists the commands, and `exit()` shuts the system down. The comments at the top of
-`start.sh` list its options. The repository's README has things to try.
+Then run `./start.sh`, and type ghūl at the prompt, in the window or in the terminal. The window can show pictures: try
+`run("rosetta/barnsley-fern")`. `:help` lists the commands, and `exit()` shuts the system down. The comments at the top of
+`start.sh` list its options. The repository's README has more to try.
+
+The firmware clears the terminal when the system starts. If there were messages before that, `start.sh` shows them again when the system stops.
 
 `esp/EFI/BOOT/BOOTX64.EFI` is the kernel, and `shell.img` is the disk. What you save stays on the disk.
 
