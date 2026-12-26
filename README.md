@@ -27,7 +27,27 @@ the serial port. Programs can also show pictures on the screen.
 
 It hasn't been tried on a real PC yet. It doesn't support networking or multiprocessing (SMP).
 
-## what you need
+## running a release
+
+Each [release](https://github.com/ghul-lang/ghul-os/releases) has the kernel and a disk image, so you can run the system without building it.
+You need a Linux computer with an x86-64 processor, QEMU and the OVMF firmware. On Debian or Ubuntu, run:
+
+```sh
+sudo apt-get install ovmf qemu-system-x86
+curl -fLO https://github.com/ghul-lang/ghul-os/releases/latest/download/ghul-os-x86-64.tar.xz
+tar -xf ghul-os-x86-64.tar.xz
+ghul-os/start.sh
+```
+
+The download is about 15 MB, and the files take about 185 MB. The disk also has about 1,700 [Rosetta Code programs](#rosetta-code-programs).
+[At the prompt](#at-the-prompt) has things to try.
+
+The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
+2560, the system can run out of memory when it compiles some programs.
+
+## building it
+
+You need:
 
 - a Linux computer with an x86-64 processor. Access to `/dev/kvm` makes the system run much faster
 - the `ghul` command. To install it, run:
@@ -74,7 +94,9 @@ memory. If you don't have access to `/dev/kvm`, leave out `KVM=1`.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
-Then type some ghūl:
+### at the prompt
+
+Type some ghūl:
 
 ```ghul
 IO.File.read_all_text("notes.txt")
@@ -180,6 +202,7 @@ it. Set `KVM=1` to make any of them faster.
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
+| `release/` | packing the system for a release, and the script that starts it |
 | `probes/` | features of ghūl that don't work in the kernel yet. `probes.sh` tries them |
 
 Each folder with something to build has a `ghul-project.json` that lists its sources. Both the scripts and the editor support for ghūl read it.
