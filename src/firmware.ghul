@@ -21,9 +21,13 @@ namespace Firmware is
     // How many times `leave` tries.
     ATTEMPTS: int => 4
 
-    // Offsets in UEFI's structures for graphics. MODE is in the graphics protocol, MODE_ABOUT, MODE_ADDRESS and
-    // MODE_LENGTH are in its mode structure, and the rest are in the information about the mode.
+    // Offsets in UEFI's structures for graphics. QUERY_MODE, SET_MODE and MODE are in the graphics protocol, MODE_COUNT,
+    // MODE_ABOUT, MODE_ADDRESS and MODE_LENGTH are in its mode structure, and the rest are in the information about
+    // the mode.
+    QUERY_MODE: int => 0
+    SET_MODE: int => 8
     MODE: int => 24
+    MODE_COUNT: int => 0
     MODE_ABOUT: int => 8
     MODE_ADDRESS: int => 24
     MODE_LENGTH: int => 32
@@ -31,6 +35,10 @@ namespace Firmware is
     ABOUT_HEIGHT: int => 8
     ABOUT_FORMAT: int => 12
     ABOUT_LINE: int => 32
+
+    // The most pixels that the kernel wants on a screen. A screen with more has so many that drawing them is slow.
+    MOST_WIDTH: int => 1920
+    MOST_HEIGHT: int => 1080
 
     /// The physical address of the screen's pixels, with four bytes for each, or 0 if the machine doesn't have a
     /// screen that can be drawn on.
@@ -70,7 +78,13 @@ namespace Firmware is
             return
         fi
 
-        let mode = read[word](read[word](space, 16), MODE)
+        let graphics = read[word](space, 16)
+        let mode = read[word](graphics, MODE)
+
+        if read[int](read[word](mode, MODE_ABOUT), ABOUT_WIDTH) > MOST_WIDTH then
+            _use_smaller_mode(graphics, mode, space)
+        fi
+
         let about = read[word](mode, MODE_ABOUT)
         let address = read[word](mode, MODE_ADDRESS)
         let length = read[word](mode, MODE_LENGTH)
@@ -95,6 +109,22 @@ namespace Firmware is
         screen_height = height
         screen_line = line * 4
         screen_has_red_first = format == 0
+    si
+
+    // Changes the screen to MOST_WIDTH by MOST_HEIGHT, if the firmware has a mode like that. The firmware writes the
+    // length and address of what it says about each mode in `space`.
+    _use_smaller_mode(graphics: word, mode: word, space: word) is
+        for number in 0..read[int](mode, MODE_COUNT) do
+            if Machine.firmware_call(read[word](graphics, QUERY_MODE), graphics, word(number), space, space + 8w, 0w) == 0w then
+                let about = read[word](space, 8)
+                let format = read[int](about, ABOUT_FORMAT)
+
+                if read[int](about, ABOUT_WIDTH) == MOST_WIDTH /\ read[int](about, ABOUT_HEIGHT) == MOST_HEIGHT /\ (format == 0 \/ format == 1) then
+                    Machine.firmware_call(read[word](graphics, SET_MODE), graphics, word(number), 0w, 0w, 0w)
+                    return
+                fi
+            fi
+        od
     si
 
     /// Ends the firmware's control of the machine, and returns whether that worked. After it has, the kernel can't
