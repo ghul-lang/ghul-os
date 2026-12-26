@@ -1,4 +1,4 @@
-# The names that the runtime library uses for the functions in keys.ghul and lines.ghul. A program without these gets
+# The names that the runtime library uses for the functions in keys.ghul and lines.ghul. A process without these gets
 # the ones in library.s, which stop it.
 .section .text
 

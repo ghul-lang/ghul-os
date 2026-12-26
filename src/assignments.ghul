@@ -1,0 +1,85 @@
+// Things that only one process can use at a time, such as a device. A process that has one can assign it to a process
+// that it starts. The parent can't use it until the child exits or closes its handle.
+namespace Assignments is
+    use Processes.PROCESS
+
+    /// The right of one process to use something. The process can assign it to one that it starts.
+    class ASSIGNMENT: Messages.Thing abstract is
+        /// The right that this one was assigned from, or null if the kernel gave it.
+        assigned_by: ASSIGNMENT?
+
+        init(assigned_by: ASSIGNMENT?) is
+            super.init()
+            self.assigned_by = assigned_by
+        si
+
+        /// The process that has this right, or null if it hasn't been given to one yet.
+        owner: PROCESS? public
+
+        /// The handle that the owner has for this.
+        handle: word public
+
+        _is_assigned_to_child: bool
+        _is_closed: bool
+
+        /// Whether the owner can use it now: it has been given to a process, and isn't assigned or closed.
+        is_usable: bool => owner? /\ !_is_assigned_to_child /\ !_is_closed
+
+        can_pass: bool => false
+        can_give: bool => is_usable
+
+        /// Returns a new right to the same thing, for the process that receives it. Its `assigned_by` is this one.
+        for_new_owner() -> ASSIGNMENT
+
+        /// Called each time that the owner becomes able to use it: when the owner is given it, and when a child gives
+        /// it back.
+        begin()
+
+        /// Called each time that the owner stops being able to use it: when it assigns it or closes it.
+        end()
+
+        /// Assigns it to a process that the owner is starting, and returns the right for that process.
+        for_child() -> Messages.Thing is
+            end()
+            _is_assigned_to_child = true
+
+            for_new_owner()
+        si
+
+        /// Called when this right is given to a process.
+        ///
+        /// - owner: the process
+        /// - handle: the process's handle for it
+        start(owner: PROCESS, handle: word) is
+            self.owner = owner
+            self.handle = handle
+            begin()
+        si
+
+        /// Called when the owner closes its handle. It gives the thing back to the process that assigned it. If that
+        /// process has closed its own right, it goes to the one that assigned it to that process, and so on.
+        close() is
+            let was_usable = is_usable
+
+            _is_closed = true
+
+            // If it is assigned, the child keeps it, and it rolls back when the child closes its own right.
+            if !was_usable then
+                return
+            fi
+
+            end()
+
+            let back mut = assigned_by
+
+            while back? /\ back._is_closed do
+                back = back.assigned_by
+            od
+
+            if back? then
+                back._is_assigned_to_child = false
+                back.begin()
+            fi
+        si
+    si
+si

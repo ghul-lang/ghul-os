@@ -13,35 +13,35 @@ namespace Executable is
     HEADER: word => 64w
     ENTRY: word => 56w
 
-    /// Loads an ELF executable into the memory of `program`, which mustn't have started yet. Returns the address to
+    /// Loads an ELF executable into the memory of `process`, which mustn't have started yet. Returns the address to
     /// start running it at. Throws an `EXCEPTION` if the file isn't a valid executable for x86-64, or if there isn't
-    /// enough memory. Part of it can be loaded by then, so the caller has to release `program`.
+    /// enough memory. Part of it can be loaded by then, so the caller has to release `process`.
     ///
     /// - file: the address of the executable's first byte
     /// - length: its length in bytes
-    load(program: Programs.PROGRAM, file: word, length: word) -> word => _load(program, file, length, false)
+    load(process: Processes.PROCESS, file: word, length: word) -> word => _load(process, file, length, false)
 
-    /// Loads an executable into the running program, alongside what it already has. Returns the address that the
+    /// Loads an executable into the running process, alongside what it already has. Returns the address that the
     /// executable starts at. Throws an `EXCEPTION` if it can't be loaded, as `load` does, or if it overlaps something
-    /// that the program has or needs storage for each thread. The program's memory is then as it was before.
+    /// that the process has or needs storage for each thread. The process's memory is then as it was before.
     ///
     /// - file: the address of the executable's first byte
     /// - length: its length in bytes
-    add(program: Programs.PROGRAM, file: word, length: word) -> word is
-        let count = program.pieces.count
+    add(process: Processes.PROCESS, file: word, length: word) -> word is
+        let count = process.pieces.count
 
         try
-            let start = _load(program, file, length, true)
+            let start = _load(process, file, length, true)
 
-            program.mark?.was_loaded(program.pieces |> Ghul.Pipes.skip(count))
+            process.checkpoint?.was_loaded(process.pieces |> Ghul.Pipes.skip(count))
             return start
         catch e: EXCEPTION
-            program.drop_pieces(count)
+            process.drop_pieces(count)
             throw e
         yrt
     si
 
-    _load(program: Programs.PROGRAM, file: word, length: word, is_added: bool) -> word is
+    _load(process: Processes.PROCESS, file: word, length: word, is_added: bool) -> word is
         // Check that it is a 64-bit little-endian file, an executable, and for x86-64.
         if
             length < HEADER \/ read[uint](file, 0) != 0x464C_457Fu \/ read[ushort](file, 4) != 0x0102us \/
@@ -62,13 +62,13 @@ namespace Executable is
 
             case read[uint](entry, 0)
             when 1u then
-                _load_part(program, entry, file, length)
+                _load_part(process, entry, file, length)
             when 7u then
                 if is_added /\ read[word](entry, 40) != 0w then
                     throw EXCEPTION("it has storage for each thread, and the program has started")
                 fi
 
-                _load_thread_storage(program, entry, file, length)
+                _load_thread_storage(process, entry, file, length)
             else
                 // The rest say nothing about what to load.
             esac
@@ -76,7 +76,7 @@ namespace Executable is
 
         let start = read[word](file, 24)
 
-        if !program.tables.allows_program(start, 1w, false) then
+        if !process.tables.allows_user(start, 1w, false) then
             throw EXCEPTION("it starts at an address it doesn't have")
         fi
 
@@ -84,8 +84,8 @@ namespace Executable is
     si
 
     // Loads the storage that each thread has a copy of. On x86-64, the thread's address is the end of that storage,
-    // and the word at that address holds the address itself. A program has one thread, so there is one copy.
-    _load_thread_storage(program: Programs.PROGRAM, entry: word, file: word, length: word) is
+    // and the word at that address holds the address itself. A process has one thread, so there is one copy.
+    _load_thread_storage(process: Processes.PROCESS, entry: word, file: word, length: word) is
         let offset = read[word](entry, 8)
         let held = read[word](entry, 32)
         let size = read[word](entry, 40)
@@ -97,7 +97,7 @@ namespace Executable is
 
         if
             offset < 0w \/ held < 0w \/ size < 0w \/ offset > length \/ held > length - offset \/ held > size \/
-            alignment < 1w \/ alignment > Memory.PAGE \/ alignment & (alignment - 1w) != 0w \/ program.thread != 0w
+            alignment < 1w \/ alignment > Memory.PAGE \/ alignment & (alignment - 1w) != 0w \/ process.thread != 0w
         then
             throw EXCEPTION("it is damaged")
         fi
@@ -115,20 +115,20 @@ namespace Executable is
         // Round to at least 8, so that the word at the thread's address is aligned.
         let rounding = if alignment < 8w then 8w else alignment fi
         let end = (distance + rounding - 1w) / rounding * rounding
-        let memory = program.add(program.next, end + 8w, Machine.Access.PROGRAM_READ_WRITE)
+        let memory = process.add(process.next, end + 8w, Machine.Access.USER_READ_WRITE)
 
         if memory == 0w then
             throw EXCEPTION("there isn't enough memory")
         fi
 
-        program.thread = program.next + end
-        program.next = program.next + (end + 8w + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+        process.thread = process.next + end
+        process.next = process.next + (end + 8w + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
         Machine.copy(file + offset, memory + end - distance, held)
-        Ghul.Interop.write(memory + end, 0, program.thread)
+        Ghul.Interop.write(memory + end, 0, process.thread)
     si
 
     // Loads one segment: its bytes from the file, followed by zeros up to its full size.
-    _load_part(program: Programs.PROGRAM, entry: word, file: word, length: word) is
+    _load_part(process: Processes.PROCESS, entry: word, file: word, length: word) is
         let flags = read[uint](entry, 4)
         let offset = read[word](entry, 8)
         let address = read[word](entry, 16)
@@ -139,10 +139,10 @@ namespace Executable is
             return
         fi
 
-        // Every part of it has to be below the program's heap, which is below its stack.
+        // Every part of it has to be below the process's heap, which is below its stack.
         if
-            offset < 0w \/ held < 0w \/ size < 0w \/ offset > length \/ held > length - offset \/ held > size \/ address < Machine.PROGRAMS_START \/
-            address >= Programs.HEAP_START \/ size > Programs.HEAP_START - address
+            offset < 0w \/ held < 0w \/ size < 0w \/ offset > length \/ held > length - offset \/ held > size \/ address < Machine.USER_START \/
+            address >= Processes.HEAP_START \/ size > Processes.HEAP_START - address
         then
             throw EXCEPTION("it is damaged")
         fi
@@ -153,9 +153,9 @@ namespace Executable is
 
         let access =
             if flags & 1u == 0u then
-                if flags & 2u == 0u then Machine.Access.PROGRAM_READ else Machine.Access.PROGRAM_READ_WRITE fi
+                if flags & 2u == 0u then Machine.Access.USER_READ else Machine.Access.USER_READ_WRITE fi
             elif flags & 2u == 0u then
-                Machine.Access.PROGRAM_EXECUTE
+                Machine.Access.USER_EXECUTE
             else
                 throw EXCEPTION("it has code that it can change")
             fi
@@ -164,14 +164,14 @@ namespace Executable is
         let page mut = first
 
         while page < address + size do
-            if program.tables.allows_program(page, 1w, false) then
+            if process.tables.allows_user(page, 1w, false) then
                 throw EXCEPTION("part of it goes where there is something already")
             fi
 
             page = page + Memory.PAGE
         od
 
-        let memory = program.add(first, address + size - first, access)
+        let memory = process.add(first, address + size - first, access)
 
         if memory == 0w then
             throw EXCEPTION("there isn't enough memory")

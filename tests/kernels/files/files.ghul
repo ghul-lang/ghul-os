@@ -1,4 +1,4 @@
-// Runs the disk service, the file service, and programs that use its files.
+// Runs the disk service, the file service, and processes that use its files.
 namespace Kernel is
     use default
     use Messages.PORT
@@ -17,7 +17,7 @@ namespace Kernel is
         Console.write_line("kernel: works")
     si
 
-    limits() -> Programs.LIMITS => Programs.LIMITS(0x200_0000w, 0w)
+    limits() -> Processes.LIMITS => Processes.LIMITS(0x200_0000w, 0w)
 
     serial() -> (string, Messages.Thing) is
         let serial: Messages.Thing = Serial.DEVICE(false)
@@ -25,24 +25,24 @@ namespace Kernel is
         ("serial", serial)
     si
 
-    start_disk(port: PORT) -> Programs.PROGRAM is
+    start_disk(port: PORT) -> Processes.PROCESS is
         let device: Messages.Thing = Devices.find(DISK)!
         let port_thing: Messages.Thing = port
 
-        Programs.start(Programs.file("disk"), [], limits(), [serial(), ("device", device), ("port", port_thing)])
+        Processes.start(Processes.file("disk"), [], limits(), [serial(), ("device", device), ("port", port_thing)])
     si
 
-    start_files(disk: PORT, port: PORT) -> Programs.PROGRAM is
+    start_files(disk: PORT, port: PORT) -> Processes.PROCESS is
         let service: Messages.Thing = SERVICE(disk, 1w)
         let port_thing: Messages.Thing = port
 
-        Programs.start(Programs.file("files"), [], limits(), [serial(), ("disk", service), ("port", port_thing)])
+        Processes.start(Processes.file("files"), [], limits(), [serial(), ("disk", service), ("port", port_thing)])
     si
 
-    start(argument: word, port: PORT) -> Programs.PROGRAM is
+    start(argument: word, port: PORT) -> Processes.PROCESS is
         let service: Messages.Thing = SERVICE(port, argument)
 
-        Programs.start(Programs.file("program"), ["{argument}"], limits(), [serial(), ("files", service)])
+        Processes.start(Processes.file("program"), ["{argument}"], limits(), [serial(), ("files", service)])
     si
 
     together() is
@@ -52,35 +52,35 @@ namespace Kernel is
         let file_service = start_files(disk, files)
 
         Console.write_line("a second program can have the disk: {Devices.find(DISK)?}")
-        Programs.wait_for(start(1w, files))
+        Processes.wait_for(start(1w, files))
 
-        // Two programs that use files at the same time.
+        // Two processes that use files at the same time.
         let first = start(2w, files)
         let second = start(3w, files)
 
-        Programs.wait_for(first)
-        Programs.wait_for(second)
+        Processes.wait_for(first)
+        Processes.wait_for(second)
 
         // Stop both services during a write, and start new ones that use the same disk.
         let writes = start(4w, files)
 
-        Programs.run_for(500w)
-        Programs.stop(disk_service)
-        Programs.wait_for(writes)
-        Programs.stop(file_service)
+        Processes.run_for(500w)
+        Processes.terminate(disk_service)
+        Processes.wait_for(writes)
+        Processes.terminate(file_service)
 
         let disk_again = PORT()
         let files_again = PORT()
         let disk_service_again = start_disk(disk_again)
         let file_service_again = start_files(disk_again, files_again)
 
-        Programs.wait_for(start(5w, files_again))
+        Processes.wait_for(start(5w, files_again))
 
-        // A program that uses the disk directly.
+        // A process that uses the disk directly.
         let raw: Messages.Thing = SERVICE(disk_again, 2w)
 
-        Programs.wait_for(Programs.start(Programs.file("program"), ["6"], limits(), [serial(), ("disk", raw)]))
-        Programs.stop(file_service_again)
-        Programs.stop(disk_service_again)
+        Processes.wait_for(Processes.start(Processes.file("program"), ["6"], limits(), [serial(), ("disk", raw)]))
+        Processes.terminate(file_service_again)
+        Processes.terminate(disk_service_again)
     si
 si

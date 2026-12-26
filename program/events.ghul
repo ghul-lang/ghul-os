@@ -1,8 +1,8 @@
-// Waits for things that happen outside the program: answers, calls, bytes that arrive, interrupts, and programs that
-// end. A program has one thread. When none of its code can continue, the thread waits here for the next event.
+// Waits for things that happen outside the process: answers, calls, bytes that arrive, interrupts, and processes that
+// end. A process has one thread. When none of its code can continue, the thread waits here for the next event.
 //
-// The runtime library's scheduler runs the program's asynchronous code. It expects another thread to complete the
-// futures that this one awaits. A program here only has one thread, so the scheduler calls `_wait`, which gets an
+// The runtime library's scheduler runs the process's asynchronous code. It expects another thread to complete the
+// futures that this one awaits. A process here only has one thread, so the scheduler calls `_wait`, which gets an
 // event from the kernel and completes the future that it is for.
 namespace Events is
     use Collections.MAP
@@ -27,7 +27,7 @@ namespace Events is
     /// - kind: which kind of event it is, such as ANSWERED
     /// - tag: which awaited thing it is for. For CALLED, this is the handle to answer the call with
     /// - number: for CALLED and UNREACHABLE, the number of the service. For FAILED, the reason. For INTERRUPT and
-    ///   ENDED, the handle of the device or program
+    ///   ENDED, the handle of the device or process
     /// - message: the bytes and handles that came with it
     class EVENT(kind: word, tag: word, number: word, message: Messages.MESSAGE)
 
@@ -35,14 +35,14 @@ namespace Events is
     _awaited: MAP[word, (EVENT?) -> void]
     _last_tag: word
 
-    // The program's ports, by their handles.
+    // The process's ports, by their handles.
     _ports: MAP[word, Messages.PORT]
 
-    // What to call when a device has interrupted or a program has ended, by its handle.
+    // What to call when a device has interrupted or a process has exited, by its handle.
     _tells: MAP[word, () -> void]
 
-    /// Called when bytes have arrived from the serial port, the keyboard or the mouse, if the program was given it.
-    /// This is null if the program doesn't want to know.
+    /// Called when bytes have arrived from the serial port, the keyboard or the mouse, if the process was given it.
+    /// This is null if the process doesn't want to know.
     on_arrived: (() -> void)? public
 
     // The address of the buffer that the kernel writes events to.
@@ -59,12 +59,12 @@ namespace Events is
     /// Starts passing a port's calls to its `arrived` method.
     add_port(port: Messages.PORT) is _ports[port.handle] = port si
 
-    /// Calls `tell` whenever a device that the program was given has interrupted. The device can have interrupted
+    /// Calls `tell` whenever a device that the process was given has interrupted. The device can have interrupted
     /// more than once since the last call.
     on_interrupt(device: word, tell: () -> void) is _tells[device] = tell si
 
-    /// Calls `tell` when a program that this one started has ended.
-    on_ended(program: word, tell: () -> void) is _tells[program] = tell si
+    /// Calls `tell` when a process that this one started has exited.
+    on_ended(process: word, tell: () -> void) is _tells[process] = tell si
 
     /// Stops the calls that `on_interrupt` or `on_ended` set up.
     forget(handle: word) is _tells.remove(handle) si
@@ -74,7 +74,7 @@ namespace Events is
 
     // Tells the scheduler whether an event could still complete something. If it couldn't, the scheduler throws an
     // exception instead of waiting for ever. The scheduler decides that from whether the current thread is one that
-    // the program started.
+    // the process started.
     _tell_scheduler() is
         Ghul.Internal.THREAD_LOCALS.current.is_started_thread = _awaited.count > 0
     si
@@ -133,7 +133,7 @@ namespace Events is
     _wait(condition: word, mutex: word, milliseconds: long) -> int is
         Console.flush()
 
-        if Calls.wait(_incoming, word(milliseconds)) then
+        if SystemCalls.wait(_incoming, word(milliseconds)) then
             let kind = read[word](_incoming, 0)
             let length = int(read[word](_incoming, 32))
             let bytes = [read[ubyte](_incoming + BYTES, i) for i in 0..length]
@@ -156,7 +156,7 @@ namespace Events is
                 if _ports.contains_key(port) then
                     _ports[port].arrived(event)
                 elif kind == CALLED then
-                    Calls.close(event.tag)
+                    SystemCalls.close(event.tag)
                 fi
             fi
         fi
@@ -164,19 +164,19 @@ namespace Events is
         0
     si
 
-    // Stops the program for a number of milliseconds. The runtime library calls this.
+    // Stops the process for a number of milliseconds. The runtime library calls this.
     @export("host_sleep")
     _sleep(milliseconds: int) is
         Console.flush()
-        Calls.sleep(word(milliseconds))
+        SystemCalls.sleep(word(milliseconds))
     si
 
     // Returns how many milliseconds have passed since the kernel started. The runtime library calls this from code
     // that doesn't expect a collection, so it must not allocate.
     @export("host_milliseconds")
-    _milliseconds() -> double => double(Calls.milliseconds())
+    _milliseconds() -> double => double(SystemCalls.milliseconds())
 
     // Returns the date, as milliseconds since the start of 1970. This must not allocate either.
     @export("host_date")
-    _date() -> double => double(Calls.date())
+    _date() -> double => double(SystemCalls.date())
 si

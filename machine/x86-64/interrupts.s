@@ -1,17 +1,17 @@
-# The processor's segments, and the handlers for faults, interrupts and kernel calls. The processor gives each fault
+# The processor's segments, and the handlers for faults, interrupts and system calls. The processor gives each fault
 # and interrupt a number:
 #
 # - 0 to 31 are faults. The handler calls machine_fault(saved) in faults.ghul. It uses a separate stack, so that it
 #   can report a fault that a full stack caused
 # - 32 to 47 are from the old interrupt controllers, 48 is the timer, and 49 to 63 are devices. The handler calls
-#   machine_interrupt(vector) in timer.ghul. It uses the stack that was in use, or the kernel's if a program was
-#   running. The code that was interrupted then continues, unless the program has to stop running
+#   machine_interrupt(vector) in timer.ghul. It uses the stack that was in use, or the kernel's if a process was
+#   running. The code that was interrupted then continues, unless the process has to stop running
 # - 255 is what the interrupt controller raises if an interrupt went away. The handler ignores it
 
 .set CODE, 8
 .set DATA, 16
-.set PROGRAM_DATA, 24
-.set PROGRAM_CODE, 32
+.set USER_DATA, 24
+.set USER_CODE, 32
 .set TASK, 40
 .set FAULTS, 32
 .set HANDLERS, 64
@@ -32,7 +32,7 @@
 .endm
 
 .macro set_program_thread
-    mov     program_state(%rip), %rax
+    mov     process_state(%rip), %rax
     mov     STATE_THREAD(%rax), %rax
     set_thread
 .endm
@@ -158,12 +158,12 @@ save:
     mov     %rsp, %rbx
     and     $-16, %rsp
     cld
-    testb   $3, 160(%rbx)                   # whether it was in a program
+    testb   $3, 160(%rbx)                   # whether it was in a process
     jz      1f
 
-    # If a program wrote to a page that it can only read, `Marks` can have protected the page. marks_allow then lets
-    # the program write, and the program continues as if nothing had happened. That doesn't allocate, so it can run
-    # with the program's thread storage.
+    # If a process wrote to a page that it can only read, `Checkpoints` can have protected the page. checkpoints_allow
+    # then lets the process write, and the process continues as if nothing had happened. That doesn't allocate, so it
+    # can run with the process's thread storage.
     cmpl    $14, 136(%rbx)
     jne     2f
     mov     144(%rbx), %eax
@@ -174,7 +174,7 @@ save:
     fxsave64 (%rsp)
     ldmxcsr default_mode(%rip)
     mov     %cr2, %rdi
-    call    marks_allow
+    call    checkpoints_allow
     fxrstor64 (%rsp)
     add     $512, %rsp
     test    %eax, %eax
@@ -222,7 +222,7 @@ interrupt:
     ldmxcsr default_mode(%rip)
     cld
 
-    # This doesn't allocate, so it can run with the program's thread storage.
+    # This doesn't allocate, so it can run with the process's thread storage.
     call    machine_interrupt
     fxrstor64 (%rsp)
     mov     %rbx, %rsp
@@ -238,13 +238,13 @@ interrupt:
     pop     %rax
     add     $16, %rsp
 
-# Returns to the code that a fault or an interrupt happened in, with its registers as they were. If that was a program
-# that has to stop running, this goes to program_left instead.
+# Returns to the code that a fault or an interrupt happened in, with its registers as they were. If that was a process
+# that has to stop running, this goes to user_mode_left instead.
 return:
     testb   $3, 8(%rsp)
     jz      ignore
-    cmpb    $0, program_is_to_leave(%rip)
-    jne     program_left
+    cmpb    $0, user_mode_is_to_leave(%rip)
+    jne     user_mode_left
 ignore:
     iretq
 
@@ -265,7 +265,7 @@ interrupts_wait:
     hlt
     ret
 
-# calls_on(): makes the processor's syscall instruction run program_call.
+# calls_on(): makes the processor's syscall instruction run system_call_entry.
 .globl calls_on
 calls_on:
     mov     $0xC0000080, %ecx               # EFER: turn the instruction on
@@ -274,9 +274,9 @@ calls_on:
     wrmsr
     mov     $0xC0000081, %ecx               # STAR: the segments either way
     xor     %eax, %eax
-    mov     $((PROGRAM_DATA - 8) | 3) << 16 | CODE, %edx
+    mov     $((USER_DATA - 8) | 3) << 16 | CODE, %edx
     wrmsr
-    lea     program_call(%rip), %rax        # LSTAR: where it goes
+    lea     system_call_entry(%rip), %rax        # LSTAR: where it goes
     mov     %rax, %rdx
     shr     $32, %rdx
     mov     $0xC0000082, %ecx
@@ -287,7 +287,7 @@ calls_on:
     wrmsr
     ret
 
-# Offsets in the page that keeps a program's registers while it isn't running. It starts with them in the order that
+# Offsets in the page that keeps a process's registers while it isn't running. It starts with them in the order that
 # the unwinder uses. After those are the address in the code, the flags, the end of its thread storage, and what
 # fxsave saves.
 .set STATE_STACK, 56
@@ -296,10 +296,10 @@ calls_on:
 .set STATE_THREAD, 144
 .set STATE_FLOATING, 256
 
-# program_enter(state): runs a program from where it last stopped. While the program runs, interrupts and kernel calls
-# use the stack below this point. program_left returns to the caller of this.
-.globl program_enter
-program_enter:
+# user_mode_enter(state): runs a process from where it last stopped. While the process runs, interrupts and system calls
+# use the stack below this point. user_mode_left returns to the caller of this.
+.globl user_mode_enter
+user_mode_enter:
     pushfq
     push    %rbx
     push    %rbp
@@ -310,13 +310,13 @@ program_enter:
     cli
     mov     %rsp, kernel_stack(%rip)
     mov     %rsp, task + 4(%rip)
-    mov     %rdi, program_state(%rip)
-    movb    $0, program_is_to_leave(%rip)
+    mov     %rdi, process_state(%rip)
+    movb    $0, user_mode_is_to_leave(%rip)
     set_program_thread
-    push    $PROGRAM_DATA | 3
+    push    $USER_DATA | 3
     push    STATE_STACK(%rdi)
     push    STATE_FLAGS(%rdi)
-    push    $PROGRAM_CODE | 3
+    push    $USER_CODE | 3
     push    STATE_PLACE(%rdi)
     fxrstor64 STATE_FLOATING(%rdi)
     mov     (%rdi), %rax
@@ -331,18 +331,18 @@ program_enter:
     mov     40(%rdi), %rdi
     iretq
 
-# program_leave(): stops the running program once the kernel has finished what it is doing for it. program_enter then
-# returns, and can be called again.
-.globl program_leave
-program_leave:
-    movb    $1, program_is_to_leave(%rip)
+# user_mode_leave(): terminates the running process once the kernel has finished what it is doing for it.
+# user_mode_enter then returns, and can be called again.
+.globl user_mode_leave
+user_mode_leave:
+    movb    $1, user_mode_is_to_leave(%rip)
     ret
 
-# Saves the program's registers, and returns from program_enter. All the registers are the program's, except for the
-# stack pointer, which is at the values that iretq would use to return to the program. Interrupts are off.
-program_left:
+# Saves the process's registers, and returns from user_mode_enter. All the registers are the process's, except for the
+# stack pointer, which is at the values that iretq would use to return to the process. Interrupts are off.
+user_mode_left:
     push    %rax
-    mov     program_state(%rip), %rax
+    mov     process_state(%rip), %rax
     mov     %rdx, 8(%rax)
     mov     %rcx, 16(%rax)
     mov     %rbx, 24(%rax)
@@ -372,11 +372,11 @@ program_left:
     popfq
     ret
 
-# program_state_new(state, start, stack, arguments, length, thread): prepares to run a program for the first time. It
-# gets arguments in rdi and length in rsi. The page at state is zeroed, so the program's other registers don't have
+# process_state_new(state, start, stack, arguments, length, thread): prepares to run a process for the first time. It
+# gets arguments in rdi and length in rsi. The page at state is zeroed, so the process's other registers don't have
 # any values from the kernel.
-.globl program_state_new
-program_state_new:
+.globl process_state_new
+process_state_new:
     mov     %rsi, STATE_PLACE(%rdi)
     mov     %rdx, STATE_STACK(%rdi)
     mov     %rcx, 40(%rdi)
@@ -388,12 +388,12 @@ program_state_new:
     mov     %eax, STATE_FLOATING + 24(%rdi)
     ret
 
-# Handles a kernel call. The number is in rax, and up to three arguments are in rdi, rsi and rdx. The result is in
+# Handles a system call. The number is in rax, and up to three arguments are in rdi, rsi and rdx. The result is in
 # rax. The syscall instruction changes rcx and r11. All the other registers stay the same.
-program_call:
-    mov     %rsp, program_stack(%rip)
+system_call_entry:
+    mov     %rsp, process_stack(%rip)
     mov     kernel_stack(%rip), %rsp
-    push    program_stack(%rip)
+    push    process_stack(%rip)
     push    %rcx
     push    %r11
     push    %rdi
@@ -417,7 +417,7 @@ program_call:
     mov     %rsi, %rdx
     mov     %rdi, %rsi
     mov     %r10, %rdi
-    call    kernel_call
+    call    handle_system_call
     cli
     mov     %rax, %r8
     set_program_thread
@@ -433,18 +433,18 @@ program_call:
     pop     %rdi
     pop     %r11
     pop     %rcx
-    cmpb    $0, program_is_to_leave(%rip)
+    cmpb    $0, user_mode_is_to_leave(%rip)
     jne     1f
     pop     %rsp
     sysretq
 
-    # program_left expects the stack to have what an interrupt leaves there.
-1:  push    $PROGRAM_DATA | 3
+    # user_mode_left expects the stack to have what an interrupt leaves there.
+1:  push    $USER_DATA | 3
     push    8(%rsp)
     push    %r11
-    push    $PROGRAM_CODE | 3
+    push    $USER_CODE | 3
     push    %rcx
-    jmp     program_left
+    jmp     user_mode_left
 
 # word timestamp(): returns the processor's count of cycles.
 .globl timestamp
@@ -484,8 +484,8 @@ segments:
     .quad   0
     .quad   0x00AF9A000000FFFF              # code
     .quad   0x00CF92000000FFFF              # data
-    .quad   0x00CFF2000000FFFF              # a program's data
-    .quad   0x00AFFA000000FFFF              # a program's code
+    .quad   0x00CFF2000000FFFF              # a process's data
+    .quad   0x00AFFA000000FFFF              # a process's code
     .quad   0x0000890000000067              # the task segment, 104 bytes long
     .quad   0
 segments_end:
@@ -507,11 +507,11 @@ kernel_thread:
     .skip   8
 kernel_stack:
     .skip   8
-program_stack:
+process_stack:
     .skip   8
-program_state:
+process_state:
     .skip   8
-program_is_to_leave:
+user_mode_is_to_leave:
     .skip   1
 .balign 16
 handlers:

@@ -1,0 +1,418 @@
+// The system calls: what a process can ask the kernel to do. `SystemCalls.call` describes the arguments and result of
+// each one beside the code for it.
+namespace SystemCalls is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    // The number of each call. The low 8 bits say which call it is, and the rest is the version of the calls. A
+    // change that would break processes that are already built needs a new version.
+    EXIT: word => 0x202w
+    TAKE_MEMORY: word => 0x203w
+    GIVE_BACK_MEMORY: word => 0x204w
+    THROW_FOR_NULL: word => 0x205w
+    SLEEP: word => 0x206w
+    MILLISECONDS: word => 0x207w
+    WAIT: word => 0x208w
+    CALL: word => 0x209w
+    REPLY: word => 0x20Aw
+    OPEN_PORT: word => 0x20Bw
+    MAKE_SERVICE: word => 0x20Cw
+    CLOSE: word => 0x20Dw
+    GIVEN: word => 0x20Ew
+    PUT_BYTES: word => 0x20Fw
+    TAKE_BYTES: word => 0x210w
+    READ_DEVICE: word => 0x211w
+    MAP_DEVICE: word => 0x212w
+    TAKE_DEVICE_MEMORY: word => 0x213w
+    MEMORY_ALLOWED: word => 0x214w
+    EXIT_STATUS: word => 0x216w
+    TERMINATE: word => 0x217w
+
+    // 0x215 isn't used any more. It was an earlier way to start a process.
+    START: word => 0x218w
+    VIEW_IMAGE: word => 0x219w
+    CHECKPOINT: word => 0x21Aw
+    COMMIT: word => 0x21Bw
+    ROLL_BACK: word => 0x21Cw
+    ROLL_BACK_CHILD: word => 0x21Dw
+    LOAD: word => 0x21Ew
+    MAP_SCREEN: word => 0x21Fw
+    MAKE_SHARED: word => 0x220w
+    MAP_SHARED: word => 0x221w
+    DATE: word => 0x222w
+
+    // The length in bytes of the buffer that LOAD writes an error message to.
+    WHY: word => 0x100w
+
+    /// The reason that the kernel reports when a process writes to a page that has to be copied for its checkpoint, and
+    /// there isn't enough memory for the copy.
+    NO_COPY: string => "there isn't enough memory to keep what it changes"
+
+    /// Handles a system call from the running process, and returns the call's result. The assembly in `interrupts.s`
+    /// calls this, with interrupts enabled. The arguments can be any values at all, so check each one before using
+    /// it. `word` is signed, so a check for the largest value allowed also needs a check for negative numbers.
+    ///
+    /// - number: which call it is, one of the constants above
+    /// - a, b, c: the call's arguments. What they mean depends on the call
+    /// - place: the address in the process that the call returns to, for reporting errors
+    @export("handle_system_call")
+    call(number: word, a: word, b: word, c: word, place: word) -> word is
+        let process = Processes.current
+
+        if number == EXIT then
+            Processes.end(int(a))
+        elif number == TAKE_MEMORY then
+            // Gives the process `a` bytes of zeroed memory, rounded up to whole pages. Returns the address, or 0 if
+            // there isn't enough memory.
+            let address = process.next
+
+            if a <= 0w \/ a > Processes.STACK_START - 0x1_0000w - address \/ process.add(address, a, Machine.Access.USER_READ_WRITE) == 0w then
+                return 0w
+            fi
+
+            process.next = address + (a + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+            return address
+        elif number == GIVE_BACK_MEMORY then
+            // Frees memory from TAKE_MEMORY, MAKE_SHARED or MAP_SHARED. `a` is the address and `b` is the length,
+            // which has to be all of it. Returns 1, or 0 if the process doesn't have memory like that.
+            return if a >= Processes.HEAP_START /\ a < process.next /\ process.remove(a, b) then 1w else 0w fi
+        elif number == THROW_FOR_NULL then
+            // Sets the address of the code that runs when the process uses a null reference. It runs as if the code
+            // that used the reference had called it.
+            if !_allows(a, 1w, false, place) then
+                return 0w
+            fi
+
+            Processes.null_handler = a
+        elif number == SLEEP then
+            // Blocks the process for at least `a` milliseconds. Other processes run meanwhile.
+            if a > 0w then
+                Processes.block(a)
+            fi
+        elif number == MILLISECONDS then
+            return Clock.milliseconds
+        elif number == DATE then
+            return Clock.date
+        elif number == WAIT then
+            // Waits for an event, for up to `b` milliseconds, or for as long as it takes if `b` is negative. Writes
+            // the event to the buffer at `a`. Returns 1, or 0 if there wasn't one in time.
+            if !_allows(a, Messages.BUFFER, true, place) then
+                return 0w
+            fi
+
+            if Messages.receive(process, a) then
+                return 1w
+            fi
+
+            if b != 0w then
+                process.buffer = a
+                Processes.block(b)
+            fi
+        elif number == CALL then
+            // Calls the service that `a` is a handle for. The five words at `b` are the tag, the address and length
+            // of the bytes, and the address and number of the handles. Returns 0, or the reason that the call
+            // couldn't be made.
+            return if _allows_message(b, place) then
+                Messages.send(process, a, read[word](b, 0), read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
+            else
+                0w
+            fi
+        elif number == REPLY then
+            // Answers the call that `a` is a handle for. `b` is the same as for CALL, but the tag isn't used. Returns
+            // 0, or the reason that the call couldn't be answered.
+            return if _allows_message(b, place) then
+                Messages.reply(process, a, read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
+            else
+                0w
+            fi
+        elif number == OPEN_PORT then
+            // Makes a port. Returns a handle for it, or 0 if the process has too many handles.
+            let port = Messages.PORT()
+            let handle = process.handles.add(port)
+
+            if handle != 0w then
+                port.owner = process
+                port.handle = handle
+            fi
+
+            return handle
+        elif number == MAKE_SERVICE then
+            // Makes a service for the port that `a` is a handle for. Each call to the service arrives with the number
+            // `b`. Returns a handle for the service, or 0.
+            if let port: Messages.PORT = process.handles.find(a) then
+                if port.services < Messages.MOST_HANDLES then
+                    let service = Messages.SERVICE(port, b)
+                    let handle = process.handles.add(service)
+
+                    if handle != 0w then
+                        service.share()
+                    fi
+
+                    return handle
+                fi
+            fi
+        elif number == CLOSE then
+            // Closes the handle `a`. Returns 1, or 0 if the process doesn't have it.
+            return if process.handles.close(a) then 1w else 0w fi
+        elif number == GIVEN then
+            // Describes one of the handles that the process was started with. `a` is its index, from 0. At `b`, this
+            // writes the handle, the length of its name in bytes, and then the name. `c` is the length of the buffer
+            // at `b`. Returns 1, or 0 if there isn't a handle with that index or the buffer is too short.
+            if !_allows(b, c, true, place) \/ c < 16w \/ a < 0w \/ a >= word(process.given.count) then
+                return 0w
+            fi
+
+            let (name, handle) = process.given[int(a)]
+            let bytes = Text.Encoding.utf8.get_bytes(name)
+
+            if word(bytes.count) > c - 16w then
+                return 0w
+            fi
+
+            write(b, 0, handle)
+            write(b, 8, word(bytes.count))
+
+            for i in 0..bytes.count do
+                write(b + 16w, i, bytes[i])
+            od
+
+            return 1w
+        elif number == PUT_BYTES then
+            // Writes the `c` bytes at `b` to the serial port, which `a` is a handle for. Returns how many it accepted
+            // without waiting, or -1 if the process can't use the handle.
+            if !_allows(b, c, false, place) then
+                return 0w
+            fi
+
+            return if _serial(process, a)? then Serial.put(b, c) else -1w fi
+        elif number == TAKE_BYTES then
+            // Takes bytes that have arrived from the serial port, the keyboard or the mouse, which `a` is a handle
+            // for. Writes at most `c` of them at `b`. Returns how many it wrote, or -1 if the process can't use the
+            // handle. If that is less than `c`, the process gets an ARRIVED event when more bytes arrive.
+            if !_allows(b, c, true, place) then
+                return 0w
+            fi
+
+            return if let assignment = _arriving(process, a) then assignment.bytes.take(assignment, b, c) else -1w fi
+        elif number == READ_DEVICE then
+            // Returns four bytes of the description that the device `a` has of itself, starting at offset `b`, or -1.
+            return if let device = _device(process, a) /\ b >= 0w /\ b < 256w then device.device.hardware.config(int(b)) else -1w fi
+        elif number == MAP_DEVICE then
+            // Lets the process use range `b` of the registers of the device `a`. Returns the address, or 0.
+            return if let device = _device(process, a) then device.map_registers(process, b) else 0w fi
+        elif number == TAKE_DEVICE_MEMORY then
+            // Gives the process `b` bytes of zeroed memory that the device `a` can use too. Returns the address in
+            // the process, or 0, and writes the address that the device uses at `c`. A device only gets one block of
+            // memory, and keeps it.
+            if !_allows(c, 8w, true, place) then
+                return 0w
+            fi
+
+            return if let device = _device(process, a) then device.take_memory(process, b, c) else 0w fi
+        elif number == MEMORY_ALLOWED then
+            // Returns how many more bytes of memory the process is allowed to have.
+            return process.limits.memory - process.used
+        elif number == START then
+            // Starts a process. `Children.start` describes the ten words at `a`. Returns a handle for the new
+            // process. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
+            // bytes, and returns the length of the text as a negative number.
+            if
+                !_allows(a, 80w, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
+                !_allows(read[word](a, 16), read[word](a, 24), false, place) \/ !_allows(read[word](a, 48), read[word](a, 56), false, place)
+            then
+                return 0w
+            fi
+
+            let count = read[word](a, 72)
+
+            if count < 0w \/ count > word(Messages.MOST_PASSED) \/ read[word](a, 56) > Children.LONGEST_NAMES then
+                Processes.terminate_for("a kernel call was given too many handles", place)
+                return 0w
+            fi
+
+            if !_allows(read[word](a, 64), count * 8w, false, place) then
+                return 0w
+            fi
+
+            let (handle, why) = Children.start(process, a)
+
+            return if handle != 0w then handle else -Children.explain(why, b, c) fi
+        elif number == EXIT_STATUS then
+            // Returns how the process that `a` is a handle for ended. `Children` has the values.
+            return if let child: Children.CHILD = process.handles.find(a) then child.exit_status else Children.IS_RUNNING fi
+        elif number == TERMINATE then
+            // Terminates the process that `a` is a handle for.
+            if let child: Children.CHILD = process.handles.find(a) then
+                Processes.terminate_soon(child.process)
+            fi
+        elif number == VIEW_IMAGE then
+            // Lets the process read the executables in the kernel's image, which `a` is a handle for. Returns their
+            // address, or 0. `Images` describes their format.
+            return if let view: Images.VIEW = process.handles.find(a) then view.map(process) else 0w fi
+        elif number == CHECKPOINT then
+            // Makes a checkpoint of the process's state. It rolls back to that state if it causes a fault, ends, or
+            // asks to roll back, or after it has run for `a` milliseconds if `a` isn't 0. If it already had a
+            // checkpoint, it commits the changes that it made since. The call returns one of the values in
+            // `Checkpoints`, and returns again when the process rolls back.
+            if a < 0w \/ a > 0x7FFF_FFFFw then
+                Processes.terminate_for("a kernel call was given a time that it can't have", place)
+                return 0w
+            fi
+
+            process.asked = Checkpoints.CREATE
+            process.asked_for = a
+            Machine.leave_user_mode()
+        elif number == COMMIT then
+            // Commits the changes that the process has made since its checkpoint, so that it can't roll back.
+            process.checkpoint?.commit()
+        elif number == ROLL_BACK then
+            // Rolls back to the checkpoint. CHECKPOINT then returns ASKED with the low 32 bits of `a`. If the process
+            // can't roll back, this returns 0.
+            if Processes.can_roll_back then
+                Processes.roll_back(Checkpoints.ASKED | (a & 0xFFFF_FFFFw))
+            fi
+        elif number == ROLL_BACK_CHILD then
+            // Makes the process that `a` is a handle for roll back to its checkpoint. Returns 1, or 0 if it can't roll
+            // back.
+            if let child: Children.CHILD = process.handles.find(a) then
+                if !child.process.exit_status? /\ child.process.checkpoint? /\ child.process.checkpoint.is_active then
+                    child.process.checkpoint.roll_back(Checkpoints.ROLLED_BACK_BY_PARENT)
+                    return 1w
+                fi
+            fi
+        elif number == LOAD then
+            // Loads an executable into the running process, beside the code that it already has. `a` is the
+            // executable's address and `b` is its length. Returns the address that it starts at. If it can't be
+            // loaded, this writes the reason as text to the buffer at `c`, which has WHY bytes, and returns the
+            // length of the text as a negative number.
+            if !_allows(a, b, false, place) \/ !_allows(c, WHY, true, place) then
+                return 0w
+            fi
+
+            try
+                return Executable.add(process, a, b)
+            catch e: Executable.EXCEPTION
+                return -Children.explain(e.message, c, WHY)
+            yrt
+        elif number == MAP_SCREEN then
+            // Lets the process draw on the screen, which `a` is a handle for. Returns the address of the pixels, or
+            // 0. Writes four words at `b`: the width and height in pixels, how many bytes there are from one line to
+            // the next, and 1 if a pixel's bytes start with red or 0 if they start with blue.
+            if !_allows(b, 32w, true, place) then
+                return 0w
+            fi
+
+            if let device: Screen.DEVICE = process.handles.find(a) /\ device.is_usable then
+                write(b, 0, word(Firmware.screen_width))
+                write(b, 8, word(Firmware.screen_height))
+                write(b, 16, word(Firmware.screen_line))
+                write(b, 24, if Firmware.screen_has_red_first then 1w else 0w fi)
+
+                return device.map(process)
+            fi
+        elif number == MAKE_SHARED then
+            // Makes a region of `a` bytes of zeroed memory, rounded up to whole pages, that the process can share.
+            // Returns a handle for it, and writes its address at `b`. Returns 0 if there isn't enough memory or the
+            // process has too many handles.
+            if !_allows(b, 8w, true, place) \/ !process.handles.has_room then
+                return 0w
+            fi
+
+            if let region = Shared.make(process, a) then
+                write(b, 0, process.view(region))
+
+                return process.handles.add(region)
+            fi
+        elif number == MAP_SHARED then
+            // Lets the process use the region that `a` is a handle for. Returns its address, and writes its length in
+            // bytes at `b`. Returns 0 if the process doesn't have the handle, if there isn't enough memory, or if
+            // every process that used the region has closed it or ended.
+            if !_allows(b, 8w, true, place) then
+                return 0w
+            fi
+
+            if let region: Shared.REGION = process.handles.find(a) then
+                write(b, 0, region.length)
+
+                return process.view(region)
+            fi
+        else
+            Processes.terminate_for("it made a kernel call that this kernel doesn't have", place)
+        fi
+
+        return 0w
+    si
+
+    // These return what a handle refers to, or null if the process can't use it now. A process can't use something
+    // while it is assigned to another process.
+    _serial(process: Processes.PROCESS, handle: word) -> Serial.DEVICE? is
+        if let device: Serial.DEVICE = process.handles.find(handle) /\ device.is_usable then
+            return device
+        fi
+
+        return null
+    si
+
+    _arriving(process: Processes.PROCESS, handle: word) -> Arrivals.ASSIGNMENT? is
+        if let assignment: Arrivals.ASSIGNMENT = process.handles.find(handle) /\ assignment.is_usable then
+            return assignment
+        fi
+
+        return null
+    si
+
+    _device(process: Processes.PROCESS, handle: word) -> Devices.ASSIGNMENT? is
+        if let device: Devices.ASSIGNMENT = process.handles.find(handle) /\ device.is_usable then
+            return device
+        fi
+
+        return null
+    si
+
+    // Checks a CALL or REPLY's five words, and the bytes and handles that they give the addresses of. Returns whether
+    // the running process can use all of them. If it can't, this terminates the process.
+    //
+    // - what: the address of the five words
+    // - place: the address in the process that the call returns to
+    _allows_message(what: word, place: word) -> bool is
+        if !_allows(what, 40w, false, place) \/ !_allows(read[word](what, 8), read[word](what, 16), false, place) then
+            return false
+        fi
+
+        let count = read[word](what, 32)
+
+        if count < 0w \/ count > word(Messages.MOST_PASSED) then
+            Processes.terminate_for("a kernel call was given too many handles", place)
+            return false
+        fi
+
+        _allows(read[word](what, 24), count * 8w, false, place)
+    si
+
+    // Returns whether the running process can use a range of memory that it passed to a system call. If it can't, this
+    // terminates the process.
+    //
+    // - address: the start of the range
+    // - length: its length in bytes
+    // - is_writing: whether the kernel is going to write to it
+    // - place: the address in the process that the call returns to
+    _allows(address: word, length: word, is_writing: bool, place: word) -> bool is
+        if length == 0w then
+            return true
+        fi
+
+        if Processes.current.tables.allows_user(address, length, is_writing) then
+            if is_writing /\ !Checkpoints.prepare(address, length) then
+                Processes.terminate_for(NO_COPY, place)
+                return false
+            fi
+
+            return true
+        fi
+
+        Processes.terminate_for("a kernel call was given memory that isn't the program's", place)
+
+        false
+    si
+si

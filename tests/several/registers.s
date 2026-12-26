@@ -19,7 +19,7 @@
 .endm
 
 # int check_all_registers(seed, count): sets every register to a value that depends on seed, and counts down from count.
-# Returns how many registers then had a different value. A variable that belongs to the program's thread is checked too.
+# Returns how many registers then had a different value. A variable that belongs to the process's thread is checked too.
 # rdi keeps the seed, and rcx the count.
 .globl check_all_registers
 check_all_registers:

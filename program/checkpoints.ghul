@@ -1,0 +1,57 @@
+// Lets a process try something and undo it. The process makes a checkpoint, and can roll back to it later. All its
+// memory is then as it was, and the handles that it was given since are closed. What it did outside itself isn't
+// undone, such as writing files or text, or calling other processes.
+namespace Checkpoints is
+    /// What `create` returns. It returns once when the process makes the checkpoint, and again if the process rolls
+    /// back.
+    union Return is
+        /// The process has made the checkpoint. It can undo what it does after this.
+        CREATED;
+        /// The process can't make a checkpoint. It is waiting for a process that it started, it has a device, or there
+        /// isn't enough memory.
+        REFUSED;
+        /// The process rolled back because it called `roll_back` with this value.
+        ASKED(value: int);
+        /// The process exited with this status, and rolled back instead.
+        EXITED(status: int);
+        /// The kernel was about to terminate the process for a fault, and it rolled back instead. The kernel has written the
+        /// reason to the serial port.
+        FAULTED;
+        /// The process ran for as long as the checkpoint allowed.
+        OUT_OF_TIME;
+        /// The process that started this one called `roll_back`.
+        ROLLED_BACK_BY_PARENT;
+    si
+
+    /// Makes a checkpoint of the process's state. If it already had a checkpoint, it commits the changes that it made
+    /// since then. A process can only roll back to a checkpoint once.
+    ///
+    /// - milliseconds: how long the process can run before it rolls back, or 0 for no limit
+    create(milliseconds: word) -> Return is
+        let result = SystemCalls.checkpoint(milliseconds)
+        let value = int(result & 0xFFFF_FFFFw)
+
+        if result < 0w then
+            return Return.REFUSED
+        fi
+
+        case int(result >> 32)
+        when 0 then Return.CREATED
+        when 1 then Return.EXITED(value)
+        when 2 then Return.ASKED(value)
+        when 3 then Return.FAULTED
+        when 4 then Return.OUT_OF_TIME
+        else Return.ROLLED_BACK_BY_PARENT
+        esac
+    si
+
+    /// Commits the changes since the checkpoint, so that the process can't roll back.
+    commit() is SystemCalls.commit() si
+
+    /// Rolls back to the checkpoint. `create` then returns ASKED with `value`. If the process can't roll back, this
+    /// returns and doesn't do anything else.
+    roll_back(value: int) is
+        Console.flush()
+        SystemCalls.roll_back(value)
+    si
+si

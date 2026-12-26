@@ -1,5 +1,5 @@
 # The executables in the kernel's image. `common/images.ghul` describes the format. They are on pages of their own, so
-# that a program can be allowed to read them without being able to read anything else of the kernel's. `build.sh`
+# that a process can be allowed to read them without being able to read anything else of the kernel's. `build.sh`
 # lists them in `programs.inc`.
 .macro program name, file
     .subsection 1

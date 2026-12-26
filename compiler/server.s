@@ -1,5 +1,5 @@
 # The names that the compiler uses for the functions in server.ghul. library.s has versions of these that stop the
-# program.
+# process.
 .section .text
 
 .macro same name, as

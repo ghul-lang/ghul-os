@@ -1,15 +1,15 @@
-// The console service. All other programs write their text through it, and read what you type from it.
+// The console service. All other processes write their text through it, and read what you type from it.
 namespace Terminals is
     use default
     use Concurrency.Future
     use Connections.CLIENT
     use Connections.Error
 
-    /// A program that is waiting for a line.
+    /// A process that is waiting for a line.
     ///
     /// - history: the lines that the up and down arrows go through. This line is added to them
     /// - ends_at_tab: whether Tab ends the line too
-    /// - is_input: whether the line is part of the program's input. Control-D at the start of the line then ends the
+    /// - is_input: whether the line is part of the process's input. Control-D at the start of the line then ends the
     ///   input
     class READING(client: CLIENT, draft: Draft, history: HISTORY, ends_at_tab: bool, is_input: bool) is
         line: Future[Ghul.Result[Typed, Error]]
@@ -17,7 +17,7 @@ namespace Terminals is
         init(..) is line = Future[Ghul.Result[Typed, Error]]() si
     si
 
-    /// The terminal, which all the programs share.
+    /// The terminal, which all the processes share.
     ///
     /// - device: the serial port, which also sends what is typed there
     /// - outputs: the places where the text is shown
@@ -28,27 +28,27 @@ namespace Terminals is
         // A page of memory for reading from the kernel.
         _in: word
 
-        // The programs that are waiting for a line. The first one gets the next line.
+        // The processes that are waiting for a line. The first one gets the next line.
         _readers: LIST[READING]
         _typed: EDITED_LINE
 
         // Whether a line that ended with Tab is still on the screen.
         _is_left: bool
 
-        // The lines that each program has read.
+        // The lines that each process has read.
         _histories: MAP[CLIENT, HISTORY]
 
-        // The programs that are waiting to be told about control-C.
+        // The processes that are waiting to be told about control-C.
         _watchers: LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]
 
-        // The program that has taken the keyboard, if there is one. It gets all the keys.
+        // The process that has taken the keyboard, if there is one. It gets all the keys.
         _taken: TAKEN_KEYS?
 
-        // The keys that were typed when no program was reading.
+        // The keys that were typed when no process was reading.
         _ahead: QUEUE[ubyte]
 
         init(..) is
-            _in = Calls.take_memory(Memory.PAGE)
+            _in = SystemCalls.take_memory(Memory.PAGE)
             _readers = LIST[READING]()
             _typed = EDITED_LINE((bytes: ubyte[]) is _put(bytes) si)
             _histories = MAP[CLIENT, HISTORY]()
@@ -70,7 +70,7 @@ namespace Terminals is
             od
         si
 
-        /// Writes text from the program whose service handle has the number `opener`. While a program has the
+        /// Writes text from the process whose service handle has the number `opener`. While a process has the
         /// keyboard, only its own text goes to the screen, and the text of the others is kept for later.
         write(bytes: ubyte[], opener: word) is
             if let taken = _taken then
@@ -200,7 +200,7 @@ namespace Terminals is
             _histories[client]
         si
 
-        // Shows the prompt of the first program that is waiting, and what has been typed so far.
+        // Shows the prompt of the first process that is waiting, and what has been typed so far.
         _ask() is
             let reading = _readers[0]
             let encoding = Text.Encoding.utf8
@@ -212,7 +212,7 @@ namespace Terminals is
             _typed.show()
         si
 
-        // Starts reading a line for the first program that is waiting. Some or all of the line might have been typed
+        // Starts reading a line for the first process that is waiting. Some or all of the line might have been typed
         // already.
         _begin() is
             _ask()
@@ -268,13 +268,13 @@ namespace Terminals is
             return Ghul.Result.OK(0)
         si
 
-        // Takes the keyboard back from a program. The program might have ended at any point, so this sets the
-        // terminal back to its usual state.
+        // Takes the keyboard back from a process. The process might have exited at any point, so this sets the terminal
+        // back to its usual state.
         _give_back(taken: TAKEN_KEYS) is
             _taken = null
             taken.close()
 
-            // Finish any control sequence that isn't complete, and go back to the usual screen, cursor and colors.
+            // Finish any control sequence that isn't complete, and roll back to the usual screen, cursor and colors.
             _put("\u001b\\")
 
             if taken.is_on_other_screen then
@@ -300,7 +300,7 @@ namespace Terminals is
             _flush()
         si
 
-        // Removes everything that belongs to a program that has ended.
+        // Removes everything that belongs to a process that has exited.
         _forget(client: CLIENT) is
             if let taken = _taken /\ taken.client == client then
                 _give_back(taken)
@@ -317,7 +317,7 @@ namespace Terminals is
                 reading.line.set_result(Ghul.Result.ERROR(Error.FAILED("the program has ended")))
             od
 
-            // Keep what was typed, for the next program that reads.
+            // Keep what was typed, for the next process that reads.
             if had then
                 _put(CLEAR)
 
@@ -342,7 +342,7 @@ namespace Terminals is
             return await told
         si
 
-        // Handles control-C. Drops what has been typed, and tells every program that is reading a line or waiting for
+        // Handles control-C. Drops what has been typed, and tells every process that is reading a line or waiting for
         // control-C.
         _interrupt() is
             let readers = _readers
@@ -369,7 +369,7 @@ namespace Terminals is
             let count mut = Memory.PAGE
 
             while count == Memory.PAGE do
-                count = Calls.take_bytes(device, _in, Memory.PAGE)
+                count = SystemCalls.take_bytes(device, _in, Memory.PAGE)
 
                 for i in 0..int(count) do
                     _typed_one(Ghul.Interop.read[ubyte](_in, i))
@@ -419,7 +419,7 @@ namespace Terminals is
             fi
         si
 
-        // Ends the input of the first program that is waiting.
+        // Ends the input of the first process that is waiting.
         _end_input() is
             let reading = _readers[0]
 
@@ -433,7 +433,7 @@ namespace Terminals is
             reading.line.set_result(Ghul.Result.ERROR(ENDED))
         si
 
-        // Ends the line, and sends it to the first program that is waiting.
+        // Ends the line, and sends it to the first process that is waiting.
         _finish(is_entered: bool) is
             let reading = _readers[0]
             let encoding = Text.Encoding.utf8

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the console's tests as a program for Linux, and runs them. They test typing a line, and what the screen
+# Builds the console's tests as a process for Linux, and runs them. They test typing a line, and what the screen
 # shows.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

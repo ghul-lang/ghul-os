@@ -1,4 +1,4 @@
-# Where a program starts, and how it makes kernel calls. The kernel gives it a stack, and starts it with the address
+# Where a process starts, and how it makes system calls. The kernel gives it a stack, and starts it with the address
 # of its arguments in rdi and their length in rsi.
 
 .section .text
@@ -14,23 +14,23 @@ finish:
     call    program_end
     mov     %ebx, %edi
 
-# machine_stop(status): ends the program.
+# machine_stop(status): ends the process.
 .globl machine_stop
 machine_stop:
     mov     $0x202, %eax
     syscall
     ud2
 
-# $ghul_host_exit(status): ends the program, from any function in it.
+# $ghul_host_exit(status): ends the process, from any function in it.
 .globl "$ghul_host_exit"
 "$ghul_host_exit":
     mov     %edi, %ebx
     and     $-16, %rsp
     jmp     finish
 
-# word program_kernel_call(number, a, b, c): makes a kernel call. The syscall instruction changes rcx and r11.
-.globl program_kernel_call
-program_kernel_call:
+# word system_call(number, a, b, c): makes a system call. The syscall instruction changes rcx and r11.
+.globl system_call
+system_call:
     mov     %rdi, %rax
     mov     %rsi, %rdi
     mov     %rdx, %rsi
@@ -50,7 +50,7 @@ program_call_address:
     ret
 .endm
 
-# Functions that return addresses in the program, from symbols that ghul-link defines. The program starts with its
+# Functions that return addresses in the process, from symbols that ghul-link defines. The process starts with its
 # headers. The code comes after the data that can only be read.
 address machine_image_start, __ehdr_start
 address machine_code_start, __ehdr_start
@@ -58,7 +58,7 @@ address machine_code_end, etext
 address machine_call_table, __eh_frame_hdr_start
 address machine_throw_null_reference, null_reference_used
 
-# Programs don't have environment variables, so these return 0.
+# Processes don't have environment variables, so these return 0.
 .irp name, environment_count, environment_name, environment_lookup
 .globl "$ghul_host_\name"
 "$ghul_host_\name":
@@ -73,7 +73,7 @@ address machine_throw_null_reference, null_reference_used
     jmp     host_\name
 .endr
 
-# Returns 0, as this program can't show pictures. library/shows.ghul has one that can.
+# Returns 0, as this process can't show pictures. library/shows.ghul has one that can.
 .weak program_shows_picture
 program_shows_picture:
     xor     %eax, %eax

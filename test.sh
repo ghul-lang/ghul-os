@@ -22,12 +22,12 @@
 # - files: the disk and file services. The machine starts twice with the same disk, which is then checked on Linux
 # - starts: programs start others from a file
 # - shares: programs share memory, and what happens to it when each one ends
-# - lends: a program lends the serial port and a disk to the programs that it starts
+# - assigns: a process assigns the serial port and a disk to its children
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type, on Linux
 # - image: a program reads the executables in the kernel's image
 # - additions: a program loads others into itself. They share its types, values and exceptions
-# - screen: programs lend each other the screen and draw on it. A picture of the screen is compared with the right one
+# - screen: processes assign the screen to each other and draw on it. A picture of the screen is compared with the right one
 # - shown: the console on the screen. Pictures of the screen are compared with the checksums of ones that were right
 # - windows: a program with ghul-gui's widgets in a window
 # - pictures: pictures among the text on the console
@@ -193,9 +193,9 @@ check() {
         starts)  file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/tests/starts"
                  mapfile -t expected < "$here/tests/starts/expected" ;;
-        lends)   file="$here/tests/kernels/lends"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/lends/typed"
-                 run="$here/tests/lends"
-                 mapfile -t expected < "$here/tests/lends/expected" ;;
+        assigns) file="$here/tests/kernels/assigns"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/assigns/typed"
+                 run="$here/tests/assigns"
+                 mapfile -t expected < "$here/tests/assigns/expected" ;;
         image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
         screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
@@ -252,7 +252,7 @@ check() {
             put_tools "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == edit ]]; then
             put_editor "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
-        elif [[ "$name" == lends ]]; then
+        elif [[ "$name" == assigns ]]; then
             for file in program console disk; do
                 "$here/files/image.sh" "$disk" put "$file" "$out/$file/program.elf" || return 1
             done
@@ -327,7 +327,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares lends image screen shown windows pictures additions system shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

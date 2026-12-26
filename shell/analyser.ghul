@@ -20,7 +20,7 @@ namespace Shell is
         MEMORY: word static => 0x3000_0000w
 
         _feed: FEED
-        _program: Programs.PROGRAM?
+        _process: Processes.PROCESS?
 
         // What has arrived so far of the line that the compiler is writing.
         _bytes: LIST[ubyte]
@@ -29,12 +29,12 @@ namespace Shell is
         // why.
         _said: string
 
-        // Completes when the reply arrives, or with null if the compiler has ended. `_kind` is the kind of reply to
+        // Completes when the reply arrives, or with null if the compiler has exited. `_kind` is the kind of reply to
         // wait for.
         _answer: Future[string?]?
         _kind: string
 
-        /// Whether you can ask questions. This is false if the compiler couldn't be started, or has ended
+        /// Whether you can ask questions. This is false if the compiler couldn't be started, or has exited
         /// unexpectedly.
         is_available: bool
 
@@ -54,13 +54,13 @@ namespace Shell is
                 "{directory}/compiler", ["--analyse", ARGUMENTS, "--submission", NAME, "--analysis-idle-timeout", "0"],
                 USES(directory, false, MEMORY, 0w, _feed.service), [])
 
-            if let failed: Result.ERROR[Programs.PROGRAM, Programs.Refusal] = result then
+            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = result then
                 _give_up(failed.error.why)
                 return
             fi
 
             _is_stopping = false
-            _program = result!
+            _process = result!
             Concurrency.detach(_watch(result!))
         si
 
@@ -69,17 +69,17 @@ namespace Shell is
             IO.Std.write_line("completion and types aren't available: the compiler for them {why}")
         si
 
-        _watch(program: Programs.PROGRAM) -> Future is
-            let ending = await program.wait()
+        _watch(process: Processes.PROCESS) -> Future is
+            let exit_status = await process.wait()
 
-            _program = null
+            _process = null
             _bytes.clear()
             _feed.clear()
 
             if !_is_stopping then
-                _give_up(case ending
-                    when e: Programs.Ending.EXITED then "exited with status {e.status}, after it said: {_said}"
-                    when s: Programs.Ending.STOPPED then "was terminated"
+                _give_up(case exit_status
+                    when e: Processes.ExitStatus.EXITED then "exited with status {e.status}, after it said: {_said}"
+                    when s: Processes.ExitStatus.TERMINATED then "was terminated"
                     esac)
             fi
 
@@ -89,14 +89,14 @@ namespace Shell is
         /// Stops the compiler. The next question starts it again.
         stop() is
             _is_stopping = true
-            _program?.stop()
+            _process?.terminate()
         si
 
         /// Stops the compiler, and waits until its memory is free.
         close() -> Future is
-            if let program = _program then
+            if let process = _process then
                 stop()
-                await program.wait()
+                await process.wait()
             fi
         si
 
@@ -140,11 +140,11 @@ namespace Shell is
         /// - request: one of `ANALYSIS_REQUESTS`
         /// - kind: the kind of reply to wait for
         ask(request: string, kind: string) -> Future[string?] is
-            if !_program? /\ is_available then
+            if !_process? /\ is_available then
                 await _start()
             fi
 
-            if !_program? then
+            if !_process? then
                 return null
             fi
 

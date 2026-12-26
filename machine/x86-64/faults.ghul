@@ -23,8 +23,8 @@ namespace Machine is
 
     /// Handles a fault. The assembly in `interrupts.s` calls this, on a separate stack. If a null reference was used,
     /// this returns, and the code that caused the fault continues as if it had called `machine_throw_null_reference`.
-    /// Any other fault in the kernel is reported and stops it. A fault in a program ends that program, or makes it go
-    /// back to its mark.
+    /// Any other fault in the kernel is reported and stops it. A fault in a process terminates that process, or makes
+    /// it roll back to its checkpoint.
     ///
     /// - saved: the address of the saved registers, which start in the order that the unwinder uses
     @export("machine_fault")
@@ -34,9 +34,9 @@ namespace Machine is
         let place = read[word](saved, SAVED_PLACE)
         let stack = read[word](saved, SAVED_STACK)
 
-        // The segment's low two bits are 3 in a program, and 0 in the kernel.
+        // The segment's low two bits are 3 in a process, and 0 in the kernel.
         if read[word](saved, SAVED_CODE_SEGMENT) & 3w != 0w then
-            _program_fault(saved, vector, error, place, stack)
+            _process_fault(saved, vector, error, place, stack)
             return
         fi
 
@@ -90,29 +90,29 @@ namespace Machine is
     // negative.
     _is_null(address: word) -> bool => address >= 0w /\ address < Memory.PAGE
 
-    // Handles a fault in a program. If it used a null reference and handles those itself, it continues at its
+    // Handles a fault in a process. If it used a null reference and handles those itself, it continues at its
     // handler. Any other fault ends it.
-    _program_fault(saved: word, vector: int, error: word, place: word, stack: word) is
+    _process_fault(saved: word, vector: int, error: word, place: word, stack: word) is
         let is_page_fault = vector == PAGE_FAULT
         let address = if is_page_fault then _fault_address() else 0w fi
 
-        if is_page_fault /\ _is_null(address) /\ Programs.can_throw(stack - 8w) /\ Marks.prepare(stack - 8w, 8w) then
+        if is_page_fault /\ _is_null(address) /\ Processes.can_throw(stack - 8w) /\ Checkpoints.prepare(stack - 8w, 8w) then
             write(stack - 8w, 0, place + 1w)
             write(saved, SAVED_STACK, stack - 8w)
-            write(saved, SAVED_PLACE, Programs.null_handler)
+            write(saved, SAVED_PLACE, Processes.null_handler)
             return
         fi
 
         if !is_page_fault then
-            Programs.stop_for(_name(vector), place)
+            Processes.terminate_for(_name(vector), place)
         elif _is_null(address) then
-            Programs.stop_for("a null reference was used", place)
-        elif Marks.is_refused then
-            Programs.stop_for(Calls.NO_COPY, place)
-        elif Programs.is_below_stack(address) then
-            Programs.stop_for("the stack is full", place)
+            Processes.terminate_for("a null reference was used", place)
+        elif Checkpoints.is_refused then
+            Processes.terminate_for(SystemCalls.NO_COPY, place)
+        elif Processes.is_below_stack(address) then
+            Processes.terminate_for("the stack is full", place)
         else
-            Programs.stop_for("memory was used that can't be", place)
+            Processes.terminate_for("memory was used that can't be", place)
         fi
 
         if is_page_fault then

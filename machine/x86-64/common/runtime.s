@@ -1,10 +1,10 @@
-# The functions that compiled ghūl code and its garbage collector call, for the kernel or a program, which have one
+# The functions that compiled ghūl code and its garbage collector call, for the kernel or a process, which have one
 # thread each. On Linux, ghūl's native library and the C library have these. A function that can't work here reports
 # its name and where it was called from, and stops.
 #
 # The collector defines the functions that allocate. The functions whose names start with host_ are in the kernel or
-# the program library: they write text and get memory for the collector. PROGRAM is defined when this is built for a
-# program, which can't turn interrupts off.
+# the process library: they write text and get memory for the collector. PROGRAM is defined when this is built for a
+# process, which can't turn interrupts off.
 
 .macro stub name
 .globl "\name"
@@ -132,7 +132,7 @@ machine_enter:
 
 # The functions of the C library that the collector calls. It asks getenv for two variables. COLLECT_EVERY is the
 # setting from build.sh. GHUL_HEAP_TARGET_MB is how large the heap can get before the first collection. This is
-# HEAP_PERCENT of the memory that the program can have. If it is 0, the collector chooses, and collects much more
+# HEAP_PERCENT of the memory that the process can have. If it is 0, the collector chooses, and collects much more
 # often.
 .ifndef HEAP_PERCENT
 .set HEAP_PERCENT, 0
@@ -185,8 +185,8 @@ munmap:
 # decide how much to allocate before it first collects. The result is the same for each resource.
 #
 # Once more than a quarter of this is in use, the collector runs after every few megabytes. STAYS is defined for a
-# program that keeps most of what it allocates, and so shouldn't collect often. The result is then four times what the
-# program can really have. Such a program can run out of memory that a collection would have freed.
+# process that keeps most of what it allocates, and so shouldn't collect often. The result is then four times what the
+# process can really have. Such a process can run out of memory that a collection would have freed.
 .globl getrlimit
 getrlimit:
     push    %rsi
@@ -258,7 +258,7 @@ stub $libghul_marking_take
     xor     %eax, %eax
     ret
 
-# An exported function calls the first of these when it starts, and passes the result to the second when it ends. 0
+# An exported function calls the first of these when it starts, and passes the result to the second when it returns. 0
 # means that the collector already knows about the thread.
 stub $libghul_thread_enter
     xor     %eax, %eax
@@ -273,11 +273,11 @@ refuse $libghul_thread_\name, "another thread was used"
 stub $ghul_abi_4
 stub $ghul_own_main
 
-# The kernel or program has already started the runtime before any ghūl code runs, so this doesn't do anything.
+# The kernel or process has already started the runtime before any ghūl code runs, so this doesn't do anything.
 stub $libghul_start
     ret
 # $ghul_static_init(state, initializer): runs the initializer of a static field if it hasn't run yet. The state is 0
-# before the initializer runs, 1 while it is running, and 2 after it. If it throws an exception, the state goes back
+# before the initializer runs, 1 while it is running, and 2 after it. If it throws an exception, the state rolls back
 # to 0, so the initializer runs again the next time that the field is used.
 stub $ghul_static_init
     .cfi_startproc
@@ -421,7 +421,7 @@ refuse $ghul_personality, "the C library's unwinder was used"
 refuse $ghul_host_exit, "an exception left ghūl"
 .endif
 
-# Code that compares or writes a value of any type refers to these functions. In a program, the code in bigint/
+# Code that compares or writes a value of any type refers to these functions. In a process, the code in bigint/
 # implements them. The kernel doesn't support bigint.
 .irp name, add, and, bit_length, compare, divide, equals, fits_long, from_double, from_long, from_ulong, gcd, hash, is_integer_text, mod_pow, multiply, negate, not, or, parse, pow, remainder, shift_left, shift_right, subtract, to_double, to_hex, to_long, to_string, xor
 .ifdef PROGRAM
@@ -433,7 +433,7 @@ refuse $ghul_host_bigint_\name, "the kernel used a bigint, which there is no ari
 .endr
 
 # The C function that writes to a file. The collector and the library write error messages with it. This version drops
-# them, because `common/exceptions.ghul` writes its own. A program that uses library/ gets another version, which can
+# them, because `common/exceptions.ghul` writes its own. A process that uses library/ gets another version, which can
 # write to files.
 .weak write
 write:

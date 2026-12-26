@@ -1,0 +1,508 @@
+// Lets a process make a checkpoint of its state, and later roll back to it.
+//
+// After a process makes a checkpoint, its pages are write-protected. The first write to a page is a fault. The kernel
+// handles it by keeping a copy of the page and then letting the process write to it. To roll back, the kernel restores
+// the copies, takes away memory and handles that the process was given after the checkpoint, and restores its
+// registers. The process then continues from the system call that made the checkpoint, which returns the reason for
+// rolling back.
+//
+// Only the process itself rolls back. Files that it wrote, text that it printed and calls that it made stay as they
+// are, and it doesn't get the answers to calls that it made after the checkpoint. If it received the answer to an
+// earlier call after the checkpoint, it receives that answer again. Memory that it shares isn't restored, because other
+// processes use it too. A handle that it passed on, and no longer had, isn't returned.
+//
+// After a process rolls back, or commits its changes, the kernel still records which pages the process writes, but
+// doesn't copy them. The next checkpoint then only has to protect those pages, and not every page that the process has.
+namespace Checkpoints is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Processes.PROCESS
+
+    // What the CHECKPOINT system call returns. When a process makes a checkpoint, the call returns CREATED, or
+    // NO_MEMORY or IS_BUSY if it couldn't. When the process rolls back, the call returns again with one of the others,
+    // which is the reason. EXITED and ASKED have a number in their low 32 bits: the exit status, or the number that the
+    // process chose.
+    CREATED: word => 0w
+    NO_MEMORY: word => -1w
+    IS_BUSY: word => -2w
+    EXITED: word => 0x1_0000_0000w
+    ASKED: word => 0x2_0000_0000w
+    FAULTED: word => 0x3_0000_0000w
+    OUT_OF_TIME: word => 0x4_0000_0000w
+    ROLLED_BACK_BY_PARENT: word => 0x5_0000_0000w
+
+    // What a process has asked for that the kernel can only do once the process isn't running.
+    NOTHING: int => 0
+    CREATE: int => 1
+
+    // The kernel keeps its record of the pages that were written in pages of its own. The first word of each is the
+    // address of the next one, and the second is how many entries it has. From FIRST there are up to MOST entries, of
+    // ENTRY bytes each. An entry has three words: the page's address in the process, its physical address, and the
+    // physical address of its copy, or 0 if there isn't a copy.
+    FIRST: word => 16w
+    ENTRY: word => 24w
+    MOST: word => 170w
+
+    /// Identifies a period in a process's life. A new period starts when the process makes a checkpoint and when it
+    /// rolls back to one. Each call to a service records the period that it was made in, so the kernel can tell whether
+    /// the process has since rolled back to before the call.
+    class SINCE is
+        /// Whether the process rolled back to the start of this period.
+        is_undone: bool public
+
+        init() is si
+    si
+
+    /// A process's checkpoint, and what the kernel needs to roll back to it. A process has at most one, and uses it
+    /// again for each new checkpoint.
+    ///
+    /// - process: the process
+    class CHECKPOINT(process: PROCESS) is
+        /// Whether the process can roll back to the checkpoint. After it rolls back once, or commits its changes, it
+        /// has to make a new checkpoint.
+        is_active: bool
+
+        // The `root` of the process's page tables.
+        _tables: word
+
+        // The address of a page with a copy of the process's registers at the checkpoint.
+        _state: word
+
+        // Where the process handled null references at the checkpoint, or 0.
+        _null_handler: word
+
+        // The address that the process's next memory was going to have at the checkpoint. Memory from here up to the
+        // stack was added after it.
+        _next: word
+
+        // Memory that the process had at the checkpoint and has given back since. It can't be freed while the process
+        // can roll back.
+        _removed: Collections.LIST[Processes.PIECE]
+        _removed_views: Collections.LIST[Shared.VIEW]
+
+        // Memory for executables that the process has loaded since the checkpoint. It is at the addresses that the
+        // executables ask for, which are below `_next`.
+        _loaded: Collections.LIST[Processes.PIECE]
+
+        // Events that the process has received since the checkpoint, and has to receive again if it rolls back.
+        _told: Collections.LIST[Messages.EVENT]
+
+        // How many of the process's calls were still waiting for a result at the checkpoint.
+        _unanswered: int
+
+        // The address of the newest page of the record of written pages, or 0 if there isn't one.
+        _written: word
+
+        // When the process has to roll back, in microseconds of its own running time, or 0 if it doesn't have a limit.
+        _until: word
+
+        /// Whether a write failed because there wasn't enough memory for the page's copy or for the record of it.
+        is_refused: bool
+
+        init(..) is
+            _tables = process.tables.root
+            _state = Memory.take_page()
+            _removed = Collections.LIST[Processes.PIECE]()
+            _removed_views = Collections.LIST[Shared.VIEW]()
+            _loaded = Collections.LIST[Processes.PIECE]()
+            _told = Collections.LIST[Messages.EVENT]()
+            process.tables.protect(Processes.STACK_START, Processes.STACK_SIZE)
+        si
+
+        /// Whether the process has run for longer than the time that it set when it made the checkpoint.
+        is_late: bool => is_active /\ _until != 0w /\ process.time > _until
+
+        /// Makes a checkpoint of the process's state. If the process could roll back to an earlier checkpoint, it
+        /// commits its changes since then. The process mustn't be running.
+        ///
+        /// - milliseconds: how long the process can run before it rolls back, or 0 for no limit
+        renew(milliseconds: word) is
+            commit()
+            _end_written(false)
+
+            for piece in process.pieces do
+                if piece.address >= _next /\ piece.address < Processes.STACK_START then
+                    process.tables.protect(piece.address, piece.length)
+                fi
+            od
+
+            for piece in _loaded do
+                process.tables.protect(piece.address, piece.length)
+            od
+
+            _loaded.clear()
+            _next = process.next
+            _null_handler = process.null_handler
+            _until = if milliseconds == 0w then 0w else process.time + milliseconds * 1000w fi
+            Machine.copy(process.state, _state, Memory.PAGE)
+            process.handles.checkpoint()
+            process.since = SINCE()
+            _unanswered = process.unanswered
+            is_active = true
+        si
+
+        /// Commits the process's changes since the checkpoint, so that it can't roll back. The kernel frees the copies,
+        /// and the memory that the process has given back.
+        commit() is
+            if is_active then
+                is_active = false
+                process.handles.commit()
+                _drop_copies()
+                _give_back_removed()
+                _drop_told()
+            fi
+        si
+
+        /// Records an event that the process has to receive again if it rolls back.
+        was_told(event: Messages.EVENT) is _told.add(event) si
+
+        // Drops the events that were recorded for the process to receive again.
+        _drop_told() is
+            for event in _told do
+                if event.kind == Messages.ANSWERED then
+                    process.held = process.held - event.body.cost
+                fi
+
+                event.drop()
+            od
+
+            _told.clear()
+        si
+
+        /// Records the memory for an executable that the process has loaded.
+        was_loaded(pieces: Collections.Iterable[Processes.PIECE]) is
+            _loaded.add_range(pieces)
+        si
+
+        // Whether the memory is for an executable that the process has loaded since the checkpoint.
+        _was_loaded(piece: Processes.PIECE) -> bool => _loaded |> Ghul.Pipes.any(p => p.address == piece.address)
+
+        /// Puts the process's memory, registers and handles back to how they were at the checkpoint. The process
+        /// mustn't be running. When it next runs, it continues from the system call that made the checkpoint, which
+        /// returns `reason` this time. A process can roll back to a checkpoint only once.
+        ///
+        /// - reason: why it rolled back: ASKED or EXITED, with a number in the low 32 bits, or FAULTED, OUT_OF_TIME or
+        ///   SENT_BACK
+        roll_back(reason: word) is
+            is_active = false
+
+            let at mut = process.pieces.count
+
+            while at > 0 do
+                at = at - 1
+
+                let piece = process.pieces[at]
+
+                if (piece.address >= _next /\ piece.address < Processes.STACK_START) \/ _was_loaded(piece) then
+                    Memory.give_back_run(piece.physical, piece.length)
+                    process.used = process.used - piece.length
+                    process.pieces.remove_at(at)
+                fi
+            od
+
+            at = process.views.count
+
+            while at > 0 do
+                at = at - 1
+
+                let view = process.views[at]
+
+                if view.address >= _next then
+                    process.views.remove_at(at)
+                    process.drop_view(view)
+                fi
+            od
+
+            for piece in _loaded do
+                process.tables.clear(piece.address, piece.length)
+            od
+
+            _loaded.clear()
+            process.tables.clear(_next, process.next - _next)
+            process.next = _next
+
+            if process.image >= _next then
+                process.image = 0w
+            fi
+
+            for piece in _removed do
+                process.tables.map(piece.address, piece.physical, piece.length, Machine.Access.USER_READ_WRITE)
+                process.tables.protect(piece.address, piece.length)
+                process.pieces.add(piece)
+            od
+
+            _removed.clear()
+
+            for view in _removed_views do
+                process.tables.map(view.address, view.region.physical, view.region.length, Machine.Access.USER_READ_WRITE)
+                process.views.add(view)
+            od
+
+            _removed_views.clear()
+            _end_written(true)
+            process.handles.roll_back()
+            process.roll_back(_told)
+            _told.clear()
+            process.unanswered = _unanswered
+            process.buffer = 0w
+            process.ready_at = 0w
+            process.null_handler = _null_handler
+            Machine.copy(_state, process.state, Memory.PAGE)
+            Machine.set_system_call_result(process.state, reason)
+        si
+
+        /// Called when the process gives back memory. If the process had the memory at the checkpoint and can still
+        /// roll back, this keeps the memory for it and returns true. Otherwise it returns false, and the caller has to
+        /// free the memory.
+        holds(piece: Processes.PIECE) -> bool is
+            if !is_active \/ piece.address >= _next \/ _was_loaded(piece) then
+                return false
+            fi
+
+            _removed.add(piece)
+            true
+        si
+
+        /// The same, for a shared region that the process closes.
+        holds(view: Shared.VIEW) -> bool is
+            if !is_active \/ view.address >= _next then
+                return false
+            fi
+
+            _removed_views.add(view)
+            true
+        si
+
+        /// Lets the process write to the page at `address`, after recording the page and copying it if the process can
+        /// roll back. Returns whether the process can write there now. If it returns false, either the checkpoint isn't
+        /// why the page is protected, or there isn't enough memory and `is_refused` is true. The process's page tables
+        /// must be in use. The fault handler calls this, so it must not allocate.
+        allow(address: word) -> bool is
+            let physical = Machine.protected_page(_tables, address)
+
+            if physical == 0w then
+                return false
+            fi
+
+            if _written == 0w \/ read[word](_written, 8) == MOST then
+                let page = Memory.take_unset_page()
+
+                if page == 0w then
+                    is_refused = true
+                    return false
+                fi
+
+                write(page, 0, _written)
+                write(page, 8, 0w)
+                _written = page
+            fi
+
+            let copy mut = 0w
+
+            if is_active then
+                copy = _take()
+
+                if copy == 0w then
+                    return false
+                fi
+
+                Machine.copy(physical, copy, Memory.PAGE)
+            fi
+
+            let count = read[word](_written, 8)
+            let entry = _written + FIRST + count * ENTRY
+
+            write(entry, 0, address / Memory.PAGE * Memory.PAGE)
+            write(entry, 8, physical)
+            write(entry, 16, copy)
+            write(_written, 8, count + 1w)
+            Machine.allow_writing(_tables, address)
+            true
+        si
+
+        // Returns the address of a page for a copy, or 0 if there isn't enough memory. The copies count towards the
+        // process's memory limit.
+        _take() -> word is
+            let result = if process.used + Memory.PAGE > process.limits.memory \/ Memory.free < Processes.RESERVE then 0w else Memory.take_unset_page() fi
+
+            if result == 0w then
+                is_refused = true
+            else
+                process.used = process.used + Memory.PAGE
+            fi
+
+            result
+        si
+
+        // Frees a copy.
+        _give_back(page: word) is
+            Memory.give_back_run(page, Memory.PAGE)
+            process.used = process.used - Memory.PAGE
+        si
+
+        // Protects every written page again, and frees the copies and the record.
+        //
+        // - is_undone: whether to restore the pages from their copies first
+        _end_written(is_undone: bool) is
+            while _written != 0w do
+                let next = read[word](_written, 0)
+
+                for i in 0..int(read[word](_written, 8)) do
+                    let entry = _written + FIRST + word(i) * ENTRY
+                    let address = read[word](entry, 0)
+                    let copy = read[word](entry, 16)
+
+                    if copy != 0w then
+                        if is_undone then
+                            Machine.copy(copy, read[word](entry, 8), Memory.PAGE)
+                        fi
+
+                        _give_back(copy)
+                    fi
+
+                    process.tables.protect(address, Memory.PAGE)
+                od
+
+                Memory.give_back_run(_written, Memory.PAGE)
+                _written = next
+            od
+
+            is_refused = false
+        si
+
+        // Frees the copies. The record of which pages were written stays.
+        _drop_copies() is
+            let page mut = _written
+
+            while page != 0w do
+                for i in 0..int(read[word](page, 8)) do
+                    let entry = page + FIRST + word(i) * ENTRY
+                    let copy = read[word](entry, 16)
+
+                    if copy != 0w then
+                        _give_back(copy)
+                        write(entry, 16, 0w)
+                    fi
+                od
+
+                page = read[word](page, 0)
+            od
+        si
+
+        // Frees the memory that the process has given back since the checkpoint.
+        _give_back_removed() is
+            for piece in _removed do
+                Memory.give_back_run(piece.physical, piece.length)
+                process.used = process.used - piece.length
+            od
+
+            _removed.clear()
+
+            for view in _removed_views do
+                process.drop_view(view)
+            od
+
+            _removed_views.clear()
+        si
+
+        /// Frees everything that the checkpoint has. Called when the process has exited.
+        release() is
+            is_active = false
+            _drop_copies()
+            _give_back_removed()
+            _drop_told()
+
+            while _written != 0w do
+                let next = read[word](_written, 0)
+
+                Memory.give_back_run(_written, Memory.PAGE)
+                _written = next
+            od
+
+            Memory.give_back_run(_state, Memory.PAGE)
+        si
+    si
+
+    // The checkpoint of the running process, or null if it hasn't made one. It is here, and not only in the process,
+    // because the fault handler uses it.
+    running: CHECKPOINT? public
+
+    /// Handles a fault from the running process writing to a protected page. Returns 1 if the process can write there
+    /// now, or 0. The assembly in `interrupts.s` calls this on a separate stack, so it must not allocate.
+    ///
+    /// - address: the address that the process wrote to
+    @export("checkpoints_allow")
+    _allow(address: word) -> int is
+        if let checkpoint = running then
+            if checkpoint.allow(address) then 1 else 0 fi
+        else
+            0
+        fi
+    si
+
+    /// Whether the running process couldn't write to a page because there wasn't enough memory for its copy.
+    is_refused: bool => if let checkpoint = running then checkpoint.is_refused else false fi
+
+    /// Called before the kernel writes to the running process's memory. It copies the protected pages there and lets
+    /// them be written, as if the process had written to them. Returns false if there isn't enough memory for the
+    /// copies. The caller has already checked that the process can write to the memory.
+    ///
+    /// - address: the address of the memory
+    /// - length: its length in bytes
+    prepare(address: word, length: word) -> bool is
+        if let checkpoint = running then
+            let page mut = address / Memory.PAGE * Memory.PAGE
+
+            while page < address + length do
+                if !checkpoint.allow(page) /\ checkpoint.is_refused then
+                    return false
+                fi
+
+                page = page + Memory.PAGE
+            od
+        fi
+
+        true
+    si
+
+    /// Whether a process can make a checkpoint now. Returns CREATED if it can, or the reason that it can't. A process
+    /// can't make one while a process that it started is running, because that process's memory is part of its own. It
+    /// also can't while it has a device, because a device writes to memory without causing a fault. The process mustn't
+    /// be running.
+    why_not(process: PROCESS) -> word =>
+        if process.handles.has_any(t => _is_busy(t)) then
+            IS_BUSY
+        elif Memory.free < Processes.RESERVE then
+            NO_MEMORY
+        else
+            CREATED
+        fi
+
+    // Whether a process that has this handle can't make a checkpoint.
+    _is_busy(thing: Messages.Thing) -> bool =>
+        if let child: Children.CHILD = thing then
+            !child.process.exit_status?
+        elif let device: Devices.ASSIGNMENT = thing then
+            true
+        else
+            false
+        fi
+
+    /// Makes a checkpoint for a process that has asked for one, and sets the result of its system call: CREATED, or the
+    /// reason that it couldn't make one. The process mustn't be running.
+    ///
+    /// - process: the process
+    /// - milliseconds: how long the process can run before it rolls back, or 0 for no limit
+    create(process: PROCESS, milliseconds: word) is
+        let why = why_not(process)
+
+        if why == CREATED then
+            let checkpoint = process.checkpoint ?? CHECKPOINT(process)
+
+            process.checkpoint = checkpoint
+            checkpoint.renew(milliseconds)
+        fi
+
+        Machine.set_system_call_result(process.state, why)
+    si
+si
