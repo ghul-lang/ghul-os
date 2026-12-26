@@ -61,16 +61,17 @@ The compiler links each executable at a fixed address of its own. If something i
 it, and the process stays as it was. A process can't unload code, but rolling back to a checkpoint removes what it loaded after the
 checkpoint.
 
-The first cell includes more of the runtime library than other programs do, because later cells can use any of it. Some of that library calls
-functions that this system doesn't have, such as those for sockets. If a process calls one, it terminates with an error that names the function (`machine/x86-64/session/session.s`).
+The first cell includes more of the runtime library than other programs do, because later cells can use any of it. Some of that library
+calls functions that this system doesn't have, such as those for sockets. If a process calls one, it terminates with an error that names the
+function (`machine/x86-64/session/session.s`).
 
 ## calls
 
 ### system calls
 
 A process puts the number of a system call in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and runs the `syscall` instruction.
-The kernel returns the result in `rax`. The number is 256 times the version of the system call interface, which is 2, plus the number of the
-call. `src/calls.ghul` lists them.
+The kernel returns the result in `rax`. The number is 256 times the version of the system call interface, plus the number of the call. The
+version is 2. `src/calls.ghul` lists them.
 
 ### calls between processes
 
@@ -110,9 +111,10 @@ closes its handle. So the first process can start the service for each device, a
 DMA can write to any physical memory, so a driver could change any other process or the kernel. An IOMMU can prevent that, but the kernel
 doesn't use it yet.
 
-The kernel gets a linear framebuffer from the firmware, with 32 bits for each pixel. It keeps the resolution that the firmware chose. The
-framebuffer can be assigned to a process in the same way as the serial port, and the process then draws by writing to it (`src/screen.ghul`,
-`program/screen.ghul`). Some machines don't have a framebuffer like this, and on those a process can't get a handle for one.
+The kernel gets a linear framebuffer from the firmware, with 32 bits for each pixel. It keeps the resolution that the firmware chose. A
+process can assign the framebuffer to its child in the same way as the serial port, and the child then draws by writing to it
+(`src/screen.ghul`, `program/screen.ghul`). Some machines don't have a framebuffer like this, and on those a process can't get a handle for
+one.
 
 The kernel looks for a PS/2 controller, which virtual machines and many laptops have. A process that the keyboard is assigned to gets its
 scan codes (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel assigns it separately (`src/mouse.ghul`). The kernel
