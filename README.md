@@ -2,8 +2,8 @@
 
 ghul-os is a small operating system for x86-64 PCs, written in [ghūl](https://ghul.dev) with a little assembly.
 
-It starts from UEFI firmware and runs several programs at once, each in memory that the others can't reach. The disk driver, the
-file service, the display, the console and the shell are programs too. At the shell's prompt, you type ghūl. The ghūl compiler also
+It boots from UEFI firmware. It has a microkernel with preemptive multitasking, and each process has its own address space. The disk
+driver, the file system, the display, the console and the shell are processes in user mode. At the shell's prompt, you type ghūl. The ghūl compiler also
 runs on the system, and compiles each line that you enter:
 
 ```text
@@ -25,7 +25,7 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-It hasn't been tried on a real PC yet. It doesn't support networking, and it uses only one processor.
+It hasn't been tried on a real PC yet. It doesn't support networking or multiprocessing (SMP).
 
 ## what you need
 
@@ -47,7 +47,7 @@ the other tools that it needs.
 
 ## starting it
 
-To get the source, build a small kernel that writes a line and stops, and start it:
+To get the source, build a small kernel that writes a line and halts, and boot it:
 
 ```sh
 git clone https://github.com/ghul-lang/ghul-os
@@ -59,13 +59,13 @@ cd ghul-os
 To get to the shell's prompt:
 
 ```sh
-# make a disk with the shell, the compiler and a file to read
+# make a disk image with the shell, the compiler and a file to read
 shell/system.sh out/shell.img tests/shell/notes.txt
 
 # build the kernel with the services it starts
 SERVICES="first display console disk files" PROGRAM=src RTTI=1 ./build.sh
 
-# start it, with 3 GB of memory
+# boot it, with 3 GB of memory
 DISK=out/shell.img MEMORY=3072 KEYBOARD=1 KVM=1 ./run.sh
 ```
 
@@ -120,9 +120,9 @@ example of input. You can type your own, or use the file: `run_with_input("roset
 
 `shell/rosetta-without` lists the solutions that don't work on the system yet, and what they need.
 
-### stopping
+### shutting down
 
-Type `exit()` or `:quit` to stop the system, or press Ctrl-A and then X to turn the machine off. What you save stays in `out/shell.img`.
+Type `exit()` or `:quit` to shut the system down, or press Ctrl-A and then X to stop the virtual machine. What you save stays in `out/shell.img`.
 
 ## running your own program
 
@@ -134,7 +134,7 @@ use default
 write_line("hello from a program")
 ```
 
-To build it into a kernel that runs it and stops:
+To build it into a kernel that runs it and halts:
 
 ```sh
 RUN=tests/programs/hello PROGRAM=tests/kernels/program ./build.sh
@@ -147,7 +147,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ## testing
 
 ```sh
-./test.sh                      # build and start the system once for each test
+./test.sh                      # build and boot the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
 files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, src/ and services/console/ have one too
@@ -160,22 +160,22 @@ it. Set `KVM=1` to make any of them faster.
 
 ## finding your way around
 
-[docs/how-it-works.md](docs/how-it-works.md) explains how programs, calls, devices, files and the shell work.
+[docs/how-it-works.md](docs/how-it-works.md) explains how processes, calls, devices, files and the shell work.
 
 | folder | what is in it |
 |---|---|
 | `src/` | the kernel |
-| `machine/x86-64/` | what depends on the processor: starting up, page tables, interrupts, and `sin`, `pow` and the like |
-| `program/` | what every program is built with: how it starts, gets memory and calls others |
+| `machine/x86-64/` | what depends on the processor: booting, page tables, interrupts, and `sin`, `pow` and the like |
+| `program/` | what every program is built with: how it starts, allocates memory and makes calls |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
-| `services/` | the programs that run the display, the console, the disk and the files, and `first`, which starts them |
+| `services/` | the display server, the console, the disk driver, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
 | `compiler/` | building the ghūl compiler as a program for the system |
-| `library/` | `IO.File` and the rest of ghūl's file library, using the file service; and `Pictures.show`, for pictures among the console's text |
+| `library/` | `IO.File` and the rest of ghūl's file library, using the file system service; and `Pictures.show`, for pictures among the console's text |
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |
-| `connection/`, `format/` | how programs call each other, and the format of what they send |
-| `files/` | the format of files on a disk, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disks |
+| `connection/`, `format/` | calls between processes (IPC), and the serialization format |
+| `files/` | the on-disk format of the file system, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disk images |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `bigint/` | arithmetic on whole numbers of any size |
