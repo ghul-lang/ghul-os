@@ -190,7 +190,8 @@ compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
 ```
 
-`test.sh` takes about 15 minutes on 4 processors. The last two build the compiler for the system first, if `out/compiler` doesn't have
+`test.sh` takes about 10 minutes on 4 processors the first time. After that it only builds what has changed, and takes about 4 minutes.
+With more processors, set `JOBS` to run more than 4 tests at once. The last two scripts build the compiler for the system first, if `out/compiler` doesn't have
 it. Set `KVM=1` to make any of them faster.
 
 ## finding your way around

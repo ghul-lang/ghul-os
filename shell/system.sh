@@ -19,8 +19,12 @@ trap 'rm -rf "${work:?}"' EXIT
 mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
-RTTI=1 OPTIMISE=1 build_program "$built/shell" "$here"
-for tool in edit list show; do RTTI=1 OPTIMISE=1 build_program "$built/$tool" "$root/tools/$tool"; done
+building=()
+for folder in "$here" "$root"/tools/{edit,list,show}; do
+    RTTI=1 OPTIMISE=1 build_program "$built/$(basename "$folder")" "$folder" &
+    building+=($!)
+done
+for process in "${building[@]}"; do wait "$process"; done
 
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
