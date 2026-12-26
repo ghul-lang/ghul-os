@@ -99,8 +99,9 @@ If the machine doesn't have a virtio disk, add `DISK=out/shell.img` to the `buil
 what you save is lost when the machine stops. With `PC=1` and `SCREEN=gtk`, `run.sh` starts a machine without a serial port or the disk, as many
 PCs are.
 
-A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `build.sh` to change that. If the PC has more than 8 GB of memory,
-the kernel also keeps a log of its text there. You can read the log from Linux after the restart, as `kept-log.sh` explains.
+A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `build.sh` to change that, and `TIME_LIMIT` to stop the
+kernel after that many seconds. If the PC has more than 8 GB of memory, the kernel also keeps a log there, of its own text and what programs
+print. You can read the log from Linux after the restart, as `kept-log.sh` explains.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
