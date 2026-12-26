@@ -152,7 +152,7 @@ machine_panic:
 
 .section .rodata
 bad_relocation:
-    .asciz  "\r\nkernel stopped: unexpected relocation type\r\n"
+    .asciz  "\r\nkernel panic: unexpected relocation type\r\n"
 
 .section .bss
 .balign 16

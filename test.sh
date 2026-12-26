@@ -174,9 +174,9 @@ check() {
         several) file="$here/tests/kernels/several"; run="$here/tests/several"
                  expected=('1: 0 registers changed' '2: 0 registers changed' '3: 0 registers changed'
                      '1: kept 399800' '2: kept 399800' '1: had 1? MB' '1: slept 4' '  writing 0x100000'
-                     'program stopped: it ran for longer than it is allowed to'
-                     "ended: 1, 2, 3, 1, 2, stopped, 1, stopped, 1, refused: there isn't enough memory"
-                     'took turns: true' 'stopped in time: true' 'ran for a while'
+                     'process terminated: it used more CPU time than its limit'
+                     "ended: 1, 2, 3, 1, 2, terminated, 1, terminated, 1, refused: there isn't enough memory"
+                     'took time slices in turn: true' 'terminated in time: true' 'ran for a while'
                      'kernel: has all its memory' 'kernel: works') ;;
         messages) file="$here/tests/kernels/messages"; run="$here/tests/messages"
                  mapfile -t expected < "$here/tests/messages/expected" ;;
@@ -225,13 +225,13 @@ check() {
                  mapfile -t expected < "$here/tests/edit/expected" ;;
         calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/calls/asker"
-                 expected=('the: 2' 'cat: 1' 'and: 1' 'hat: 1' 'first: asker ended with 0') ;;
+                 expected=('the: 2' 'cat: 1' 'and: 1' 'hat: 1' 'first: asker exited with status 0') ;;
         links)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/links"
                  mapfile -t expected < "$here/tests/links/expected" ;;
         program-*) file="$here/tests/kernels/program"
                  run="$here/tests/works/run-probe.ghul $here/tests/works/${name#program-}/${name#program-}.ghul"
-                 expected=('probe: works' 'the program ended with 0' 'kernel: has all its memory' 'kernel: works') ;;
+                 expected=('probe: works' 'the process exited with status 0' 'kernel: has all its memory' 'kernel: works') ;;
         stops/*) file="$here/tests/$name"; want=1
                  mapfile -t expected < <(sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
     esac

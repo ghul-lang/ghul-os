@@ -46,8 +46,8 @@ echo "starting the system"
 serial="$(OUT="$out" DISK="$disk" MEMORY=2048 TIMEOUT="${TIMEOUT:-600}" "$root/run.sh" 2>&1 | tr -d '\r' | sed '1,/^BdsDxe: starting/d')" || true
 echo "$serial"
 
-for line in 'compiler Ending.EXITED(status = 0)' 'hello from a program built here: 4950' \
-    'made Ending.EXITED(status = 0)' 'first: steps-program ended with 0'; do
+for line in 'compiler ExitStatus.EXITED(status = 0)' 'hello from a program built here: 4950' \
+    'made ExitStatus.EXITED(status = 0)' 'first: steps-program exited with status 0'; do
     grep -qxF -- "$line" <<< "$serial" || { echo "failed: no line '$line'"; exit 1; }
 done
 

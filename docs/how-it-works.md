@@ -15,7 +15,7 @@ carries on. The executables of the first processes are in the kernel's image. Pr
 
 ### starting a process
 
-A process starts a child process with `Programs.start` (`program/programs.ghul`). `FileSystems.load` reads the executable from a file. The
+A process starts a child process with `Processes.start` (`program/processes.ghul`). `FileSystems.load` reads the executable from a file. The
 parent decides:
 
 - the child's arguments, a list of strings of at most 64 KB in all. The child reads them from `Program.arguments`
@@ -31,16 +31,16 @@ still running when their parent exits.
 
 ### checkpoints
 
-A process can make a checkpoint of its state and later roll back to it (`program/marks.ghul`, and `src/marks.ghul` in the kernel). The source
-calls a checkpoint a mark. Rolling back restores the process's private memory and registers, and `Marks.mark` returns a second time, with the
-reason. A process rolls back when:
+A process can make a checkpoint of its state and later roll back to it (`program/checkpoints.ghul`, and `src/checkpoints.ghul` in the
+kernel). Rolling back restores the process's private memory and registers, and `Checkpoints.create` returns a second time, with the reason. A
+process rolls back when:
 
 - it asks to
 - it exits, or the kernel would have terminated it for a fault
-- the timeout that it set for the checkpoint has passed
+- it has used the CPU time that it set as the limit for the checkpoint
 - its parent asks for that
 
-A process can also commit its changes with `Marks.keep`, which discards the checkpoint.
+A process can also commit its changes with `Checkpoints.commit`, which discards the checkpoint.
 
 Rolling back only undoes changes to the process itself. If it wrote a file, the file stays written. The kernel closes handles that the
 process was given after the checkpoint, and opens again those that it closed. The process doesn't get the replies to calls that it made after
@@ -48,7 +48,7 @@ the checkpoint. If the reply to an earlier call arrived after the checkpoint, th
 while a device is assigned to it, or while it has a child process.
 
 Checkpoints are copy-on-write: the kernel copies a page the first time that the process writes to it after a checkpoint. The copies count
-towards the process's memory limit. `tests/time-marks` measures how long making a checkpoint and rolling back take.
+towards the process's memory limit. `tests/time-checkpoints` measures how long making a checkpoint and rolling back take.
 
 ### dynamic loading
 
@@ -71,7 +71,7 @@ function (`machine/x86-64/session/session.s`).
 
 A process puts the number of a system call in `rax` and up to three arguments in `rdi`, `rsi` and `rdx`, and runs the `syscall` instruction.
 The kernel returns the result in `rax`. The number is 256 times the version of the system call interface, plus the number of the call. The
-version is 2. `src/calls.ghul` lists them.
+version is 2. `src/system_calls.ghul` lists them.
 
 ### calls between processes
 
@@ -106,7 +106,7 @@ can assign a device to it. The driver can then use the device's memory-mapped re
 kernel notifies it of the device's interrupts (`src/devices.ghul`).
 
 While a device or the serial port is assigned to a child process, its parent can't use it. The parent gets it back when the child exits or
-closes its handle. So the first process can start the service for each device, and restart a service if it fails (`src/loans.ghul`).
+closes its handle. So the first process can start the service for each device, and restart a service if it fails (`src/assignments.ghul`).
 
 DMA can write to any physical memory, so a driver could change any other process or the kernel. An IOMMU can prevent that, but the kernel
 doesn't use it yet.
@@ -333,7 +333,7 @@ and goes on without it. If `run` needs that memory, the shell terminates the sec
 When an exception isn't caught, the report has a stack trace:
 
 ```text
-kernel stopped: an exception wasn't caught
+kernel panic: an exception wasn't caught
   Exception(message = no, inner_exception = null)
   thrown at image+0x69ee  Probe.risky
   called from image+0x5e60  Probe.tidy

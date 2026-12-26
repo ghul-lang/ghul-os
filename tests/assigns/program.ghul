@@ -24,7 +24,7 @@ load(name: string) -> Future[FILE] is
 si
 
 /// Starts this process in another role, and assigns it a handle. It can have half of the memory that this one has left.
-lend(file: FILE, role: string, name: string, handle: word, others: Iterable[(name: string, service: SERVICE)]) -> Result[Processes.PROCESS, Processes.Refusal] =>
+assign(file: FILE, role: string, name: string, handle: word, others: Iterable[(name: string, service: SERVICE)]) -> Result[Processes.PROCESS, Processes.Refusal] =>
     Processes.start(file, [role], LIMITS(SystemCalls.any(0x214w, 0w, 0w, 0w) / 2w, 0w), others, LIST[(name: string, port: PORT)](), [(name = name, handle = handle)])
 
 /// Starts a service, and assigns it a handle.
@@ -51,11 +51,11 @@ port_assigned(process: FILE) -> Future is
     let terminal = (await Terminals.connect(service))!
 
     write_line("typed at the console: {(await terminal.read_line("the console? "))!}")
-    write_line("while it is lent: {SystemCalls.put_bytes(serial(), page, 0w)}, {SystemCalls.take_bytes(serial(), page, 1w)}")
+    write_line("while it is assigned: {SystemCalls.put_bytes(serial(), page, 0w)}, {SystemCalls.take_bytes(serial(), page, 1w)}")
 
-    case lend(process, "idle", "serial", serial(), [])
-    when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then write_line("lent again: {failed.error.why}")
-    when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then write_line("lent again")
+    case assign(process, "idle", "serial", serial(), [])
+    when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then write_line("assigned again: {failed.error.why}")
+    when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then write_line("assigned again")
     esac
 
     // Give the console time to write this before it is stopped.
@@ -109,8 +109,8 @@ device_assigned(process: FILE) -> Future is
     // Write it again, because the service had the device after the first time.
     Ghul.Interop.write(SystemCalls.take_device_memory(device(), 4096w).address, 0, 1)
 
-    for role in ["lends", "closes"] do
-        let other = lend(process, role, "device", device(), [(name = "files", service = Program.service("files"))])!
+    for role in ["assigns", "closes"] do
+        let other = assign(process, role, "device", device(), [(name = "files", service = Program.service("files"))])!
 
         write_line("{role}: {await other.wait()}, {has_device()}")
     od
@@ -118,7 +118,7 @@ device_assigned(process: FILE) -> Future is
     // Assign the disk to a process that assigns it to another and then closes its own handle. The disk only comes back
     // when the last process has finished with it. The last process calls this one before it exits.
     let port = PORT.open()
-    let between = lend(process, "between", "device", device(), [(name = "files", service = Program.service("files")), (name = "first", service = port.service(1w))])!
+    let between = assign(process, "between", "device", device(), [(name = "files", service = Program.service("files")), (name = "first", service = port.service(1w))])!
     let call = (await port.receive())!
 
     write_line("the last has it: {call.message.bytes}, {has_device()}")
@@ -144,11 +144,11 @@ entry(args: string[]) -> Future is
         await port_assigned(process)
         await device_assigned(process)
         write_line("the first is done")
-    when "lends" then
+    when "assigns" then
         let registers = Machine.Registers(SystemCalls.map_device(device(), REGISTERS))
 
         registers.get(0, 4)
-        lend(await load("program"), "idle", "device", device(), [])!
+        assign(await load("program"), "idle", "device", device(), [])!
         registers.get(0, 4)
         SystemCalls.sleep(60_000w)
     when "closes" then
@@ -161,7 +161,7 @@ entry(args: string[]) -> Future is
         SystemCalls.close(device())
         Ghul.Interop.write(shared.address, 0, 1)
     when "between" then
-        let last = lend(await load("program"), "last", "device", device(), [(name = "first", service = Program.service("first"))])
+        let last = assign(await load("program"), "last", "device", device(), [(name = "first", service = Program.service("first"))])
 
         if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = last then
             await Program.service("first").call(Text.Encoding.utf8.get_bytes(failed.error.why))
