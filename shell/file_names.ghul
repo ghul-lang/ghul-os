@@ -1,0 +1,145 @@
+// The names of files, for Tab to complete in a call like `run("programs/hello.ghul")`.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Repl.COMPLETION_QUERY
+    use Ghul.Result
+    use Text.StringBuilder
+
+    /// What an argument of a call can be.
+    enum Wanted is
+        ANYTHING,
+        PROGRAM,
+        DIRECTORY,
+    si
+
+    /// Completes paths.
+    class FILE_NAMES(files: FileSystems.Directory) is
+        // What an argument, counted from 0, of a call can be, or null if it isn't a path.
+        _wanted(name: string, argument: int) -> Wanted? static =>
+            case (name, argument)
+            when ("run", 0) then Wanted.PROGRAM
+            when ("run", _) then Wanted.ANYTHING
+            when ("run_with_input", 1) then Wanted.PROGRAM
+            when ("run_with_input", _) then Wanted.ANYTHING
+            when ("edit", 0) then Wanted.ANYTHING
+            when ("list", 0) then Wanted.DIRECTORY
+            else null
+            esac
+
+        /// Finds the path that the cursor is in. Returns where it starts in the line and what it can be, or null if the cursor
+        /// isn't in an argument that can be a path.
+        ///
+        /// - line: the line
+        /// - column: the cursor's column, from 0
+        path_at(line: string, column: int) -> (start: int, wanted: Wanted)? static is
+            let before = line.substring(0, column)
+            let open = before.index_of('(')
+
+            if open < 0 then
+                return null
+            fi
+
+            let name = before.substring(0, open).trim()
+            let start: int? mut = null
+            let argument mut = 0
+            let at mut = open + 1
+
+            while at < column do
+                let c = before[at]
+
+                if c == '"' then
+                    start = if start? then null else at + 1 fi
+                elif c == '\\' /\ start? then
+                    at = at + 1
+                elif c == ',' /\ !start? then
+                    argument = argument + 1
+                elif c == ')' /\ !start? then
+                    return null
+                fi
+
+                at = at + 1
+            od
+
+            if !start? then
+                return null
+            fi
+
+            return if let wanted = _wanted(name, argument) then (start = start, wanted = wanted) else null fi
+        si
+
+        /// Returns where the part of a path that Tab completes starts, which is after its last slash, or null if the cursor isn't
+        /// in a path.
+        ///
+        /// - line: the line
+        /// - column: the cursor's column, from 0
+        start(line: string, column: int) -> int? static =>
+            if let path = path_at(line, column) then
+                path.start + line.substring(path.start, column - path.start).last_index_of('/') + 1
+            else
+                null
+            fi
+
+        /// Returns the names that the part of a path before the cursor can be, as they are written in a string literal, or null if
+        /// the cursor isn't in a path. A directory's name ends with a slash.
+        ///
+        /// - line: the line
+        /// - column: the cursor's column, from 0
+        names(line: string, column: int) -> Future[Collections.List[string]?] is
+            let path = path_at(line, column)
+
+            if !path? then
+                return null
+            fi
+
+            let typed = line.substring(path.start, column - path.start)
+            let slash = typed.last_index_of('/')
+            let directory = if slash > 0 then _unescaped(typed.substring(0, slash)) else "" fi
+            let result = LIST[string]()
+            let after mut = ""
+
+            // The files service lists a directory in parts.
+            do
+                let some = await files.list(directory, after)
+
+                if let ok: Result.OK[LIST[FileSystems.Entry], Error] = some /\ ok.value.count > 0 then
+                    for entry in ok.value do
+                        if entry.is_directory then
+                            result.add("{_escaped(entry.name)}/")
+                        elif path.wanted == Wanted.ANYTHING \/ (path.wanted == Wanted.PROGRAM /\ entry.name.ends_with(".ghul")) then
+                            result.add(_escaped(entry.name))
+                        fi
+                    od
+
+                    after = ok.value[ok.value.count - 1].name
+                else
+                    break
+                fi
+            od
+
+            return COMPLETION_QUERY.narrow(result, typed.substring(slash + 1))
+        si
+
+        // Writes a name as it is in a string literal.
+        _escaped(name: string) -> string static is
+            let result = StringBuilder()
+
+            for c in name do
+                if c == '"' \/ c == '\\' then
+                    result.append('\\')
+                elif c == '{' \/ c == '}' then
+                    result.append(c)
+                fi
+
+                result.append(c)
+            od
+
+            return result.to_string()
+        si
+
+        // Reads what is between the quotes of a string literal.
+        _unescaped(text: string) -> string static =>
+            if let call = call_from("f(\"{text}\")") then call.arguments[0] else text fi
+    si
+si

@@ -253,7 +253,8 @@ your manifest, and write `use Pictures.show`. `show` puts the pixels in shared m
 You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor takes the keyboard while you type (`shell/typing.ghul`). You can
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
 still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
-is. The up arrow brings back what you typed before, until the shell ends.
+is. In a call of `run`, `run_with_input`, `edit` or `list`, Tab completes a path (`shell/file_names.ghul`). For a program, it shows only
+directories and files whose names end with `.ghul`. The up arrow brings back what you typed before, until the shell ends.
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
 
 If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts the program
