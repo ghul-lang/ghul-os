@@ -315,10 +315,10 @@ A program runs in a process of its own, separate from the lines that you type, s
 code. The shell then starts another process from the executable that the lines run in, which has the code of the libraries. That process
 loads your program and runs it (`shell/cells/sessions.ghul`).
 
-The compiler has stricter rules for code that is loaded this way. For example, it doesn't allow `await` outside a function, or `pure` classes.
+The compiler has stricter rules for code that is loaded this way. For example, it doesn't allow `await` outside a function.
 So if it reports anything, or your program ends with a value, the shell compiles the program again with the libraries, and shows what the
 compiler reports then. That takes much longer.
-The shell doesn't need to do that if one file has mistakes in its syntax, or uses a name that doesn't exist.
+The shell doesn't need to do that if the program only has mistakes in its syntax, or uses names that don't exist.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to

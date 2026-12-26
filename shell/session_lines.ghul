@@ -384,7 +384,7 @@ namespace Shell is
 
             let sources = names |> Ghul.Pipes.map(name => "{CELLS}/{name}.ghul")
 
-            if let why = await _write("{_path(request.name)}.ghul", request.source) ?? await _write_arguments(address, _cells.count + 1, request.name, sources) then
+            if let why = await _write("{_path(request.name)}.ghul", request.source) ?? await _write_arguments(address, _cells.count + 1, request.name, false, sources) then
                 return (is_made = false, diagnostics = none, problem = why)
             fi
 
@@ -406,7 +406,8 @@ namespace Shell is
         // Writes the compiler's arguments for a cell. Returns the reason if it can't, or null.
         //
         // - earlier: how many of the sources belong to earlier cells
-        _write_arguments(address: word, earlier: int, name: string, sources: Collections.Iterable[string]) -> Future[string?] is
+        // - is_one: whether all the other sources are one cell, which gets `name` as its namespace
+        _write_arguments(address: word, earlier: int, name: string, is_one: bool, sources: Collections.Iterable[string]) -> Future[string?] is
             if !_libraries? then
                 case await read_file("{SYSTEM}/{LIBRARIES}")
                 when failed: Result.ERROR[string, string] then return failed.error
@@ -415,9 +416,10 @@ namespace Shell is
             fi
 
             let all = sources |> Ghul.Pipes.join("\n")
+            let options = if is_one then "--cell-name\n{name}\n" else "" fi
 
             return await _write(
-                "{SYSTEM}/{ARGUMENTS}", "--cell-link\n{earlier}\n--x86-base\n0x{long(address):x}\n{_libraries}-o\n{CELLS}/{name}\n{all}\n")
+                "{SYSTEM}/{ARGUMENTS}", "--cell-link\n{earlier}\n{options}--x86-base\n0x{long(address):x}\n{_libraries}-o\n{CELLS}/{name}\n{all}\n")
         si
 
         // Whether the compiler would also report an error if the program weren't a cell. The rules for a cell are stricter.
@@ -439,7 +441,7 @@ namespace Shell is
         compile_program(
             name: string, sources: Collections.Iterable[string]
         ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
-            if (await _write_arguments(FIRST, 1, name, [_first_source] |> Ghul.Pipes.cat(sources)))? then
+            if (await _write_arguments(FIRST, 1, name, true, [_first_source] |> Ghul.Pipes.cat(sources)))? then
                 return null
             fi
 
@@ -452,7 +454,7 @@ namespace Shell is
             let diagnostics = diagnostics_in(made.report)
 
             if !made.is_made then
-                let is_certain = sources |> Ghul.Pipes.count() == 1 /\ diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
+                let is_certain = diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
 
                 return if is_certain then (is_made = false, diagnostics = diagnostics) else null fi
             fi

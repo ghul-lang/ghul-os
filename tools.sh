@@ -45,8 +45,8 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # else install it with `ghul` or download the release below.
 LINK_VERSION=0.1.3
 # The oldest compiler that compiles the lines of a session, and the programs that `run` starts, correctly. With an older
-# one, an object can't be used as a wider instance of its trait in a later line.
-COMPILER_VERSION=97.23.1
+# one, `run` can't start a program that has several files.
+COMPILER_VERSION=97.25.0
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
 RUNTIME_VERSION=64.6.3
