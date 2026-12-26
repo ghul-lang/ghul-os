@@ -111,8 +111,9 @@ closes its handle. So the first process can start the service for each device, a
 DMA can write to any physical memory, so a driver could change any other process or the kernel. An IOMMU can prevent that, but the kernel
 doesn't use it yet.
 
-The kernel gets a linear framebuffer from the firmware, with 32 bits for each pixel. It keeps the resolution that the firmware chose. A
-process can assign the framebuffer to its child in the same way as the serial port, and the child then draws by writing to it
+The kernel gets a linear framebuffer from the firmware, with 32 bits for each pixel. If the firmware chose a width
+of 1280 to 1920 pixels, the kernel keeps its resolution. Otherwise it asks for 1920x1080, or for the largest that the firmware has up to
+1920x1200. A process can assign the framebuffer to its child in the same way as the serial port, and the child then draws by writing to it
 (`src/screen.ghul`, `program/screen.ghul`). Some machines don't have a framebuffer like this, and on those a process can't get a handle for
 one.
 
@@ -121,8 +122,11 @@ the kernel finds as it starts, and has its reports of faults (`src/kernel_text.g
 kernel halts, the kernel clears the screen and shows the last of its text again.
 
 The kernel looks for a PS/2 controller, which virtual machines and many laptops have. A process that the keyboard is assigned to gets its
-scan codes (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel assigns it separately (`src/mouse.ghul`). The kernel
-doesn't support USB keyboards or mice.
+scan codes (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel assigns it separately (`src/mouse.ghul`).
+The USB service (`services/usb`) is a driver for USB keyboards and mice. `services/first` starts one for each USB controller that follows the
+xHCI standard, if the kernel's image contains the service. It translates what the devices send into the codes that a PS/2 keyboard and mouse
+send, and passes those to the display service, which only accepts them from a driver. You can plug a keyboard or mouse in at any time. The
+service doesn't support hubs, so you have to plug them into the computer itself.
 
 ## files
 
