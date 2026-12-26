@@ -47,9 +47,6 @@ namespace Shell is
 
         _first_source: string static => "{CELLS}/{START}.ghul"
 
-        // The error code for a member of a pure class that the compiler can't show to be pure.
-        PURE_MEMBER: string static => "impure-member-in-pure-type"
-
         // The name in a compiled program for the function that it starts with.
         ENTRY: string static => "$ghul_entry"
 
@@ -423,6 +420,16 @@ namespace Shell is
                 "{SYSTEM}/{ARGUMENTS}", "--cell-link\n{earlier}\n--x86-base\n0x{long(address):x}\n{_libraries}-o\n{CELLS}/{name}\n{all}\n")
         si
 
+        // Whether the compiler would also report an error if the program weren't a cell. The rules for a cell are stricter.
+        // For example, a later cell could extend its classes, so the compiler knows less about what a call changes. This
+        // is only true for errors in the syntax, and for names that don't exist.
+        _is_certain(d: Ghul.Repl.CELL_DIAGNOSTIC) -> bool static =>
+            if let code = d.code then
+                d.location? /\ (code =~ "symbol-not-found" \/ code =~ "literal-unterminated" \/ code.starts_with("expected-"))
+            else
+                false
+            fi
+
         /// Compiles a program that the first cell can load and run. This is much faster than compiling the libraries
         /// with the program. The result is null if you have to do that instead, because this way doesn't work or the
         /// program would behave differently.
@@ -445,13 +452,14 @@ namespace Shell is
             let diagnostics = diagnostics_in(made.report)
 
             if !made.is_made then
-                // The compiler refuses a pure class in a cell, because a later cell could extend it. A message without
-                // a place isn't about the program.
-                let is_usable =
-                    diagnostics |> Ghul.Pipes.any(d => d.severity =~ "error") /\
-                    diagnostics |> Ghul.Pipes.all(d => d.location? /\ !(d.code =~ PURE_MEMBER))
+                let is_certain = sources |> Ghul.Pipes.count() == 1 /\ diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
 
-                return if is_usable then (is_made = false, diagnostics = diagnostics) else null fi
+                return if is_certain then (is_made = false, diagnostics = diagnostics) else null fi
+            fi
+
+            // A warning can also be only about cells.
+            if diagnostics.count > 0 then
+                return null
             fi
 
             // The compiler accepts a cell without an entry point, but not a program. A cell also evaluates the value of

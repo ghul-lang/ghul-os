@@ -288,11 +288,9 @@ A program doesn't share anything with the lines that you type, so what it define
 shell then starts the same program that the lines run in, which has the code of the libraries. That program loads yours and runs it
 (`shell/cells/sessions.ghul`).
 
-For a few programs, the shell has to compile the libraries too, which takes much longer. It does that if your program:
-
-- has a `pure` class, because the compiler doesn't accept one in code that is loaded this way
-- ends with an expression, because the compiler would add code to show its value
-- doesn't have any code to start with
+The compiler has stricter rules for code that is loaded this way, such as no `await` outside a function and no `pure` classes. So if it
+reports anything, the shell compiles your program again with the libraries, and shows what the compiler reports then. That takes much longer.
+The shell doesn't need to do that if one file has mistakes in its syntax, or uses a name that doesn't exist.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, marks its state, and goes back to the mark

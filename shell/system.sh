@@ -58,8 +58,9 @@ as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/s
 cd "$tree"
 {
     # Remove the arguments for the object files, because only the first cell has those, and the address, because the
-    # shell gives each line its own.
-    sed -e '/^--native-input$/,+1d' -e '/^--x86-base$/,+1d' arguments
+    # shell gives each line its own. Turn optimization off, because a line usually runs only once, and because the
+    # functions that an exception went through would be missing from the list that the shell shows.
+    sed -e '/^--native-input$/,+1d' -e '/^--x86-base$/,+1d' -e '/^--optimise$/{n;s/.*/0/}' arguments
     # Use the same options as `ghul repl`: write the errors as JSON, and keep the value of each line for later lines.
     # Turn off a warning that isn't useful for lines that you try out.
     printf '%s\n' --rtti-roots --json-diagnostics --cell-value cell_value --suppress impure-function-argument
@@ -69,10 +70,11 @@ cd "$tree"
 } > library-arguments
 { printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE"; cat library-arguments; } > server-arguments
 
-# Compile the first cell, which is the program that loads the lines.
+# Compile the first cell, which is the program that loads the lines. Optimize it, because the lines and the programs
+# use its code of the libraries.
 objects=()
 for file in parts/*.o; do objects+=(--native-input "$file"); done
-"$GHUL_COMPILER" @server-arguments "${objects[@]}" -o cells/start cells/start.ghul > "$built/start.log" 2>&1 || { cat "$built/start.log" >&2; exit 1; }
+"$GHUL_COMPILER" @<(sed '/^--optimise$/{n;s/.*/1/}' server-arguments) "${objects[@]}" -o cells/start cells/start.ghul > "$built/start.log" 2>&1 || { cat "$built/start.log" >&2; exit 1; }
 cd - > /dev/null
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
