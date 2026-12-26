@@ -1,0 +1,96 @@
+// Keeps the readings of the last minute, and draws them.
+use default
+
+/// The size of the picture, in pixels.
+GRAPHS_WIDTH: int => 360
+GRAPHS_HEIGHT: int => 260
+
+// How many points a graph has. There is one each second.
+POINTS: int => 60
+
+/// What the machine says about itself at one moment.
+///
+/// - uptime: how many milliseconds it has been running
+/// - idle: for how many of those the processor had nothing to do
+/// - memory: how many megabytes of memory it has
+/// - free_memory: how many of those are free
+struct READING(uptime: long public, idle: long public, memory: long public, free_memory: long public)
+
+/// The last minute, as the parts of the processor's time and of the memory that were in use. They go from 0 to 1.
+class HISTORY is
+    processor: LIST[double]
+    memory: LIST[double]
+    last: READING?
+
+    init() is
+        processor = LIST[double]()
+        memory = LIST[double]()
+    si
+
+    /// Adds a reading. The processor's part is for the time since the reading before, so it starts with the second one.
+    add(reading: READING) is
+        if let before = last /\ reading.uptime > before.uptime then
+            let passed = double(reading.uptime - before.uptime)
+            let idle = double(reading.idle - before.idle)
+
+            _add(processor, 1.0 - idle / passed)
+        fi
+
+        _add(memory, 1.0 - double(reading.free_memory) / double(reading.memory))
+        last = reading
+    si
+
+    _add(to: LIST[double], part: double) is
+        // The times are rounded, so the part can be a little less than 0.
+        to.add(max(0.0, min(1.0, part)))
+
+        if to.count > POINTS then
+            to.remove_at(0)
+        fi
+    si
+si
+
+/// Draws a graph for the processor, and below it one for the memory.
+draw_graphs(image: Raster.IMAGE, history: HISTORY) is
+    image.clear(18ub, 22ub, 34ub)
+
+    let busy = history.processor |> last_or_zero()
+    let in_use = if let last = history.last then "{last.memory - last.free_memory} of {last.memory} MB" else "" fi
+
+    _draw_graph(image, 30, "Processor", "{int(busy * 100.0 + 0.5)}%", history.processor, (80ub, 180ub, 250ub))
+    _draw_graph(image, 150, "Memory", in_use, history.memory, (250ub, 140ub, 60ub))
+si
+
+last_or_zero(parts: LIST[double]) -> double => if parts.count > 0 then parts[parts.count - 1] else 0.0 fi
+
+// Draws one graph with its title above it. `top` is where the graph starts. The newest point is at the right.
+_draw_graph(image: Raster.IMAGE, top: int, title: string, now: string, parts: LIST[double], color: (red: ubyte, green: ubyte, blue: ubyte)) is
+    let left = 12.0
+    let right = double(GRAPHS_WIDTH) - 12.0
+    let height = 80.0
+    let bottom = double(top) + height
+    let step = (right - left) / double(POINTS - 1)
+
+    image.color(210ub, 215ub, 225ub)
+    image.text(left, double(top) - 8.0, 10.0, title)
+    image.text(right, double(top) - 8.0, 10.0, now, Raster.Anchor.RIGHT)
+
+    // Lines at nothing, a half and all of it.
+    image.stroke(1.0)
+    image.color(50ub, 58ub, 78ub)
+
+    for i in 0::2 do
+        let y = bottom - height * double(i) / 2.0
+
+        image.line(left, y, right, y)
+    od
+
+    image.stroke(2.0)
+    image.color(color.red, color.green, color.blue)
+
+    for i in 1..parts.count do
+        let x = right - step * double(parts.count - 1 - i)
+
+        image.line(x - step, bottom - height * parts[i - 1], x, bottom - height * parts[i])
+    od
+si

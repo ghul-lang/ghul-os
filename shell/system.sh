@@ -39,7 +39,8 @@ cp "$root"/services/{files/files,console/terminal,display/display,display/keys}.
 # Add the libraries for images and windows, so that a line can show an image and a program can open a window. `options`
 # has the compiler's arguments for them.
 read_manifest "$root/windows"
-options=() folders=()
+# A program that has to do something differently on this system can use @IF.ghul_os().
+options=(--define ghul_os) folders=()
 for ((i = 0; i < ${#fetched_libraries[@]}; i++)); do
     value="${fetched_libraries[i + 1]:-}"
     case "${fetched_libraries[i]}" in

@@ -1,0 +1,36 @@
+// Asks the machine how busy it is.
+use default
+
+/// Asks ghūl OS.
+@IF.ghul_os()
+read_machine() -> READING is
+    let totals = Totals.read()
+
+    return READING(long(totals.uptime), long(totals.idle), long(totals.memory) / 0x10_0000L, long(totals.free_memory) / 0x10_0000L)
+si
+
+/// Asks Linux, which has this in files.
+@IF.not.ghul_os()
+read_machine() -> READING is
+    // The line for all the processors says how long they spent on each kind of work, in hundredths of a second. The fourth
+    // and fifth are for doing nothing and for waiting for a disk.
+    let times =
+        IO.File.read_all_lines("/proc/stat")[0].split([' '])
+        |> filter(part => part.length > 0)
+        |> skip(1)
+        |> map(part => long.parse(part) * 10L)
+        |> ARRAY()
+
+    let sizes = IO.File.read_all_lines("/proc/meminfo")
+
+    // The first eight are all the time there is. The others are parts of the first two.
+    return READING(times |> take(8) |> sum(), times[3] + times[4], megabytes(sizes, "MemTotal:"), megabytes(sizes, "MemAvailable:"))
+si
+
+// Returns the size on the line that starts with `name`. The file has it in kilobytes.
+@IF.not.ghul_os()
+megabytes(lines: string[], name: string) -> long is
+    let line = lines |> find(l => l.starts_with(name)) ?? "{name} 0 kB"
+
+    return long.parse(line.substring(name.length).trim().split([' '])[0]) / 1024L
+si
