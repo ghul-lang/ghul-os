@@ -16,12 +16,14 @@
 # - console: programs write and read through the console service. One of them was built with different versions of its
 #   types
 # - volume: the format of the files on a disk, on Linux
+# - examples: what the programs in examples/ draw, on Linux
 # - bigint: arithmetic with large whole numbers, on Linux
 # - memory: how the kernel reads the firmware's map of the memory, on Linux
 # - fonts: the fonts for the screen, on Linux
 # - files: the disk and file services. The machine starts twice with the same disk, which is then checked on Linux
 # - starts: programs start others from a file
 # - shares: programs share memory, and what happens to it when each one ends
+# - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type, on Linux
@@ -145,7 +147,7 @@ check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= restart=60 limit=0 memory= additions=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == memory ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
@@ -217,6 +219,8 @@ check() {
                  mapfile -t expected < "$here/tests/screen/expected" ;;
         shares)  file="$here/tests/kernels/shares"; run="$here/tests/shares"
                  mapfile -t expected < "$here/tests/shares/expected" ;;
+        slices)  file="$here/tests/kernels/slices"; run="$here/tests/slices"
+                 expected=('kernel: the process is waiting' 'process terminated: it used more CPU time than its limit' 'kernel: works') ;;
         shown)   file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/shown"; type="$here/tests/shown/typed"
                  mapfile -t expected < "$here/tests/shown/expected" ;;
         windows) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/windows"; type="$here/tests/windows/typed"
@@ -360,7 +364,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume hello damaged several messages console files starts shares assigns image screen shown windows pictures additions system pc pc-fault usb keys hangs shell shell-source edit library calls links)
+    names=(projects format bigint memory fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows pictures additions system pc pc-fault usb keys hangs shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

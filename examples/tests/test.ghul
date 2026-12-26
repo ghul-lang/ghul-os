@@ -1,0 +1,83 @@
+// Tests what the examples draw, and how the order form behaves. They run on Linux, without a display: use examples/test.sh.
+use default
+use Gui
+use Gui.Event
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        write_line("failed: {what}")
+        exit(1)
+    fi
+si
+
+is_dark(image: Raster.IMAGE, x: int, y: int) -> bool is
+    let (red, green, blue) = image.pixel(x, y)
+
+    int(red) + int(green) + int(blue) < 300
+si
+
+clock() is
+    let image = Raster.IMAGE(SIZE, SIZE)
+
+    draw_clock(image, 3, 0, 30)
+    check("the hour hand is at 3", is_dark(image, 170, 130) /\ !is_dark(image, 90, 130))
+    check("the minute hand is at 12", is_dark(image, 133, 60) /\ !is_dark(image, 130, 200))
+
+    let red = image.pixel(130, 215)
+
+    check("the second hand is at 6", red.red > 150ub /\ red.green < 150ub)
+
+    draw_clock(image, 15, 0, 30)
+    check("the hour hand goes around twice a day", is_dark(image, 170, 130))
+si
+
+pendulums() is
+    drawn(frame: int) -> ubyte[] is
+        let image = Raster.IMAGE(WIDTH, HEIGHT)
+
+        draw_pendulums(image, frame)
+        image.rgb()
+    si
+
+    let start = drawn(0)
+
+    check("the pendulums move", !(start |> matches(drawn(5))))
+    check("they are together again after a minute", start |> matches(drawn(FRAMES_PER_SECOND * 60)))
+    check("they aren't before that", !(start |> matches(drawn(FRAMES_PER_SECOND * 30))))
+si
+
+matches(a: ubyte[], b: ubyte[]) -> bool => a.count == b.count /\ 0..a.count |> all(i => a[i] == b[i])
+
+click(x: int, y: int) -> LIST[Event] => LIST[Event]([Event.POINTER_DOWN(x, y, 1), Event.POINTER_UP(x, y, 1)])
+
+typed(text: string) -> LIST[Event] =>
+    LIST[Event](text |> map(c => Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, c, false, false, false))))
+
+// Runs the form with some events, and returns the text below its buttons.
+ordered(events: LIST[Event]) -> string is
+    let order = ORDER(SCRIPTED_WINDOW(340, 230, events))
+
+    order.form.run()
+    order.result.text
+si
+
+order_form() is
+    let name = click(200, 28)
+    let order = click(70, 150)
+    // Where the question's Yes and No are. It is as wide as its text, but its middle is always the window's.
+    let yes = click(120, 131), no = click(220, 131)
+
+    let filled = LIST[Event](name ++ typed("Ali") ++ click(160, 66) ++ typed("2x"))
+
+    check("it asks first", ordered(LIST[Event](filled ++ order ++ yes)) =~ "Thank you, Ali: 12 pizzas")
+    check("the answer can be no", ordered(LIST[Event](filled ++ order ++ no)) =~ "Nothing ordered")
+    check("it needs a name", ordered(LIST[Event](order ++ yes)) =~ "")
+    check("a number has two digits at most", ORDER.is_count("12") /\ ORDER.is_count("") /\ !ORDER.is_count("123") /\ !ORDER.is_count("1a"))
+si
+
+entry() is
+    clock()
+    pendulums()
+    order_form()
+    write_line("the examples work")
+si

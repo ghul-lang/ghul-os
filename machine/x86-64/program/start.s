@@ -7,6 +7,7 @@ _start:
     and     $-16, %rsp
     mov     %rsp, stack_high(%rip)
     call    program_start
+    call    program_prepares
     call    "$ghul_entry"
     mov     %eax, %ebx
 finish:
@@ -72,6 +73,11 @@ address machine_throw_null_reference, null_reference_used
 "$ghul_host_\name":
     jmp     host_\name
 .endr
+
+# Does nothing. windows/opens.ghul has one that prepares ghul-gui.
+.weak program_prepares
+program_prepares:
+    ret
 
 # Returns 0, as this process can't show pictures. library/shows.ghul has one that can.
 .weak program_shows_picture

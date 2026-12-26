@@ -192,9 +192,11 @@ The shell gives the display to the programs in `tools/`, but not to the lines th
 
 ## windows
 
-[ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. To use it in a program on the
-system, add `windows/windows.ghul` to your sources, define `without_x11` in the manifest, and call `Windows.use_display()` before you open a
-window. The process needs the service `display`. `tests/windows` is an example.
+[ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. A program that you start with `run`
+can use it, and so can the programs in `examples/`. They have the same source as on Linux.
+
+To build a program with windows yourself, add the `.ghul` files in `windows/` to your sources, and define `without_x11` in the manifest. The code
+that runs before your program then makes `open_window` use the display. The process needs the service `display`. `tests/windows` is an example.
 
 Each window is a view of its own, in the middle of the screen. Press Alt-F4 to close it.
 
