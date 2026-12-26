@@ -355,8 +355,8 @@ check() {
 }
 export -f check
 
-# The tests keep what they compile in out/objects (see compile_object in tools.sh). Delete what wasn't used for two days.
-[[ ! -d "$here/out/objects" ]] || find "$here/out/objects" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} +
+# The tests keep what they compile in out/kept (see keep_built in tools.sh). Delete what wasn't used for two days.
+[[ ! -d "$here/out/kept" ]] || find "$here/out/kept" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {} +
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
