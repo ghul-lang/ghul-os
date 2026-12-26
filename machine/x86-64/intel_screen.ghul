@@ -1,0 +1,253 @@
+// Sets the size of the screen on one kind of graphics card: the Intel HD Graphics 6000, with a monitor on its third
+// output (DDI C). The firmware of a PC with this card might not have the monitor's own size. The names and numbers of the
+// registers, and the order to change them in, are those of Linux's driver for the card.
+//
+// Everything that is changed is read first, so that the firmware's size can be set again in the same way.
+namespace Machine.X86_64.Intel is
+    use Collections.LIST
+
+    /// The card's registers, and what is needed to use them. A test has its own.
+    trait Card is
+        /// Reads the register at an offset.
+        get(at: int) -> word;
+
+        /// Changes the register at an offset.
+        `set(at: int, value: word);
+
+        /// Waits for at least this long.
+        wait(microseconds: int);
+
+        /// Adds a line to the log.
+        say(text: string);
+    si
+
+    // The registers. The clock that the pixels come from, which clock the output uses, and which output's clock the pipe
+    // uses. The pipe makes the signal, from what the plane reads from memory.
+    PLL: int => 0x46040
+    OUTPUT_CLOCK: int => 0x46108
+    PIPE_CLOCK: int => 0x46140
+    OUTPUT: int => 0x64200
+    FUNCTION: int => 0x60400
+    PIPE: int => 0x70008
+    FRAMES: int => 0x70040
+    OTHER_PIPES: int[] => [0x71008, 0x72008]
+    PLANE: int => 0x70180
+    PLANE_LINE: int => 0x70188
+    PLANE_ADDRESS: int => 0x7019C
+    FITTER: int => 0x68080
+    FITTER_PLACE: int => 0x68070
+    FITTER_SIZE: int => 0x68074
+
+    // What the monitor is told about the picture, and the words of two of the messages.
+    MESSAGES: int => 0x60200
+    PICTURE_MESSAGE: int => 0x60220
+    HDMI_MESSAGE: int => 0x60260
+    MESSAGE_WORDS: int => 8
+
+    // The timings, the size of the picture, a delay for interlaced pictures, and how often to repeat each pixel.
+    TIMINGS: int[] => [0x60000, 0x60004, 0x60008, 0x6000C, 0x60010, 0x60014, 0x60028, 0x6002C, 0x6001C]
+
+    // How the pipe rounds colors, the sums that change their range, and how much to read ahead.
+    COLORS: int[] => [
+        0x70030, 0x49028, 0x49030, 0x49034, 0x49038, 0x49010, 0x49014, 0x49018, 0x4901C, 0x49020, 0x49024, 0x49040, 0x49044, 0x49048,
+        0x45100, 0x45270]
+
+    // Bits: something is on, the pipe is still running, and the output has stopped.
+    ON: word => 0x8000_0000w
+    IS_RUNNING: word => 0x4000_0000w
+    HAS_STOPPED: word => 0x80w
+
+    // What the two clock registers have when they don't use a clock.
+    NO_OUTPUT_CLOCK: word => 0xE000_0000w
+
+    /// A size of the screen, and what the registers have for it.
+    ///
+    /// - line: how many bytes there are from the start of one line of pixels to the start of the next
+    /// - values: what each register has. One that isn't there has 0
+    class MODE(width: int public, height: int public, line: int public, values: Collections.MAP[int, word]) is
+        /// What a register has.
+        get(at: int) -> word => if values.contains_key(at) then values[at] else 0w fi
+    si
+
+    // The registers that two sizes have the same values in: which output the signal is for, 8 bits for each color, with
+    // positive sync, and sums that turn 0 to 255 into 16 to 235, which is what monitors expect at these sizes.
+    _mode(width: int, height: int, own: (at: int, value: word)[]) -> MODE is
+        let values = Collections.MAP[int, word]()
+        let shared = [
+            (at = OUTPUT_CLOCK, value = 0x8000_0000w), (at = PIPE_CLOCK, value = 0x6000_0000w), (at = OUTPUT, value = ON), (at = PIPE, value = ON),
+            (at = FUNCTION, value = 0xA003_0000w), (at = PLANE, value = 0x9900_0000w), (at = PLANE_LINE, value = word(width * 4)),
+            (at = PICTURE_MESSAGE, value = 0x000D_0282w),
+            (at = 0x49010, value = 0x0DB0_0000w), (at = 0x49018, value = 0x0DB0w), (at = 0x49024, value = 0x0DB0_0000w),
+            (at = 0x49040, value = 0x100w), (at = 0x49044, value = 0x100w), (at = 0x49048, value = 0x100w),
+            (at = 0x45100, value = 0x78_7838w)]
+
+        for (at, value) in shared do
+            values[at] = value
+        od
+
+        for (at, value) in own do
+            values[at] = value
+        od
+
+        MODE(width, height, width * 4, values)
+    si
+
+    /// 3840 by 2160 pixels, 30 times a second. The card can't send that many any faster over HDMI.
+    LARGE: MODE => _mode(3840, 2160, [
+        (at = PLL, value = 0xB016_0214w),
+        (at = 0x60000, value = 0x112F_0EFFw), (at = 0x60004, value = 0x112F_0EFFw), (at = 0x60008, value = 0x1007_0FAFw),
+        (at = 0x6000C, value = 0x08C9_086Fw), (at = 0x60010, value = 0x08C9_086Fw), (at = 0x60014, value = 0x0881_0877w),
+        (at = 0x6001C, value = 0x0EFF_086Fw), (at = 0x45270, value = 0x0041_0077w),
+        (at = PICTURE_MESSAGE + 4, value = 0x0428_1231w),
+        (at = HDMI_MESSAGE, value = 0x0005_0181w), (at = HDMI_MESSAGE + 4, value = 0x000C_0349w), (at = HDMI_MESSAGE + 8, value = 0x0120w),
+        (at = MESSAGES, value = 0x1_1100w)])
+
+    /// 1920 by 1080 pixels, 60 times a second.
+    MEDIUM: MODE => _mode(1920, 1080, [
+        (at = PLL, value = 0xB016_0414w),
+        (at = 0x60000, value = 0x0897_077Fw), (at = 0x60004, value = 0x0897_077Fw), (at = 0x60008, value = 0x0803_07D7w),
+        (at = 0x6000C, value = 0x0464_0437w), (at = 0x60010, value = 0x0464_0437w), (at = 0x60014, value = 0x0440_043Bw),
+        (at = 0x6001C, value = 0x077F_0437w), (at = 0x45270, value = 0x0021_0077w),
+        (at = PICTURE_MESSAGE + 4, value = 0x0428_1221w), (at = PICTURE_MESSAGE + 8, value = 0x10w),
+        (at = MESSAGES, value = 0x1_1000w)])
+
+    /// Changes the size of the screen.
+    class OUTPUT_C(card: Card) is
+        /// Returns why this can't change the size, or null if it can. It only can if the firmware uses the output, the pipe
+        /// and the clock that the sizes above are for, and nothing else.
+        problem() -> string? is
+            if card.get(OUTPUT_CLOCK) != 0x8000_0000w \/ card.get(PLL) & 0xB000_0000w != 0xB000_0000w then
+                "the output doesn't use the first clock"
+            elif card.get(PIPE_CLOCK) != 0x6000_0000w \/ card.get(FUNCTION) & 0xF000_0000w != 0xA000_0000w then
+                "the first pipe isn't for the third output"
+            elif card.get(PIPE) & (ON | IS_RUNNING) != ON | IS_RUNNING \/ card.get(OUTPUT) & ON == 0w \/ card.get(PLANE) & ON == 0w then
+                "the output is off"
+            elif OTHER_PIPES |> Ghul.Pipes.any(at => card.get(at) & ON != 0w) then
+                "another output is on"
+            else
+                null
+            fi
+        si
+
+        /// Returns the size that is set now, so that it can be set again.
+        read() -> MODE is
+            let values = Collections.MAP[int, word]()
+            let size = card.get(0x6001C)
+
+            for at in [PLL, OUTPUT_CLOCK, PIPE_CLOCK, OUTPUT, FUNCTION, PIPE, PLANE, PLANE_LINE, PLANE_ADDRESS, FITTER, FITTER_PLACE, FITTER_SIZE, MESSAGES] do
+                values[at] = card.get(at)
+            od
+
+            for at in TIMINGS do values[at] = card.get(at) od
+            for at in COLORS do values[at] = card.get(at) od
+
+            for i in 0..MESSAGE_WORDS do
+                values[PICTURE_MESSAGE + i * 4] = card.get(PICTURE_MESSAGE + i * 4)
+                values[HDMI_MESSAGE + i * 4] = card.get(HDMI_MESSAGE + i * 4)
+            od
+
+            MODE(int(size >> 16) + 1, int(size & 0xFFFFw) + 1, int(card.get(PLANE_LINE)), values)
+        si
+
+        /// Shows the picture at another address of the card's own, at the same size.
+        show(address: word) is card.`set(PLANE_ADDRESS, address) si
+
+        /// Sets a size, and returns whether the card then sends pictures. That doesn't mean that the monitor shows them.
+        ///
+        /// - address: the card's own address of the picture
+        change(mode: MODE, address: word) -> bool is
+            // Turn it on again even if something didn't stop in time, because it is off by then in any case.
+            let has_stopped = _turn_off()
+
+            _turn_on(mode, address)
+
+            let before = card.get(FRAMES)
+
+            card.wait(100_000)
+
+            let after = card.get(FRAMES)
+
+            card.say("frames {before} to {after}")
+            has_stopped /\ after != before
+        si
+
+        _set(at: int, value: word) is
+            card.say("set {at:X} {value:X}")
+            card.`set(at, value)
+        si
+
+        // Waits until bits of a register have a value, and returns whether they did in time.
+        _until(what: string, at: int, bits: word, value: word, milliseconds: int) -> bool is
+            for i in 0..milliseconds * 10 do
+                if card.get(at) & bits == value then
+                    return true
+                fi
+
+                card.wait(100)
+            od
+
+            card.say("{what} in time")
+            false
+        si
+
+        _turn_off() -> bool is
+            _set(PLANE, card.get(PLANE) & \ON)
+            _set(PLANE_ADDRESS, 0w)
+            _set(PIPE, card.get(PIPE) & \(ON | IS_RUNNING))
+
+            let pipe_stopped = _until("the pipe didn't stop", PIPE, IS_RUNNING, 0w, 100)
+
+            _set(FUNCTION, card.get(FUNCTION) & 0x00FF_FFFFw & \0x700_0000w)
+            _set(FITTER, 0w)
+            _set(FITTER_PLACE, 0w)
+            _set(FITTER_SIZE, 0w)
+            _set(MESSAGES, 0w)
+            _set(PIPE_CLOCK, 0w)
+            _set(OUTPUT, card.get(OUTPUT) & \ON)
+
+            let output_stopped = _until("the output didn't stop", OUTPUT, HAS_STOPPED, HAS_STOPPED, 10)
+
+            _set(OUTPUT_CLOCK, NO_OUTPUT_CLOCK)
+            _set(PLL, card.get(PLL) & \ON)
+            card.wait(20)
+
+            pipe_stopped /\ output_stopped
+        si
+
+        _turn_on(mode: MODE, address: word) is
+            _set(PLL, mode.get(PLL))
+            card.wait(50)
+            _set(OUTPUT_CLOCK, mode.get(OUTPUT_CLOCK))
+            _set(PIPE_CLOCK, mode.get(PIPE_CLOCK))
+
+            // The messages have to be ready before the pipe uses them.
+            for i in 0..MESSAGE_WORDS do
+                _set(PICTURE_MESSAGE + i * 4, mode.get(PICTURE_MESSAGE + i * 4))
+                _set(HDMI_MESSAGE + i * 4, mode.get(HDMI_MESSAGE + i * 4))
+            od
+
+            _set(MESSAGES, mode.get(MESSAGES))
+
+            for at in TIMINGS do _set(at, mode.get(at)) od
+
+            _set(PIPE, mode.get(PIPE) & \(ON | IS_RUNNING))
+
+            for at in COLORS do _set(at, mode.get(at)) od
+
+            // Writing the size makes the card use all three.
+            _set(FITTER, mode.get(FITTER))
+            _set(FITTER_PLACE, mode.get(FITTER_PLACE))
+            _set(FITTER_SIZE, mode.get(FITTER_SIZE))
+
+            _set(FUNCTION, mode.get(FUNCTION))
+            _set(PIPE, mode.get(PIPE) & \IS_RUNNING | ON)
+            _set(OUTPUT, mode.get(OUTPUT) & \HAS_STOPPED | ON)
+            card.wait(600)
+
+            // Writing the address makes the card use all three.
+            _set(PLANE_LINE, mode.get(PLANE_LINE))
+            _set(PLANE, mode.get(PLANE))
+            _set(PLANE_ADDRESS, address)
+        si
+    si
+si
