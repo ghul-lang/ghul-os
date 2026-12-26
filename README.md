@@ -150,6 +150,17 @@ The monitor shows how busy the processor is, and how much memory is in use.
 You can drag the window by its title bar. To close it, click the button at the right of the title bar or press Alt-F4. To see how
 one works, open its source in the editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
 
+`run` waits until the program ends. To keep a program open while you do something else, use `start` instead:
+
+```ghul
+start("examples/clock")
+start("examples/pendulums")
+```
+
+When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
+
+`started()` lists the programs that are running, with their numbers, and `stop(1)` ends the first one.
+
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
 
 ### Rosetta Code programs

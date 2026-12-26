@@ -1,0 +1,154 @@
+// The programs that run beside the shell, after a call such as `start("examples/clock")`.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use IO.Std.write_line
+    use Messages.SERVICE
+
+    /// A program that `start` started.
+    ///
+    /// - number: the number that `stop` takes
+    /// - path: its file or directory, as it was given to `start`
+    class STARTED(number: int public, path: string public, process: Processes.PROCESS public) is
+        /// Whether `stop` ended it, so that the shell doesn't report how it ended.
+        was_stopped: bool public
+
+        /// Completes when the program has ended and its files are removed.
+        is_over: Future? public
+    si
+
+    /// Keeps the programs that are running beside the shell.
+    ///
+    /// - files: the shell's own files
+    /// - directory: where to make a directory for each program. Nothing else can use it
+    /// - output: shows what the programs write
+    class STARTED_PROGRAMS(files: FileSystems.Directory, directory: string, output: BESIDE_OUTPUT) is
+        LIST_THEM: string static => "started"
+        STOP: string static => "stop"
+
+        _programs: LIST[STARTED]
+        _last: int
+
+        init(..) is _programs = LIST[STARTED]() si
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ LIST_THEM \/ call.name =~ STOP
+
+        run(call: CALL) -> Future is
+            if call.name =~ STOP then
+                await _stop(call)
+            elif call.arguments.count > 0 then
+                write_line("{LIST_THEM} doesn't take arguments")
+            elif _programs.count == 0 then
+                write_line("no programs are running")
+            else
+                for program in _programs do
+                    write_line("{program.number}: {program.path}")
+                od
+            fi
+        si
+
+        _stop(call: CALL) -> Future is
+            let number mut = 0
+
+            if call.arguments.count != 1 \/ !int.try_parse(call.arguments[0], number ref) then
+                write_line("{STOP} needs a program's number")
+                return
+            fi
+
+            let found = _programs |> Ghul.Pipes.find(p => p.number == number)
+
+            if !found? then
+                write_line("{STOP} can't find program {number}")
+                return
+            fi
+
+            await _end(found)
+        si
+
+        _end(program: STARTED) -> Future is
+            program.was_stopped = true
+            program.process.terminate()
+
+            if let over = program.is_over then
+                await over
+            fi
+        si
+
+        /// Ends all of the programs, and waits until they have ended.
+        stop_all() -> Future is
+            for program in LIST[STARTED](_programs) do
+                await _end(program)
+            od
+        si
+
+        /// Makes an empty directory for the next program, and returns its path.
+        next_directory() -> Future[string] is
+            // There can be some left from before the system was turned off.
+            if _programs.count == 0 then
+                await remove_all(files, directory)
+                let _ = await files.make_directory(directory)
+            fi
+
+            _last = _last + 1
+
+            let path = _directory_of(_last)
+
+            let _ = await files.make_directory(path)
+
+            return path
+        si
+
+        _directory_of(number: int) -> string => "{directory}/{number}"
+
+        /// Whether any programs are running.
+        is_any: bool => _programs.count > 0
+
+        /// Returns the console service for the program that `next_directory` was called for last.
+        console_for_next() -> SERVICE => output.service_for(_last)
+
+        /// Keeps a program that was started, with the directory that `next_directory` returned last.
+        add(path: string, process: Processes.PROCESS) is
+            let program = STARTED(_last, path, process)
+
+            _programs.add(program)
+            write_line("{program.number}: {path}")
+            program.is_over = _watch(program)
+        si
+
+        _watch(program: STARTED) -> Future is
+            let problem = TOOLS.problem_of(await program.process.wait())
+
+            await output.finish(program.number)
+            await remove_all(files, _directory_of(program.number))
+            _programs.remove(program)
+
+            if problem? /\ !program.was_stopped then
+                output.write_line("{program.number}: {program.path} {problem}")
+            fi
+        si
+    si
+
+    /// Removes a directory and everything in it, if it exists.
+    remove_all(files: FileSystems.Directory, path: string) -> Future is
+        do
+            let some = await files.list(path, "")
+
+            if !some? \/ some!.count == 0 then
+                break
+            fi
+
+            for entry in some! do
+                if entry.is_directory then
+                    await remove_all(files, "{path}/{entry.name}")
+                elif let failed: Result.ERROR[int, Error] = await files.remove("{path}/{entry.name}") then
+                    return
+                fi
+            od
+        od
+
+        let _ = await files.remove(path)
+    si
+si

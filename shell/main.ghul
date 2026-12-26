@@ -19,8 +19,10 @@ entry() -> Future is
     let display = if Program.handle("display") != 0w then Program.service("display") else null fi
     let tools = Shell.TOOLS(files, console, if display? then [(name = "display", service = display)] else [] fi)
     let session = Shell.SESSION_LINES(files, tools)
-    let programs = Shell.PROGRAMS(files, tools, session)
-    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files))
+    let beside = Shell.BESIDE_OUTPUT()
+    let started = Shell.STARTED_PROGRAMS(files, "system/started", beside)
+    let programs = Shell.PROGRAMS(files, tools, session, started)
+    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files), started, beside)
 
     Concurrency.detach(watch(terminal, tools, session))
 
@@ -28,7 +30,7 @@ entry() -> Future is
         let source = typing.read(session.next_number, session.chosen)
 
         if !source? then
-            return
+            break
         fi
 
         if source.trim().length == 0 then
@@ -39,7 +41,7 @@ entry() -> Future is
             let command = source.trim()
 
             if command =~ ":quit" \/ command =~ ":q" then
-                return
+                break
             fi
 
             await session.commands.run(command)
@@ -48,9 +50,12 @@ entry() -> Future is
 
         if let call = Shell.call_from(source) then
             if call.name =~ "exit" /\ call.arguments.count == 0 then
-                return
+                break
             elif programs.has(call) then
                 await programs.run(call)
+                continue
+            elif started.has(call) then
+                await started.run(call)
                 continue
             elif await tools.has(call.name) then
                 await tools.run(call)
@@ -60,4 +65,7 @@ entry() -> Future is
 
         await session.run(source)
     od
+
+    await started.stop_all()
+    IO.Std.write(beside.take())
 si
