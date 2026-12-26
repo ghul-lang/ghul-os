@@ -2,7 +2,9 @@
 # Makes a disk image with the shell, its tools, and everything that the system needs to compile what you type.
 #
 #   shell/system.sh <image> [<file>...]   puts each file or directory on the disk too: in `tools` if its name ends
-#                                         with .elf, and otherwise in the top directory. 48 MB are left free
+#                                         with .elf, and otherwise in the top directory
+#
+#   FREE   how many megabytes to leave free (default: 48)
 #
 # If the compiler isn't in $BUILT (default: out/compiler), this builds it first. That takes minutes, and 5 GB of
 # memory. To start the system afterwards:
@@ -29,6 +31,7 @@ for process in "${building[@]}"; do wait "$process"; done
 tree="$work/system"
 "$here/../compiler/tree.sh" "$tree" "$built/compiler/program.elf"
 cp "$built/compiler/server.elf" "$tree/compiler-server"
+strip "$tree/compiler" "$tree/compiler-server"
 mkdir -p "$tree"/{cells,os/shell,os/services,raster}
 cp -r "$root"/{format,connection,library} "$tree/os"
 cp "$root"/services/{files/files,console/terminal}.ghul "$tree/os/services"
@@ -94,7 +97,7 @@ done
 
 # In blocks of 4 KB, which no two files share.
 used="$(find "$work" "$built/shell/program.elf" "${others[@]}" -printf '%s\n' | awk '{ blocks += int(($1 + 4095) / 4096) + 1 } END { print blocks }')"
-"$root/files/image.sh" "$image" make $((used + 12288))
+"$root/files/image.sh" "$image" make $((used + ${FREE:-48} * 256))
 
 put start "$work/start"
 put shell "$built/shell/program.elf"

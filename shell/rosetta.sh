@@ -6,6 +6,8 @@
 # Each task has a directory with its source, the files it reads and what it writes (`run.expected`). Some also have `run.in`,
 # which is typed input, `run.session`, which is input to type yourself, or `run.args`, with an argument in each line.
 #
+#   INTEREST   only collect the tasks that ghul-rosetta-code rates at this or higher, from 1 to 5 (default: 1, for all)
+#
 # rosetta-without lists the tasks that are left out. Those are all that failed when every task was run on the system, at $COMMIT.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,6 +41,13 @@ for task in "${tasks[@]}"; do is_task["$task"]=1; done
 count=0
 for task in "${tasks[@]}"; do
     [[ -z "${without[$task]:-}" ]] || continue
+    if [[ "${INTEREST:-1}" -gt 1 ]]; then
+        # The rating of a task with several solutions is in the directory above them.
+        about="$from/tasks/$task/task.json"
+        [[ -e "$about" ]] || about="$from/tasks/${task%%/*}/task.json"
+        rating="$(sed -n 's/^ *"interest": *\([0-9]*\).*/\1/p' "$about")"
+        [[ "${rating:-0}" -ge "$INTEREST" ]] || continue
+    fi
     mkdir -p "$to/$task"
     count=$((count + 1))
 
