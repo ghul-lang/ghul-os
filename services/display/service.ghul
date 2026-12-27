@@ -28,7 +28,8 @@ namespace Displays is
     ///
     /// - client: the connection that opened it
     /// - region: the memory that its picture is in
-    /// - scale: how many times larger than usual the window's frame is
+    /// - size: how large its picture is on the screen
+    /// - scale: how many times larger than usual the window is
     class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, scale: int) is
         window: WINDOW
 
@@ -169,6 +170,11 @@ namespace Displays is
 
         // Copies part of a window's picture to an area of the screen.
         _copy(window: WINDOW, area: Area) is
+            if window.zoom == 2 then
+                _copy_doubled(window, area)
+                return
+            fi
+
             for y in area.y..area.y + area.height do
                 let from = window.pixels + word((y - window.y) * window.line) + word((area.x - window.x) * 4)
                 let to = screen.address + word(y) * word(screen.line) + word(area.x * 4)
@@ -185,19 +191,47 @@ namespace Displays is
             od
         si
 
+        // Does this for a picture whose pixels are two pixels of the screen wide and high.
+        _copy_doubled(window: WINDOW, area: Area) is
+            for y in area.y..area.y + area.height do
+                let from = window.pixels + word(window.pixel_y(y) * window.line)
+                let to = screen.address + word(y) * word(screen.line)
+                let end = area.x + area.width
+                let x mut = area.x
+
+                // The area can start or end in the middle of a pixel.
+                if (x - window.x) % 2 != 0 /\ x < end then
+                    write(to, x * 4, read[uint](from, (x - window.x) / 2 * 4))
+                    x = x + 1
+                fi
+
+                while x + 2 <= end do
+                    let pixel = word(read[uint](from, (x - window.x) / 2 * 4))
+
+                    write(to, x * 4, pixel | (pixel << 32))
+                    x = x + 2
+                od
+
+                if x < end then
+                    write(to, x * 4, read[uint](from, (x - window.x) / 2 * 4))
+                fi
+            od
+        si
+
         // Returns the view that a connection opened, or null.
         _of(client: CLIENT) -> SHOWN? => _views |> find(v => v.client == client)
 
         /// Opens a view, for the "open" operation.
         open(client: CLIENT, wanted: Wanted) -> Future[Ghul.Result[Opened, Error]] is
             let size = if wanted.is_background then Size(screen.width, screen.height) else wanted.size fi
+            let zoom = if wanted.is_background then 1 else scale_for(screen.width) fi
 
             if _of(client)? then
                 return await fail[Opened]("the connection has a view already")
             elif wanted.is_background /\ _windows.has_background then
                 return await fail[Opened]("there is a background already")
-            elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width \/ size.height > screen.height then
-                return await fail[Opened]("the screen is {screen.width} by {screen.height}")
+            elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
+                return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")
             elif _views.count == MOST_VIEWS then
                 return await fail[Opened]("there are {MOST_VIEWS} views, which is the most there can be")
             fi
@@ -208,7 +242,7 @@ namespace Displays is
                 return await fail[Opened]("there isn't enough memory for the picture")
             fi
 
-            let view = SHOWN(client, region, wanted.title, size, wanted.is_background, scale_for(screen.width))
+            let view = SHOWN(client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, scale_for(screen.width))
 
             client.on_closed = () is _close(view) si
             _views.add(view)
@@ -235,7 +269,8 @@ namespace Displays is
             fi
 
             let window = view.window
-            let part = overlap(area, Area(0, 0, window.size.width, window.size.height))
+            let zoom = window.zoom
+            let part = overlap(Area(area.x * zoom, area.y * zoom, area.width * zoom, area.height * zoom), Area(0, 0, window.size.width, window.size.height))
             let drawn = _drawn
             let is_visible mut = false
 
