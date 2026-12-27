@@ -5,6 +5,34 @@ use default
 use Explorer
 use Gui
 
+/// A line of text that shows only its end, after three dots, if there isn't room for all of it.
+class END_LABEL(x: int, y: int, width: int): Widget is
+    text: string public
+
+    super(x, y, width, 24)
+
+    init(..) is
+        text = ""
+        across = Fit.BOTH
+    si
+
+    takes_focus: bool => false
+
+    draw(image: Raster.IMAGE) is
+        let font = SANS_FONT()
+        let start mut = 0
+        let shown mut = text
+
+        while font.width_of(image, shown) > double(width) do
+            start = start + 1
+            shown = "...{text.substring(start)}"
+        od
+
+        ink(image)
+        write(image, 0.0, shown, Raster.Anchor.LEFT, font)
+    si
+si
+
 /// The explorer's window.
 ///
 /// - shell: runs programs and opens files
@@ -17,11 +45,11 @@ class EXPLORER(window: Window, folders: FOLDERS, shell: Connections.CONNECTION, 
     _path
 
     _form: Form
-    _where: Label
+    _where: END_LABEL
     _list: ListBox
     _run: Button
     _edit: Button
-    _status: Label
+    _status: END_LABEL
     _lines: LIST[LINE]
 
     init(..) is
@@ -29,14 +57,25 @@ class EXPLORER(window: Window, folders: FOLDERS, shell: Connections.CONNECTION, 
 
         _lines = LIST[LINE]()
         _form = Form(window)
-        _where = _form.add(Label(MARGIN, 12, ""))
+        // The list gets larger with the window, and the buttons stay at the bottom.
+        _where = _form.add(END_LABEL(MARGIN, 12, inside))
         _list = _form.add(ListBox(MARGIN, 44, inside, 292, [], (index: int) is _choose(index) si))
         _run = _form.add(Button(MARGIN, 348, 90, "Run", () is _ask(RUN, "starting") si))
         _edit = _form.add(Button(MARGIN + 102, 348, 90, "Edit", () is _ask(EDIT, "opening") si))
-        _form.add(Button(WIDTH - MARGIN - 90, 348, 90, "Refresh", () is _refresh() si))
-        _status = _form.add(Label(MARGIN, 384, ""))
+
+        let refresh = _form.add(Button(WIDTH - MARGIN - 90, 348, 90, "Refresh", () is _refresh() si))
+
+        _status = _form.add(END_LABEL(MARGIN, 384, inside))
+        _list.across = Fit.BOTH
+        _list.down = Fit.BOTH
+        refresh.across = Fit.END
+        _run.down = Fit.END
+        _edit.down = Fit.END
+        refresh.down = Fit.END
+        _status.down = Fit.END
         _list.on_select = (_: int) is _selected() si
         _show("")
+        _form.focus(_list)
     si
 
     run() is _form.run() si
@@ -66,7 +105,7 @@ class EXPLORER(window: Window, folders: FOLDERS, shell: Connections.CONNECTION, 
             _say("")
         fi
 
-        _where.text = _fitted("/{_path}")
+        _where.text = "/{_path}"
         _list.items = _lines |> map(line => line.text) |> LIST()
         _list.selected = max(0, (0.._lines.count |> find(i => _lines[i].name =~ name)) ?? 0)
         _set_buttons()
@@ -114,27 +153,13 @@ class EXPLORER(window: Window, folders: FOLDERS, shell: Connections.CONNECTION, 
         fi
     si
 
-    _say(text: string) is _status.text = _fitted(text) si
-
-    // Returns the text, or the end of it after three dots if the window isn't wide enough for all of it.
-    _fitted(text: string) -> string is
-        let font = SANS_FONT(), image = Raster.IMAGE(1, 1)
-        let start mut = 0
-        let result mut = text
-
-        while font.width_of(image, result) > double(WIDTH - MARGIN * 2) do
-            start = start + 1
-            result = "...{text.substring(start)}"
-        od
-
-        return result
-    si
+    _say(text: string) is _status.text = text si
 si
 
 entry(args: string[]) -> int is
     let files = FileSystems.connect(Program.service("files")).result!
     let shell = connect_shell(Program.service("shell")).result!
-    let window = open_window("Files", EXPLORER.WIDTH, EXPLORER.HEIGHT)
+    let window = open_window("Files", EXPLORER.WIDTH, EXPLORER.HEIGHT, [WindowFeature.SHARP, WindowFeature.RESIZABLE])
 
     if let failed: Ghul.Result.ERROR[Window, IO.Error] = window then
         write_line("can't open a window: {failed.error}")

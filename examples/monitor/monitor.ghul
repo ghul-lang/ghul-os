@@ -5,28 +5,41 @@
 use default
 use Gui
 
-/// Waits for a second. Returns whether the user asked to close the window before that.
-closes_within_a_second(window: Window) -> bool is
+/// Shows the graphs for a second, and draws them again if the user resizes the window. Returns whether the user hasn't asked to
+/// close it.
+shows_for_a_second(window: Window, history: HISTORY) -> bool is
     let watch = Time.Stopwatch.start_new()
+
+    show(window, history)
 
     do
         let left = 1000 - int(watch.elapsed_milliseconds)
 
         if left <= 0 then
-            return false
+            return true
         fi
 
-        if let event = window.next_event(left) /\ event =~ Event.CLOSE then
-            return true
+        if let event = window.next_event(left) then
+            case event
+            when Event.CLOSE then return false
+            when _: Event.RESIZED then show(window, history)
+            else
+            esac
         fi
     od
 
-    false
+    true
+si
+
+show(window: Window, history: HISTORY) is
+    let image = Raster.IMAGE(window.width, window.height)
+
+    draw_graphs(image, history, window.scale)
+    window.present(image)
 si
 
 entry(args: string[]) is
-    let window = use open_window("Monitor", GRAPHS_WIDTH, GRAPHS_HEIGHT)!
-    let image = Raster.IMAGE(GRAPHS_WIDTH, GRAPHS_HEIGHT)
+    let window = use open_window("Monitor", GRAPHS_WIDTH, GRAPHS_HEIGHT, [WindowFeature.SHARP, WindowFeature.RESIZABLE])!
     let history = HISTORY()
 
     if args.count > 0 then
@@ -34,21 +47,18 @@ entry(args: string[]) is
             history.add(made_up(i))
         od
 
-        draw_graphs(image, history)
-        window.present(image)
+        show(window, history)
         write_line("showing {args[0]} seconds")
 
-        while !(window.next_event() =~ Event.CLOSE) do od
+        while shows_for_a_second(window, history) do od
 
         return
     fi
 
     do
         history.add(read_machine())
-        draw_graphs(image, history)
-        window.present(image)
 
-        if closes_within_a_second(window) then
+        if !shows_for_a_second(window, history) then
             break
         fi
     od
