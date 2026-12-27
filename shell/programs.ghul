@@ -87,9 +87,10 @@ namespace Shell is
 
     /// A program that was compiled.
     ///
+    /// - path: the path of its source, from the top directory
     /// - directory: the directory of its source, which it can use
     /// - is_quick: whether the first cell has to load it. Otherwise it is an executable of its own
-    class READY(directory: string public, is_quick: bool public);
+    class READY(path: string public, directory: string public, is_quick: bool public);
 
     /// Handles calls such as `run("hello.ghul", "an argument")`. Compiles the file, or all the source files in a
     /// directory and the directories below it, and then runs the program. The program starts in the directory of the
@@ -100,7 +101,10 @@ namespace Shell is
     ///
     /// - session: has the compiler that stays running
     /// - started: keeps the programs that `start` starts
-    class PROGRAMS(files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES, started: STARTED_PROGRAMS) is
+    /// - search_path: finds the programs that aren't in the current directory
+    class PROGRAMS(
+        files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES, started: STARTED_PROGRAMS, search_path: SEARCH_PATH
+    ) is
         RUN: string static => "run"
 
         /// Does the same as `RUN`, but the first argument is a file that the program reads as its input.
@@ -188,7 +192,7 @@ namespace Shell is
                     return "needs the input's file and the program's"
                 fi
 
-                case await FileSystems.read_all(files, given[0], MOST_BYTES)
+                case await FileSystems.read_all(files, path_of(given[0]), MOST_BYTES)
                 when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the input: {failed.error}"
                 when ok: Result.OK[LIST[ubyte], Error] then _input.use_text(Encoding.utf8.get_string(ok.value |> ARRAY()))
                 esac
@@ -251,8 +255,7 @@ namespace Shell is
                 return "needs the program's file or directory"
             fi
 
-            let path = given[0]
-            let prepared = await _prepare(path)
+            let prepared = await _prepare(given[0])
 
             if let failed: Result.ERROR[READY, string] = prepared then
                 return failed.error
@@ -290,7 +293,7 @@ namespace Shell is
                 return failed.error.why
             fi
 
-            started.add(path.trim_end(['/']), process!)
+            started.add(ready.path, process!)
 
             return null
         si
@@ -314,11 +317,12 @@ namespace Shell is
 
         // Compiles a program from its file or directory. If that goes wrong, the result has the reason.
         _prepare(given: string) -> Future[Result[READY, string]] is
-            let path = given.trim_end(['/'])
+            let path = await search_path.find(given)
+            let shown = given.trim_end(['/'])
             let entry = await files.about(path)
 
             if !entry? then
-                return Result.ERROR("can't find {path}")
+                return Result.ERROR("can't find {shown}")
             fi
 
             let end = path.last_index_of('/')
@@ -327,7 +331,7 @@ namespace Shell is
 
             if entry!.is_directory then
                 if let why = await _find(directory, "", names) then
-                    return Result.ERROR("can't use {path}: {why}")
+                    return Result.ERROR("can't use {shown}: {why}")
                 fi
             elif path.ends_with(".ghul") then
                 names.add(path.substring(end + 1))
@@ -336,7 +340,7 @@ namespace Shell is
             fi
 
             if names.count == 0 then
-                return Result.ERROR("found no .ghul files in {path}")
+                return Result.ERROR("found no .ghul files in {shown}")
             fi
 
             if let why = await _copy(directory, names) then
@@ -362,7 +366,7 @@ namespace Shell is
                 return Result.ERROR(why)
             fi
 
-            return Result.OK(READY(directory, quick?))
+            return Result.OK(READY(path, directory, quick?))
         si
 
         _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi

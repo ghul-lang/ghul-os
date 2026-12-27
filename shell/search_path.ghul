@@ -1,0 +1,74 @@
+// The directories where `run` and `start` look for a program that isn't in the current directory. So `run("clock")` finds
+// `examples/clock` from anywhere.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use IO.Std.write_line
+
+    /// Finds programs, and handles the call `search_path()`. That call lists the directories, or replaces them with
+    /// those that you name.
+    class SEARCH_PATH(files: FileSystems.Directory) is
+        CALL_NAME: string static => "search_path"
+
+        // The paths of the directories, from the top one, in the order to look in them. One of these doesn't have to
+        // exist: `saved` is only there if the machine has a disk or a stick for it.
+        _directories: LIST[string]
+
+        init(..) is
+            _directories = LIST[string](["saved", "examples"])
+        si
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ CALL_NAME
+
+        run(call: CALL) -> Future is
+            if call.arguments.count == 0 then
+                _directories |> Ghul.Pipes.each(path => write_line("/{path}"))
+                return
+            fi
+
+            for typed in call.arguments do
+                if !await _is_directory(path_of(typed)) then
+                    write_line("{CALL_NAME} can't find the directory {typed}")
+                    return
+                fi
+            od
+
+            _directories = call.arguments |> Ghul.Pipes.map(typed => path_of(typed)) |> LIST()
+        si
+
+        /// Returns the path, from the top directory, of what was typed as a program. That is in the current directory if
+        /// it exists there or doesn't exist anywhere.
+        find(typed: string) -> Future[string] is
+            for path in places(typed) do
+                if (await files.about(path))? then
+                    return path
+                fi
+            od
+
+            return path_of(typed)
+        si
+
+        /// Returns the paths that a program's path can stand for, in the order to try them. A path that starts with /
+        /// or a dot only stands for one.
+        places(typed: string) -> LIST[string] is
+            let result = LIST[string]([path_of(typed)])
+
+            if !typed.starts_with("/") /\ !typed.starts_with(".") then
+                for directory in _directories do
+                    result.add("{directory}/{typed}".trim(['/']))
+                od
+            fi
+
+            return result
+        si
+
+        _is_directory(path: string) -> Future[bool] is
+            let entry = await files.about(path)
+
+            return if let ok: Result.OK[FileSystems.Entry, Error] = entry then ok.value.is_directory else false fi
+        si
+    si
+si

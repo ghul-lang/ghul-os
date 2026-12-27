@@ -197,7 +197,7 @@ namespace Shell is
         // Asks the analyser about some text. The text can use everything that the session has.
         _ask(request: CELL_REQUEST, question: string, kind: string) -> Future[string?] is
             if !_sources.contains_key(START) then
-                case await read_file("{_path(START)}.ghul")
+                case await _read("{_path(START)}.ghul")
                 when ok: Result.OK[string, string] then _sources[START] = ok.value
                 when failed: Result.ERROR[string, string] then return null
                 esac
@@ -218,14 +218,16 @@ namespace Shell is
             return await _analyser.ask(question, kind)
         si
 
-        read_file(path: string) -> Future[Result[string, string]] is
+        read_file(path: string) -> Future[Result[string, string]] => _read(path_of(path))
+
+        write_file(path: string, text: string) -> Future[string?] => _write(path_of(path), text)
+
+        _read(path: string) -> Future[Result[string, string]] is
             return case await FileSystems.read_all(files, path, 0x10_0000)
             when ok: Result.OK[LIST[ubyte], Error] then Result.OK(Encoding.utf8.get_string(ok.value |> ARRAY()))
             when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("{failed.error}")
             esac
         si
-
-        write_file(path: string, text: string) -> Future[string?] => _write(path, text)
 
         // Runs source as the cell with that number. Shows its value, or what went wrong.
         _run_as(number: int, source: string) -> Future[CellOutcome] is
@@ -280,7 +282,7 @@ namespace Shell is
                 return (status = CellStatus.INTERRUPTED, problem = null)
             fi
 
-            let ran = await _process.run(Steps.Step(_path(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi))
+            let ran = await _process.run(Steps.Step(_path(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory))
             let undone = if _is_interrupted then CellStatus.INTERRUPTED else CellStatus.THREW fi
 
             case ran
@@ -290,6 +292,8 @@ namespace Shell is
 
                 return (status = undone, problem = null)
             when ok: Result.OK[Steps.Outcome, string] then
+                current_directory = ok.value.directory
+
                 if !ok.value.is_kept then
                     _show(source, request, CELL_REPLY(compiled.diagnostics, null))
 
@@ -409,7 +413,7 @@ namespace Shell is
         // - is_one: whether all the other sources are one cell, which gets `name` as its namespace
         _write_arguments(address: word, earlier: int, name: string, is_one: bool, sources: Collections.Iterable[string]) -> Future[string?] is
             if !_libraries? then
-                case await read_file("{SYSTEM}/{LIBRARIES}")
+                case await _read("{SYSTEM}/{LIBRARIES}")
                 when failed: Result.ERROR[string, string] then return failed.error
                 when ok: Result.OK[string, string] then _libraries = ok.value
                 esac
@@ -466,7 +470,7 @@ namespace Shell is
 
             // The compiler accepts a cell without an entry point, but not a program. A cell also evaluates the value of
             // its last line, to show it.
-            let report = await read_file("{_path(name)}.cells.json")
+            let report = await _read("{_path(name)}.cells.json")
             let code = await FileSystems.read_all(files, _path(name), MOST_CODE)
             let is_usable = report? /\ !CELL_REPORT.has_value(report!) /\ code? /\ Encoding.utf8.get_string(code! |> ARRAY()).contains(ENTRY)
 
