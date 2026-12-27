@@ -23,6 +23,7 @@
 #   quality <crf>          the quality of the result, for x264. A lower number is better (default: 21)
 #   poster <frame>         a frame of the result to save as a picture
 #   caption <text>         show the text in the subtitles until the next caption. Without a text, this ends the one before
+#   card <seconds> <file>  show an SVG picture for that long. The file is relative to the list
 #   fast                   the next part is a fast-forward, so write its speed in the corner of the picture
 #
 # A line that starts with # is a comment.
@@ -63,6 +64,16 @@ while read -r first rest; do
         quality) quality="$rest"; continue ;;
         caption) end_caption; caption="$rest"; caption_start=$total; continue ;;
         fast) fast=1; continue ;;
+        card)
+            read -r seconds file <<< "$rest"
+            frames="$(awk "BEGIN { printf \"%d\", $seconds * 60 }")"
+            magick "$(dirname "$edits")/$file" -resize "${width}x$height!" "$work/card.png"
+            ffmpeg -nostdin -hide_banner -loglevel error -y -loop 1 -framerate 60 -i "$work/card.png" -frames:v "$frames" \
+                -vf "format=gbrp,setsar=1" -c:v libx264rgb -qp 0 -preset ultrafast "$work/$count.mkv"
+            echo "file '$work/$count.mkv'" >> "$work/list"
+            count=$((count + 1))
+            total=$((total + frames))
+            continue ;;
     esac
 
     read -r from to speed zoom x y zoom2 x2 y2 <<< "$rest"
