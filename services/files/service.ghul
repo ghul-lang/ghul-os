@@ -14,7 +14,7 @@ namespace FileSystems is
     SAVED: string => "saved"
 
     /// The files of one disk. A slow disk doesn't hold up the other one.
-    class DISK_FILES(volume: VOLUME public) is
+    class DISK_FILES(volume: VOLUME public, disk: Disks.REMOTE public) is
         // How long to wait after a change before saving it, in milliseconds.
         DELAY: int static => 1000
 
@@ -25,7 +25,19 @@ namespace FileSystems is
         // Whether `_save_later` is waiting to save.
         _will_save: bool
 
+        // Why the disk can't be used any more, once that is known.
+        _why_gone: string?
+
         init(..) is _waiting = QUEUE[Future[int]]() si
+
+        /// Returns why the disk can't be used any more, or null if it can.
+        why_gone() -> Future[string?] is
+            if !_why_gone? then
+                _why_gone = await disk.why_gone()
+            fi
+
+            return _why_gone
+        si
 
         /// Waits until no other operation is running. `end` lets the next one run.
         begin() -> Future is
@@ -67,7 +79,7 @@ namespace FileSystems is
             _next()
 
             if let failed: Result.ERROR[int, Files.Error] = result then
-                write_line("files: what was changed can't be saved: {failed.error}")
+                write_line("files: what was changed can't be saved: {_why_gone ?? Files.words(failed.error)}")
             fi
         si
     si
@@ -81,7 +93,8 @@ namespace FileSystems is
     /// The files of all the disks, for all the processes that use them. The public functions are the service's operations.
     ///
     /// - system: the disk whose top directory is /
-    /// - saved: the disk whose top directory is in that one, as SAVED, or null if there isn't one
+    /// - saved: the disk whose top directory is in that one, as SAVED, or null if there isn't one. If it is on a stick that is
+    ///   unplugged, the next operation there opens the stick that is plugged in by then
     /// - port: the service's port, to make handles with
     class FILE_SYSTEM(system: DISK_FILES, saved: DISK_FILES?, port: Messages.PORT) is
         // How many bytes the names in one answer can take.
@@ -100,7 +113,13 @@ namespace FileSystems is
         // The number of the newest shared handle.
         _last: word
 
+        _saved: DISK_FILES?
+
+        // Completes when the second disk was opened again, with the reason if it can't be used. Null if nothing is opening it.
+        _opening: Future[string?]?
+
         init(..) is
+            _saved = saved
             _rights = MAP[word, RIGHT]()
             _all = RIGHT(system, system.volume.root, true)
             _last = FIRST_SHARED
@@ -126,13 +145,13 @@ namespace FileSystems is
         si
 
         // Whether the second disk is in this directory.
-        _has_saved(directory: ENTRY) -> bool => saved? /\ directory == system.volume.root
+        _has_saved(directory: ENTRY) -> bool => _saved? /\ directory == system.volume.root
 
         // Returns where a path from a process leads.
         _place(right: RIGHT, path: string) -> PLACE is
             let from = path.trim_start(['/'])
 
-            if let disk = saved /\ _has_saved(right.directory) /\ (from =~ SAVED \/ from.starts_with("{SAVED}/")) then
+            if let disk = _saved /\ _has_saved(right.directory) /\ (from =~ SAVED \/ from.starts_with("{SAVED}/")) then
                 return PLACE(disk, disk.volume.root, from.substring(SAVED.length).trim_start(['/']))
             fi
 
@@ -159,9 +178,6 @@ namespace FileSystems is
             esac
         si
 
-        // What to say about an error. A disk says why it failed in words.
-        _text(error: Files.Error) -> string => if let failed: Files.Error.DISK = error then failed.why else "{error}" fi
-
         // Runs an operation once no other is running on the same disk, and has any change saved later.
         //
         // - path: what the operation is for
@@ -171,39 +187,94 @@ namespace FileSystems is
             let found = _right(client)
 
             if !found? then
-                return Result.ERROR(Error.FAILED("{Files.Error.NOT_FOUND("/")}"))
+                return Result.ERROR(Error.FAILED(Files.words(Files.Error.NOT_FOUND("/"))))
             fi
 
             let right: RIGHT = found
-            let place = _place(right, path)
+            let place mut = _place(right, path)
+
+            if place.disk != system then
+                if let why = await _why_unusable(right, place.disk) then
+                    return Result.ERROR(Error.FAILED(why))
+                fi
+
+                place = _place(right, path)
+            fi
 
             await place.disk.begin()
 
             try
                 if !_is_there(right) then
-                    return Result.ERROR(Error.FAILED("{Files.Error.NOT_FOUND("/")}"))
+                    return Result.ERROR(Error.FAILED(Files.words(Files.Error.NOT_FOUND("/"))))
                 fi
 
                 if will_change /\ !right.can_write then
-                    return Result.ERROR(Error.FAILED("{Files.Error.READ_ONLY("the process was only given files to read")}"))
+                    return Result.ERROR(Error.FAILED(Files.words(Files.Error.READ_ONLY("the process was only given files to read"))))
                 fi
 
                 return case await work(place)
                 when ok: Result.OK[T, Files.Error] then Result.OK[T, Error](ok.value)
-                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED(_text(_told(failed.error, place, right))))
+                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED(Files.words(_told(failed.error, place, right))))
                 esac
             finally
                 place.disk.end()
             yrt
         si
 
+        // Returns why a process can't use the second disk now, or null if it can. If that disk is gone, this opens the
+        // one that is there now. A handle for a directory on the old one can't be used any more.
+        _why_unusable(right: RIGHT, files: DISK_FILES) -> Future[string?] is
+            let why = await files.why_gone()
+
+            if !why? \/ right.disk == files then
+                return why
+            elif _saved != files then
+                return null
+            elif let other = _opening then
+                return await other
+            fi
+
+            let result = Future[string?]()
+
+            _opening = result
+
+            let opened = await _open(SAVED)
+
+            _opening = null
+
+            case opened
+            when ok: Result.OK[DISK_FILES, string] then
+                files.disk.close()
+                _saved = ok.value
+                write_line("files: {SAVED}/ is there again, {_state(ok.value.volume)}")
+                result.set_result(null)
+            when failed: Result.ERROR[DISK_FILES, string] then
+                result.set_result(failed.error)
+            esac
+
+            return await result
+        si
+
         // Returns what to tell a process about a file or directory.
         _entry(entry: ENTRY) -> Entry =>
-            Entry(if let disk = saved /\ entry == disk.volume.root then SAVED else entry.name fi, entry.is_directory, entry.length)
+            Entry(if let disk = _saved /\ entry == disk.volume.root then SAVED else entry.name fi, entry.is_directory, entry.length)
 
         about(client: CLIENT, path: string) -> Future[Result[Entry, Error]] =>
             _do[Entry](client, path, false, (at: PLACE) -> Future[Result[Entry, Files.Error]] is
                 return Result.OK(_entry(VOLUME.find(at.directory, at.path)!))
+            si)
+
+        find(client: CLIENT, path: string) -> Future[Result[Entries, Error]] =>
+            _do[Entries](client, path, false, (at: PLACE) -> Future[Result[Entries, Files.Error]] is
+                return case VOLUME.find(at.directory, at.path)
+                when ok: Result.OK[ENTRY, Files.Error] then Result.OK[Entries, Files.Error](Entries([_entry(ok.value)] |> LIST()))
+                when failed: Result.ERROR[ENTRY, Files.Error] then
+                    case failed.error
+                    when e: Files.Error.NOT_FOUND then Result.OK[Entries, Files.Error](Entries(LIST[Entry]()))
+                    when e: Files.Error.NOT_A_DIRECTORY then Result.OK[Entries, Files.Error](Entries(LIST[Entry]()))
+                    else Result.ERROR[Entries, Files.Error](failed.error)
+                    esac
+                esac
             si)
 
         list(client: CLIENT, what: Listing) -> Future[Result[Entries, Error]] =>
@@ -233,7 +304,7 @@ namespace FileSystems is
                         break
                     fi
 
-                    result.add(_entry(if is_with_saved /\ name =~ SAVED then saved!.volume.root else directory.entries[name] fi))
+                    result.add(_entry(if is_with_saved /\ name =~ SAVED then _saved!.volume.root else directory.entries[name] fi))
                 od
 
                 return Result.OK(Entries(result))
@@ -287,15 +358,35 @@ namespace FileSystems is
 
         /// Saves every disk that the process can use.
         save(client: CLIENT) -> Future[Result[int, Error]] is
-            let result = await _do[int](client, "", false, at => at.disk.volume.save())
+            let right = _right(client)
 
-            if let right = _right(client) /\ _has_saved(right.directory) then
-                let other = await _do[int](client, SAVED, false, at => at.disk.volume.save())
+            if !right? then
+                return Result.ERROR(Error.FAILED(Files.words(Files.Error.NOT_FOUND("/"))))
+            fi
+
+            let result = await _save(right.disk)
+
+            // This doesn't open the disk again, so that it is an error if changes were lost with the old one.
+            if let disk = _saved /\ _has_saved(right.directory) then
+                let other = await _save(disk)
 
                 return if result? then other else result fi
             fi
 
             return result
+        si
+
+        _save(disk: DISK_FILES) -> Future[Result[int, Error]] is
+            await disk.begin()
+
+            try
+                return case await disk.volume.save()
+                when ok: Result.OK[int, Files.Error] then Result.OK[int, Error](ok.value)
+                when failed: Result.ERROR[int, Files.Error] then Result.ERROR[int, Error](Error.FAILED(Files.words(failed.error)))
+                esac
+            finally
+                disk.end()
+            yrt
         si
 
         share(client: CLIENT, what: Share) -> Future[Result[Messages.SERVICE, Error]] =>
@@ -332,14 +423,21 @@ namespace FileSystems is
         let disk = await Disks.connect(Program.service(name))
 
         return case disk
-        when failed: Result.ERROR[Disks.REMOTE, Error] then Result.ERROR[DISK_FILES, string]("{failed.error}")
+        when failed: Result.ERROR[Disks.REMOTE, Error] then Result.ERROR[DISK_FILES, string](Connections.why(failed.error))
         when ok: Result.OK[Disks.REMOTE, Error] then
             case await VOLUME.open(ok.value)
-            when failed: Result.ERROR[VOLUME, Files.Error] then Result.ERROR[DISK_FILES, string]("{failed.error}")
-            when opened: Result.OK[VOLUME, Files.Error] then Result.OK[DISK_FILES, string](DISK_FILES(opened.value))
+            when failed: Result.ERROR[VOLUME, Files.Error] then (
+                ok.value.close()
+                Result.ERROR[DISK_FILES, string](Files.words(failed.error))
+            )
+            when opened: Result.OK[VOLUME, Files.Error] then Result.OK[DISK_FILES, string](DISK_FILES(opened.value, ok.value))
             esac
         esac
     si
+
+    // Says whether files can be changed, and how much room they have.
+    _state(volume: VOLUME) -> string =>
+        if let why = volume.why_read_only then "but can only be read, because {why}" else "with {volume.room / 0x10_0000L} MB free" fi
 
     // Opens the second disk, if the process was given one, and says what it has. The system can go on without it.
     _open_saved() -> Future[DISK_FILES?] is
@@ -384,6 +482,7 @@ namespace FileSystems is
         let operations = Connections.OPERATIONS()
 
         operations.operation[string, Entry]("about", (client, path) => system.about(client, path))
+        operations.operation[string, Entries]("find", (client, path) => system.find(client, path))
         operations.operation[Listing, Entries]("list", (client, what) => system.list(client, what))
         operations.operation[Range, Bytes]("read", (client, range) => system.read(client, range))
         operations.operation[Piece, int]("write", (client, piece) => system.write(client, piece))

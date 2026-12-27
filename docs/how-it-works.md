@@ -133,8 +133,10 @@ the computer or into a hub (`services/usb/hub.ghul`).
 
 The same service drives USB sticks (`services/usb/stick.ghul`). It looks for the file `ghul-os.files` in the top directory of a stick's FAT32 file system
 (`services/usb/fat.ghul`), and provides the blocks of that file to the file system as a disk. It doesn't write to any other blocks, so it can't
-damage the other files on the stick, and it doesn't change the FAT32 file system itself. After you unplug the stick, every write to that disk
-fails until the system restarts, because something else could have changed the file in the meantime.
+damage the other files on the stick, and it doesn't change the FAT32 file system itself. After you unplug the stick, the file system
+can't use that disk again, because something else could have changed the file in the meantime. When you plug a stick in again, the next use of
+`saved` opens the file system on it from the start, with the same checks as when the system starts. Changes that weren't saved are lost, and a
+handle for a directory in the old `saved` stays unusable.
 
 ## files
 

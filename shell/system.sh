@@ -100,6 +100,7 @@ cd - > /dev/null
 put() { "$root/files/image.sh" "$image" put "$@"; }
 
 echo shell > "$work/start"
+echo "$SYSTEM_VERSION" > "$tree/version"
 mkdir "$work/tools"
 for tool in edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
 

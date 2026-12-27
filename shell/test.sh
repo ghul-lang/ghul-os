@@ -6,7 +6,7 @@
 # The rest takes about 2 minutes with KVM=1, and much longer without.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$here/.."
+source "$here/../tools.sh"
 out="${OUT:-$root/out/shell}"
 mkdir -p "$out"
 
@@ -20,7 +20,8 @@ OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log" 2>&1 || true
 
 LC_ALL=C awk -f "$here/shown.awk" "$out/log" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' > "$out/shown"
-diff "$root/tests/shell/lines-expected" "$out/shown" || { echo "failed: shell/test.sh"; exit 1; }
+tr -d '\r' < "$out/log" | grep -xF "starting: ghūl OS $SYSTEM_VERSION" > /dev/null || { echo "failed: shell/test.sh: the kernel didn't show its version"; exit 1; }
+diff <(sed "s/VERSION$/$SYSTEM_VERSION/" "$root/tests/shell/lines-expected") "$out/shown" || { echo "failed: shell/test.sh"; exit 1; }
 (cd "$out" && sha256sum --check --quiet "$root/tests/shell/lines-pictures") || {
     echo "failed: shell/test.sh: a picture has changed. Look at those in $out, and if they are right, put their sums in tests/shell/lines-pictures"
     exit 1

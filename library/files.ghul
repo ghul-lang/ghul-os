@@ -6,6 +6,9 @@
 // waits for its answer. The process's other tasks can run while it waits.
 //
 // If the process wasn't given a file service, using a file throws an exception, or finds that nothing exists.
+//
+// An exception can't leave an exported function. So each one that uses the service does its work in `_try`, which
+// returns the function's code for a failure, and gives the library the reason for its own exception.
 namespace LibraryFiles is
     use Collections.LIST
     use FileSystems.Directory
@@ -58,17 +61,13 @@ namespace LibraryFiles is
         init(..) is _bytes = LIST[ubyte]() si
 
         /// Reads up to `count` bytes to the memory at `address`. Returns how many it read, which is 0 at the end of
-        /// the file, or -1 if it can't read the file.
+        /// the file.
         read(address: word, count: int) -> int is
             if at < _start \/ at >= _start + long(_bytes.count) then
-                let piece = files().read(path, at, FileSystems.MOST_BYTES).result
-
-                if !piece? then
-                    return -1
-                fi
+                let piece = _worked(files().read(path, at, FileSystems.MOST_BYTES).result)
 
                 _start = at
-                _bytes = piece!
+                _bytes = piece
             fi
 
             let from = int(at - _start)
@@ -84,7 +83,7 @@ namespace LibraryFiles is
         si
 
         /// Writes up to `count` bytes from the memory at `address`. Returns how many it wrote, which can be fewer
-        /// than `count`, or -1 if it can't write to the file.
+        /// than `count`.
         put(address: word, count: int) -> int is
             _bytes.clear()
 
@@ -93,24 +92,19 @@ namespace LibraryFiles is
             fi
 
             let size = if count < FileSystems.MOST_BYTES then count else FileSystems.MOST_BYTES fi
-            let written = files().write(path, at, LIST[ubyte]([read[ubyte](address, i) for i in 0..size])).result
+            let written = _worked(files().write(path, at, LIST[ubyte]([read[ubyte](address, i) for i in 0..size])).result)
 
-            if !written? then
-                return -1
-            fi
-
-            at = at + long(written!)
-            written!
+            at = at + long(written)
+            written
         si
 
         /// The file's length in bytes, or 0 if it can't be found.
         length: long => if let entry = about(path) then entry.length else 0L fi
 
-        /// Makes the file shorter, or longer with zeros. Returns whether that worked.
-        set_length(length: long) -> bool is
+        /// Makes the file shorter, or longer with zeros.
+        set_length(length: long) is
             _bytes.clear()
-
-            files().set_length(path, length).result?
+            _worked(files().set_length(path, length).result)
         si
     si
 
@@ -123,6 +117,29 @@ namespace LibraryFiles is
 
     // The code for why the last file operation failed.
     _failure: int
+
+    // Does the work of an exported function, and returns its result. If the work throws an exception, this returns
+    // `failed`. It sets the reason after the work, because other tasks can use files while the work waits.
+    _try[T](failed: T, work: () -> T) -> T is
+        try
+            let result = work()
+
+            Ghul.Internal.FILE_FAILURE.reason = null
+            return result
+        catch e: Ghul.Exception
+            _failure = FAILED
+            _set_error(C_FAILED)
+            Ghul.Internal.FILE_FAILURE.reason = e.message.trim_end(['.'])
+            return failed
+        yrt
+    si
+
+    // Returns the value of a result from the service, or throws an exception with the reason if there isn't one.
+    _worked[T](result: Result[T, Connections.Error]) -> T =>
+        case result
+        when ok: Result.OK[T, Connections.Error] then ok.value
+        when failed: Result.ERROR[T, Connections.Error] then throw IO.IOException(Connections.why(failed.error))
+        esac
 
     // The names that `_host_entries` found last.
     _listed: LIST[string]?
@@ -161,16 +178,9 @@ namespace LibraryFiles is
     // Does the same for a string.
     _path(text: string) -> string => FileSystems.path_from(_current, text)
 
-    /// Returns what the service says about a path, or null if nothing is there.
-    about(path: string) -> FileSystems.Entry? is
-        try
-            let entry = files().about(path).result
-
-            return if entry? then entry! else null fi
-        catch e: IO.IOException
-            return null
-        yrt
-    si
+    /// Returns what the service says about a path, or null if nothing is there. Throws an exception if the service can't
+    /// tell.
+    about(path: string) -> FileSystems.Entry? => _worked(files().find(path).result) |> Ghul.Pipes.first()
 
     // Returns NOTHING, FILE or DIRECTORY.
     _kind(path: string) -> int =>
@@ -208,13 +218,15 @@ namespace LibraryFiles is
     _file(number: int) -> OPEN? => if _open? /\ number >= FIRST /\ number - FIRST < _open.count then _open[number - FIRST] else null fi
 
     @export("host_file_kind")
-    _host_kind(units: word, count: int) -> int => _kind(_path(units, count))
+    _host_kind(units: word, count: int) -> int => _try(NOTHING, () => _kind(_path(units, count)))
 
     @export("host_file_last_error")
     _host_last_error() -> int => _failure
 
     @export("host_file_open_read")
-    _host_open_read(units: word, count: int) -> int is
+    _host_open_read(units: word, count: int) -> int => _try(-1, () => _do_open_read(units, count))
+
+    _do_open_read(units: word, count: int) -> int is
         let path = _path(units, count)
 
         case _kind(path)
@@ -231,18 +243,19 @@ namespace LibraryFiles is
 
     @export("host_file_read_into")
     _host_read_into(number: int, address: word, size: int, start: int, count: int) -> int is
-        _failure = FAILED
-
-        if start < 0 \/ count < 0 \/ start > size \/ count > size - start then
+        if start < 0 \/ count < 0 \/ start > size \/ count > size - start \/ !_file(number)? then
+            _failure = FAILED
             return -1
         fi
 
-        if let file = _file(number) then file.read(address + word(start), count) else -1 fi
+        _try(-1, () => _file(number)!.read(address + word(start), count))
     si
 
     /// Returns the address of an array of all the file's bytes, or 0 if it can't be read.
     @export("host_file_read")
-    _host_read(units: word, count: int) -> word is
+    _host_read(units: word, count: int) -> word => _try(0w, () => _do_read(units, count))
+
+    _do_read(units: word, count: int) -> word is
         let path = _path(units, count)
         let entry = about(path)
 
@@ -251,14 +264,7 @@ namespace LibraryFiles is
             return 0w
         fi
 
-        let bytes = FileSystems.read_all(files(), path, 0x7FFF_FFFF).result
-
-        if !bytes? then
-            _failure = FAILED
-            return 0w
-        fi
-
-        Memory.address_of(bytes! |> ARRAY())
+        Memory.address_of(_worked(FileSystems.read_all(files(), path, 0x7FFF_FFFF).result) |> ARRAY())
     si
 
     @export("host_file_close")
@@ -275,18 +281,22 @@ namespace LibraryFiles is
     si
 
     @export("host_file_delete")
-    _host_delete(units: word, count: int) -> int is
+    _host_delete(units: word, count: int) -> int => _try(FAILED, () => _do_delete(units, count))
+
+    _do_delete(units: word, count: int) -> int is
         let path = _path(units, count)
 
         case _kind(path)
-        when FILE then if files().remove(path).result? then WORKED else FAILED fi
+        when FILE then (_worked(files().remove(path).result); WORKED)
         when DIRECTORY then DENIED
         else if _missing(path) == NO_FILE then WORKED else NO_DIRECTORY fi
         esac
     si
 
     @export("host_file_rename")
-    _host_rename(units: word, count: int, new_units: word, new_count: int) -> int is
+    _host_rename(units: word, count: int, new_units: word, new_count: int) -> int => _try(FAILED, () => _do_rename(units, count, new_units, new_count))
+
+    _do_rename(units: word, count: int, new_units: word, new_count: int) -> int is
         let path = _path(units, count)
         let new_path = _path(new_units, new_count)
 
@@ -296,15 +306,16 @@ namespace LibraryFiles is
             FAILED
         elif _kind(_above(new_path)) != DIRECTORY then
             NO_DIRECTORY
-        elif files().move(path, new_path).result? then
-            WORKED
         else
-            FAILED
+            _worked(files().move(path, new_path).result)
+            WORKED
         fi
     si
 
     @export("host_directory_create")
-    _host_create_directory(units: word, count: int) -> int is
+    _host_create_directory(units: word, count: int) -> int => _try(FAILED, () => _do_create_directory(units, count))
+
+    _do_create_directory(units: word, count: int) -> int is
         let so_far mut = ""
 
         for name in _path(units, count).split(['/']) do
@@ -314,9 +325,7 @@ namespace LibraryFiles is
             when FILE then
                 return FAILED
             when NOTHING then
-                if !files().make_directory(so_far).result? then
-                    return FAILED
-                fi
+                _worked(files().make_directory(so_far).result)
             else
             esac
         od
@@ -324,64 +333,59 @@ namespace LibraryFiles is
         WORKED
     si
 
-    // Returns everything in a directory, in the order of the names, or null if the service can't list it.
-    _list(path: string) -> LIST[FileSystems.Entry]? is
+    // Returns everything in a directory, in the order of the names.
+    _list(path: string) -> LIST[FileSystems.Entry] is
         let result = LIST[FileSystems.Entry]()
 
         do
-            let some = files().list(path, if result.count == 0 then "" else result[result.count - 1].name fi).result
+            let some = _worked(files().list(path, if result.count == 0 then "" else result[result.count - 1].name fi).result)
 
-            if !some? then
-                return null
-            fi
-
-            if some!.count == 0 then
+            if some.count == 0 then
                 return result
             fi
 
-            result.add_range(some!)
+            result.add_range(some)
         od
     si
 
-    // Removes a directory and everything in it. Returns WORKED or FAILED.
-    _remove_tree(path: string) -> int is
-        let entries = _list(path)
-
-        if !entries? then
-            return FAILED
-        fi
-
-        for entry in entries do
+    // Removes a directory and everything in it.
+    _remove_tree(path: string) is
+        for entry in _list(path) do
             let inside = if path =~ "" then entry.name else "{path}/{entry.name}" fi
-            let code = if entry.is_directory then _remove_tree(inside) elif files().remove(inside).result? then WORKED else FAILED fi
 
-            if code != WORKED then
-                return code
+            if entry.is_directory then
+                _remove_tree(inside)
+            else
+                _worked(files().remove(inside).result)
             fi
         od
 
-        if files().remove(path).result? then WORKED else FAILED fi
+        _worked(files().remove(path).result)
     si
 
     @export("host_directory_delete")
-    _host_delete_directory(units: word, count: int, is_recursive: int) -> int is
+    _host_delete_directory(units: word, count: int, is_recursive: int) -> int => _try(FAILED, () => _do_delete_directory(units, count, is_recursive))
+
+    _do_delete_directory(units: word, count: int, is_recursive: int) -> int is
         let path = _path(units, count)
 
         if _kind(path) != DIRECTORY then
             NO_DIRECTORY
         elif (is_recursive & 0xFF) != 0 then
             _remove_tree(path)
-        elif files().remove(path).result? then
             WORKED
         else
-            FAILED
+            _worked(files().remove(path).result)
+            WORKED
         fi
     si
 
     /// Finds the files in a directory, or the directories if `directories` isn't 0. Returns how many there are, or an
     /// error code as a negative number. `_host_entry` returns their names.
     @export("host_directory_entries")
-    _host_entries(units: word, count: int, directories: int) -> int is
+    _host_entries(units: word, count: int, directories: int) -> int => _try(-FAILED, () => _do_entries(units, count, directories))
+
+    _do_entries(units: word, count: int, directories: int) -> int is
         let path = _path(units, count)
         let want = (directories & 0xFF) != 0
 
@@ -389,14 +393,10 @@ namespace LibraryFiles is
             return -NO_DIRECTORY
         fi
 
-        if let entries = _list(path) then
-            let names = entries |> filter(e => e.is_directory == want) |> map(e => e.name) |> LIST()
+        let names = _list(path) |> filter(e => e.is_directory == want) |> map(e => e.name) |> LIST()
 
-            _listed = names
-            return names.count
-        fi
-
-        -FAILED
+        _listed = names
+        names.count
     si
 
     @export("host_directory_entry")
@@ -406,7 +406,9 @@ namespace LibraryFiles is
     _host_current() -> word => Memory.address_of(_current)
 
     @export("host_directory_set_current")
-    _host_set_current(units: word, count: int) -> int is
+    _host_set_current(units: word, count: int) -> int => _try(FAILED, () => _do_set_current(units, count))
+
+    _do_set_current(units: word, count: int) -> int is
         let path = _path(units, count)
 
         if _kind(path) != DIRECTORY then
@@ -428,7 +430,9 @@ namespace LibraryFiles is
     si
 
     @export("host_open")
-    _c_open(address: word, flags: int) -> int is
+    _c_open(address: word, flags: int) -> int => _try(-1, () => _do_c_open(address, flags))
+
+    _do_c_open(address: word, flags: int) -> int is
         let path = _path(Ghul.Interop.read_utf8(address) ?? "")
         let kind = _kind(path)
 
@@ -441,13 +445,9 @@ namespace LibraryFiles is
                 return _fail(C_NO_FILE)
             fi
 
-            if !files().write(path, 0L, LIST[ubyte]()).result? then
-                return _fail(C_FAILED)
-            fi
+            _worked(files().write(path, 0L, LIST[ubyte]()).result)
         elif (flags & WILL_EMPTY) != 0 /\ (flags & WILL_WRITE) != 0 then
-            if !files().set_length(path, 0L).result? then
-                return _fail(C_FAILED)
-            fi
+            _worked(files().set_length(path, 0L).result)
         fi
 
         _add(OPEN(path, (flags & WILL_ADD) != 0))
@@ -456,9 +456,7 @@ namespace LibraryFiles is
     @export("host_read")
     _c_read(number: int, address: word, count: word) -> long is
         if let file = _file(number) then
-            let result = file.read(address, if count > 0x7FFF_FFFFw then 0x7FFF_FFFF else int(count) fi)
-
-            return long(if result < 0 then _fail(C_FAILED) else result fi)
+            return long(_try(-1, () => file.read(address, if count > 0x7FFF_FFFFw then 0x7FFF_FFFF else int(count) fi)))
         fi
 
         long(_fail(C_BAD_FILE))
@@ -467,16 +465,16 @@ namespace LibraryFiles is
     @export("host_write_file")
     _c_write(number: int, address: word, count: word) -> long is
         if let file = _file(number) then
-            let result = file.put(address, if count > 0x7FFF_FFFFw then 0x7FFF_FFFF else int(count) fi)
-
-            return long(if result < 0 then _fail(C_FAILED) else result fi)
+            return long(_try(-1, () => file.put(address, if count > 0x7FFF_FFFFw then 0x7FFF_FFFF else int(count) fi)))
         fi
 
         long(_fail(C_BAD_FILE))
     si
 
     @export("host_seek")
-    _c_seek(number: int, offset: long, from: int) -> long is
+    _c_seek(number: int, offset: long, from: int) -> long => _try(-1L, () => _do_c_seek(number, offset, from))
+
+    _do_c_seek(number: int, offset: long, from: int) -> long is
         if let file = _file(number) then
             let start = case from when 0 then 0L when 1 then file.at else file.length esac
 
@@ -494,23 +492,26 @@ namespace LibraryFiles is
     @export("host_set_length")
     _c_set_length(number: int, length: long) -> int =>
         if let file = _file(number) then
-            if file.set_length(length) then 0 else _fail(C_FAILED) fi
+            _try(-1, () => (file.set_length(length); 0))
         else
             _fail(C_BAD_FILE)
         fi
 
     /// Renames a file. If a file already has the new path, this replaces it.
     @export("host_replace")
-    _c_rename(address: word, new_address: word) -> int is
+    _c_rename(address: word, new_address: word) -> int => _try(-1, () => _do_c_rename(address, new_address))
+
+    _do_c_rename(address: word, new_address: word) -> int is
         let path = _path(Ghul.Interop.read_utf8(address) ?? "")
         let new_path = _path(Ghul.Interop.read_utf8(new_address) ?? "")
 
         if _kind(path) == NOTHING \/ _kind(_above(new_path)) != DIRECTORY then
             _fail(C_NO_FILE)
-        elif path =~ new_path \/ files().move(path, new_path).result? then
+        elif path =~ new_path then
             0
         else
-            _fail(C_FAILED)
+            _worked(files().move(path, new_path).result)
+            0
         fi
     si
 

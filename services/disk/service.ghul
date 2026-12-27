@@ -3,6 +3,7 @@
 namespace Disks is
     use default
     use Concurrency.Future
+    use Connections.CLIENT
     use Connections.Error
     use Ghul.Result
 
@@ -68,14 +69,18 @@ namespace Disks is
         return Result.ERROR(Error.FAILED(disk.why_gone ?? "the disk couldn't keep what was written"))
     si
 
+    _check(disk: Disk) -> Future[Result[int, Error]] is
+        return if let why = disk.why_gone then Result.ERROR(Error.FAILED(why)) else Result.OK(0) fi
+    si
+
     _about(disk: Disk) -> Future[Result[About, Error]] is
         return Result.OK(About(disk.blocks, disk.is_read_only))
     si
 
     // Does an operation on the disk, or returns why there isn't one.
-    _use[T](find: () -> Future[Result[Disk, Error]], work: (Disk) -> Future[Result[T, Error]]) -> Future[Result[T, Error]] is
+    _use[T](client: CLIENT, find: (CLIENT) -> Future[Result[Disk, Error]], work: (Disk) -> Future[Result[T, Error]]) -> Future[Result[T, Error]] is
         return
-            case await find()
+            case await find(client)
             when ok: Result.OK[Disk, Error] then await work(ok.value)
             when failed: Result.ERROR[Disk, Error] then Result.ERROR[T, Error](failed.error)
             esac
@@ -83,14 +88,15 @@ namespace Disks is
 
     /// Answers calls for a disk until the port is closed.
     ///
-    /// - find: returns the disk, or why there isn't one. Every call uses it, and waits for it
-    serve(port: Messages.PORT, find: () -> Future[Result[Disk, Error]]) -> Future is
+    /// - find: returns the disk for a connection, or why there isn't one. Every call uses it, and waits for it
+    serve(port: Messages.PORT, find: (CLIENT) -> Future[Result[Disk, Error]]) -> Future is
         let operations = Connections.OPERATIONS()
 
-        operations.operation[int, About]("about", (client, _) => _use(find, disk => _about(disk)))
-        operations.operation[Range, Bytes]("read", (client, range) => _use(find, disk => _read(disk, range)))
-        operations.operation[Piece, int]("write", (client, piece) => _use(find, disk => _write(disk, piece)))
-        operations.operation[int, int]("flush", (client, _) => _use(find, disk => _flush(disk)))
+        operations.operation[int, About]("about", (client, _) => _use(client, find, disk => _about(disk)))
+        operations.operation[Range, Bytes]("read", (client, range) => _use(client, find, disk => _read(disk, range)))
+        operations.operation[Piece, int]("write", (client, piece) => _use(client, find, disk => _write(disk, piece)))
+        operations.operation[int, int]("flush", (client, _) => _use(client, find, disk => _flush(disk)))
+        operations.operation[int, int]("check", (client, _) => _use(client, find, disk => _check(disk)))
 
         await Connections.SERVER(port, operations, (text: ubyte[]) is si).serve()
     si

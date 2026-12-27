@@ -16,8 +16,9 @@ To start the system:
    so use another stick.
 2. Turn off Secure Boot in the PC's firmware settings, because the kernel isn't signed.
 3. Restart the PC and choose the USB stick from its boot menu. On many PCs, you press F12, F11 or Esc to open the menu.
+   If the menu lists the stick twice, choose the entry that starts with `UEFI:`. The other one doesn't start the system.
 
-Then type ghūl at the prompt. `:help` lists the commands. Try `run("rosetta/barnsley-fern")`, which shows a picture.
+Then type ghūl at the prompt. `:help` lists the commands, and `version()` shows the version of the system. Try `run("rosetta/barnsley-fern")`, which shows a picture.
 
 To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off. The system doesn't support networking, and it uses one processor core.
 
@@ -39,11 +40,11 @@ Everything else is in memory, so you lose it when the system stops. The files in
 has room for 64 MB. The system doesn't write to any other part of the stick.
 
 - Before you pull out the stick or turn off the PC, type `exit()`, or wait a few seconds after you last saved something.
-- If you pull out the stick while the system is running, restart the system to use `saved` again.
+- If you pull out the stick while the system is running, plug it in again to use `saved` again. You lose any change that wasn't saved yet.
 - To move to a newer version of the system, only copy its `EFI` folder. If you also copy `ghul-os.files`, you replace your files with an empty folder.
 - To make a backup, copy `ghul-os.files` to another computer.
 
-If the folder `saved` isn't there, look at the lines that start with `usb:` above the first prompt. They say whether the system found the stick and
+If the folder `saved` isn't there, look at the lines that start with `usb:` above the first prompt. They show whether the system found the stick and
 the file.
 
 ## what it has been tried on
