@@ -107,10 +107,10 @@ machine=$!
 
 exec 7<> "$work/control.in" 8<> "$work/control.out"
 
-# Each frame of the video is a picture in the PPM format.
+# Each frame of the video is the pixels of a picture, without a header. FFmpeg can misread a header, and then loses the frame.
 encoder=""
 if ((!kvm)); then
-    ffmpeg -hide_banner -loglevel error -y -f image2pipe -framerate 60 -c:v ppm -i "$work/frames" \
+    ffmpeg -hide_banner -loglevel error -y -f rawvideo -pixel_format rgb24 -video_size 1920x1080 -framerate 60 -i "$work/frames" \
         -c:v libx264rgb -preset ultrafast -qp 0 -g 300 "$video" &
     encoder=$!
     exec 9> "$work/frames"
@@ -197,7 +197,7 @@ frame() {
 
 # add_frame: adds the picture that `frame` got last to the video.
 add_frame() {
-    cat "$shown" >&9
+    tail -c $((1920 * 1080 * 3)) "$shown" >&9
     recorded=$((recorded + 1))
     ((recorded % 600)) || echo "recorded $((recorded / 60)) seconds, at line $line"
 }
