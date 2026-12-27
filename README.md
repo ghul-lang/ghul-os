@@ -114,7 +114,8 @@ On a PC with Intel HD Graphics 6000, the kernel can use more pixels than the fir
 kernel uses that size, or else 1920 by 1080 at 60 Hz. If you then don't see a picture, restart the PC and press Escape when the kernel asks, within 3
 seconds. The screen then keeps the firmware's size until the next restart. On other machines, the kernel always uses a size that the firmware has.
 
-If the screen is at least 2560 pixels wide, the system shows each program's window at twice its size.
+If the screen is at least 2560 pixels wide, the system shows each program's window at twice its size. A terminal window uses a
+larger font instead, so its text is sharper.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
