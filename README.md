@@ -134,7 +134,8 @@ let image = Raster.IMAGE(200, 100); image.clear(255ub, 255ub, 255ub); image.line
 show(image)
 ```
 
-Press Tab to complete a name. If several names fit, the shell lists them. Lines that start with `:` are commands: `:help` lists them all,
+Press Tab to complete a name. If several names fit, the shell lists them. In a string, Tab completes the path of a file or
+directory. After the `(` of a call, it shows the parameters. Lines that start with `:` are commands: `:help` lists them all,
 `:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
 cells in a file.
 

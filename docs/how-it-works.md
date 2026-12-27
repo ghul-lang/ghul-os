@@ -256,7 +256,8 @@ gives it a service with the name `input`, the lines come from there instead (`li
 
 A program that you start with `start` has a console of its own. For each one, the shell starts the program `services/terminal`, which is the
 console service with a window in place of the screen and the serial port. The window opens when the program first writes or reads something.
-It has at most 100 columns and 30 rows.
+It has at most 100 columns and 30 rows. If the program has already opened a window of its own, the terminal window opens behind it, and doesn't
+take the focus.
 
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
@@ -317,8 +318,9 @@ your manifest, and write `use Pictures.show`. `show` puts the pixels in shared m
 You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor takes the keyboard while you type (`shell/typing.ghul`). You can
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
 still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
-is. In a call of `cd`, `run`, `run_with_input`, `start`, `start_with_memory`, `edit` or `list`, Tab completes a path
-(`shell/file_names.ghul`). For a program, it shows only directories and files whose names end with `.ghul`. The up arrow brings back what you
+is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
+`start_with_memory`, it shows only directories and files whose names end with `.ghul`. The compiler doesn't know the calls that the shell
+runs itself, such as `cd` and `run`, so the shell has their names and parameters in `shell/own_calls.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
 

@@ -6,6 +6,7 @@ namespace Shell is
     use Ghul.Cli.Repl.EditorInput
     use Ghul.Cli.Repl.EditorTerminal
     use Ghul.Repl.COMPLETION_QUERY
+    use Ghul.Repl.COMPLETIONS
     use Ghul.Repl.Host.CHECK_ANSWER
     use Ghul.Repl.Host.Completeness
 
@@ -25,7 +26,7 @@ namespace Shell is
 
             _editor = CELL_EDITOR(
                 (text, line, column) => _names(text, line, column),
-                (text, line, column) => session.hover(text, line, column).result,
+                (text, line, column) => OWN_CALLS.description(text, column - 1) ?? session.hover(text, line, column).result,
                 Ghul.Cli.Repl.PALETTE.dark(Ghul.Cli.Repl.ColourDepth.TRUE_COLOUR),
                 Ghul.Repl.Host.CELL_END(check),
                 _screen,
@@ -33,6 +34,8 @@ namespace Shell is
 
             _editor.completion_start = (line, column) =>
                 FILE_NAMES.start(line, column) ?? column - COMPLETION_QUERY.prefix(line, column).length
+
+            _editor.call_at = (text, line, column) => OWN_CALLS.call_at(text, column - 1) ?? session.call(text, line, column).result
         si
 
         /// Returns the source that was typed, or null at the end of the input.
@@ -51,23 +54,28 @@ namespace Shell is
         check(text: string) -> CHECK_ANSWER static =>
             CHECK_ANSWER(if STATEMENTS.is_open(text) then Completeness.INCOMPLETE else Completeness.COMPLETE fi, null)
 
-        _names(text: string, line: int, column: int) -> Collections.List[string]? is
-            // A call that the shell runs itself is one line.
-            if !text.contains('\n') /\ FILE_NAMES.start(text, column - 1)? then
-                return file_names.names(text, column - 1).result
+        _names(text: string, line: int, column: int) -> COMPLETIONS? is
+            if let paths = file_names.names(text.split(['\n'])[line - 1], column - 1).result then
+                return COMPLETIONS(paths, Collections.SET[string]())
+            elif Ghul.Repl.CELL_COMMANDS.is_command(text) then
+                return _command_names(text, column)
             fi
 
-            let names = _offered(text, line, column)
+            let own = OWN_CALLS.names(text, column - 1)
+            let offered = session.commands.completions(text, line, column).result
 
-            // Leave out the operators.
-            return if names? then names |> Ghul.Pipes.filter(name => name[0].is_letter \/ name[0] == '_') |> LIST() else null fi
+            if own.count == 0 then
+                return offered
+            elif !offered? then
+                return COMPLETIONS(own, own |> Collections.SET())
+            fi
+
+            return COMPLETIONS(
+                COMPLETION_QUERY.narrow(offered.names |> Ghul.Pipes.cat(own), ""),
+                offered.functions |> Ghul.Pipes.cat(own) |> Collections.SET())
         si
 
-        _offered(text: string, line: int, column: int) -> Collections.List[string]? is
-            if !Ghul.Repl.CELL_COMMANDS.is_command(text) then
-                return session.commands.names(text, line, column).result
-            fi
-
+        _command_names(text: string, column: int) -> COMPLETIONS? is
             // Complete the command itself, or the names in its argument.
             let before = text.substring(0, column - 1)
             let space = before.index_of(' ')
@@ -75,10 +83,12 @@ namespace Shell is
             if space >= 0 then
                 let argument = before.substring(space + 1)
 
-                return session.commands.names(argument, 1, argument.length + 1).result
+                return session.commands.completions(argument, 1, argument.length + 1).result
             fi
 
-            return COMPLETION_QUERY.narrow(session.commands.help() |> Ghul.Pipes.map(line => line.split([' '])[0].substring(1)), before.trim().substring(1))
+            let names = session.commands.help() |> Ghul.Pipes.map(line => line.split([' '])[0].substring(1))
+
+            return COMPLETIONS(COMPLETION_QUERY.narrow(names, before.trim().substring(1)), Collections.SET[string]())
         si
     si
 

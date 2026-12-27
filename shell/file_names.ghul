@@ -3,9 +3,9 @@ namespace Shell is
     use Collections.LIST
     use Concurrency.Future
     use Connections.Error
+    use Ghul.Cli.Repl.PATH_NAMES
     use Ghul.Repl.COMPLETION_QUERY
     use Ghul.Result
-    use Text.StringBuilder
 
     /// What an argument of a call can be.
     enum Wanted is
@@ -35,11 +35,21 @@ namespace Shell is
             esac
 
         /// Finds the path that the cursor is in. Returns where it starts in the line and what it can be, or null if the cursor
-        /// isn't in an argument that can be a path.
+        /// isn't in a string. In a call that the shell doesn't run itself, a string can be any path.
         ///
         /// - line: the line
         /// - column: the cursor's column, from 0
-        path_at(line: string, column: int) -> (start: int, wanted: Wanted)? static is
+        path_at(line: string, column: int) -> (start: int, wanted: Wanted)? static =>
+            if let argument = _argument_at(line, column) then
+                argument
+            elif let start = PATH_NAMES.string_start(line, column) then
+                (start = start, wanted = Wanted.ANYTHING)
+            else
+                null
+            fi
+
+        // Finds the path that the cursor is in, if it is in a call that the shell runs itself.
+        _argument_at(line: string, column: int) -> (start: int, wanted: Wanted)? static is
             let before = line.substring(0, column)
             let open = before.index_of('(')
 
@@ -76,7 +86,7 @@ namespace Shell is
         si
 
         /// Returns where the part of a path that Tab completes starts, which is after its last slash, or null if the cursor isn't
-        /// in a path.
+        /// in a string.
         ///
         /// - line: the line
         /// - column: the cursor's column, from 0
@@ -101,7 +111,7 @@ namespace Shell is
 
             let typed = line.substring(path.start, column - path.start)
             let slash = typed.last_index_of('/')
-            let before = _unescaped(typed.substring(0, slash + 1))
+            let before = PATH_NAMES.unescaped(typed.substring(0, slash + 1))
             let result = LIST[string]()
 
             for directory in if path.wanted == Wanted.PROGRAM then search_path.places(before) else LIST[string]([path_of(before)]) fi do
@@ -128,7 +138,7 @@ namespace Shell is
                     for entry in ok.value do
                         let is_wanted =
                             entry.is_directory \/ wanted == Wanted.ANYTHING \/ (wanted == Wanted.PROGRAM /\ entry.name.ends_with(".ghul"))
-                        let name = "{_escaped(entry.name)}{if entry.is_directory then "/" else "" fi}"
+                        let name = "{PATH_NAMES.escaped(entry.name)}{if entry.is_directory then "/" else "" fi}"
 
                         if is_wanted /\ !result.contains(name) then
                             result.add(name)
@@ -141,26 +151,5 @@ namespace Shell is
                 fi
             od
         si
-
-        // Writes a name as it is in a string literal.
-        _escaped(name: string) -> string static is
-            let result = StringBuilder()
-
-            for c in name do
-                if c == '"' \/ c == '\\' then
-                    result.append('\\')
-                elif c == '{' \/ c == '}' then
-                    result.append(c)
-                fi
-
-                result.append(c)
-            od
-
-            return result.to_string()
-        si
-
-        // Reads what is between the quotes of a string literal.
-        _unescaped(text: string) -> string static =>
-            if let call = call_from("f(\"{text}\")") then call.arguments[0] else text fi
     si
 si
