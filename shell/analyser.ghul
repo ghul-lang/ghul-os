@@ -24,8 +24,15 @@ namespace Shell is
 
         MEMORY: word static => 0x3000_0000w
 
+        // The compiler keeps some memory each time that it checks a file completely. It is started again when it has
+        // less than this left.
+        LEAST_LEFT: word static => 0x800_0000w
+
         _feed: FEED
         _process: Processes.PROCESS?
+
+        // Completes when everything about a compiler that has ended is cleared.
+        _ending: Future?
 
         // What has arrived so far of the line that the compiler is writing.
         _bytes: LIST[ubyte]
@@ -76,7 +83,7 @@ namespace Shell is
 
             _is_stopping = false
             _process = result!
-            Concurrency.detach(_watch(result!))
+            _ending = _watch(result!)
         si
 
         _give_up(why: string) is
@@ -118,10 +125,25 @@ namespace Shell is
 
         /// Stops the compiler, and waits until its memory is free.
         close() -> Future is
-            if let process = _process then
+            if let ending = _ending /\ _process? then
                 stop()
-                await process.wait()
+                await ending
             fi
+        si
+
+        /// Whether the compiler has so little memory left that it should be started again before it checks more text. It
+        /// says how much it has left each time that it asks for a line.
+        is_nearly_full: bool => _process? /\ _feed.prompt.length > 0 /\ word(long.parse(_feed.prompt)) < LEAST_LEFT
+
+        /// Starts the compiler again at the next question.
+        restart() -> Future is
+            await _turn.acquire()
+
+            try
+                await close()
+            finally
+                _turn.release()
+            yrt
         si
 
         /// Whether the compiler is working on a question.
@@ -173,6 +195,10 @@ namespace Shell is
 
             try
                 if _given != files then
+                    if is_nearly_full then
+                        await close()
+                    fi
+
                     let checked = await _ask(ANALYSIS_REQUESTS.edit(_all_of(files)), "diagnostics")
 
                     if checked? then
