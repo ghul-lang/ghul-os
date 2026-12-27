@@ -11,10 +11,12 @@ the same if the computer is slow or busy. The comment at the start of each scrip
 | `qemu.patch` | lets QEMU run as many instructions in a nanosecond as a current PC does |
 | `share.sh` | makes H.264 and AV1 videos from a recording, for web pages |
 | `cut.sh` | makes a short video from parts of longer ones |
-| `teaser` | the list of parts for the short video |
+| `short` | the list of parts for the short demo, with its captions |
+| `teaser` | the list of parts for a teaser of about 20 seconds |
+| `lines.svg` | the card with the line counts, which the short demo shows |
 
 You need `ffmpeg`, ImageMagick, and a QEMU that you built with `qemu.patch`. The start of the
-patch file has the commands to build it. A recording of four minutes takes about half an hour.
+patch file has the commands to build it. A recording of four minutes takes about 40 minutes.
 
 ## recording the demo
 
@@ -46,15 +48,20 @@ programs are open.
 The video stops for a few seconds while the machine boots, so that you can read the boot messages. To record without the stop, set
 `HOLD=0`.
 
-`SEED` is a number that chooses the times between keys and the paths of the pointer. The same number always gives the same video.
+With `SEED`, you choose a different set of times between keys and paths of the pointer. It is a number. The same number always gives the same video.
 
-`recording/demo.vtt` has the captions, which are the `caption` lines of the scenario. Add it to a web page as the video's subtitles.
+## making the short videos
 
-## making the short video
+`short` and `teaser` list parts of the recording. `short` also uses two videos of VS Code, one with the source of the kernel and one
+with the source of the compiler. Those two aren't in this repository, so record your own or remove their lines. The frame
+numbers belong to one recording of ghūl OS 0.21.0. If you record the demo again, change them too.
 
-`teaser` uses three videos: the recording, one of VS Code and one of the playground. The last two aren't in this repository.
-Change the `video` lines to where your videos are. The frame numbers belong to one recording, so change those too.
+The card with the line counts uses Fira Sans and Fira Code, so install those fonts first.
 
 ```sh
+demo/cut.sh demo/short recording/short
+demo/share.sh recording/short.mp4 recording/ghul-os
 demo/cut.sh demo/teaser recording/teaser
 ```
+
+`recording/short.vtt` has the captions, which are the `caption` lines of `short`. Add it to a web page as the video's subtitles.
