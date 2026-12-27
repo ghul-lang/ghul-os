@@ -96,14 +96,16 @@ namespace Shell is
     /// directory and the directories below it, and then runs the program. The program starts in the directory of the
     /// file, and can change the files there.
     ///
-    /// `run` waits until the program ends. `start` doesn't. That program can't read what is typed, and can't show pictures
-    /// between the lines of the console.
+    /// `run` waits until the program ends. `start` doesn't. That program has a console in a window of its own, but can't show
+    /// pictures between the lines there. If there isn't a screen, it can't read what is typed.
     ///
     /// - session: has the compiler that stays running
     /// - started: keeps the programs that `start` starts
     /// - search_path: finds the programs that aren't in the current directory
+    /// - terminals: opens the windows for the programs that `start` starts
     class PROGRAMS(
-        files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES, started: STARTED_PROGRAMS, search_path: SEARCH_PATH
+        files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES, started: STARTED_PROGRAMS, search_path: SEARCH_PATH,
+        terminals: TERMINALS
     ) is
         RUN: string static => "run"
 
@@ -268,7 +270,10 @@ namespace Shell is
             let more = LIST[(name: string, service: SERVICE)](tools.others)
 
             await _add_temporary("{own}/{TEMPORARY}", more)
-            more.add((name = "input", service = _no_input.service))
+
+            if !terminals.has_screen then
+                more.add((name = "input", service = _no_input.service))
+            fi
 
             if ready.is_quick then
                 if let why = await _copy_code(own) then
@@ -284,16 +289,26 @@ namespace Shell is
                 more.add((name = Sessions.PROGRAM, service = made!))
             fi
 
-            await session.make_room(memory)
+            await session.make_room(memory + (if terminals.has_screen then TERMINALS.MEMORY else 0w fi))
 
-            let uses = USES(ready.directory, true, memory, 0w, started.console_for_next())
+            let window: TERMINAL_WINDOW? mut = null
+
+            if terminals.has_screen then
+                case await terminals.open(ready.path, "")
+                when failed: Result.ERROR[TERMINAL_WINDOW, string] then return failed.error
+                when ok: Result.OK[TERMINAL_WINDOW, string] then window = ok.value
+                esac
+            fi
+
+            let uses = USES(ready.directory, true, memory, 0w, window?.console ?? started.console_for_next())
             let process = await tools.begin(if ready.is_quick then SESSION_LINES.first_cell else "{SYSTEM}/{MADE}" fi, given, uses, more)
 
             if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = process then
+                window?.close()
                 return failed.error.why
             fi
 
-            started.add(ready.path, process!)
+            started.add(ready.path, process!, window, false)
 
             return null
         si

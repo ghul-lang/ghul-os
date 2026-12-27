@@ -1,1 +1,44 @@
-entry() -> Concurrency.Future => Terminals.run()
+// Starts the console service of the system. It uses the serial port, and the whole screen if there is one.
+use default
+use Terminals
+
+// Reads the bytes that have arrived at the serial port.
+//
+// - page: a page of memory for reading from the kernel
+_take(device: word, page: word) -> LIST[ubyte] is
+    let result = LIST[ubyte]()
+    let count mut = Memory.PAGE
+
+    while count == Memory.PAGE do
+        count = SystemCalls.take_bytes(device, page, Memory.PAGE)
+        result.add_range([Ghul.Interop.read[ubyte](page, i) for i in 0..int(count)])
+    od
+
+    result
+si
+
+entry() -> Concurrency.Future is
+    // This has to come before the first await. Otherwise a call that arrives in the meantime is refused.
+    let port = Program.port("port")
+    let serial = Program.handle("serial")
+    let opened = await Displays.open_background(Program.service("display"))
+    let view = if opened? then opened! else null fi
+    let outputs = LIST[Output]([SERIAL_OUTPUT(serial, view?)])
+    let terminal = SHARED_TERMINAL(outputs)
+    let page = SystemCalls.take_memory(Memory.PAGE)
+
+    if view? then
+        let screen = full_screen(view)
+
+        outputs.add(screen)
+        Concurrency.detach(read_view(view, screen, key => terminal.arrived(bytes_of(key)), () is si))
+    fi
+
+    Events.on_arrived = () is terminal.arrived(_take(serial, page)) si
+
+    let server = Connections.SERVER(port, operations_for(terminal), (text: ubyte[]) is si)
+
+    server.on_text_from = (text: ubyte[], opener: word) is terminal.write(text, opener) si
+
+    await server.serve()
+si

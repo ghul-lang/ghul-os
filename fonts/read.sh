@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prints the text in a picture of the screen, for a screen that is less than 1600 pixels wide.
 #
-#   fonts/read.sh <picture>     a PPM picture, as run.sh takes
+#   fonts/read.sh <picture>             a PPM picture, as run.sh takes
+#   fonts/read.sh <picture> <x> <y>     reads only a terminal's window, whose contents start there
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
@@ -15,4 +16,8 @@ flock 9
 [[ -e "$tool" && -z "$(find "$here" -newer "$tool" -name '*.ghul')" ]] || build_linux "$tool" "$here/read"
 exec 9>&-
 
-"$tool" "$here/fira-code-8x16.font" "$1"
+if [[ $# == 3 ]]; then
+    "$tool" "$here/fira-code-10x20.font" "$1" "$2" "$3" 100 30
+else
+    "$tool" "$here/fira-code-8x16.font" "$1"
+fi

@@ -1,0 +1,134 @@
+// A console service in a window, for one program. The process that starts this one makes the port, and gives the program a
+// service handle for it with the number 1. The arguments are the window's title and, for a program that can ask whether to
+// save something, the keys that end it.
+//
+// The window opens when there is something to show in it. A program that only opens windows of its own doesn't get one.
+use default
+use Concurrency.Future
+use Terminals
+
+// The number of the program's service handle. A handle with another number is for the process that started this one.
+PROGRAM: word => 1w
+
+// The size of the window in characters, if the screen is large enough.
+MOST_COLUMNS: int => 100
+MOST_ROWS: int => 30
+
+// The width of a character in pixels, and the fewest columns there should be before a smaller font is used.
+CHARACTER: int => 10
+FEWEST_COLUMNS: int => 80
+
+ENDED_TEXT: string => "[the program has ended: press a key to close this window]"
+
+/// The terminal and its window.
+///
+/// - display: the display service
+/// - ending_keys: the keys to give to the program when the user asks to close the window, or ""
+class TERMINAL_WINDOW(display: Messages.SERVICE, title: string, ending_keys: string, screen: SCREEN_OUTPUT, size: Displays.Size) is
+    terminal: SHARED_TERMINAL
+
+    /// Completes when this process should exit. The value is its exit status.
+    is_over: Future[int]
+
+    _is_opening: bool
+    _has_ended: bool
+    _is_finished: bool
+
+    init(..) is
+        terminal = SHARED_TERMINAL([screen])
+        is_over = Future[int]()
+
+        screen.on_first = () is
+            _is_opening = true
+            Concurrency.detach(_open())
+        si
+    si
+
+    _open() -> Future is
+        case await Displays.open(display, title, size)
+        when failed: Ghul.Result.ERROR[Displays.View, Connections.Error] then
+            _finish(1)
+        when ok: Ghul.Result.OK[Displays.View, Connections.Error] then
+            _is_opening = false
+            screen.show_in(ok.value)
+            Concurrency.detach(read_view(ok.value, screen, key => _typed(key), () is _closing() si))
+
+            if _has_ended then
+                _show_end()
+            fi
+        esac
+    si
+
+    _finish(status: int) is
+        if !_is_finished then
+            _is_finished = true
+            is_over.set_result(status)
+        fi
+    si
+
+    _typed(key: Displays.Key) is
+        if _has_ended then
+            _finish(0)
+        else
+            terminal.arrived(bytes_of(key))
+        fi
+    si
+
+    // The process that started this one stops the program when this one exits.
+    _closing() is
+        if !_has_ended /\ ending_keys.length > 0 /\ terminal.is_giving_keys then
+            terminal.arrived(Text.Encoding.utf8.get_bytes(ending_keys))
+        else
+            _finish(0)
+        fi
+    si
+
+    /// Call this when the program has ended. The window stays open if it still shows something, so that you can read it.
+    ended() -> Future is
+        // Wait until everything that the program wrote has arrived.
+        await Concurrency.sleep(1)
+        _has_ended = true
+
+        if !_is_opening then
+            _show_end()
+        fi
+    si
+
+    _show_end() is
+        if screen.is_blank then
+            _finish(0)
+        else
+            terminal.write(Text.Encoding.utf8.get_bytes("\n{ENDED_TEXT}"), 0w)
+        fi
+    si
+si
+
+entry(args: string[]) -> Future[int] is
+    // This has to come before the first await. Otherwise a call that arrives in the meantime is refused.
+    let port = Program.port("port")
+    let display = Program.service("display")
+    let room = await Displays.room(display)
+
+    if !room? then
+        return 1
+    fi
+
+    let largest = room!.largest
+    let (font, address) = choose_font(min(CHARACTER, largest.width / FEWEST_COLUMNS))
+    let columns = min(MOST_COLUMNS, largest.width / font.width), rows = min(MOST_ROWS, largest.height / font.height)
+    let screen = SCREEN_OUTPUT(font, address, columns, rows)
+    let window = TERMINAL_WINDOW(display, args[0], if args.count > 1 then args[1] else "" fi, screen, Displays.Size(columns * font.width, rows * font.height))
+    let server = Connections.SERVER(port, operations_for(window.terminal), (text: ubyte[]) is si)
+
+    server.on_text_from = (text: ubyte[], opener: word) is window.terminal.write(text, opener) si
+
+    server.on_forgotten = (number: word) is
+        if number == PROGRAM then
+            Concurrency.detach(window.ended())
+        fi
+    si
+
+    Concurrency.detach(server.serve())
+
+    return await window.is_over
+si

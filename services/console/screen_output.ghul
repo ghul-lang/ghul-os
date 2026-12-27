@@ -10,8 +10,8 @@ namespace Terminals is
     /// How many columns there should be at least, if one of the fonts is small enough.
     COLUMNS: int => 160
 
-    /// Returns the largest font that leaves at least `COLUMNS` columns, and the address of its file. If none does,
-    /// returns the smallest font.
+    /// Returns the largest font whose characters are at most `width` pixels wide, and the address of its file. If all of them
+    /// are wider, returns the smallest font.
     choose_font(width: int) -> (font: FONT, address: word) is
         use_font(at: word) -> (font: FONT, address: word) is
             let address = Ghul.Interop.read[word](at, 0), length = int(Ghul.Interop.read[word](at, 8))
@@ -23,23 +23,34 @@ namespace Terminals is
         // The list starts with the largest font.
         let at mut = _fonts()
 
-        while Ghul.Interop.read[word](at, 24) != 0w /\ int(Ghul.Interop.read[word](at, 16)) * COLUMNS > width do
+        while Ghul.Interop.read[word](at, 24) != 0w /\ int(Ghul.Interop.read[word](at, 16)) > width do
             at = at + 24w
         od
 
         use_font(at)
     si
 
-    /// Shows the console's text on the screen.
+    /// Shows text in a view that covers the whole screen.
+    full_screen(view: Displays.View) -> SCREEN_OUTPUT is
+        let (font, address) = choose_font(view.picture.width / COLUMNS)
+        let result = SCREEN_OUTPUT(font, address, view.picture.width / font.width, view.picture.height / font.height)
+
+        result.show_in(view)
+        result
+    si
+
+    /// Shows text on the screen. It can keep the text before it has a view to show it in.
     ///
-    /// - view: the view to draw in, which covers the whole screen
-    class SCREEN_OUTPUT(view: Displays.View): Output is
+    /// - font: the font. Its file is in memory at `address`
+    /// - columns, count: how many columns and rows of text there are
+    class SCREEN_OUTPUT(font: FONT, address: word, columns: int, count: int): Output is
         // The least time between drawing twice, in milliseconds. Without this, a process that writes a lot would have
         // to wait while each piece is drawn.
         BETWEEN: word static => 16w
 
         _pictures: PICTURES
-        _painter: PAINTER
+        _view: Displays.View?
+        _painter: PAINTER?
         _grid: GRID
         _last: word
         _is_waiting: bool
@@ -49,19 +60,28 @@ namespace Terminals is
         _drawn: Displays.Area?
         _is_showing: bool
 
-        init(..) is
-            let (font, address) = choose_font(view.picture.width)
+        /// Called the first time that there is something to show, if there isn't a view yet.
+        on_first: (() -> void)? public
 
-            _painter = PAINTER(view.picture, font, address)
-            _grid = GRID(_painter.columns, _painter.rows)
+        init(..) is
+            _grid = GRID(columns, count)
             _pictures = PICTURES(picture => _grid.forget(picture))
+        si
+
+        /// Starts to show the text in a view. The view has room for all the columns and rows.
+        show_in(view: Displays.View) is
+            _view = view
+            _painter = PAINTER(view.picture, font, address)
             _paint()
         si
+
+        /// Whether there isn't any text.
+        is_blank: bool => _grid.is_blank
 
         show(picture: Picture) -> string? is
             return case _pictures.keep(picture)
             when ok: Ghul.Result.OK[KEPT_PICTURE, string] then
-                _grid.put(ok.value, _painter.rows_for(ok.value))
+                _grid.put(ok.value, (ok.value.height + font.height - 1) / font.height)
                 null
             when failed: Ghul.Result.ERROR[KEPT_PICTURE, string] then failed.error
             esac
@@ -86,6 +106,15 @@ namespace Terminals is
         si
 
         flush() is
+            if !_view? then
+                if let tell = on_first then
+                    on_first = null
+                    tell()
+                fi
+
+                return
+            fi
+
             let passed = SystemCalls.milliseconds() - _last
 
             // Don't leave this to `_paint_later`, which can be late while a process writes a lot.
@@ -106,7 +135,7 @@ namespace Terminals is
         _paint() is
             _last = SystemCalls.milliseconds()
 
-            if let area = _painter.paint(_grid) then
+            if let area = _painter?.paint(_grid) then
                 _drawn = if _drawn? then Displays.around(_drawn, area) else area fi
 
                 if !_is_showing then
@@ -119,7 +148,7 @@ namespace Terminals is
         _show() -> Concurrency.Future is
             while let area = _drawn do
                 _drawn = null
-                await view.show(area)
+                let _ = await _view!.show(area)
             od
 
             _is_showing = false
