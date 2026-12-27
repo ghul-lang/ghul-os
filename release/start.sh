@@ -49,7 +49,7 @@ if [[ "$screen" == spice ]]; then
     }
     port="${SPICE_PORT:-5930}"
     display=(-display none -spice "port=$port,addr=127.0.0.1,disable-ticketing=on")
-    tell "To see the screen, run this on this computer, or through an ssh tunnel: remote-viewer spice://localhost:$port"
+    echo "To see the screen, run this on this computer, or through an ssh tunnel: remote-viewer spice://localhost:$port" >&2
 fi
 
 # Without a screen, leave out the graphics card too. Programs then don't expect a screen that nobody can see, and the editor
@@ -57,7 +57,7 @@ fi
 graphics=()
 [[ "$screen" == none ]] && graphics=(-vga none)
 
-[[ -s "$messages" ]] && sleep 3
+[[ -s "$messages" || "$screen" == spice ]] && sleep 3
 
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
 
