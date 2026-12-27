@@ -50,7 +50,8 @@ The system's screen is in a window, and you can type there or in the terminal. I
 `qemu-system-gui`. The system then doesn't have a screen, so it can't show pictures.
 
 The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
-2560, the system can run out of memory when it compiles some programs.
+2560, the system can run out of memory when it compiles some programs. With `MEMORY=4096`, the text editor can also check your ghūl source while
+other programs are running.
 
 ## building it
 
@@ -145,14 +146,38 @@ directory. After the `(` of a call, it shows the parameters. Lines that start wi
 `:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
 cells in a file.
 
-`edit("notes.txt")` opens a file in a text editor, `run("hello.ghul")` compiles a program and runs it, and `list()` shows the names of the
-files. The editor has a window of its own, so you can open several files and still type at the prompt.
+`edit("notes.txt")` opens a file in [the text editor](#editing-a-file), `run("hello.ghul")` compiles a program and runs it, and `list()` shows
+the names of the files.
 
 Paths start from the current directory, which is the top one at first. `cd("examples")` changes it, and `cd()` goes back to the top. The prompt
 shows where you are.
 
+To make the console's text larger or smaller, press Ctrl-+ or Ctrl--. Ctrl-0 sets it back to its usual size. To scroll back, use the mouse
+wheel, or press Shift-Page Up.
+
 `run` compiles quickly because it doesn't optimize your program's code. A program that calculates for a long time often takes about twice as
 long as it does if you build it with `ghul build`.
+
+### editing a file
+
+`edit` opens a file in a window of its own, so you can open several files and still type at the prompt. To save the file, press Ctrl-S. To close
+the editor, press Ctrl-Q or close its window. If the file doesn't exist, the editor creates it when you save.
+
+If the file's name ends with `.ghul`, the editor shows the source in color, and the ghūl compiler checks it while you edit. The editor
+underlines errors and warnings, and shows the message for the line that the cursor is in at the bottom. These keys help you write ghūl:
+
+| key | effect |
+|---|---|
+| Ctrl-Space | list the names that you can write at the cursor. The list also opens when you type a `.` |
+| Enter or Tab | choose a name from that list |
+| Ctrl-E or F1 | show the declaration and documentation of the name at the cursor, or the whole message of an error |
+| Ctrl-P or F8 | go to the next error or warning |
+| Ctrl-K | list the editor's actions, each with a letter that chooses it |
+
+[The editor's README](https://github.com/ghul-lang/ghul-edit#keys) lists the other keys.
+
+The first check takes a few seconds. If the editor shows `there isn't enough memory to check this file`, close some programs, or start the system
+with more memory, as in `MEMORY=4096`. You can still edit the file, and the editor checks it when there is enough memory.
 
 ### programs with windows
 
@@ -171,9 +196,9 @@ The monitor shows how busy the processor is, and how much memory is in use.
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
 
-You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border. To close a window,
-click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the editor, as in
-`edit("examples/clock/face.ghul")`. You can change it and run it again.
+You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border, or the corner between
+them. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
+editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
 
 `run` waits until the program ends. To keep a program open while you do something else, use `start` instead:
 
@@ -185,10 +210,14 @@ start("examples/pendulums")
 When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
 If a program that you start writes text or reads a line, it gets a terminal window for that. Press Ctrl-C in that window to stop the program.
-To resize the window, drag its border. To make its text larger or smaller, press Ctrl-+ or Ctrl--. These keys also work in the console.
-When the program ends, press a key to close the window.
+You can resize the window and change the size of its text, with the same keys as in the console. When the program ends, press a key to close the
+window.
 
-`started()` lists the programs that are running, with their numbers, and `stop(1)` ends the first one.
+The pictures that a program shows are in its terminal window too. If a picture is too large for the window, the window grows, unless you have
+resized it yourself.
+
+`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use 64 MB of memory. If a
+program needs more, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
 
@@ -197,9 +226,10 @@ You can also run them on Linux, if you have an X11 display. Run `ghul run` in th
 `explore()` opens a window with a list of the files in the current directory. `explore("examples")` starts in another directory. Double-click a
 directory to open it, or `../` to go up. Double-click a text file to open it in the editor.
 
-To compile and run a program, select its directory or its source file, and click Run. If there are errors, they appear above the prompt.
+To compile and run a program, select its directory or its source file, and click Run. The program starts as it does with `start`. If there are
+errors, they appear above the prompt. To open the selected file in the editor, click Edit.
 
-You can scroll the list with the mouse wheel or the arrow keys. The list doesn't update by itself. To see new files, click Refresh.
+You can scroll the list with the mouse wheel or the arrow keys, and resize the window to see more of it. The list doesn't update by itself. To see new files, click Refresh.
 
 ### Rosetta Code programs
 
