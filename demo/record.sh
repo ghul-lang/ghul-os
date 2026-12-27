@@ -43,18 +43,17 @@
 #                                can write the end of a line as \r
 #   pause <seconds>              record for that long
 #   hold <seconds>               stop the machine, and record the same frame for that long
-#   caption <text>               show the text in the subtitles from here, until the next caption. Without a text, this
-#                                ends the one before
 #   type <text>                  type the text, about as fast as a person does
 #   key <key>...                 press keys, with a short time between them. Join keys with a dash to press them together
 #   move <x> <y> <seconds>       move the mouse's pointer to a place on the screen
 #   press <button>               hold a mouse button, and `release <button>` lets it go
+#   scroll <up|down> <steps>     turn the mouse's wheel, about as fast as a person does
 #   picture <name>               also save the screen, as <name>.png in the directory of the video
 #
 # The names of the keys are QEMU's (QKeyCode), such as ret, tab, esc, up, home, ctrl-c or alt-f4.
 #
 # Beside the video, this writes <video>.scenes: each scene's name, its first frame, how many frames it has, and its part
-# of the screen. <video>.vtt has the captions, as subtitles for a web page. <video>.waits has the line of each wait and the machine's seconds that it took, and <video>.serial has
+# of the screen. <video>.waits has the line of each wait and the machine's seconds that it took, and <video>.serial has
 # what the serial port wrote.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,7 +81,6 @@ trap '[[ -n "$machine" ]] && kill "$machine" 2> /dev/null; rm -rf "${work:?}"' E
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$work/vars.fd"
 mkfifo "$work"/{control.in,control.out,frames,never}
 : > "$work/serial"; : > "$name.waits"; : > "$name.scenes"
-echo WEBVTT > "$name.vtt"
 
 disks=()
 number=1
@@ -330,25 +328,9 @@ end_scene() {
     scene=""
 }
 
-# time_of <frame>: sets `time` to when the frame is shown, as subtitles have it.
-time_of() {
-    printf -v time '%02d:%02d:%02d.%03d' $(($1 / 216000)) $(($1 / 3600 % 60)) $(($1 / 60 % 60)) $(($1 % 60 * 1000 / 60))
-}
-
-# end_caption: adds the caption that has been shown to the subtitles.
-end_caption() {
-    local time
-    [[ -n "$caption" ]] && ((recorded > caption_start)) && {
-        time_of "$caption_start"; printf '\n%s --> ' "$time"
-        time_of "$recorded"; printf '%s\n%s\n' "$time" "$caption"
-    } >> "$name.vtt"
-    caption=""
-}
-
 # finish: ends the video, when the scenario has ended or the machine has stopped itself.
 finish() {
     end_scene
-    end_caption
     if [[ -n "$encoder" ]]; then
         exec 9>&-
         wait "$encoder"
@@ -358,7 +340,7 @@ finish() {
     exit "$failed"
 }
 
-due=0 recorded=0 now=0 last_value=0 at=0 failed=0 line=0 scene="" caption=""
+due=0 recorded=0 now=0 last_value=0 at=0 failed=0 line=0 scene=""
 shown=""
 x=960 y=540
 RANDOM="${SEED:-1}"
@@ -373,7 +355,6 @@ while IFS= read -r text <&3 || [[ -n "$text" ]]; do
     case "$command" in
         ""|"#"*) ;;
         scene)   end_scene; scene="$rest"; scene_start=$recorded ;;
-        caption) end_caption; caption="$rest"; caption_start=$recorded ;;
         wait)    wait_for "$rest" ;;
         pause)   pause "$(frames_for "$rest")" ;;
         hold)    hold "$(frames_for "$rest")" ;;
@@ -382,6 +363,15 @@ while IFS= read -r text <&3 || [[ -n "$text" ]]; do
         move)    read -r to_x to_y seconds <<< "$rest"; move_to "$to_x" "$to_y" "$(frames_for "$seconds")" ;;
         press)   send "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"$rest\"}}"; pause 4 ;;
         release) send "{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"$rest\"}}"; pause 4 ;;
+        scroll)
+            read -r direction steps <<< "$rest"
+            for ((step = 0; step < steps; step++)); do
+                for down in true false; do
+                    send "{\"type\":\"btn\",\"data\":{\"down\":$down,\"button\":\"wheel-$direction\"}}"; pause 2
+                done
+                pause $((2 + RANDOM % 5))
+            done
+            ;;
         picture)
             ask "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$work/frame.ppm\"}}"
             magick "$work/frame.ppm" "$(dirname "$video")/$rest.png"
