@@ -21,6 +21,8 @@ namespace Usb is
     /// - entry: the controller's address of the entry in the ring, or 0
     struct OUTCOME(code: int public, left: int public, slot: int public, entry: word public) is
         NO_ANSWER: int static => 0
+        HAS_STOPPED: int static => 24
+        CANCELLED: int static => 25
         WORKED: int static => 1
         STALLED: int static => 6
         WAS_SHORT: int static => 13
@@ -70,6 +72,9 @@ namespace Usb is
 
         /// The controller's address of the entry that `add` will use next, with the value that its bit will have.
         next: word => physical + word(_next * 16) | word(_cycle)
+
+        /// The controller's address of what comes after an entry, with the value of the entry's bit.
+        after(entry: word) -> word => entry + 16w | word(read[uint](memory + (entry - physical), 12) & 1u)
 
         /// Adds an entry, and returns the controller's address of it.
         ///
@@ -140,11 +145,16 @@ namespace Usb is
         HAS_INTERRUPTED: word static => 8w
         IS_NOT_READY: word static => 0x800w
 
+        // Bits of COMMAND_RING: stop the command that is running, and whether the controller is doing commands.
+        CANCEL: word static => 4w
+        IS_RUNNING: word static => 8w
+
         // Bits of a port: something is plugged in, the port is on, it is being reset, and it has power.
         IS_PLUGGED_IN: word static => 1w
         IS_ON: word static => 2w
         IS_RESETTING: word static => 0x10w
         HAS_POWER: word static => 0x200w
+        RESET_FULLY: word static => 0x8000_0000w
 
         // Writing a 1 to these bits of a port says that this knows what changed. KEPT are the bits to write as they
         // were.
@@ -188,6 +198,10 @@ namespace Usb is
         // What waits for each command, under the controller's address of it, and what handles the transfers of each
         // endpoint, under its slot and number.
         _waiting: MAP[word, Future[OUTCOME]]
+
+        // How many commands were cancelled.
+        _cancelled: int
+
         _handlers: MAP[int, (OUTCOME) -> void]
 
         init(..) is
@@ -382,10 +396,12 @@ namespace Usb is
                 if kind == Kinds.PORT_EVENT then
                     changed(int(value >> 24) & 0xFF)
                 elif kind == Kinds.COMMAND_EVENT \/ kind == Kinds.TRANSFER_EVENT then
-                    let outcome = OUTCOME(int(about >> 24), int(about & 0xFF_FFFFw), slot, value)
+                    let code = int(about >> 24)
+                    let outcome = OUTCOME(if code == OUTCOME.CANCELLED then OUTCOME.NO_ANSWER else code fi, int(about & 0xFF_FFFFw), slot, value)
                     let endpoint = slot * 32 + int((control >> 16) & 0x1Fw)
 
-                    if kind == Kinds.COMMAND_EVENT /\ _waiting.contains_key(value) then
+                    // When the commands stop, the event has the address of the next one, which hasn't been done.
+                    if kind == Kinds.COMMAND_EVENT /\ code != OUTCOME.HAS_STOPPED /\ _waiting.contains_key(value) then
                         let waiting = _waiting[value]
 
                         _waiting.remove(value)
@@ -420,14 +436,42 @@ namespace Usb is
             done
         si
 
-        // Gives up if a command takes too long. Without this, everything that is plugged in later would wait for it.
+        // Cancels a command that takes too long. The controller does one at a time, so all the later ones wait for it.
         _limit(entry: word, waiting: Future[OUTCOME], kind: int, slot: int) -> Future is
-            await Concurrency.sleep(LONGEST_COMMAND)
-
             // The ring could have been used up since, so another command can be waiting at the same address.
-            if _waiting.contains_key(entry) /\ _waiting[entry] == waiting then
+            let is_waiting = () => _waiting.contains_key(entry) /\ _waiting[entry] == waiting
+            let cancelled mut = -1
+
+            // If an earlier command was cancelled, this one has only just started.
+            while is_waiting() /\ cancelled != _cancelled do
+                cancelled = _cancelled
+                await Concurrency.sleep(LONGEST_COMMAND)
+            od
+
+            if !is_waiting() then
+                return
+            fi
+
+            write_line("usb: the controller didn't answer command {kind}. Its state is {_registers.get(STATUS, 4):X} and {_registers.get(COMMAND_RING, 4):X}")
+            _cancelled = _cancelled + 1
+
+            if _registers.get(COMMAND_RING, 4) & IS_RUNNING != 0w then
+                // The controller can take the address too, if the commands stop while this writes it.
+                _registers.set_long(COMMAND_RING, _commands.after(entry) | CANCEL)
+
+                for i in 0..LONGEST / 10 do
+                    if _registers.get(COMMAND_RING, 4) & IS_RUNNING != 0w then
+                        await Concurrency.sleep(10)
+                    fi
+                od
+            fi
+
+            // Go on with the next command.
+            ring_bell(0, 0)
+            await Concurrency.sleep(100)
+
+            if is_waiting() then
                 _waiting.remove(entry)
-                write_line("usb: the controller didn't answer command {kind}. Its state is {_registers.get(STATUS, 4):X} and {_registers.get(COMMAND_RING, 4):X}")
                 waiting.set_result(OUTCOME(OUTCOME.NO_ANSWER, 0, slot, entry))
             fi
         si
@@ -460,25 +504,32 @@ namespace Usb is
             changes & WAS_PLUGGED != 0w
         si
 
+        _reset(port: int, how: word) -> Future is
+            _set_port(port, how)
+
+            for i in 0..50 do
+                await Concurrency.sleep(10)
+
+                if _port(port) & (IS_ON | IS_RESETTING) == IS_ON then
+                    break
+                fi
+            od
+
+            await Concurrency.sleep(20)
+        si
+
         /// Turns on a port that something is plugged in to. Returns the speed of the device, as the standard's number
         /// for it: 1 is full speed, 2 low, 3 high and more is faster. Returns 0 if the port doesn't turn on.
         turn_on(port: int) -> Future[int] is
             // Give the plug time to make contact.
             await Concurrency.sleep(100)
 
-            // The faster ports turn on without a reset.
-            if _port(port) & IS_ON == 0w then
-                _set_port(port, IS_RESETTING)
+            // The faster ports turn on without a reset, but a device can still be in the state that the firmware left it in.
+            await _reset(port, IS_RESETTING)
 
-                for i in 0..50 do
-                    await Concurrency.sleep(10)
-
-                    if _port(port) & (IS_ON | IS_RESETTING) == IS_ON then
-                        break
-                    fi
-                od
-
-                await Concurrency.sleep(20)
+            // A fast port that doesn't turn on needs the longer reset. The other ports ignore this bit.
+            if is_plugged_in(port) /\ _port(port) & IS_ON == 0w then
+                await _reset(port, RESET_FULLY)
             fi
 
             clear_changes(port)
