@@ -25,6 +25,7 @@
 #                   screen itself, it doesn't make it wider than this (default: as wide as the monitor says)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
+#   SYSTEM_VERSION  the version that the system shows when it starts (default: what the file VERSION says)
 #   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, to find mistakes (default: 0)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +48,7 @@ NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out machine_clear machine_copy
 
 objects=("$out/program.o")
 : > "$out/programs.inc"
+echo ".asciz \"$SYSTEM_VERSION\"" > "$out/version.inc"
 
 if [[ -n "${ADDITIONS:-}" ]]; then
     build_additions "$out/program" "$RUN" $ADDITIONS

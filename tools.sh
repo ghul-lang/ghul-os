@@ -44,6 +44,12 @@ find_llvm() { newest "$HOME"/.cache/{ghul-native-gate,ghul-cli/tools}/ghul-llvm/
 # Choose each tool. If its variable is set, use that. Otherwise use what this computer has, if it is new enough, or
 # else install it with `ghul` or download the release below.
 LINK_VERSION=0.1.3
+
+# The system's own version, which it shows when it starts. CI sets it to the version that it will release, with -beta.1 or
+# similar at the end for a pull request. That part is left out, because the release has the same files.
+SYSTEM_VERSION="${SYSTEM_VERSION:-$(cat "$(dirname "${BASH_SOURCE[0]}")/VERSION")}"
+SYSTEM_VERSION="${SYSTEM_VERSION#v}"
+export SYSTEM_VERSION="${SYSTEM_VERSION%%-*}"
 # The oldest compiler that compiles the lines of a session, and the programs that `run` starts, correctly. With an older
 # one, `run` can't start a program that has several files, and some errors of the file service aren't returned.
 COMPILER_VERSION=97.26.0

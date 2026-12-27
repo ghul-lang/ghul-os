@@ -201,6 +201,10 @@ example of input. You can type your own, or use the file: `run_with_input("roset
 
 `shell/rosetta-without` lists the solutions that don't work on the system yet, and what they need.
 
+### finding the version
+
+`version()` shows the version of the system. The system also shows it when it starts, in the line that begins with `starting: ghūl OS`.
+
 ### shutting down
 
 Type `exit()` or `:quit` to shut the system down, or press Ctrl-A and then X to stop the virtual machine. What you save stays in `out/shell.img`.

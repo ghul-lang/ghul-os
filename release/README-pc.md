@@ -17,7 +17,7 @@ To start the system:
 2. Turn off Secure Boot in the PC's firmware settings, because the kernel isn't signed.
 3. Restart the PC and choose the USB stick from its boot menu. On many PCs, you press F12, F11 or Esc to open the menu.
 
-Then type ghūl at the prompt. `:help` lists the commands. Try `run("rosetta/barnsley-fern")`, which shows a picture.
+Then type ghūl at the prompt. `:help` lists the commands, and `version()` shows the version of the system. Try `run("rosetta/barnsley-fern")`, which shows a picture.
 
 To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off. The system doesn't support networking, and it uses one processor core.
 
