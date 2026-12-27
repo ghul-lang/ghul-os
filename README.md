@@ -190,7 +190,7 @@ directory to open it, or `../` to go up. Double-click a text file to open it in 
 
 To compile and run a program, select its directory or its source file, and click Run. If there are errors, they appear above the prompt.
 
-You can scroll the list with the mouse wheel or the arrow keys. The list doesn't notice new files, so click Refresh to see them.
+You can scroll the list with the mouse wheel or the arrow keys. The list doesn't update by itself. To see new files, click Refresh.
 
 ### Rosetta Code programs
 
