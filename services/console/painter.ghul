@@ -33,9 +33,10 @@ namespace Terminals is
         _pixels: word
         _line: int => columns * font.width * 4
 
-        // The 16 shades between the two colors in `_level_colors`, as pixels. The edges of characters use these.
-        _levels: word
-        _level_colors: long
+        // For each byte of a font, the two pixels that it stands for, in the colors in `_pair_colors`. Each half of the byte is
+        // one of 16 shades between the two colors.
+        _pairs: word
+        _pair_colors: long
 
         init(..) is
             _shown = [LAID_OUT(columns) for _ in 0..rows] |> LIST()
@@ -43,8 +44,8 @@ namespace Terminals is
             _known = LIST[(row: ROW?, changes: int, cursor: int, ligatures: Ligatures)]()
             for _ in 0..rows do _known.add((null, 0, -1, Ligatures.OFF)) od
             _pixels = SystemCalls.take_memory(word(_line * font.height))
-            _levels = SystemCalls.take_memory(Memory.PAGE)
-            _level_colors = -1L
+            _pairs = SystemCalls.take_memory(Memory.PAGE)
+            _pair_colors = -1L
             _clear()
             _drawn = Displays.Area(0, 0, screen.width, screen.height)
         si
@@ -211,8 +212,8 @@ namespace Terminals is
         si
 
         _draw(column: int, cell: int, colors: long) is
-            if colors != _level_colors then
-                _set_levels(colors)
+            if colors != _pair_colors then
+                _set_pairs(colors)
             fi
 
             let from mut = address + word(font.cells_at + cell * font.cell_size)
@@ -220,10 +221,7 @@ namespace Terminals is
 
             for y in 0..font.height do
                 for x in 0..font.width / 2 do
-                    let pair = int(read[ubyte](from, x))
-
-                    write(to, x * 8, read[uint](_levels, (pair >> 4) * 4))
-                    write(to, x * 8 + 4, read[uint](_levels, (pair & 15) * 4))
+                    write(to, x * 8, read[word](_pairs, int(read[ubyte](from, x)) * 8))
                 od
 
                 from = from + word(font.width / 2)
@@ -231,15 +229,22 @@ namespace Terminals is
             od
         si
 
-        _set_levels(colors: long) is
+        _set_pairs(colors: long) is
             let ink = int(colors & 0xFFFFFFL), paper = int(colors >> 24)
             let between = (shift: int, level: int) => (((ink >> shift) & 255) * level + ((paper >> shift) & 255) * (15 - level) + 7) / 15
 
+            // The shades go after the 256 pairs, in the same page.
+            let levels = _pairs + 2048w
+
             for level in 0..16 do
-                write(_levels, level * 4, screen.pixel(between(16, level), between(8, level), between(0, level)))
+                write(levels, level * 8, word(screen.pixel(between(16, level), between(8, level), between(0, level))))
             od
 
-            _level_colors = colors
+            for pair in 0..256 do
+                write(_pairs, pair * 8, read[word](levels, (pair >> 4) * 8) | (read[word](levels, (pair & 15) * 8) << 32))
+            od
+
+            _pair_colors = colors
         si
     si
 si
