@@ -332,6 +332,13 @@ window, and it asks whether to save your changes. The shell doesn't end while an
 use the directory of the file that you name. Its memory limit is 128 MB, and its CPU time isn't limited. On a machine without a screen, the
 editor uses the whole console, and the shell waits for it.
 
+If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
+[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. To check the file, the editor asks the compiler that the shell uses for Tab at
+the prompt (`shell/answers.ghul` and `tools/edit/shell_analyser.ghul`). The first check takes a few seconds, because that compiler has to start. The
+compiler also gets the other `.ghul` files in the directory and in those below it, as with `run("examples/clock")`. If the open file has
+fewer errors when it's checked without those other files, the editor leaves them out. It reads them when it starts, so if you change one of them,
+open the file again to check it with the change.
+
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
 the second argument. To list the names in the current directory, leave out both arguments.
 
@@ -404,6 +411,9 @@ doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first ti
 starts a second compiler process (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and returns answers to
 questions about text without compiling it to a program. Its memory limit is 768 MB. If there isn't enough memory for it, the shell says so
 and goes on without it. If `run` needs that memory, the shell terminates the second compiler, and restarts it when you next need it.
+
+The prompt and the text editors share that compiler, and take turns to ask it. It keeps the files of the last one that asked. When another one
+asks, the shell first gives the compiler the files for that question, and replaces the text of the old ones with an empty text.
 
 ## exceptions and faults
 

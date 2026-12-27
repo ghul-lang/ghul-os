@@ -43,11 +43,16 @@ namespace Shell is
         // How much memory the shell keeps for itself.
         OWN_MEMORY: word static => 0x100_0000w
 
+        /// More services for the tools that change a file, with their names.
+        for_editors: (name: string, service: SERVICE)[] public
+
         /// Whether `interrupt` was called since this was last set to false.
         was_interrupted: bool public
 
         // The program that is running, or null.
         _running: Processes.PROCESS?
+
+        init(..) is for_editors = [] si
 
         /// Returns the path of a tool, from the shell's own directory.
         path_of_tool(name: string) -> string => "{DIRECTORY}/{name}"
@@ -61,10 +66,20 @@ namespace Shell is
             result
         si
 
+        _is_editor(call: CALL) -> bool => EDITORS |> Ghul.Pipes.any(name => name =~ call.name)
+
+        /// The services for a tool that changes a file, besides the console and the files.
+        editor_services: LIST[(name: string, service: SERVICE)] is
+            let result = LIST[(name: string, service: SERVICE)](others)
+
+            result.add_range(for_editors)
+            result
+        si
+
         /// Returns the arguments for a tool, and what it can use. A tool that changes a file can only use the
         /// directory of that file.
         given(call: CALL) -> (arguments: Collections.Iterable[string], uses: USES) is
-            if call.arguments.count != 1 \/ !(EDITORS |> Ghul.Pipes.any(name => name =~ call.name)) then
+            if call.arguments.count != 1 \/ !_is_editor(call) then
                 return (call.arguments, uses(false))
             fi
 
@@ -85,7 +100,9 @@ namespace Shell is
         run(call: CALL) -> Future is
             let (arguments, uses) = given(call)
 
-            if let problem = await run_program(path_of_tool(call.name), arguments, uses, others) then
+            let more: Collections.Iterable[(name: string, service: SERVICE)] = if _is_editor(call) then editor_services else others fi
+
+            if let problem = await run_program(path_of_tool(call.name), arguments, uses, more) then
                 IO.Std.write_line("{call.name} {problem}")
             fi
         si

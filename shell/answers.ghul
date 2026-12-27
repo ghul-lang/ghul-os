@@ -1,0 +1,134 @@
+// Lets the text editor ask the shell's analyser about the file that it has open.
+namespace Shell is
+    use Analysis.Part
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Ghul.Result
+    use Text.Encoding
+
+    // What one editor has sent, and the reply that it is reading.
+    class ASKER is
+        request: LIST[ubyte]
+        reply: ubyte[] public
+        next: int public
+
+        /// The files that the editor has sent, or null before the first.
+        files: QUESTION_FILES? public
+
+        init() is
+            request = LIST[ubyte]()
+            reply = []
+        si
+    si
+
+    /// A service for editors. Several can use it at once.
+    class ANSWERS(analyser: ANALYSER) is
+        // The longest request, in bytes. The shell has little memory.
+        MOST_BYTES: int static => 0x10_0000
+
+        // The reply if there isn't an answer now, but there can be one later.
+        NOT_NOW: string static => "{{\"kind\":\"error\"}}"
+
+        _askers: MAP[word, ASKER]
+
+        /// The service to give to an editor, with the name "analyser".
+        service: Messages.SERVICE
+
+        init(..) is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            _askers = MAP[word, ASKER]()
+            operations.operation[Part, Part]("ask", (client, part) => _take(_asker(client), part))
+            operations.operation[int, Part]("more", (client, _) => _more(_asker(client)))
+            service = port.service(1w)
+            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+        si
+
+        _asker(client: CLIENT) -> ASKER is
+            if !_askers.contains_key(client.number) then
+                _askers[client.number] = ASKER()
+                client.on_closed = () is _askers.remove(client.number) si
+            fi
+
+            _askers[client.number]
+        si
+
+        _take(asker: ASKER, part: Part) -> Future[Result[Part, Error]] is
+            if asker.request.count + part.bytes.count > MOST_BYTES then
+                return Result.ERROR(Error.FAILED("the file is too long to check"))
+            fi
+
+            asker.request.add_range(part.bytes)
+
+            if !part.is_last then
+                return Result.OK(Part(LIST[ubyte](), false))
+            fi
+
+            let request = Encoding.utf8.get_string(asker.request |> ARRAY())
+
+            asker.request.clear()
+
+            let reply = await _answer(asker, request)
+
+            if !reply? /\ !analyser.is_available then
+                return Result.ERROR(Error.FAILED("the compiler that checks files has stopped"))
+            fi
+
+            asker.reply = Encoding.utf8.get_bytes(reply ?? NOT_NOW)
+            asker.next = 0
+
+            return await _more(asker)
+        si
+
+        _more(asker: ASKER) -> Future[Result[Part, Error]] is
+            let part = Analysis.part_of(asker.reply, asker.next)
+
+            asker.next = asker.next + part.bytes.count
+
+            return Result.OK(part)
+        si
+
+        // Returns the old files, with the new text of those that an edit has. The compiler keeps the text of the others too.
+        _changed(old: QUESTION_FILES?, edited: (path: string, source: string)[]) -> QUESTION_FILES is
+            let result = LIST[(path: string, source: string)](edited)
+
+            if old? then
+                result.add_range(old.files |> Ghul.Pipes.filter(f => !(edited |> Ghul.Pipes.any(e => e.path =~ f.path))))
+            fi
+
+            QUESTION_FILES(result)
+        si
+
+        // Returns the compiler's reply, or null if there isn't one.
+        _answer(asker: ASKER, request: string) -> Future[string?] is
+            let value = ANALYSIS_MESSAGES.parse(request)
+            let kind = ANALYSIS_MESSAGES.kind_of(request) ?? ""
+
+            if kind =~ "edit" then
+                asker.files = _changed(asker.files, [
+                    (path = ANALYSIS_MESSAGES.text(f, "path") ?? "", source = ANALYSIS_MESSAGES.text(f, "source") ?? "")
+                    for f in ANALYSIS_MESSAGES.items(value, "files")
+                ])
+            fi
+
+            let files = asker.files
+
+            // Don't start the compiler while another program needs the memory.
+            if !files? \/ !analyser.can_run then
+                return null
+            fi
+
+            return case kind
+            when "edit" then await analyser.ask(files, null, "diagnostics")
+            when "complete" then await analyser.ask(files, request, "completion")
+            when "hover", "signature" then await analyser.ask(files, request, kind)
+            else null
+            esac
+        si
+    si
+si

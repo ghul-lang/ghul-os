@@ -1,0 +1,94 @@
+use default
+use Analysis.Part
+use Connections.CONNECTION
+use Connections.Error
+use Ghul.Result
+use Text.Encoding
+
+/// The compiler that the shell uses to complete names, which also checks the file in the editor.
+///
+/// - service: the shell's service for it
+/// - path: the full path of the file
+class SHELL_ANALYSER(service: Messages.SERVICE, path: string): Editing.Analyzer is
+    _connection: CONNECTION?
+    _replies: LIST[string]
+
+    is_ready: bool => _connection?
+    failure: string?
+
+    others: (path: string, source: string)[]
+
+    // The directory doesn't say which of its files belong to the same program.
+    is_guess: bool => true
+
+    init(..) is
+        _replies = LIST[string]()
+        others = []
+        Concurrency.detach(_start(service, path))
+    si
+
+    _start(service: Messages.SERVICE, path: string) -> Concurrency.Future is
+        case await Connections.connect(service, Analysis.operations())
+        when ok: Result.OK[CONNECTION, Error] then
+            others = Editing.FOLDER.beside(path)
+            _connection = ok.value
+        when failed: Result.ERROR[CONNECTION, Error] then _fail(failed.error)
+        esac
+    si
+
+    _fail(error: Error) is
+        failure = case error
+            when f: Error.FAILED then f.why
+            else "this file can't be checked: {error}"
+            esac
+    si
+
+    send(request: string) is
+        Concurrency.detach(_send(_connection!, request))
+    si
+
+    take() -> string? is
+        Concurrency.SCHEDULER.run_ready(0L)
+
+        if _replies.count == 0 then
+            return null
+        fi
+
+        let result = _replies[0]
+
+        _replies.remove_at(0)
+
+        return result
+    si
+
+    _send(connection: CONNECTION, request: string) -> Concurrency.Future is
+        case await _ask(connection, request)
+        when ok: Result.OK[string, Error] then _replies.add(ok.value)
+        when failed: Result.ERROR[string, Error] then _fail(failed.error)
+        esac
+    si
+
+    _ask(connection: CONNECTION, line: string) -> Concurrency.Future[Result[string, Error]] is
+        let request = Encoding.utf8.get_bytes(line)
+        let next mut = 0
+        let part mut = Analysis.part_of(request, next)
+
+        while !part.is_last do
+            await connection.call[Part, Part]("ask", part)!
+            next = next + part.bytes.count
+            part = Analysis.part_of(request, next)
+        od
+
+        let bytes = LIST[ubyte]()
+        let reply mut = await connection.call[Part, Part]("ask", part)!
+
+        bytes.add_range(reply.bytes)
+
+        while !reply.is_last do
+            reply = await connection.call[int, Part]("more", 0)!
+            bytes.add_range(reply.bytes)
+        od
+
+        return Result.OK(Encoding.utf8.get_string(bytes |> ARRAY()))
+    si
+si

@@ -5,8 +5,13 @@ namespace Shell is
     use Ghul.Result
     use Text.Encoding
 
+    /// The files that a question is about. Make a new one when the text of a file changes.
+    class QUESTION_FILES(files: Collections.List[(path: string, source: string)] public);
+
     /// A second compiler, which stays running and answers questions about text without running it. For instance, it
     /// lists the names that you can type at a place, or says what a name is. It starts at the first question.
+    ///
+    /// The shell and each text editor have different files, and take turns to ask.
     ///
     /// - directory: the directory with the compiler and the libraries. The compiler can't use anything outside it
     class ANALYSER(tools: TOOLS, directory: string) is
@@ -34,6 +39,15 @@ namespace Shell is
         _answer: Future[string?]?
         _kind: string
 
+        // Held by the question that the compiler is working on.
+        _turn: Concurrency.Mutex
+
+        // The files that the compiler has now.
+        _given: QUESTION_FILES?
+
+        // Why it can't answer, until `take_problem` returns it.
+        _problem: string?
+
         /// Whether you can ask questions. This is false if the compiler couldn't be started, or has exited
         /// unexpectedly.
         is_available: bool
@@ -46,6 +60,7 @@ namespace Shell is
             _bytes = LIST[ubyte]()
             _kind = ""
             _said = ""
+            _turn = Concurrency.Mutex()
             is_available = true
         si
 
@@ -66,13 +81,22 @@ namespace Shell is
 
         _give_up(why: string) is
             is_available = false
-            IO.Std.write_line("completion and types aren't available: the compiler for them {why}")
+            _problem = "completion and types aren't available: the compiler for them {why}"
+        si
+
+        /// Returns why it stopped answering. Later calls return null, so that this is only shown once.
+        take_problem() -> string? is
+            let result = _problem
+
+            _problem = null
+            result
         si
 
         _watch(process: Processes.PROCESS) -> Future is
             let exit_status = await process.wait()
 
             _process = null
+            _given = null
             _bytes.clear()
             _feed.clear()
 
@@ -127,7 +151,7 @@ namespace Shell is
                     else
                         _said = ""
 
-                        if kind =~ _kind then
+                        if kind =~ _kind \/ kind =~ "error" then
                             _finish(line)
                         fi
                     fi
@@ -135,11 +159,53 @@ namespace Shell is
             od
         si
 
-        /// Asks a question. Returns the reply, or null if there isn't one.
+        /// Whether the compiler is running, or there is enough memory to start it.
+        can_run: bool => _process? \/ Memory.allowed() - TOOLS.OWN_MEMORY >= MEMORY
+
+        /// Asks a question about some files. Returns the reply, or null if there isn't one. It has the kind "error" if the
+        /// compiler couldn't answer.
         ///
-        /// - request: one of `ANALYSIS_REQUESTS`
+        /// - files: what the question is about. The compiler doesn't have any other files, except the libraries
+        /// - request: a request in the compiler's format, or null to only check the files
         /// - kind: the kind of reply to wait for
-        ask(request: string, kind: string) -> Future[string?] is
+        ask(files: QUESTION_FILES, request: string?, kind: string) -> Future[string?] is
+            await _turn.acquire()
+
+            try
+                if _given != files then
+                    let checked = await _ask(ANALYSIS_REQUESTS.edit(_all_of(files)), "diagnostics")
+
+                    if checked? then
+                        _given = files
+                    fi
+
+                    if !checked? \/ !request? then
+                        return checked
+                    fi
+                fi
+
+                return if request? then await _ask(request, kind) else null fi
+            finally
+                _turn.release()
+            yrt
+        si
+
+        // Returns the files, and an empty text for each other file that the compiler has.
+        _all_of(files: QUESTION_FILES) -> LIST[(path: string, source: string)] is
+            let result = LIST[(path: string, source: string)](files.files)
+
+            if let given = _given then
+                for old in given.files do
+                    if !(files.files |> Ghul.Pipes.any(f => f.path =~ old.path)) then
+                        result.add((path = old.path, source = ""))
+                    fi
+                od
+            fi
+
+            result
+        si
+
+        _ask(request: string, kind: string) -> Future[string?] is
             if !_process? /\ is_available then
                 await _start()
             fi
