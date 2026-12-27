@@ -13,6 +13,9 @@
 #   SPEED   how much faster the video is in a wait that wasn't measured (default: 4)
 #   QEMU    the QEMU to run (default: qemu-system-x86_64)
 #   RATE    how many instructions the machine runs in a nanosecond, for a QEMU with demo/qemu.patch (default: 1)
+#   SEED    a number that chooses the times between keys and the paths of the pointer (default: 1). The same number gives
+#           the same video
+#   HOLD=0  leave out the `hold` lines of the scenario, so that everything is at the speed of the machine
 #   KVM=1   run on this computer's processor without stopping. This measures the waits, and doesn't make a video. The
 #           pictures are saved, so it is also a quick way to try a scenario
 #
@@ -39,10 +42,12 @@
 #   wait <text>                  record until the serial port has the text, after the place where the last one was. You
 #                                can write the end of a line as \r
 #   pause <seconds>              record for that long
+#   hold <seconds>               stop the machine, and record the same frame for that long
 #   type <text>                  type the text, about as fast as a person does
 #   key <key>...                 press keys, with a short time between them. Join keys with a dash to press them together
 #   move <x> <y> <seconds>       move the mouse's pointer to a place on the screen
 #   press <button>               hold a mouse button, and `release <button>` lets it go
+#   scroll <up|down> <steps>     turn the mouse's wheel, about as fast as a person does
 #   picture <name>               also save the screen, as <name>.png in the directory of the video
 #
 # The names of the keys are QEMU's (QKeyCode), such as ret, tab, esc, up, home, ctrl-c or alt-f4.
@@ -102,10 +107,10 @@ machine=$!
 
 exec 7<> "$work/control.in" 8<> "$work/control.out"
 
-# Each frame of the video is a picture in the PPM format.
+# Each frame of the video is the pixels of a picture, without a header. FFmpeg can misread a header, and then loses the frame.
 encoder=""
 if ((!kvm)); then
-    ffmpeg -hide_banner -loglevel error -y -f image2pipe -framerate 60 -c:v ppm -i "$work/frames" \
+    ffmpeg -hide_banner -loglevel error -y -f rawvideo -pixel_format rgb24 -video_size 1920x1080 -framerate 60 -i "$work/frames" \
         -c:v libx264rgb -preset ultrafast -qp 0 -g 300 "$video" &
     encoder=$!
     exec 9> "$work/frames"
@@ -179,18 +184,29 @@ frame() {
     { read -r kind; read -r size; } < "$work/frame.ppm"
 
     # The firmware uses other sizes before it chooses one.
+    shown="$work/frame.ppm"
     if [[ "$size" != "1920 1080" ]]; then
         cmp -s "$work/frame.ppm" "$work/small.ppm" || {
             cp "$work/frame.ppm" "$work/small.ppm"
             magick "$work/small.ppm" -background black -gravity center -extent 1920x1080 -depth 8 "$work/large.ppm"
         }
-        cat "$work/large.ppm" >&9
-    else
-        cat "$work/frame.ppm" >&9
+        shown="$work/large.ppm"
     fi
+    add_frame
+}
 
+# add_frame: adds the picture that `frame` got last to the video.
+add_frame() {
+    tail -c $((1920 * 1080 * 3)) "$shown" >&9
     recorded=$((recorded + 1))
     ((recorded % 600)) || echo "recorded $((recorded / 60)) seconds, at line $line"
+}
+
+# hold <frames>: adds the last picture again, without running the machine. KVM=1 can't stop the machine.
+hold() {
+    local i
+    ((kvm || ! ${HOLD:-1})) && return
+    for ((i = 0; i < $1; i++)); do add_frame; done
 }
 
 frames_for() { awk -v seconds="$1" 'BEGIN { printf "%d", seconds * 60 + 0.5 }'; }
@@ -254,11 +270,20 @@ declare -A keys=(
     ['>']=shift-dot ['?']=shift-slash
 )
 
-# How many frames there are between one key and the next, over and over, so that the typing isn't perfectly even.
-rhythm=(3 2 4 2 3 5 2 3 2 4 3 2 6 2 3)
+# key_gap <character>: sets `gap` to how many frames to wait after a key. A person is slower at the end of a word, and for
+# keys that need Shift, and sometimes stops for a moment.
+key_gap() {
+    gap=$((1 + RANDOM % 3 + RANDOM % 3))
+    case "$1" in
+        " ")       gap=$((gap + RANDOM % 4)) ;;
+        [a-z0-9]) ;;
+        *)         gap=$((gap + 1 + RANDOM % 4)) ;;
+    esac
+    ((RANDOM % 28)) || gap=$((gap + 7 + RANDOM % 12))
+}
 
 type_text() {
-    local i character key
+    local i character key gap
     for ((i = 0; i < ${#1}; i++)); do
         character="${1:i:1}"
         case "$character" in
@@ -267,22 +292,34 @@ type_text() {
             *)        key="${keys[$character]}" ;;
         esac
         strike "$key"
-        pause "${rhythm[typed++ % ${#rhythm[@]}]}"
+        key_gap "$character"
+        pause "$gap"
     done
 }
 
-# move_to <x> <y> <frames>: moves the pointer, slowly at the start and the end.
+# move_to <x> <y> <frames>: moves the pointer as a hand does. It starts slowly, is fastest before the middle, and takes
+# longer to stop. The path is a curve that leaves the straight line by up to an eighth of its length.
 move_to() {
-    local from_x=$x from_y=$y i to_x to_y
-    for ((i = 1; i <= $3; i++)); do
-        # 3t^2 - 2t^3, where t is i / frames.
-        to_x=$((from_x + ($1 - from_x) * i * i * (3 * $3 - 2 * i) / ($3 * $3 * $3)))
-        to_y=$((from_y + ($2 - from_y) * i * i * (3 * $3 - 2 * i) / ($3 * $3 * $3)))
+    local to_x to_y path
+    path="$(awk -v x0="$x" -v y0="$y" -v x1="$1" -v y1="$2" -v n="$3" -v bend="$((RANDOM % 2001 - 1000))" -v peak="$((RANDOM % 301))" '
+        function inside(value, last) { return value < 0 ? 0 : value > last ? last : value }
+        BEGIN {
+            bend = (bend < 0 ? -1 : 1) * (0.04 + 0.08 * (bend < 0 ? -bend : bend) / 1000)
+            peak = 0.35 + peak / 1000                  # how far along the path the curve is furthest from the line
+            power = log(0.5) / log(peak)
+            for (i = 1; i <= n; i++) {
+                t = 1 - (1 - i / n) ^ 1.35             # reaches the middle early
+                s = t * t * t * (10 - 15 * t + 6 * t * t)
+                side = i == n ? 0 : bend * sin(3.14159265 * s ^ power)
+                printf "%d %d\n", inside(x0 + (x1 - x0) * s - (y1 - y0) * side, 1919) + 0.5, inside(y0 + (y1 - y0) * s + (x1 - x0) * side, 1079) + 0.5
+            }
+        }')"
+    while read -r to_x to_y <&4; do
         ((to_x == x && to_y == y)) ||
             send "{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":$((to_x - x))}}" "{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":$((to_y - y))}}"
         x=$to_x; y=$to_y
         frame
-    done
+    done 4<<< "$path"
 }
 
 # end_scene: adds the scene that has been recorded to the list.
@@ -303,8 +340,10 @@ finish() {
     exit "$failed"
 }
 
-due=0 recorded=0 now=0 last_value=0 at=0 typed=0 failed=0 line=0 scene=""
+due=0 recorded=0 now=0 last_value=0 at=0 failed=0 line=0 scene=""
+shown=""
 x=960 y=540
+RANDOM="${SEED:-1}"
 
 ask '{"execute":"qmp_capabilities"}'
 ((kvm)) && { started=${EPOCHREALTIME/./}; ask '{"execute":"cont"}'; }
@@ -318,11 +357,21 @@ while IFS= read -r text <&3 || [[ -n "$text" ]]; do
         scene)   end_scene; scene="$rest"; scene_start=$recorded ;;
         wait)    wait_for "$rest" ;;
         pause)   pause "$(frames_for "$rest")" ;;
+        hold)    hold "$(frames_for "$rest")" ;;
         type)    type_text "$rest" ;;
         key)     for key in $rest; do strike "$key"; pause 7; done ;;
         move)    read -r to_x to_y seconds <<< "$rest"; move_to "$to_x" "$to_y" "$(frames_for "$seconds")" ;;
         press)   send "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"$rest\"}}"; pause 4 ;;
         release) send "{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"$rest\"}}"; pause 4 ;;
+        scroll)
+            read -r direction steps <<< "$rest"
+            for ((step = 0; step < steps; step++)); do
+                for down in true false; do
+                    send "{\"type\":\"btn\",\"data\":{\"down\":$down,\"button\":\"wheel-$direction\"}}"; pause 2
+                done
+                pause $((2 + RANDOM % 5))
+            done
+            ;;
         picture)
             ask "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$work/frame.ppm\"}}"
             magick "$work/frame.ppm" "$(dirname "$video")/$rest.png"
