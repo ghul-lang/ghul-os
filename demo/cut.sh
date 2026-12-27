@@ -23,7 +23,8 @@
 #   quality <crf>          the quality of the result, for x264. A lower number is better (default: 21)
 #   poster <frame>         a frame of the result to save as a picture
 #   caption <text>         show the text in the subtitles until the next caption. Without a text, this ends the one before
-#   card <seconds> <file>  show an SVG picture for that long. The file is relative to the list
+#   card <seconds> <file>  show an SVG picture for that long. The file is relative to the list. The fonts that it names
+#                          have to be installed, or in $XDG_DATA_HOME/fonts. demo/lines.svg uses Fira Sans and Fira Code
 #   fast                   the next part is a fast-forward, so write its speed in the corner of the picture
 #
 # A line that starts with # is a comment.
