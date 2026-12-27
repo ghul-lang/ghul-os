@@ -204,6 +204,8 @@ focus. The mouse wheel scrolls the window under the pointer, even if another one
 You can resize some windows, which have a wider border. Drag the right or the bottom border, or the corner between them. An outline shows the
 new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a buffer
 of the new size and draws in it. The window keeps its old size and picture until the process calls `show`.
+A process can also call `resize` when the user hasn't resized the window. If the window grows past the right or the bottom of the screen, the
+display moves it so that it fits.
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's picture as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
@@ -266,8 +268,11 @@ gives it a service with the name `input`, the lines come from there instead (`li
 
 A program that you start with `start` has a console of its own. For each one, the shell starts the program `services/terminal`, which is the
 console service with a window in place of the screen and the serial port. The window opens when the program first writes or reads something.
-It has at most 100 columns and 30 rows at first, and you can resize it. If the program has already opened a window of its own, the terminal window opens behind it, and doesn't
-take the focus.
+It has at most 100 columns and 30 rows at first, and you can resize it. If the program has already opened a window of its own, the terminal
+window opens behind it, and doesn't take the focus.
+
+If the program shows a picture that is larger than the window, the window grows to fit it, up to the size of the screen. It moves if it
+would otherwise reach past the right or the bottom edge. If you have resized the window yourself, it keeps the size that you chose.
 
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.

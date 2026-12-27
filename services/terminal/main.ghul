@@ -28,16 +28,25 @@ ENDED_TEXT: string => "[the program has ended: press a key to close this window]
 /// - display: the display service
 /// - ending_keys: the keys to give to the program when the user asks to close the window, or ""
 /// - started_at: when the program started
-/// - size: the size of the window's picture, and `smallest` the smallest that the user can make it
-class TERMINAL_WINDOW(display: Messages.SERVICE, title: string, ending_keys: string, started_at: word, screen: SCREEN_OUTPUT, size: Displays.Size, smallest: Displays.Size) is
+/// - size: the size of the window's picture
+/// - smallest: the smallest that the user can make it
+/// - largest: the largest that it can become for a picture that the program shows
+class TERMINAL_WINDOW(
+    display: Messages.SERVICE, title: string, ending_keys: string, started_at: word, screen: SCREEN_OUTPUT, size: Displays.Size, smallest: Displays.Size,
+    largest: Displays.Size
+) is
     terminal: SHARED_TERMINAL
 
     /// Completes when this process should exit. The value is its exit status.
     is_over: Future[int]
 
     _is_opening: bool
+    _is_open: bool
     _has_ended: bool
     _is_finished: bool
+
+    // Whether the user chose the size of the window. It then doesn't grow.
+    _is_chosen: bool
 
     init(..) is
         terminal = SHARED_TERMINAL([screen])
@@ -47,16 +56,53 @@ class TERMINAL_WINDOW(display: Messages.SERVICE, title: string, ending_keys: str
             _is_opening = true
             Concurrency.detach(_open())
         si
+
+        screen.on_large = (needed: Displays.Size) is _grow(needed) si
     si
 
+    // Makes the window large enough for a picture, as far as the screen has room.
+    _grow(needed: Displays.Size) is
+        if _is_chosen then
+            return
+        fi
+
+        let character = screen.character
+        let grown = (from: int, needed: int, most: int, step: int) => max(from, min((needed + step - 1) / step, most / step) * step)
+        let next = Displays.Size(
+            grown(size.width, needed.width, largest.width, character.width), grown(size.height, needed.height, largest.height, character.height))
+
+        if next.width == size.width /\ next.height == size.height then
+            return
+        fi
+
+        size = next
+
+        if _is_open then
+            _resize()
+        elif !_is_opening then
+            screen.resize_unseen(size.width / character.width, size.height / character.height)
+        fi
+    si
+
+    _resize() is Concurrency.detach(screen.resize(size, change => terminal.resize(change))) si
+
     _open() -> Future is
-        case await Displays.open_full_size(display, title, size, smallest, started_at)
+        let first = size
+
+        case await Displays.open_full_size(display, title, first, smallest, started_at)
         when failed: Ghul.Result.ERROR[Displays.View, Connections.Error] then
             _finish(1)
         when ok: Ghul.Result.OK[Displays.View, Connections.Error] then
             _is_opening = false
+            _is_open = true
             screen.show_in(ok.value)
-            Concurrency.detach(read_view(ok.value, terminal, screen, key => _typed(key), () is _closing() si))
+
+            // It can have grown while the window was opening.
+            if size.width != first.width \/ size.height != first.height then
+                _resize()
+            fi
+
+            Concurrency.detach(read_view(ok.value, terminal, screen, key => _typed(key), () is _is_chosen = true si, () is _closing() si))
 
             if _has_ended then
                 _show_end()
@@ -123,7 +169,7 @@ entry(args: string[]) -> Future[int] is
     let columns = min(MOST_COLUMNS, largest.width / font.width), rows = min(MOST_ROWS, largest.height / font.height)
     let screen = SCREEN_OUTPUT(font, address, columns, rows)
     let size = Displays.Size(columns * font.width, rows * font.height), smallest = Displays.Size(LEAST_COLUMNS * font.width, LEAST_ROWS * font.height)
-    let window = TERMINAL_WINDOW(display, args[0], args[1], word(long.parse(args[2])), screen, size, smallest)
+    let window = TERMINAL_WINDOW(display, args[0], args[1], word(long.parse(args[2])), screen, size, smallest, room!.largest_resizable)
     let server = Connections.SERVER(port, operations_for(window.terminal), (text: ubyte[]) is si)
 
     server.on_text_from = (text: ubyte[], opener: word) is window.terminal.write(text, opener) si
