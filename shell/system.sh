@@ -22,7 +22,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 building=()
-for folder in "$here" "$root"/services/terminal "$root"/tools/{edit,list,show}; do
+for folder in "$here" "$root"/services/terminal "$root"/explorer "$root"/tools/{edit,list,show}; do
     RTTI=1 OPTIMISE=1 build_program "$built/$(basename "$folder")" "$folder" &
     building+=($!)
 done
@@ -33,6 +33,7 @@ tree="$work/system"
 cp "$built/compiler/server.elf" "$tree/compiler-server"
 strip "$tree/compiler" "$tree/compiler-server"
 cp "$built/terminal/program.elf" "$tree/terminal"
+cp "$built/explorer/program.elf" "$tree/explorer"
 mkdir -p "$tree"/{cells,os/shell,os/services}
 cp -r "$root"/{format,connection,library,windows} "$tree/os"
 cp "$root"/services/{files/files,console/terminal,display/areas,display/display,display/keys}.ghul "$tree/os/services"

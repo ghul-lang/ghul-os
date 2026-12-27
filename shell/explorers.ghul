@@ -1,0 +1,129 @@
+// Opens the file explorer, and does what it asks for.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use IO.Std.write_line
+    use Messages.SERVICE
+
+    /// Says whether the shell is running a line or a call. The shell and the explorers use the same compiler, so only one of
+    /// them can start something at a time.
+    class TURN is
+        // Completes when the shell is free again. This is null if it is free now.
+        _over: Future?
+
+        init() is si
+
+        is_taken: bool => _over?
+
+        /// Waits until the shell is free, and takes the turn.
+        take() -> Future is
+            while let over = _over do
+                await over
+            od
+
+            _over = Future()
+        si
+
+        /// Ends the turn that `take` started.
+        end() is
+            if let over = _over then
+                _over = null
+                over.state.complete()
+            fi
+        si
+    si
+
+    /// Handles the call `explore()`, and `explore("examples")` for another directory.
+    ///
+    /// - turn: whether the shell is running something
+    /// - beside: shows the text about what an explorer starts above the shell's prompt
+    class EXPLORERS(
+        files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES, programs: PROGRAMS, editors: EDITORS, started: STARTED_PROGRAMS,
+        turn: TURN, beside: BESIDE_OUTPUT, has_screen: bool
+    ) is
+        EXPLORE: string static => "explore"
+        PATH: string static => "system/explorer"
+
+        /// The most memory that an explorer can use.
+        MEMORY: word static => 0x400_0000w
+
+        _service: SERVICE
+
+        init(..) is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[string, int](
+                Explorer.RUN,
+                (client, path) => _do(() => programs.start(CALL(PROGRAMS.START, LIST[string]([path])), line => beside.write_line(line))))
+
+            operations.operation[string, int](
+                Explorer.EDIT,
+                (client, path) => _do(() => editors.open(CALL(EDITORS.EDIT, LIST[string]([path])), line => beside.write_line(line))))
+
+            _service = port.service(1w)
+            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+        si
+
+        // Does something for an explorer. `start` returns what went wrong, or null.
+        _do(start: () -> Future[string?]) -> Future[Result[int, Error]] is
+            if turn.is_taken then
+                return Result.ERROR(Error.FAILED("the shell is busy"))
+            fi
+
+            await turn.take()
+
+            try
+                return if let problem = await start() then Result.ERROR(Error.FAILED(problem)) else Result.OK(0) fi
+            finally
+                turn.end()
+            yrt
+        si
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ EXPLORE
+
+        run(call: CALL) -> Future is
+            if let problem = await _open(call) then
+                write_line("{EXPLORE} {problem}")
+            fi
+        si
+
+        _open(call: CALL) -> Future[string?] is
+            if !has_screen then
+                return "needs a screen"
+            elif call.arguments.count > 1 then
+                return "needs one directory"
+            fi
+
+            let typed = if call.arguments.count == 0 then "." else call.arguments[0] fi
+            let path = path_of(typed)
+            let entry = await files.about(path)
+
+            if !entry? then
+                return "can't find {typed}"
+            elif !entry!.is_directory then
+                return "needs a directory, and {typed} is a file"
+            fi
+
+            await session.make_room(MEMORY)
+            let _ = await started.next_directory()
+
+            let more = LIST[(name: string, service: SERVICE)](tools.others)
+
+            more.add((name = "shell", service = _service))
+
+            let process = await tools.begin(PATH, [path], USES("", false, MEMORY, 0w, started.console_for_next()), more)
+
+            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = process then
+                return failed.error.why
+            fi
+
+            started.add("{EXPLORE} /{path}", process!, null, false, line => write_line(line))
+
+            return null
+        si
+    si
+si

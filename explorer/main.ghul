@@ -1,0 +1,149 @@
+// The file explorer. It shows the files on the disk, and asks the shell to run programs and to open files in the text editor.
+//
+// It needs the services "display", "files" and "shell". The argument is the directory to show first, from the top directory.
+use default
+use Explorer
+use Gui
+
+/// The explorer's window.
+///
+/// - shell: runs programs and opens files
+/// - path: the directory that is shown, from the top directory
+class EXPLORER(window: Window, folders: FOLDERS, shell: Connections.CONNECTION, path: string) is
+    WIDTH: int static => 460
+    HEIGHT: int static => 420
+    MARGIN: int static => 16
+
+    _path
+
+    _form: Form
+    _where: Label
+    _list: ListBox
+    _run: Button
+    _edit: Button
+    _status: Label
+    _lines: LIST[LINE]
+
+    init(..) is
+        let inside = WIDTH - MARGIN * 2
+
+        _lines = LIST[LINE]()
+        _form = Form(window)
+        _where = _form.add(Label(MARGIN, 12, ""))
+        _list = _form.add(ListBox(MARGIN, 44, inside, 292, [], (index: int) is _choose(index) si))
+        _run = _form.add(Button(MARGIN, 348, 90, "Run", () is _ask(RUN, "starting") si))
+        _edit = _form.add(Button(MARGIN + 102, 348, 90, "Edit", () is _ask(EDIT, "opening") si))
+        _form.add(Button(WIDTH - MARGIN - 90, 348, 90, "Refresh", () is _refresh() si))
+        _status = _form.add(Label(MARGIN, 384, ""))
+        _list.on_select = (_: int) is _selected() si
+        _show("")
+    si
+
+    run() is _form.run() si
+
+    // The selected line, or null if the list is empty.
+    _line: LINE? => if _list.selected >= 0 then _lines[_list.selected] else null fi
+
+    _path_of(line: LINE) -> string => FileSystems.path_from(_path, line.name)
+
+    // Reads the directory and shows it.
+    //
+    // - name: the name to select, if it is there
+    _show(name: string) is
+        let read = folders.lines(_path)
+
+        if let failed: Ghul.Result.ERROR[LIST[LINE], Connections.Error] = read then
+            _lines = LIST[LINE]()
+
+            // Keep a way out of a directory that can't be read.
+            if _path.length > 0 then
+                _lines.add(LINE(PARENT, true))
+            fi
+
+            _say("can't read it: {Connections.why(failed.error)}")
+        else
+            _lines = read!
+            _say("")
+        fi
+
+        _where.text = _fitted("/{_path}")
+        _list.items = _lines |> map(line => line.text) |> LIST()
+        _list.selected = max(0, (0.._lines.count |> find(i => _lines[i].name =~ name)) ?? 0)
+        _set_buttons()
+    si
+
+    _refresh() is _show(if let line = _line then line.name else "" fi) si
+
+    _selected() is
+        _say("")
+        _set_buttons()
+    si
+
+    _set_buttons() is
+        let line = _line
+
+        _run.enabled = line? /\ folders.is_program(_path_of(line), line)
+        _edit.enabled = line? /\ !line.is_directory /\ folders.is_text(_path_of(line))
+    si
+
+    // Handles a double click on a line, or Enter.
+    _choose(index: int) is
+        let line = _lines[index]
+
+        if line.is_directory then
+            let from = if line.name =~ PARENT then _path.substring(_path.last_index_of('/') + 1) else "" fi
+
+            _path = _path_of(line)
+            _show(from)
+        elif _edit.enabled then
+            _ask(EDIT, "opening")
+        fi
+    si
+
+    // Asks the shell to do something with the selected line, and waits until it is done.
+    //
+    // - doing: what to show in the meantime
+    _ask(operation: string, doing: string) is
+        if let line = _line then
+            _say("{doing} {line.name}...")
+            window.present(_form.draw())
+
+            let asked = shell.call[string, int](operation, "/{_path_of(line)}").result
+
+            _say(if let failed: Ghul.Result.ERROR[int, Connections.Error] = asked then "{line.name}: {Connections.why(failed.error)}" else "" fi)
+        fi
+    si
+
+    _say(text: string) is _status.text = _fitted(text) si
+
+    // Returns the text, or the end of it after three dots if the window isn't wide enough for all of it.
+    _fitted(text: string) -> string is
+        let font = SANS_FONT(), image = Raster.IMAGE(1, 1)
+        let start mut = 0
+        let result mut = text
+
+        while font.width_of(image, result) > double(WIDTH - MARGIN * 2) do
+            start = start + 1
+            result = "...{text.substring(start)}"
+        od
+
+        return result
+    si
+si
+
+entry(args: string[]) -> int is
+    let files = FileSystems.connect(Program.service("files")).result!
+    let shell = connect_shell(Program.service("shell")).result!
+    let window = open_window("Files", EXPLORER.WIDTH, EXPLORER.HEIGHT)
+
+    if let failed: Ghul.Result.ERROR[Window, IO.Error] = window then
+        write_line("can't open a window: {failed.error}")
+        return 1
+    fi
+
+    let opened = use window!
+
+    EXPLORER(opened, FOLDERS(files), shell, args[0]).run()
+
+    return 0
+si
