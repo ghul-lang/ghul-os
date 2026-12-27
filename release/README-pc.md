@@ -21,6 +21,12 @@ Then type ghūl at the prompt. `:help` lists the commands. Try `run("rosetta/bar
 
 To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off. The system doesn't support networking, and it uses one processor core.
 
+## if the screen stays black
+
+On a PC with Intel HD Graphics 6000, the system changes the size of the screen to 3840 by 2160 or 1920 by 1080 pixels if the monitor lists that size. If you
+don't see a picture after that, restart the PC. When you see `press Escape in the next 3 seconds`, press Escape. The screen then keeps its first size, but
+only until the next restart.
+
 ## keeping your files
 
 Leave the stick in the PC, and save what you want to keep in the folder `saved`:

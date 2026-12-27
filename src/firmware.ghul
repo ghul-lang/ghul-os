@@ -8,8 +8,15 @@ namespace Firmware is
     BOOT_SERVICES: int => 96
     GET_MEMORY_MAP: int => 56
     EXIT_BOOT_SERVICES: int => 232
+    STALL: int => 248
     HANDLE_PROTOCOL: int => 152
     LOCATE_HANDLES: int => 312
+
+    // The offset of the firmware's keyboard in the system table, and of the function that reads a key. Then its number for
+    // Escape.
+    CONSOLE_INPUT: int => 48
+    READ_KEY: int => 8
+    ESCAPE: int => 0x17
 
     // What LOCATE_HANDLES looks for: the handles that have a protocol.
     BY_PROTOCOL: word => 2w
@@ -203,6 +210,31 @@ namespace Firmware is
         od
 
         Console.write_line(" pixels")
+    si
+
+    /// Waits until the user presses Escape, or for this many seconds. Returns whether they did. The firmware reads the
+    /// keyboard, so this can be one on USB. Call this before `leave`.
+    is_escape_pressed(system_table: word, seconds: int) -> bool is
+        let input = read[word](system_table, CONSOLE_INPUT)
+        let stall = read[word](read[word](system_table, BOOT_SERVICES), STALL)
+        let space = Machine.workspace()
+
+        if input == 0w then
+            return false
+        fi
+
+        for i in 0..seconds * 50 do
+            // The firmware writes a number for a key that doesn't have a character, and then the character.
+            while Machine.firmware_call(read[word](input, READ_KEY), input, space, 0w, 0w, 0w) == 0w do
+                if read[int](space, 0) & 0xFFFF == ESCAPE then
+                    return true
+                fi
+            od
+
+            Machine.firmware_call(stall, 20_000w, 0w, 0w, 0w, 0w)
+        od
+
+        false
     si
 
     /// Ends the firmware's control of the machine, and returns whether that worked. After it has, the kernel can't

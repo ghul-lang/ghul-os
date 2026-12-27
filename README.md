@@ -107,6 +107,10 @@ To use a USB keyboard and mouse, add `usb` to `SERVICES`. In QEMU, you also need
 
 To start a real PC from a USB stick, `release/pack.sh` and `release/pc.sh` make an archive with the kernel and a README that says how.
 
+On a PC with Intel HD Graphics 6000, the kernel can use more pixels than the firmware does. If the monitor lists 3840 by 2160 pixels at 30 Hz, the
+kernel uses that size, or else 1920 by 1080 at 60 Hz. If you then don't see a picture, restart the PC and press Escape when the kernel asks, within 3
+seconds. The screen then keeps the firmware's size until the next restart. On other machines, the kernel always uses a size that the firmware has.
+
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
 ### at the prompt
