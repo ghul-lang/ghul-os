@@ -24,11 +24,24 @@ namespace Disks is
     @reflected()
     struct Piece(start: long public, bytes: LIST[ubyte] public);
 
-    _why(error: Error) -> string => if let failed: Error.FAILED = error then failed.why else "{error}" fi
+    /// Returns the reason that an error has.
+    why(error: Error) -> string => if let failed: Error.FAILED = error then failed.why else "{error}" fi
 
-    /// A disk that this process uses through the disk service.
+    /// A disk that this process uses through the disk service. If the disk is on a stick that is unplugged, it can't be
+    /// used again, even if the same stick is plugged in again. Connect to the service again to use that one.
     class REMOTE(connection: Connections.CONNECTION, about: About): Files.Blocks is
         count: long => about.blocks
+
+        /// Returns why the disk can't be used any more, or null if it can.
+        why_gone() -> Future[string?] is
+            return case await connection.call[int, int]("check", 0)
+            when ok: Result.OK[int, Error] then null
+            when failed: Result.ERROR[int, Error] then why(failed.error)
+            esac
+        si
+
+        /// Stops using the disk.
+        close() is connection.close() si
 
         read(start: long, count: int) -> Future[Result[LIST[ubyte], Files.Error]] is
             return case await connection.call[Range, Bytes]("read", Range(start, count))
@@ -38,7 +51,7 @@ namespace Disks is
                 else
                     Result.ERROR[LIST[ubyte], Files.Error](Files.Error.DISK("it gave too little"))
                 fi
-            when failed: Result.ERROR[Bytes, Error] then Result.ERROR[LIST[ubyte], Files.Error](Files.Error.DISK(_why(failed.error)))
+            when failed: Result.ERROR[Bytes, Error] then Result.ERROR[LIST[ubyte], Files.Error](Files.Error.DISK(why(failed.error)))
             esac
         si
 
@@ -53,7 +66,7 @@ namespace Disks is
         _result(result: Result[int, Error]) -> Result[int, Files.Error] =>
             case result
             when ok: Result.OK[int, Error] then Result.OK[int, Files.Error](ok.value)
-            when failed: Result.ERROR[int, Error] then Result.ERROR[int, Files.Error](Files.Error.DISK(_why(failed.error)))
+            when failed: Result.ERROR[int, Error] then Result.ERROR[int, Files.Error](Files.Error.DISK(why(failed.error)))
             esac
     si
 
@@ -64,9 +77,16 @@ namespace Disks is
         operations.operation[Range, Bytes]("read")
         operations.operation[Piece, int]("write")
         operations.operation[int, int]("flush")
+        operations.operation[int, int]("check")
 
         let connection = await Connections.connect(service, operations)!
 
-        return Result.OK(REMOTE(connection, await connection.call[int, About]("about", 0)!))
+        return case await connection.call[int, About]("about", 0)
+        when ok: Result.OK[About, Error] then Result.OK[REMOTE, Error](REMOTE(connection, ok.value))
+        when failed: Result.ERROR[About, Error] then (
+            connection.close()
+            Result.ERROR[REMOTE, Error](failed.error)
+        )
+        esac
     si
 si

@@ -39,7 +39,7 @@ Everything else is in memory, so you lose it when the system stops. The files in
 has room for 64 MB. The system doesn't write to any other part of the stick.
 
 - Before you pull out the stick or turn off the PC, type `exit()`, or wait a few seconds after you last saved something.
-- If you pull out the stick while the system is running, restart the system to use `saved` again.
+- If you pull out the stick while the system is running, plug it in again to use `saved` again. You lose any change that wasn't saved yet.
 - To move to a newer version of the system, only copy its `EFI` folder. If you also copy `ghul-os.files`, you replace your files with an empty folder.
 - To make a backup, copy `ghul-os.files` to another computer.
 

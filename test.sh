@@ -260,7 +260,7 @@ check() {
                  run="$here/tests/saved"
                  mapfile -t expected < "$here/tests/saved/expected" ;;
         stick)   file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; stick="$out/stick.img"
-                 type="$here/tests/saved/typed-unplug"; usb_options=p3=0
+                 type="$out/typed-unplug"; usb_options=p3=0
                  mapfile -t expected < "$here/tests/saved/expected-stick" ;;
         library) file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/tests/library"
@@ -343,6 +343,12 @@ check() {
             "$here/files/image.sh" "$out/before.img" make 1024
             OUT="$out/tool" "$here/services/usb/test.sh" make "$out/new-stick.img" "$out/before.img"
             cp "$out/new-stick.img" "$stick"
+
+            # Another stick, to plug in after the first one is unplugged.
+            "$here/files/image.sh" "$out/other.img" make 1024
+            "$here/files/image.sh" "$out/other.img" directory elsewhere
+            OUT="$out/tool" "$here/services/usb/test.sh" make "$out/other-stick.img" "$out/other.img"
+            sed "s|@other@|$out/other-stick.img|" "$here/tests/saved/typed-unplug" > "$type"
         } > "$out/stick.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/stick.log"; return 1; }
 
         OUT="$out" STICK="$stick" TYPE="$here/tests/saved/typed" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/turned-off" 2>&1
@@ -365,6 +371,9 @@ check() {
     if [[ "$name" == stick ]]; then
         serial+=$'\n'"$(cat "$out/turned-off" "$out/behind-hub" | tr -d '\r')"
         check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, after it was unplugged: $(cat "$out/check")"; return 1; }
+        OUT="$out/tool" "$here/services/usb/test.sh" get "$out/other-stick.img" "$out/after.img" &&
+            "$here/files/image.sh" "$out/after.img" check && "$here/files/image.sh" "$out/after.img" list > "$out/other-files" &&
+            grep -q after "$out/other-files" || { echo "failed: $name: the other stick doesn't have what was saved on it"; return 1; }
     fi
 
     for line in "${expected[@]}"; do

@@ -3,6 +3,7 @@
 namespace Usb is
     use default
     use Concurrency.Future
+    use Connections.CLIENT
     use Ghul.Interop.read
     use Ghul.Interop.write
 
@@ -414,14 +415,20 @@ namespace Usb is
         LEAST_WAIT: word static => 1500w
         MOST_WAIT: word static => 15_000w
 
+        // The last stick that had the file.
         _disk: STICK_DISK?
         _start: word
+
+        // The disk that each connection uses. The file service remembers what is on the disk, and the stick could be
+        // changed while it is unplugged. So a connection never gets another disk than its first.
+        _used: MAP[CLIENT, STICK_DISK]
 
         /// Whether something that is plugged in is still being started.
         is_busy: () -> bool public
 
         init() is
             _start = SystemCalls.milliseconds()
+            _used = MAP[CLIENT, STICK_DISK]()
             is_busy = () => true
         si
 
@@ -450,7 +457,7 @@ namespace Usb is
                 return "{size}, but its {NAME} isn't one for this system"
             fi
 
-            if _disk? then
+            if let disk = _disk /\ !disk.why_gone? then
                 return "{size} and {NAME}, but another disk is already used for that"
             fi
 
@@ -474,26 +481,35 @@ namespace Usb is
             return false
         si
 
-        /// Says that a stick was unplugged. If its file is used, it can't be used again until the system restarts, because
-        /// the file could have been changed since.
+        /// Says that a stick was unplugged, if its file is used.
         unplug(stick: STICK) is
             if let disk = _disk /\ disk.stick == stick then
                 disk.has_said = true
-                write_line("usb: {stick.device.place.name}: the stick with saved/ was unplugged. To use saved/ again, plug it in and restart the system")
+                write_line("usb: {stick.device.place.name}: the stick with saved/ was unplugged. To use saved/ again, plug it in")
             fi
         si
 
-        /// Returns the disk, or an error if no stick has the file. This waits until everything that is plugged in was looked at.
-        disk() -> Future[Ghul.Result[Disks.Disk, Connections.Error]] is
+        /// Returns the disk for a connection, or an error if no stick has the file. If the connection doesn't have a disk yet,
+        /// this waits until everything that is plugged in was looked at.
+        disk(client: CLIENT) -> Future[Ghul.Result[Disks.Disk, Connections.Error]] is
+            if _used.contains_key(client) then
+                return Ghul.Result.OK(_used[client])
+            fi
+
+            let asked = SystemCalls.milliseconds()
+
             do
-                if let found = _disk then
+                if let found = _disk /\ !found.why_gone? then
+                    _used[client] = found
+                    client.on_closed = () is _used.remove(client) si
+
                     return Ghul.Result.OK(found)
                 fi
 
-                let waited = SystemCalls.milliseconds() - _start
+                let now = SystemCalls.milliseconds()
 
-                if waited > MOST_WAIT \/ (waited > LEAST_WAIT /\ !is_busy()) then
-                    return Ghul.Result.ERROR(Connections.Error.FAILED("there isn't a stick with {NAME}"))
+                if now - asked > MOST_WAIT \/ (now - _start > LEAST_WAIT /\ !is_busy()) then
+                    return Ghul.Result.ERROR(Connections.Error.FAILED(_disk?.why_gone ?? "there isn't a stick with {NAME}"))
                 fi
 
                 await Concurrency.sleep(50)
