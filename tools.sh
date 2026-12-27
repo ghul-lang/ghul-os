@@ -49,7 +49,7 @@ LINK_VERSION=0.1.3
 COMPILER_VERSION=97.26.0
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
-RUNTIME_VERSION=64.6.3
+RUNTIME_VERSION=64.7.0
 
 # The address where every program starts. It has to be the same as in src/processes.ghul.
 PROGRAM_BASE=0x8000000000

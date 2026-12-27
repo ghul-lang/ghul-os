@@ -79,7 +79,7 @@ namespace FileSystems is
             _next()
 
             if let failed: Result.ERROR[int, Files.Error] = result then
-                write_line("files: what was changed can't be saved: {_why_gone ?? "{failed.error}"}")
+                write_line("files: what was changed can't be saved: {_why_gone ?? Files.words(failed.error)}")
             fi
         si
     si
@@ -178,9 +178,6 @@ namespace FileSystems is
             esac
         si
 
-        // What to say about an error. A disk says why it failed in words.
-        _text(error: Files.Error) -> string => if let failed: Files.Error.DISK = error then failed.why else "{error}" fi
-
         // Runs an operation once no other is running on the same disk, and has any change saved later.
         //
         // - path: what the operation is for
@@ -190,7 +187,7 @@ namespace FileSystems is
             let found = _right(client)
 
             if !found? then
-                return Result.ERROR(Error.FAILED("{Files.Error.NOT_FOUND("/")}"))
+                return Result.ERROR(Error.FAILED(Files.words(Files.Error.NOT_FOUND("/"))))
             fi
 
             let right: RIGHT = found
@@ -208,16 +205,16 @@ namespace FileSystems is
 
             try
                 if !_is_there(right) then
-                    return Result.ERROR(Error.FAILED("{Files.Error.NOT_FOUND("/")}"))
+                    return Result.ERROR(Error.FAILED(Files.words(Files.Error.NOT_FOUND("/"))))
                 fi
 
                 if will_change /\ !right.can_write then
-                    return Result.ERROR(Error.FAILED("{Files.Error.READ_ONLY("the process was only given files to read")}"))
+                    return Result.ERROR(Error.FAILED(Files.words(Files.Error.READ_ONLY("the process was only given files to read"))))
                 fi
 
                 return case await work(place)
                 when ok: Result.OK[T, Files.Error] then Result.OK[T, Error](ok.value)
-                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED(_text(_told(failed.error, place, right))))
+                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED(Files.words(_told(failed.error, place, right))))
                 esac
             finally
                 place.disk.end()
@@ -265,6 +262,19 @@ namespace FileSystems is
         about(client: CLIENT, path: string) -> Future[Result[Entry, Error]] =>
             _do[Entry](client, path, false, (at: PLACE) -> Future[Result[Entry, Files.Error]] is
                 return Result.OK(_entry(VOLUME.find(at.directory, at.path)!))
+            si)
+
+        find(client: CLIENT, path: string) -> Future[Result[Entries, Error]] =>
+            _do[Entries](client, path, false, (at: PLACE) -> Future[Result[Entries, Files.Error]] is
+                return case VOLUME.find(at.directory, at.path)
+                when ok: Result.OK[ENTRY, Files.Error] then Result.OK[Entries, Files.Error](Entries([_entry(ok.value)] |> LIST()))
+                when failed: Result.ERROR[ENTRY, Files.Error] then
+                    case failed.error
+                    when e: Files.Error.NOT_FOUND then Result.OK[Entries, Files.Error](Entries(LIST[Entry]()))
+                    when e: Files.Error.NOT_A_DIRECTORY then Result.OK[Entries, Files.Error](Entries(LIST[Entry]()))
+                    else Result.ERROR[Entries, Files.Error](failed.error)
+                    esac
+                esac
             si)
 
         list(client: CLIENT, what: Listing) -> Future[Result[Entries, Error]] =>
@@ -351,7 +361,7 @@ namespace FileSystems is
             let right = _right(client)
 
             if !right? then
-                return Result.ERROR(Error.FAILED("{Files.Error.NOT_FOUND("/")}"))
+                return Result.ERROR(Error.FAILED(Files.words(Files.Error.NOT_FOUND("/"))))
             fi
 
             let result = await _save(right.disk)
@@ -372,7 +382,7 @@ namespace FileSystems is
             try
                 return case await disk.volume.save()
                 when ok: Result.OK[int, Files.Error] then Result.OK[int, Error](ok.value)
-                when failed: Result.ERROR[int, Files.Error] then Result.ERROR[int, Error](Error.FAILED(_text(failed.error)))
+                when failed: Result.ERROR[int, Files.Error] then Result.ERROR[int, Error](Error.FAILED(Files.words(failed.error)))
                 esac
             finally
                 disk.end()
@@ -413,12 +423,12 @@ namespace FileSystems is
         let disk = await Disks.connect(Program.service(name))
 
         return case disk
-        when failed: Result.ERROR[Disks.REMOTE, Error] then Result.ERROR[DISK_FILES, string](Disks.why(failed.error))
+        when failed: Result.ERROR[Disks.REMOTE, Error] then Result.ERROR[DISK_FILES, string](Connections.why(failed.error))
         when ok: Result.OK[Disks.REMOTE, Error] then
             case await VOLUME.open(ok.value)
             when failed: Result.ERROR[VOLUME, Files.Error] then (
                 ok.value.close()
-                Result.ERROR[DISK_FILES, string]("{failed.error}")
+                Result.ERROR[DISK_FILES, string](Files.words(failed.error))
             )
             when opened: Result.OK[VOLUME, Files.Error] then Result.OK[DISK_FILES, string](DISK_FILES(opened.value, ok.value))
             esac
@@ -472,6 +482,7 @@ namespace FileSystems is
         let operations = Connections.OPERATIONS()
 
         operations.operation[string, Entry]("about", (client, path) => system.about(client, path))
+        operations.operation[string, Entries]("find", (client, path) => system.find(client, path))
         operations.operation[Listing, Entries]("list", (client, what) => system.list(client, what))
         operations.operation[Range, Bytes]("read", (client, range) => system.read(client, range))
         operations.operation[Piece, int]("write", (client, piece) => system.write(client, piece))
