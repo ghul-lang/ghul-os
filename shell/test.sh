@@ -6,7 +6,7 @@
 # The rest takes about 2 minutes with KVM=1, and much longer without.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$here/.."
+source "$here/../tools.sh"
 out="${OUT:-$root/out/shell}"
 mkdir -p "$out"
 
