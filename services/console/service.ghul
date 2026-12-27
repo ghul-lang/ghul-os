@@ -19,14 +19,10 @@ namespace Terminals is
 
     /// The terminal, which all the processes share.
     ///
-    /// - device: the serial port, which also sends what is typed there
     /// - outputs: the places where the text is shown
-    class SHARED_TERMINAL(device: word, outputs: Output[]) is
+    class SHARED_TERMINAL(outputs: Output[]) is
         // Moves the cursor to the start of the line, and clears the line.
         CLEAR: string static => "\r\u001b[K"
-
-        // A page of memory for reading from the kernel.
-        _in: word
 
         // The processes that are waiting for a line. The first one gets the next line.
         _readers: LIST[READING]
@@ -54,7 +50,6 @@ namespace Terminals is
         _ahead: QUEUE[ubyte]
 
         init(..) is
-            _in = SystemCalls.take_memory(Memory.PAGE)
             _readers = LIST[READING]()
             _typed = EDITED_LINE((bytes: ubyte[]) is _put(bytes) si)
             _histories = MAP[CLIENT, HISTORY]()
@@ -268,6 +263,9 @@ namespace Terminals is
             return Ghul.Result.ERROR(Error.FAILED("the process doesn't have the keyboard"))
         si
 
+        /// Whether a process has taken the keyboard, and reads the keys.
+        is_giving_keys: bool => if let taken = _taken then !taken.is_stuck else false fi
+
         give_back_keys(client: CLIENT) -> Ghul.Result[int, Error] is
             if let taken = _taken /\ taken.client == client then
                 _give_back(taken)
@@ -402,24 +400,8 @@ namespace Terminals is
             _return_ended()
         si
 
-        /// Reads the keys that have arrived at the serial port, and handles them.
-        arrived() is
-            let count mut = Memory.PAGE
-
-            while count == Memory.PAGE do
-                count = SystemCalls.take_bytes(device, _in, Memory.PAGE)
-
-                for i in 0..int(count) do
-                    _typed_one(Ghul.Interop.read[ubyte](_in, i))
-                od
-            od
-
-            _taken?.give()
-            _flush()
-        si
-
-        /// Handles keys that didn't come from the serial port.
-        arrived(bytes: ubyte[]) is
+        /// Handles keys that were typed.
+        arrived(bytes: Collections.List[ubyte]) is
             for value in bytes do
                 _typed_one(value)
             od
@@ -495,8 +477,11 @@ namespace Terminals is
         si
     si
 
-    /// Reads keys from the display and handles them, until the display ends.
-    type_keys(view: Displays.View, terminal: SHARED_TERMINAL, screen: SCREEN_OUTPUT) -> Future is
+    /// Reads what the user does in a view, until the display ends or the view is closed. This handles the keys that scroll.
+    ///
+    /// - typed: called with each of the other keys
+    /// - closing: called when the user asks to close the view
+    read_view(view: Displays.View, screen: SCREEN_OUTPUT, typed: (Displays.Key) -> void, closing: () -> void) -> Future is
         while let inputs: Ghul.Result.OK[LIST[Displays.Input], Error] = await view.inputs() do
             for input in inputs.value do
                 if let down: Displays.Input.KEY_DOWN = input then
@@ -506,8 +491,10 @@ namespace Terminals is
                         screen.scroll(back)
                     else
                         screen.show_end()
-                        terminal.arrived(bytes_of(down.key))
+                        typed(down.key)
                     fi
+                elif isa Displays.Input.CLOSE(input) then
+                    closing()
                 fi
             od
         od
@@ -524,20 +511,8 @@ namespace Terminals is
         return result
     si
 
-    run() -> Future is
-        // This has to come before the first await. Otherwise a call that arrives in the meantime is refused.
-        let port = Program.port("port")
-        let serial = Program.handle("serial")
-        let opened = await Displays.open_background(Program.service("display"))
-        let view = if opened? then opened! else null fi
-        let outputs = LIST[Output]([SERIAL_OUTPUT(serial, view?)])
-        let screen = if view? then SCREEN_OUTPUT(view) else null fi
-
-        if screen? then
-            outputs.add(screen)
-        fi
-
-        let terminal = SHARED_TERMINAL(serial, outputs)
+    /// Returns the operations of the console service, for a terminal.
+    operations_for(terminal: SHARED_TERMINAL) -> Connections.OPERATIONS is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Line, int]("write", (client, line) => _done(terminal.write(client, line)))
@@ -552,16 +527,6 @@ namespace Terminals is
         operations.operation[int, int]("give_back_keys", (client, _) => Future.from_result(terminal.give_back_keys(client)))
         operations.operation[int, Size]("size", (client, _) => Future.from_result(terminal.size()))
 
-        Events.on_arrived = () is terminal.arrived() si
-
-        if view? /\ screen? then
-            Concurrency.detach(type_keys(view, terminal, screen))
-        fi
-
-        let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
-
-        server.on_text_from = (text: ubyte[], opener: word) is terminal.write(text, opener) si
-
-        await server.serve()
+        operations
     si
 si

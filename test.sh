@@ -41,7 +41,8 @@
 # - fat: finding a file on images of USB sticks. This runs on Linux
 # - stick: the same as saved, with a file on a USB stick, which is also behind a hub and unplugged. Nothing else on the stick
 #   changes
-# - edit: the text editor changes a file
+# - edit: the text editor changes a file, on a machine without a screen
+# - editors: the text editor opens files in windows
 # - pc: the whole system on a machine with no serial port and no virtio disk. The disk is in the kernel's image
 # - hangs: a kernel that never ends stops at its time limit, and then restarts the machine
 # - keys: a kernel shows the codes of the keys that are pressed, to try a real keyboard with
@@ -132,10 +133,13 @@ put_editor() (
     set -e
     source "$here/tools.sh"
     RTTI=1 build_program "$1/edit" "$here/tools/edit"
-    mkdir -p "$1/tools"
+    RTTI=1 build_program "$1/terminal" "$here/services/terminal"
+    mkdir -p "$1/tools" "$1/system"
+    cp "$1/terminal/program.elf" "$1/system/terminal"
     cp "$1/edit/program.elf" "$1/tools/edit"
     "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
     "$here/files/image.sh" "$2" put tools "$1/tools"
+    "$here/files/image.sh" "$2" put system "$1/system"
     "$here/files/image.sh" "$2" put start "$here/tests/shell/start"
     "$here/files/image.sh" "$2" put notes "$here/tests/edit/notes"
 )
@@ -162,7 +166,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= size= additions= port= port_is_used=0
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen ]]; then
@@ -268,7 +272,10 @@ check() {
         shell)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
                  run="$here/shell"
                  mapfile -t expected < "$here/tests/shell/expected" ;;
-        edit)    file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/edit/typed"; memory=512
+        editors) file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/editors/typed"; memory=1024
+                 run="$here/shell"
+                 mapfile -t expected < "$here/tests/editors/expected" ;;
+        edit)    file="$here/src"; rtti=1; no_screen=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/edit/typed"; memory=512
                  run="$here/shell"
                  mapfile -t expected < "$here/tests/edit/expected" ;;
         pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
@@ -321,7 +328,7 @@ check() {
             done
         elif [[ "$name" == shell ]]; then
             put_tools "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
-        elif [[ "$name" == edit ]]; then
+        elif [[ "$name" == edit || "$name" == editors ]]; then
             put_editor "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == assigns ]]; then
             for file in program console disk; do
@@ -358,7 +365,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
@@ -442,7 +449,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows large-screen pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows large-screen pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

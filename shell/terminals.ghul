@@ -1,0 +1,106 @@
+// Gives programs that run beside the shell a console in a window of their own.
+namespace Shell is
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// A window with a console in it, for one program.
+    ///
+    /// - console: the service to give to the program
+    /// - own: the shell's own way to use that console
+    /// - process: the process that has the window
+    class TERMINAL_WINDOW(console: SERVICE public, own: SERVICE, process: Processes.PROCESS) is
+        /// Whether the user closed the window, so that the shell doesn't report how the program ended.
+        was_closed: bool
+
+        /// Stops the program when the user closes the window or types control-C there.
+        watch(program: Processes.PROCESS) is
+            Concurrency.detach(_watch_window(program))
+            Concurrency.detach(_watch_keys(program))
+        si
+
+        _watch_window(program: Processes.PROCESS) -> Future is
+            let _ = await process.wait()
+
+            was_closed = true
+            program.terminate()
+        si
+
+        _watch_keys(program: Processes.PROCESS) -> Future is
+            if let ok: Result.OK[Terminals.Terminal, Error] = await Terminals.connect(own) then
+                while (await ok.value.interrupted())? do
+                    program.terminate()
+                od
+
+                ok.value.close()
+            fi
+        si
+
+        /// Tells the terminal that the program has ended.
+        ///
+        /// - problem: what went wrong, to show in the window, or null
+        finish(problem: string?) -> Future is
+            if problem? then
+                if let ok: Result.OK[Terminals.Terminal, Error] = await Terminals.connect(own) then
+                    let _ = await ok.value.write(Terminals.Line("[{problem}]", Terminals.Style.PLAIN, null))
+                    ok.value.close()
+                fi
+            fi
+
+            // The terminal knows that the program has ended when nobody has this handle.
+            console.close()
+            own.close()
+        si
+
+        /// Closes the window.
+        close() is process.terminate() si
+    si
+
+    /// Opens windows with a console in them.
+    ///
+    /// - files: the shell's own files
+    /// - display: the display service, or null if there isn't a screen
+    class TERMINALS(files: FileSystems.Directory, display: SERVICE?) is
+        PATH: string static => "system/terminal"
+
+        /// The most memory that the process with the window can use.
+        MEMORY: word static => 0x200_0000w
+
+        // The numbers of the two service handles. The terminal knows the first one.
+        FOR_PROGRAM: word static => 1w
+        FOR_SHELL: word static => 2w
+
+        /// Whether there is a screen for the windows.
+        has_screen: bool => display?
+
+        /// Starts a console for a program. Its window opens when the program writes or reads something.
+        ///
+        /// - title: the title of the window
+        /// - ending_keys: the keys to give to the program when the user asks to close the window, or "" to stop it
+        open(title: string, ending_keys: string) -> Future[Result[TERMINAL_WINDOW, string]] is
+            let loaded = await FileSystems.load(files, PATH)
+
+            if let failed: Result.ERROR[Processes.FILE, Error] = loaded then
+                return Result.ERROR("can't have a window: {failed.error}")
+            fi
+
+            let file = loaded!
+            let port = Messages.PORT.open()
+            let console = port.service(FOR_PROGRAM), own = port.service(FOR_SHELL)
+
+            let started = Processes.start(
+                file, [title, ending_keys], Processes.LIMITS(MEMORY, 0w), [(name = "display", service = display!)], [(name = "port", port = port)])
+
+            file.close()
+
+            return case started
+            when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then
+                port.close()
+                Result.ERROR("can't have a window: {failed.error.why}")
+            when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then
+                Result.OK(TERMINAL_WINDOW(console, own, ok.value))
+            esac
+        si
+    si
+si

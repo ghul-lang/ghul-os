@@ -10,8 +10,12 @@ namespace Shell is
     /// A program that `start` started.
     ///
     /// - number: the number that `stop` takes
-    /// - path: its file or directory, as it was given to `start`
-    class STARTED(number: int public, path: string public, process: Processes.PROCESS public) is
+    /// - path: its file or directory, from the top directory
+    /// - window: the window that has its console, or null if its text goes above the shell's prompt
+    /// - is_editor: whether it is the text editor, and `path` the file that is open in it
+    class STARTED(
+        number: int public, path: string public, process: Processes.PROCESS public, window: TERMINAL_WINDOW? public, is_editor: bool public
+    ) is
         /// Whether `stop` ended it, so that the shell doesn't report how it ended.
         was_stopped: bool public
 
@@ -103,6 +107,9 @@ namespace Shell is
 
         _directory_of(number: int) -> string => "{directory}/{number}"
 
+        /// The programs that are text editors.
+        editors: Collections.List[STARTED] => _programs |> Ghul.Pipes.filter(p => p.is_editor) |> LIST()
+
         /// Whether any programs are running.
         is_any: bool => _programs.count > 0
 
@@ -110,10 +117,11 @@ namespace Shell is
         console_for_next() -> SERVICE => output.service_for(_last)
 
         /// Keeps a program that was started, with the directory that `next_directory` returned last.
-        add(path: string, process: Processes.PROCESS) is
-            let program = STARTED(_last, path, process)
+        add(path: string, process: Processes.PROCESS, window: TERMINAL_WINDOW?, is_editor: bool) is
+            let program = STARTED(_last, path, process, window, is_editor)
 
             _programs.add(program)
+            window?.watch(process)
             write_line("{program.number}: {path}")
             program.is_over = _watch(program)
         si
@@ -121,11 +129,20 @@ namespace Shell is
         _watch(program: STARTED) -> Future is
             let problem = TOOLS.problem_of(await program.process.wait())
 
-            await output.finish(program.number)
+            if let window = program.window then
+                if program.was_stopped then
+                    window.close()
+                elif !window.was_closed then
+                    await window.finish(problem)
+                fi
+            else
+                await output.finish(program.number)
+            fi
+
             await remove_all(files, _directory_of(program.number))
             _programs.remove(program)
 
-            if problem? /\ !program.was_stopped then
+            if problem? /\ !program.window? /\ !program.was_stopped then
                 output.write_line("{program.number}: {program.path} {problem}")
             fi
         si

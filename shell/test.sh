@@ -19,12 +19,23 @@ OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files
 # the typing.
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log" 2>&1 || true
 
-LC_ALL=C awk -f "$here/shown.awk" "$out/log" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' > "$out/shown"
 tr -d '\r' < "$out/log" | grep -xF "starting: ghūl OS $SYSTEM_VERSION" > /dev/null || { echo "failed: shell/test.sh: the kernel didn't show its version"; exit 1; }
-diff <(sed "s/VERSION$/$SYSTEM_VERSION/" "$root/tests/shell/lines-expected") "$out/shown" || { echo "failed: shell/test.sh"; exit 1; }
+
+# check_lines <log> <expected>: compares the lines that are left on the terminal.
+check_lines() {
+    LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' > "$1.shown"
+    diff <(sed "s/VERSION$/$SYSTEM_VERSION/" "$root/tests/shell/$2") "$1.shown" || { echo "failed: shell/test.sh: $2"; exit 1; }
+}
+
+check_lines "$out/log" lines-expected
 (cd "$out" && sha256sum --check --quiet "$root/tests/shell/lines-pictures") || {
     echo "failed: shell/test.sh: a picture has changed. Look at those in $out, and if they are right, put their sums in tests/shell/lines-pictures"
     exit 1
 }
+"$root/files/image.sh" "$out/disk.img" check
+
+# Without a screen, a program that runs beside the shell writes above the line that is being typed.
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 TYPE="$root/tests/shell/lines-typed-without-screen" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log-without-screen" 2>&1 || true
+check_lines "$out/log-without-screen" lines-expected-without-screen
 "$root/files/image.sh" "$out/disk.img" check
 echo "passed: shell/test.sh"

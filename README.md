@@ -114,7 +114,8 @@ On a PC with Intel HD Graphics 6000, the kernel can use more pixels than the fir
 kernel uses that size, or else 1920 by 1080 at 60 Hz. If you then don't see a picture, restart the PC and press Escape when the kernel asks, within 3
 seconds. The screen then keeps the firmware's size until the next restart. On other machines, the kernel always uses a size that the firmware has.
 
-If the screen is at least 2560 pixels wide, the system shows each program's window at twice its size.
+If the screen is at least 2560 pixels wide, the system shows each program's window at twice its size. A terminal window uses a
+larger font instead, so its text is sharper.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 
@@ -138,7 +139,7 @@ Press Tab to complete a name. If several names fit, the shell lists them. Lines 
 cells in a file.
 
 `edit("notes.txt")` opens a file in a text editor, `run("hello.ghul")` compiles a program and runs it, and `list()` shows the names of the
-files.
+files. The editor has a window of its own, so you can open several files and still type at the prompt.
 
 Paths start from the current directory, which is the top one at first. `cd("examples")` changes it, and `cd()` goes back to the top. The prompt
 shows where you are.
@@ -173,6 +174,9 @@ start("examples/pendulums")
 ```
 
 When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
+
+If a program that you start writes text or reads a line, it gets a terminal window for that. Press Ctrl-C in that window to stop the program.
+When the program ends, press a key to close the window.
 
 `started()` lists the programs that are running, with their numbers, and `stop(1)` ends the first one.
 
@@ -282,7 +286,7 @@ it. Set `KVM=1` to make any of them faster.
 | `machine/x86-64/` | what depends on the processor: booting, page tables, interrupts, and `sin`, `pow` and the like |
 | `program/` | what every program is built with: how it starts, allocates memory and makes calls |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
-| `services/` | the display server, the console, the disk and USB drivers, the file system, and `first`, the init process that starts them |
+| `services/` | the display server, the console, terminal windows, the disk and USB drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
 | `compiler/` | building the ghūl compiler as a program for the system |

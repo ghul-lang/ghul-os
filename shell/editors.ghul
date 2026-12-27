@@ -1,0 +1,66 @@
+// Opens files in the text editor, each in a window of its own. Without a screen, the editor is a tool like the others, and
+// uses the whole console.
+namespace Shell is
+    use Concurrency.Future
+    use Ghul.Result
+    use IO.Std.write_line
+
+    /// Handles the call `edit("notes.txt")` if there is a screen.
+    ///
+    /// - session: gives up memory if the editor needs it
+    /// - started: keeps the editors, with the other programs that run beside the shell
+    class EDITORS(tools: TOOLS, session: SESSION_LINES, terminals: TERMINALS, started: STARTED_PROGRAMS) is
+        EDIT: string static => "edit"
+
+        // Control-Q, which makes the editor quit. It first asks whether to save changes.
+        QUIT: string static => "\u0011"
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ EDIT /\ call.arguments.count == 1 /\ terminals.has_screen
+
+        run(call: CALL) -> Future is
+            if let problem = await _open(call) then
+                write_line("{EDIT} {problem}")
+            fi
+        si
+
+        _open(call: CALL) -> Future[string?] is
+            let (arguments, uses) = tools.given(call)
+            let path = path_of(call.arguments[0])
+            let opened = await terminals.open(path, QUIT)
+
+            if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
+                return failed.error
+            fi
+
+            let window = opened!
+
+            uses.console = window.console
+            await session.make_room(uses.memory + TERMINALS.MEMORY)
+            let _ = await started.next_directory()
+
+            let process = await tools.begin(tools.path_of_tool(EDIT), arguments, uses, tools.others)
+
+            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = process then
+                window.close()
+                return failed.error.why
+            fi
+
+            started.add(path, process!, window, true)
+
+            return null
+        si
+
+        /// Whether the shell can end. If files are still open, this writes which ones, because they can have changes that
+        /// aren't saved.
+        can_end() -> bool is
+            let open = started.editors
+
+            for program in open do
+                write_line("{program.path} is still open. Close its window first, or use {STARTED_PROGRAMS.STOP}({program.number}) to lose its changes")
+            od
+
+            return open.count == 0
+        si
+    si
+si

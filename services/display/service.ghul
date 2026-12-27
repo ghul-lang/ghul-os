@@ -30,7 +30,7 @@ namespace Displays is
     /// - region: the memory that its picture is in
     /// - size: how large its picture is on the screen
     /// - scale: how many times larger than usual the window is
-    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, scale: int) is
+    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, scale: int) is
         window: WINDOW
 
         _inputs: LIST[Input]
@@ -40,7 +40,7 @@ namespace Displays is
 
         init(..) is
             _inputs = LIST[Input]()
-            window = WINDOW(title, size, is_background, region.address, scale, input => add(input))
+            window = WINDOW(title, size, is_background, is_full_size, region.address, scale, input => add(input))
         si
 
         /// Adds something that the user did.
@@ -218,13 +218,21 @@ namespace Displays is
             od
         si
 
+        /// Returns how much room there is for a window, for the "room" operation.
+        room() -> Future[Ghul.Result[Room, Error]] is
+            let scale = scale_for(screen.width)
+
+            return Ghul.Result.OK(Room(Size(screen.width - BORDER * scale * 2, screen.height - (TITLE + BORDER) * scale), scale))
+        si
+
         // Returns the view that a connection opened, or null.
         _of(client: CLIENT) -> SHOWN? => _views |> find(v => v.client == client)
 
         /// Opens a view, for the "open" operation.
         open(client: CLIENT, wanted: Wanted) -> Future[Ghul.Result[Opened, Error]] is
             let size = if wanted.is_background then Size(screen.width, screen.height) else wanted.size fi
-            let zoom = if wanted.is_background then 1 else scale_for(screen.width) fi
+            let scale = scale_for(screen.width)
+            let zoom = if wanted.is_background \/ wanted.is_full_size then 1 else scale fi
 
             if _of(client)? then
                 return await fail[Opened]("the connection has a view already")
@@ -242,14 +250,15 @@ namespace Displays is
                 return await fail[Opened]("there isn't enough memory for the picture")
             fi
 
-            let view = SHOWN(client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, scale_for(screen.width))
+            let view = SHOWN(
+                client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, wanted.is_full_size, scale)
 
             client.on_closed = () is _close(view) si
             _views.add(view)
             _windows.add(view.window)
             update()
 
-            return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, Messages.SERVICE(region.handle)))
+            return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, scale, Messages.SERVICE(region.handle)))
         si
 
         // Removes a view whose connection has ended.
@@ -360,6 +369,7 @@ namespace Displays is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Wanted, Opened]("open", (client, wanted) => display.open(client, wanted))
+        operations.operation[int, Room]("room", (client, _) => display.room())
         operations.operation[Area, int]("show", (client, area) => display.show(client, area))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
 

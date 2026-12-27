@@ -10,6 +10,7 @@
 #   SCREEN=<display>  show the screen in a window. The value is for QEMU's -display option, such as gtk or vnc=:1.
 #                     Type in the window, or with KEYBOARD=1 at the serial port too
 #   SCREEN_MEMORY=<n> how many megabytes of memory the screen has. A screen of 3840 by 2160 pixels needs 64
+#   NO_SCREEN=1       run it on a machine that doesn't have a screen
 #   PC=1              run it on a machine that is more like a real PC: it has a screen and a keyboard, but no serial
 #                     port, no original timer, and nothing that lets the kernel end QEMU. The processor doesn't say that
 #                     it is virtual. This needs TYPE or SCREEN, and with TYPE:
@@ -21,7 +22,8 @@
 #   USB_OPTIONS=<...> more options for the controller, such as p3=0 to leave out the ports for the fastest devices
 #   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
-#                     empty. The second can be:
+#                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. The
+#                     second can be:
 #                       text to type, with \n and other escapes as in printf
 #                       @name, to take a picture of the screen, as out/name.ppm
 #                       !command, to give QEMU's monitor a command, such as !quit to turn the machine off at once
@@ -93,7 +95,7 @@ machine() {
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \
-        "${stopper[@]}" "${screen[@]}" "${disk[@]}" "${serial[@]}"
+        ${NO_SCREEN:+-vga none} "${stopper[@]}" "${screen[@]}" "${disk[@]}" "${serial[@]}"
 }
 
 # take_picture <file>: saves a picture of the screen. The screen can still be changing after the text is on the serial
@@ -150,6 +152,14 @@ press() {
     done
 }
 
+# wait_for_window <x> <y> <text>: waits until the text is in the terminal's window whose contents start there.
+wait_for_window() {
+    until { take_one_picture "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm" "$1" "$2"; } 2> /dev/null | grep -qF -- "$3"; do
+        [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the window had '$3'" >&2; return 1; }
+        sleep 0.3
+    done
+}
+
 # type_from <file>: types each text in the file, once the text that it waits for is on the serial port. It only looks
 # after the place where it found the last one.
 type_from() {
@@ -157,6 +167,10 @@ type_from() {
     while IFS= read -r line; do
         wait="${line%%=>*}"; text="${line#*=>}"
         found=0
+        if [[ "$wait" =~ ^@([0-9]+),([0-9]+):(.*)$ ]]; then
+            wait_for_window "${BASH_REMATCH[@]:1}" || return
+            wait=
+        fi
         # For as long as the machine runs, because what it does first can take minutes.
         [[ -n "$wait" ]] && while true; do
             found="$(tail -c +$((at + 1)) "$out/serial" | LC_ALL=C grep -abo -F -m1 -- "$wait" | head -1)"

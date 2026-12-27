@@ -43,7 +43,7 @@ class PICTURE is
 si
 
 /// Reads the characters of a font.
-class READER(font: FONT) is
+class READER(font: FONT public) is
     // The character that each cell of the font is for, by the pixels of the cell.
     _characters: MAP[string, char]
 
@@ -66,11 +66,12 @@ class READER(font: FONT) is
     /// Returns the rows of text, without the empty ones at the end. A character that isn't in the font is a `?`.
     ///
     /// - ink: the level of the text, which is on black
-    read(picture: PICTURE, ink: int) -> string[] is
+    /// - left, top: where the text starts in the picture
+    /// - columns, count: how many columns and rows of text there are
+    read(picture: PICTURE, ink: int, left: int, top: int, columns: int, count: int) -> string[] is
         let rows = [
-            [_read_cell(picture, column * font.width, row * font.height, ink) for column in 0..picture.width / font.width]
-                |> string()
-            for row in 0..picture.height / font.height
+            [_read_cell(picture, left + column * font.width, top + row * font.height, ink) for column in 0..columns] |> string()
+            for row in 0..count
         ] |> map(r => r.trim_end()) |> LIST()
 
         while rows.count > 0 /\ rows[rows.count - 1].length == 0 do
@@ -85,7 +86,15 @@ class READER(font: FONT) is
             min(15, (picture.level(left + x, top + y) * 15 + ink / 2) / ink)
         let key = _key(covered)
 
-        if _characters.contains_key(key) then _characters[key] else '?' fi
+        // The cell can have black text on gray, as under the cursor.
+        let reversed = _key((x, y) => 15 - covered(x, y))
+
+        // A cell that is all gray is a space in such text.
+        return if key =~ _key((_, _) => 15) then ' '
+        elif _characters.contains_key(key) then _characters[key]
+        elif _characters.contains_key(reversed) then _characters[reversed]
+        else '?'
+        fi
     si
 si
 
@@ -93,9 +102,19 @@ entry(args: string[]) -> int is
     let reader = READER(FONT(IO.File.read_all_bytes(args[0])))
     let picture = PICTURE(IO.File.read_all_bytes(args[1]))
 
+    if args.count > 2 then
+        for row in reader.read(picture, 0xDC, int.parse(args[2]), int.parse(args[3]), int.parse(args[4]), int.parse(args[5])) do
+            write_line(row)
+        od
+
+        return 0
+    fi
+
+    let columns = picture.width / reader.font.width, count = picture.height / reader.font.height
+
     // The kernel writes in white, and the console in gray. Text that is read as the wrong one has more unknown characters.
-    let kernel = reader.read(picture, 0xFF)
-    let console = reader.read(picture, 0xDC)
+    let kernel = reader.read(picture, 0xFF, 0, 0, columns, count)
+    let console = reader.read(picture, 0xDC, 0, 0, columns, count)
     let unknown = (rows: string[]) => rows |> map(row => row |> count(c => c == '?')) |> sum()
 
     for row in if unknown(kernel) < unknown(console) then kernel else console fi do
