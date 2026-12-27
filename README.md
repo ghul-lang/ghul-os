@@ -183,6 +183,15 @@ When the program ends, press a key to close the window.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
 
+### exploring the files
+
+`explore()` opens a window with a list of the files in the current directory. `explore("examples")` starts in another directory. Double-click a
+directory to open it, or `../` to go up. Double-click a text file to open it in the editor.
+
+To compile and run a program, select its directory or its source file, and click Run. If there are errors, they appear above the prompt.
+
+You can scroll the list with the mouse wheel or the arrow keys. The list doesn't update by itself. To see new files, click Refresh.
+
 ### Rosetta Code programs
 
 You can put about 1,700 of [ghūl's Rosetta Code solutions](https://github.com/ghul-lang/ghul-rosetta-code) on the disk. Run these commands
@@ -289,6 +298,7 @@ it. Set `KVM=1` to make any of them faster.
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
 | `services/` | the display server, the console, terminal windows, the disk and USB drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
+| `explorer/` | the file explorer |
 | `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
 | `compiler/` | building the ghūl compiler as a program for the system |
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file system service; and `Pictures.show`, for pictures among the console's text |

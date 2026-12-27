@@ -1,0 +1,86 @@
+// What the explorer shows of a directory, and what can be done with each thing in it.
+namespace Explorer is
+    use Collections.LIST
+    use Connections.Error
+    use Ghul.Result
+
+    /// The entry that leads to the directory above.
+    PARENT: string => ".."
+
+    /// A line of the explorer's list.
+    class LINE(name: string public, is_directory: bool public) is
+        /// What the list shows.
+        text: string => if is_directory then "{name}/" else name fi
+    si
+
+    /// Reads directories and files, for the explorer.
+    class FOLDERS(files: FileSystems.Directory) is
+        // How much of a file to look at, to decide whether it is text.
+        SAMPLE: int static => 4096
+
+        // What a decoder gives for bytes that aren't UTF-8.
+        REPLACEMENT: char static => '\uFFFD'
+
+        /// Returns what is in a directory: first the directory above it, then the directories, and then the files.
+        ///
+        /// - path: the directory's path from the top directory, which is ""
+        lines(path: string) -> Result[LIST[LINE], Error] is
+            let result = LIST[LINE](), found = LIST[LINE]()
+            let after mut = ""
+
+            do
+                let some = files.list(path, after).result
+
+                if let failed: Result.ERROR[LIST[FileSystems.Entry], Error] = some then
+                    return Result.ERROR(failed.error)
+                fi
+
+                if some!.count == 0 then
+                    break
+                fi
+
+                for entry in some! do
+                    found.add(LINE(entry.name, entry.is_directory))
+                    after = entry.name
+                od
+            od
+
+            if path.length > 0 then
+                result.add(LINE(PARENT, true))
+            fi
+
+            result.add_range(found |> Ghul.Pipes.filter(line => line.is_directory))
+            result.add_range(found |> Ghul.Pipes.filter(line => !line.is_directory))
+
+            return Result.OK(result)
+        si
+
+        /// Whether the shell can compile and run what a line stands for: a source file, or a directory that has one
+        /// directly in it.
+        is_program(path: string, line: LINE) -> bool =>
+            if !line.is_directory then
+                line.name.ends_with(".ghul")
+            elif line.name =~ PARENT then
+                false
+            else
+                let inside = lines(path)
+                inside? /\ inside! |> Ghul.Pipes.any(l => !l.is_directory /\ l.name.ends_with(".ghul"))
+            fi
+
+        /// Whether a file is text. This only looks at the start of it.
+        is_text(path: string) -> bool is
+            let read = files.read(path, 0L, SAMPLE).result
+
+            return read? /\ is_text(read!)
+        si
+
+        /// Whether bytes from the start of a file are text in UTF-8.
+        is_text(bytes: LIST[ubyte]) -> bool static is
+            let text = Text.Encoding.utf8.get_string(bytes |> ARRAY())
+            let wrong = text.index_of(REPLACEMENT)
+
+            // The bytes can end in the middle of a character.
+            return text.index_of('\u0000') < 0 /\ (wrong < 0 \/ (bytes.count == SAMPLE /\ wrong >= text.length - 3))
+        si
+    si
+si

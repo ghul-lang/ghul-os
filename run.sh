@@ -146,6 +146,7 @@ press() {
         case "$key" in
             move:*)   key="${key#*:}"; echo "mouse_move ${key%:*} ${key#*:}" ;;
             button:*) echo "mouse_button ${key#*:}" ;;
+            wheel:*)  echo "mouse_move 0 0 ${key#*:}" ;;
             *)        echo "sendkey $key 20" ;;
         esac > "$out/monitor.in"
         sleep 0.1

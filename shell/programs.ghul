@@ -180,7 +180,7 @@ namespace Shell is
         run(call: CALL) -> Future is
             let is_run = call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT
 
-            if let problem = await if is_run then _run(call) else _start(call) fi then
+            if let problem = await if is_run then _run(call) else start(call, line => write_line(line)) fi then
                 write_line("{call.name} {problem}")
             fi
         si
@@ -205,7 +205,7 @@ namespace Shell is
                 return "needs the program's file or directory"
             fi
 
-            let ready = await _prepare(given[0])
+            let ready = await _prepare(given[0], line => write_line(line))
 
             if let failed: Result.ERROR[READY, string] = ready then
                 return failed.error
@@ -238,9 +238,11 @@ namespace Shell is
             return await tools.run_program(SESSION_LINES.first_cell, given, uses, more)
         si
 
-        // Starts a program, and doesn't wait for it to end. Everything that it reads later is in a directory of its own, so
-        // the shell can compile other programs in the meantime.
-        _start(call: CALL) -> Future[string?] is
+        /// Starts a program, and doesn't wait for it to end. Everything that it reads later is in a directory of its own, so
+        /// the shell can compile other programs in the meantime. Returns the reason if it can't, or null.
+        ///
+        /// - say: writes a line for the user, such as one of the compiler's errors
+        start(call: CALL, say: (string) -> void) -> Future[string?] is
             let given = LIST[string](call.arguments)
             let memory mut = START_MEMORY
 
@@ -257,7 +259,7 @@ namespace Shell is
                 return "needs the program's file or directory"
             fi
 
-            let prepared = await _prepare(given[0])
+            let prepared = await _prepare(given[0], say)
 
             if let failed: Result.ERROR[READY, string] = prepared then
                 return failed.error
@@ -308,7 +310,7 @@ namespace Shell is
                 return failed.error.why
             fi
 
-            started.add(ready.path, process!, window, false)
+            started.add(ready.path, process!, window, false, say)
 
             return null
         si
@@ -331,7 +333,7 @@ namespace Shell is
         si
 
         // Compiles a program from its file or directory. If that goes wrong, the result has the reason.
-        _prepare(given: string) -> Future[Result[READY, string]] is
+        _prepare(given: string, say: (string) -> void) -> Future[Result[READY, string]] is
             let path = await search_path.find(given)
             let shown = given.trim_end(['/'])
             let entry = await files.about(path)
@@ -372,12 +374,12 @@ namespace Shell is
             fi
 
             if quick? then
-                _show(quick.diagnostics |> Ghul.Pipes.map(d => _rendered(d)))
+                _show(quick.diagnostics |> Ghul.Pipes.map(d => _rendered(d)), say)
 
                 if !quick.is_made then
                     return Result.ERROR(CANNOT_COMPILE)
                 fi
-            elif let why = await _build(names) then
+            elif let why = await _build(names, say) then
                 return Result.ERROR(why)
             fi
 
@@ -452,13 +454,13 @@ namespace Shell is
         si
 
         // Writes what the compiler reports, except for the lines that say how the compilation went.
-        _show(lines: Collections.Iterable[string]) is
+        _show(lines: Collections.Iterable[string], say: (string) -> void) is
             for line in lines do
                 // The compiler reports the paths of the copies, so show the original ones.
                 let shown = if line.starts_with("{SOURCES}/") then line.substring(SOURCES.length + 1) else line fi
 
                 if shown.length > 0 /\ !shown.starts_with("*** ") /\ !shown.starts_with("!!! ") then
-                    write_line(shown)
+                    say(shown)
                 fi
             od
         si
@@ -469,7 +471,7 @@ namespace Shell is
 
         // Compiles the copied files with the libraries, and shows what the compiler reports. Returns the reason if
         // there isn't a program afterwards, or null.
-        _build(names: LIST[string]) -> Future[string?] is
+        _build(names: LIST[string], say: (string) -> void) -> Future[string?] is
             case await FileSystems.read_all(files, "{SYSTEM}/{LIBRARIES}", MOST_BYTES)
             when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
             when ok: Result.OK[LIST[ubyte], Error] then
@@ -489,7 +491,7 @@ namespace Shell is
             let problem = await tools.start(
                 "{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, 0w, _output.service))
 
-            _show((await _output.take()).split(['\n']))
+            _show((await _output.take()).split(['\n']), say)
 
             return if !problem? then null elif problem =~ "exited with status 1" then CANNOT_COMPILE else "can't compile it: the compiler {problem}" fi
         si
