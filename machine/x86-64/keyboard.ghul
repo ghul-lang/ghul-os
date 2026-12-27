@@ -28,9 +28,11 @@ namespace Machine.X86_64.KeyboardController is
     // The bit of the settings that is set while the mouse is off.
     MOUSE_IS_OFF: int => 0x20
 
-    // Commands to the keyboard or the mouse: start sending, and use the default settings. DONE is the answer that
-    // they send.
+    // Commands to the keyboard or the mouse: start sending, use the default settings, set how many times a second to send, and
+    // say what kind of mouse it is. DONE is the answer that they send.
     SEND: int => 0xF4
+    SET_RATE: int => 0xF3
+    TELL_KIND: int => 0xF2
     USE_DEFAULTS: int => 0xF6
     DONE: int => 0xFA
 
@@ -111,39 +113,56 @@ namespace Machine.X86_64.KeyboardController is
         false
     si
 
-    /// Gets the mouse ready. Call this after `start`. Returns whether there is a mouse.
-    start_mouse() -> bool is
+    /// Gets the mouse ready. Call this after `start`. Returns the kind of mouse, or -1 if there isn't one. Kind 3 has a wheel,
+    /// and sends a fourth byte for it each time.
+    start_mouse() -> int is
         if
             _put(CONTROL, MOUSE_ON) /\ _put(CONTROL, WRITE_SETTINGS) /\ _put(DATA, _settings) /\
-            _tell_mouse(USE_DEFAULTS) /\ _tell_mouse(SEND)
+            _tell_mouse(USE_DEFAULTS)
         then
-            return true
+            let kind = _use_wheel()
+
+            if _tell_mouse(SEND) then
+                return kind
+            fi
         fi
 
         _put(CONTROL, MOUSE_OFF)
-        false
+        -1
     si
 
-    // Sends a command to the mouse. Returns whether the mouse answered that it is done.
-    _tell_mouse(what: int) -> bool is
-        if !_put(CONTROL, TO_MOUSE) \/ !_put(DATA, what) then
-            return false
+    // Asks a mouse that has a wheel to use it, and returns the kind of mouse. These three rates, one after the other, are how
+    // to ask. The last one is also the rate that it then uses. An older mouse only sets its rate.
+    _use_wheel() -> int is
+        if
+            _tell_mouse(SET_RATE) /\ _tell_mouse(200) /\ _tell_mouse(SET_RATE) /\ _tell_mouse(100) /\
+            _tell_mouse(SET_RATE) /\ _tell_mouse(80) /\ _tell_mouse(TELL_KIND)
+        then
+            return if _take_from_mouse() == Machine.HAS_WHEEL then Machine.HAS_WHEEL else 0 fi
         fi
 
-        // A key can come before the answer.
+        0
+    si
+
+    // Sends a command to the mouse, or a value for the last command. Returns whether the mouse answered that it is done.
+    _tell_mouse(what: int) -> bool => _put(CONTROL, TO_MOUSE) /\ _put(DATA, what) /\ _take_from_mouse() == DONE
+
+    // Waits for a byte from the mouse, and returns it, or -1 if one doesn't arrive in time.
+    _take_from_mouse() -> int is
+        // A key can come before it.
         for i in 0..10 do
             if !_wait_for(HAS_ARRIVED, true) then
-                return false
+                return -1
             fi
 
             let value = take_byte()
 
             if value & Machine.FROM_MOUSE != 0 then
-                return value & 0xFF == DONE
+                return value & 0xFF
             fi
         od
 
-        false
+        -1
     si
 
     /// Returns the next byte from the keyboard or the mouse, or -1 if there isn't one. FROM_MOUSE is added to a byte
@@ -165,8 +184,11 @@ namespace Machine is
     /// Gets the keyboard ready, and returns whether there is one.
     start_keyboard() -> bool => X86_64.KeyboardController.start()
 
-    /// Gets the mouse ready, and returns whether there is one. Call this after `start_keyboard`.
-    start_mouse() -> bool => X86_64.KeyboardController.start_mouse()
+    /// The kind of a mouse that has a wheel.
+    HAS_WHEEL: int => 3
+
+    /// Gets the mouse ready, and returns its kind, or -1 if there isn't one. Call this after `start_keyboard`.
+    start_mouse() -> int => X86_64.KeyboardController.start_mouse()
 
     /// The number that `take_input_byte` adds to a byte from the mouse.
     FROM_MOUSE: int => 0x100

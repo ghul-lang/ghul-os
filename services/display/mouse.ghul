@@ -1,11 +1,16 @@
 // Turns the bytes that a PC's mouse sends into movements and buttons.
 namespace Displays is
-    /// A mouse. It sends three bytes each time that it moves or a button changes.
+    /// A mouse. The first byte is its kind. After that it sends three bytes each time that it moves or a button changes, or
+    /// four bytes if it has a wheel.
     ///
     /// - move: called with how many steps it moved to the right and down
     /// - press: called with a button, and whether it was pressed or released. Button 1 is the left one, 2 the middle
     ///   and 3 the right
-    class MOUSE(move: (int, int) -> void, press: (int, bool) -> void) is
+    /// - turn: called with how many steps the wheel turned. Below zero is away from the user
+    class MOUSE(move: (int, int) -> void, press: (int, bool) -> void, turn: (int) -> void) is
+        /// The kind of a mouse that has a wheel.
+        HAS_WHEEL: ubyte static => 3ub
+
         // The bits of the first byte for the left, middle and right buttons.
         BUTTONS: int[] static => [1, 4, 2]
 
@@ -15,14 +20,22 @@ namespace Displays is
         // Either of these bits is set if the mouse moved further than the bytes can say.
         IS_TOO_FAR: int static => 0xC0
 
-        // The first two bytes, how many have arrived, and the bits of the buttons that are held.
+        // How many bytes it sends each time, or 0 if its kind hasn't arrived yet.
+        _size: int
+
+        // The first three bytes, how many have arrived, and the bits of the buttons that are held.
         _first: int
         _x: int
+        _y: int
         _count: int
         _held: int
 
         /// Handles a byte that the mouse sent.
         byte(value: ubyte) is
+            if _size == 0 then
+                _size = if value == HAS_WHEEL then 4 else 3 fi
+            fi
+
             let number = int(value)
 
             // If a byte is lost, this ignores bytes until one can be a first byte again.
@@ -36,17 +49,30 @@ namespace Displays is
                 _first = number
             elif _count == 2 then
                 _x = number
-            else
+            elif _count == 3 then
+                _y = number
+            fi
+
+            if _count == _size then
                 _count = 0
-                _take(number)
+                _take()
+
+                if _size == 4 then
+                    // The last four bits are a number with a sign. Some mice use the other bits for more buttons.
+                    let steps = ((number & 15) ^ 8) - 8
+
+                    if steps != 0 then
+                        turn(steps)
+                    fi
+                fi
             fi
         si
 
-        // Handles three bytes, of which `y` is the last.
-        _take(y: int) is
+        // Handles the first three bytes.
+        _take() is
             // The first byte has the signs of the other two.
             let right = _x - ((_first << 4) & 0x100)
-            let up = y - ((_first << 3) & 0x100)
+            let up = _y - ((_first << 3) & 0x100)
 
             if _first & IS_TOO_FAR == 0 /\ (right != 0 \/ up != 0) then
                 move(right, -up)
