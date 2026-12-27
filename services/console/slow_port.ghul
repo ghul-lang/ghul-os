@@ -1,0 +1,99 @@
+// Sends text to a serial port without waiting for it.
+namespace Terminals is
+    use default
+
+    /// Text for a port that can be slower than what is written to it. The port gets what it can take at once, and the rest
+    /// later. If too much is waiting, new text is left out, and a line in the port's text says so.
+    ///
+    /// - most: the most bytes that can wait. This is a whole number of pages
+    /// - send: gives the port bytes at an address, and returns how many it took. If the port can't be used any more, the
+    ///   result is more than that many
+    /// - later: calls a function after a short time
+    class SLOW_PORT(most: int, send: (word, word) -> word, later: (() -> void) -> void) is
+        LEFT_OUT: string static => "\r\n[the text here is only on the screen]\r\n"
+
+        // The bytes that are waiting are in a ring.
+        _ring: word
+        _first: int
+        _count: int
+
+        _has_left_out: bool
+        _is_waiting: bool
+
+        init(..) is _ring = SystemCalls.take_memory(word(most)) si
+
+        /// Sends bytes, in order after those that are waiting.
+        put(address: word, length: int) is
+            let sent mut = 0
+
+            if _count == 0 then
+                sent = _send(address, length)
+            fi
+
+            if _has_left_out \/ length - sent > most - _count - LEFT_OUT.length then
+                _has_left_out = _has_left_out \/ length > sent
+            else
+                _add(length - sent, i => Ghul.Interop.read[ubyte](address, sent + i))
+            fi
+
+            _wait()
+        si
+
+        _add(length: int, byte: (int) -> ubyte) is
+            for i in 0..length do
+                Ghul.Interop.write(_ring, (_first + _count) % most, byte(i))
+                _count = _count + 1
+            od
+        si
+
+        // Sends what the port can take now, and returns how many bytes that was.
+        _send(address: word, length: int) -> int is
+            let sent mut = 0
+
+            while sent < length do
+                let count = send(address + word(sent), word(length - sent))
+
+                if count > word(length - sent) then
+                    return length
+                elif count == 0w then
+                    return sent
+                fi
+
+                sent = sent + int(count)
+            od
+
+            sent
+        si
+
+        _wait() is
+            if _count > 0 /\ !_is_waiting then
+                _is_waiting = true
+                later(() is _go_on() si)
+            fi
+        si
+
+        _go_on() is
+            _is_waiting = false
+
+            while _count > 0 do
+                let length = min(_count, most - _first)
+                let sent = _send(_ring + word(_first), length)
+
+                _first = (_first + sent) % most
+                _count = _count - sent
+
+                if sent < length then
+                    break
+                fi
+            od
+
+            // Start again when half of the room is free.
+            if _has_left_out /\ _count <= most / 2 then
+                _has_left_out = false
+                _add(LEFT_OUT.length, i => ubyte(LEFT_OUT[i]))
+            fi
+
+            _wait()
+        si
+    si
+si
