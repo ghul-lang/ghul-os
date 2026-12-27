@@ -11,7 +11,7 @@ longer starts (brick it). If you aren't sure, don't run it on a real computer; r
 You need:
 
 - a PC with an x86-64 processor, UEFI firmware and at least 4 GB of memory
-- a keyboard, which can be a USB one
+- a keyboard and a mouse, which can be USB ones. You can use the prompt without a mouse
 - a USB stick with a FAT32 file system and 200 MB free
 
 To start the system:
@@ -22,9 +22,35 @@ To start the system:
 3. Restart the PC and choose the USB stick from its boot menu. On many PCs, you press F12, F11 or Esc to open the menu.
    If the menu lists the stick twice, choose the entry that starts with `UEFI:`. The other one doesn't start the system.
 
-Then type ghūl at the prompt. `:help` lists the commands, and `version()` shows the version of the system. Try `run("rosetta/barnsley-fern")`, which shows a picture.
+Then type ghūl at the prompt. `:help` lists the commands, and `version()` shows the version of the system.
 
 To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off. The system doesn't support networking, and it uses one processor core.
+
+## things to try
+
+```ghul
+run("rosetta/barnsley-fern")
+start("clock")
+start("pendulums")
+explore()
+edit("examples/clock/face.ghul")
+```
+
+- `run` compiles a program and runs it. This one shows a picture.
+- `start` does the same, but you can type at the prompt again while the program runs. If the program writes text or shows pictures, they are in a
+  terminal window.
+- `explore` opens a window with a list of the files. To run a program, select it and click Run. To open a text file in the editor, double-click it
+  or click Edit.
+- `edit` opens a text editor, which underlines errors in ghūl source. Ctrl-Space completes a name, Ctrl-S saves the file and Ctrl-Q closes the
+  editor.
+
+`examples/` also has `logo`, `monitor` and `order`. `cd("rosetta")` changes the current directory, and `cd()` goes back to the top one. If a
+program isn't in the current directory, `run` and `start` look for it in `saved` and `examples`.
+
+You can move a window by its title bar, and resize most windows by dragging the right or the bottom border. Ctrl-+ and Ctrl-- make the text in the
+console or a terminal window larger or smaller, and Ctrl-0 sets it back. To type at the prompt again, click the console or press Ctrl-Alt-F1.
+
+[The repository's README](https://github.com/ghul-lang/ghul-os#at-the-prompt) says more about each of these.
 
 ## if the screen stays black
 
