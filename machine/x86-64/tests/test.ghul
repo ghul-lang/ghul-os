@@ -11,7 +11,8 @@ check(is_right: bool, what: string) is
     fi
 si
 
-/// A graphics card that keeps what is written to it, and says when something is changed while it is in use.
+/// A graphics card that keeps what is written to it, and says when something is changed while it is in use. It uses a new
+/// picture of the pointer after the next wait, unless `has_no_pointer` is set.
 ///
 /// - pipe_sticks: whether the pipe never stops
 /// - output_sticks: whether the output never says that it has stopped
@@ -26,6 +27,16 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
     /// The monitor's bytes, or null if nothing answers, and how many times it gives a wrong byte first.
     monitor: ubyte[]? public
     mistakes: int public
+
+    /// Whether the card never shows a pointer.
+    has_no_pointer: bool public
+
+    // What was written for the pointer, and will be used when the next frame starts.
+    _next_pointer: (kind: word, address: word)?
+
+    /// Whether the card shows a pointer.
+    has_pointer: bool => get(POINTER_SHOWN) != 0w /\ _shown_kind != 0w
+    _shown_kind: word
 
     // Which byte of the monitor's is next, how many are left, and whether the monitor hasn't answered.
     _next: int
@@ -123,6 +134,10 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
 
         values[at] = value
 
+        if at == POINTER_ADDRESS then
+            _next_pointer = (kind = get(POINTER_KIND), address = value)
+        fi
+
         if at == PIPE then
             values[at] = value & \IS_RUNNING | (if turns_on \/ pipe_sticks then IS_RUNNING else 0w fi)
         elif at == OUTPUT then
@@ -135,6 +150,12 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
 
         if _is_on(PIPE) /\ _is_on(PLL) /\ _is_on(OUTPUT) /\ get(PLL) != dead_clock then
             _frames = _frames + 1w
+
+            if !has_no_pointer /\ _next_pointer? then
+                _shown_kind = _next_pointer.kind
+                values[POINTER_SHOWN] = _next_pointer.address
+                _next_pointer = null
+            fi
         fi
     si
 
@@ -279,7 +300,36 @@ choices() is
     check(card.broken.count == 0 /\ other.broken.count == 0, "{card.broken} {other.broken}")
 si
 
+// The pointer is tried before it is used, and then only its place is written while it moves.
+pointers() is
+    let card = PRETEND(false, false, 0w)
+    let pointer = CARD_POINTER(card, 0x500_0000w)
+
+    check(pointer.try_it(), "the pointer doesn't work")
+    card.wait(100)
+    check(!card.has_pointer, "the pointer isn't hidden after the trial")
+
+    pointer.move(3839, 2159)
+    card.wait(100)
+    check(card.has_pointer /\ card.get(POINTER_PLACE) == 0x086F_0EFFw, "the pointer is at {card.get(POINTER_PLACE):X}")
+
+    card.values[POINTER_ADDRESS] = 0w
+    pointer.move(5, 7)
+    check(card.get(POINTER_PLACE) == 0x7_0005w /\ card.get(POINTER_ADDRESS) == 0w, "moving the pointer writes more than its place")
+
+    pointer.hide()
+    card.wait(100)
+    check(!card.has_pointer, "the pointer isn't hidden")
+
+    let other = PRETEND(false, false, 0w)
+
+    other.has_no_pointer = true
+    check(!CARD_POINTER(other, 0x500_0000w).try_it(), "a pointer that isn't shown is used")
+    check(other.waited < 200_000 /\ other.get(POINTER_KIND) == 0w, "it waited for {other.waited} microseconds, or left the pointer on")
+si
+
 changes()
+pointers()
 sizes()
 monitors()
 choices()

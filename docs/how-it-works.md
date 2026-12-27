@@ -239,6 +239,9 @@ You can also use these keys:
 pixels that you can see.
 
 The display draws the mouse's pointer in front of the windows. The pointer appears when you move the mouse, and disappears when you press a key.
+If the kernel set the size of the screen itself, on a PC with Intel HD Graphics 6000, the graphics card shows the pointer instead
+(`machine/x86-64/intel_pointer.ghul`). The display then doesn't draw anything when only the pointer moves. When it starts, the kernel checks
+that the card can show a pointer. If it can't, the display draws the pointer as on other machines.
 
 The display translates scan codes into keys, with the US keyboard layout
 (`services/display/keyboard.ghul`).

@@ -139,7 +139,9 @@ namespace Displays is
     si
 
     /// The screen, and the views on it.
-    class SHARED_DISPLAY(screen: Machine.Screen) is
+    ///
+    /// - handle: the handle for the screen
+    class SHARED_DISPLAY(handle: word, screen: Machine.Screen) is
         // What a window's title bar says when there isn't enough memory to make it another size.
         NO_ROOM: string static => "not enough memory to resize"
 
@@ -155,6 +157,10 @@ namespace Displays is
         _pointer: POINTER
         _is_pointing: bool
 
+        // Whether the graphics card shows the pointer, so that it isn't drawn here, and whether it has to be told of a change.
+        _is_on_card: bool
+        _has_moved: bool
+
         // What has to be drawn, when something was last drawn, whether that will be done after a wait, and what
         // completes when it is done.
         _changes: CHANGES
@@ -168,6 +174,7 @@ namespace Displays is
             _windows = WINDOWS(Size(screen.width, screen.height), area => _changes.add(area))
             _frames = FRAMES(screen, title_font(scale_for(screen.width)))
             _pointer = POINTER(screen, scale_for(screen.width))
+            _is_on_card = _pointer.give_to_card(handle)
             _drawn = Future()
             _changes.add(Area(0, 0, screen.width, screen.height))
             update()
@@ -175,6 +182,14 @@ namespace Displays is
 
         /// Draws what has changed, now or soon.
         update() is
+            if _has_moved then
+                let nowhere = word(screen.width)
+
+                _has_moved = false
+                SystemCalls.move_pointer(
+                    handle, if _is_pointing then word(_windows.pointer_x) else nowhere fi, word(_windows.pointer_y))
+            fi
+
             if _is_waiting \/ _changes.is_empty then
                 return
             fi
@@ -208,7 +223,7 @@ namespace Displays is
                     _frames.draw_outline(outline, overlap(area, Area(0, 0, screen.width, screen.height)))
                 fi
 
-                if _is_pointing then
+                if _is_pointing /\ !_is_on_card then
                     _pointer.draw(_windows.pointer_x, _windows.pointer_y, overlap(area, Area(0, 0, screen.width, screen.height)))
                 fi
             od
@@ -426,7 +441,12 @@ namespace Displays is
         // Hides the mouse's pointer, or draws it where it is now.
         _point(is_pointing: bool) is
             _is_pointing = is_pointing
-            _changes.add(_pointer.area(_windows.pointer_x, _windows.pointer_y))
+
+            if _is_on_card then
+                _has_moved = true
+            else
+                _changes.add(_pointer.area(_windows.pointer_x, _windows.pointer_y))
+            fi
         si
 
         /// Handles a key that was pressed or released. Call `update` after this and the next two.
@@ -466,7 +486,8 @@ namespace Displays is
 
     /// Shares the screen that the process was given as "screen", and answers calls until its port is closed.
     run() -> Future is
-        let display = SHARED_DISPLAY(Machine.screen(Program.handle("screen"))!)
+        let handle = Program.handle("screen")
+        let display = SHARED_DISPLAY(handle, Machine.screen(handle)!)
         let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.key(input, number))
 
         let make_mouse = () => MOUSE(

@@ -44,6 +44,9 @@ namespace Machine.X86_64.Intel is
         SECOND: word static => 0x200_0000w
         SPARE_PAGES: int static => 256
 
+        // The card's own address of the pointer's picture, which is after the largest second picture.
+        POINTER: word static => 0x500_0000w
+
         output: OUTPUT_C
         first: MODE
 
@@ -68,12 +71,34 @@ namespace Machine.X86_64.Intel is
             // From now on, only the card's window is used for this memory. If some of it stayed in the caches, it could be
             // written over the picture later.
             _flush()
+            _map(SECOND, memory, length)
+            true
+        si
 
+        /// Returns the card's own pointer, or null if there isn't enough memory for its picture or it doesn't work.
+        take_pointer() -> OWN_POINTER? is
+            let memory = Memory.take_run(POINTER_LENGTH)
+
+            if memory == 0w then
+                return null
+            fi
+
+            _flush()
+            _map(POINTER, memory, POINTER_LENGTH)
+
+            let result = OWN_POINTER(memory, CARD_POINTER(card, POINTER))
+
+            // If it doesn't work, the memory isn't freed, because the card might still read it.
+            if result.plane.try_it() then result else null fi
+        si
+
+        // Makes the card find memory at one of its own addresses.
+        _map(address: word, memory: word, length: word) is
             let pages = int((length + Memory.PAGE - 1w) / Memory.PAGE)
 
             for i in 0..pages + SPARE_PAGES do
                 let page = if i < pages then i else pages - 1 fi
-                let entry = TABLE + (int(SECOND / Memory.PAGE) + i) * 8
+                let entry = TABLE + (int(address / Memory.PAGE) + i) * 8
                 let value = (memory + word(page) * Memory.PAGE) | 1w
 
                 card.`set(entry + 4, value >> 32)
@@ -81,9 +106,25 @@ namespace Machine.X86_64.Intel is
             od
 
             card.`set(READ_AGAIN, 1w)
-            true
         si
     si
+
+    /// The card's own pointer, and the memory for its picture.
+    ///
+    /// - memory: the physical address of the memory
+    class OWN_POINTER(memory: word, plane: CARD_POINTER public) is
+        /// Changes the picture to the one at an address.
+        draw(from: word) is
+            copy(from, memory, POINTER_LENGTH)
+            _flush()
+        si
+    si
+
+    // The card's own pointer, if the kernel set the size of the screen and the pointer works.
+    _pointer: OWN_POINTER?
+
+    /// Returns the card's own pointer, or null if it can't be used.
+    pointer() -> OWN_POINTER? => _pointer
 
     // Where the card is on the PCI bus.
     PLACE: word => 0x8000_1000w
@@ -163,6 +204,8 @@ namespace Machine.X86_64.Intel is
             Screen.map(tables)
             KernelText.open()
             own.card.say("{mode.width} by {mode.height} pixels")
+            _pointer = own.take_pointer()
+            own.card.say(if _pointer? then "the card shows the mouse's pointer" else "the card can't show the mouse's pointer" fi)
         elif !own.output.change(own.first, 0w) then
             own.card.say("the firmware's size didn't come back")
             Watchdog.stop()
@@ -174,6 +217,37 @@ namespace Machine.X86_64.Intel is
 si
 
 namespace Machine is
+    /// How many bytes there are in a picture for `draw_pointer`. It has 64 rows of 64 pixels. A pixel's bytes are blue, green
+    /// and red, and how opaque it is.
+    POINTER_LENGTH: word => 0x4000w
+
+    /// Changes the picture of the pointer that the graphics card shows in front of the screen. Returns false if the kernel
+    /// can't use the card for that.
+    ///
+    /// - picture: the address of POINTER_LENGTH bytes
+    draw_pointer(picture: word) -> bool is
+        if let pointer = X86_64.Intel.pointer() then
+            pointer.draw(picture)
+            return true
+        fi
+
+        false
+    si
+
+    /// Shows that pointer with the first pixel of its picture at a place, which has to be on the screen.
+    move_pointer(x: int, y: int) is
+        if let pointer = X86_64.Intel.pointer() then
+            pointer.plane.move(x, y)
+        fi
+    si
+
+    /// Hides that pointer. This is also called after a fault, so it doesn't allocate.
+    hide_pointer() is
+        if let pointer = X86_64.Intel.pointer() then
+            pointer.plane.hide()
+        fi
+    si
+
     /// Whether the kernel might be able to change the size of the screen itself. This can be used before the kernel can allocate.
     has_own_sizes() -> bool => X86_64.kind_at(X86_64.Intel.PLACE) == X86_64.Intel.OWN_SCREEN.KIND
 
