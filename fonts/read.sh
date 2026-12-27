@@ -17,7 +17,10 @@ flock 9
 exec 9>&-
 
 if [[ $# == 3 ]]; then
-    "$tool" "$here/fira-code-10x20.font" "$1" "$2" "$3" 100 30
+    # The user can have made the text larger, so read it with the next font too. Print it all at once, because `grep -q` stops
+    # reading after the first line that it finds.
+    text="$("$tool" "$here/fira-code-10x20.font" "$1" "$2" "$3" 100 30; "$tool" "$here/fira-code-12x24.font" "$1" "$2" "$3" 80 25)"
+    echo "$text"
 else
     "$tool" "$here/fira-code-8x16.font" "$1"
 fi
