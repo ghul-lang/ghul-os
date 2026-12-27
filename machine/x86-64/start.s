@@ -73,12 +73,6 @@ machine_screen_height:
     mov     $SCREEN_HEIGHT, %eax
     ret
 
-# int machine_screen_trial(): returns whether the kernel is built to try the sizes of the screen.
-.globl machine_screen_trial
-machine_screen_trial:
-    mov     $SCREEN_TRIAL, %eax
-    ret
-
 # word processor_id(leaf, register): runs cpuid, and returns eax, ebx, ecx or edx for a register of 0, 1, 2 or 3.
 .globl processor_id
 processor_id:

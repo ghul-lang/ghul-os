@@ -4,12 +4,18 @@
 .balign 16
 font:
     .incbin "fonts/fira-code-8x16.font"
+.balign 16
+large_font:
+    .incbin "fonts/fira-code-16x32.font"
 
 .section .text
-# word machine_font(): returns the address of the font, which is a file in the format of fonts/FORMAT.md.
+# word machine_font(is_large): returns the address of a font, which is a file in the format of fonts/FORMAT.md.
 .globl machine_font
 machine_font:
     lea     font(%rip), %rax
+    lea     large_font(%rip), %rdx
+    test    %edi, %edi
+    cmovnz  %rdx, %rax
     ret
 
 # word machine_kept_text(): returns the address of 4 KB of memory, for the last text that the kernel wrote.

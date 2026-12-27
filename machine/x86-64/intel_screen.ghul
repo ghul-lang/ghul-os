@@ -71,16 +71,13 @@ namespace Machine.X86_64.Intel is
         get(at: int) -> word => if values.contains_key(at) then values[at] else 0w fi
     si
 
-    // The registers that two sizes have the same values in: which output the signal is for, 8 bits for each color, with
-    // positive sync, and sums that turn 0 to 255 into 16 to 235, which is what monitors expect at these sizes.
+    // The registers that two sizes have the same values in: which output the signal is for, as DVI with 8 bits for each color
+    // and positive sync. The signal is plain, as the firmware's is: without messages, and with colors from 0 to 255.
     _mode(width: int, height: int, own: (at: int, value: word)[]) -> MODE is
         let values = Collections.MAP[int, word]()
         let shared = [
             (at = OUTPUT_CLOCK, value = 0x8000_0000w), (at = PIPE_CLOCK, value = 0x6000_0000w), (at = OUTPUT, value = ON), (at = PIPE, value = ON),
-            (at = FUNCTION, value = 0xA003_0000w), (at = PLANE, value = 0x9900_0000w), (at = PLANE_LINE, value = word(width * 4)),
-            (at = PICTURE_MESSAGE, value = 0x000D_0282w),
-            (at = 0x49010, value = 0x0DB0_0000w), (at = 0x49018, value = 0x0DB0w), (at = 0x49024, value = 0x0DB0_0000w),
-            (at = 0x49040, value = 0x100w), (at = 0x49044, value = 0x100w), (at = 0x49048, value = 0x100w),
+            (at = FUNCTION, value = 0xA103_0000w), (at = PLANE, value = 0x9800_0000w), (at = PLANE_LINE, value = word(width * 4)),
             (at = 0x45100, value = 0x78_7838w)]
 
         for (at, value) in shared do
@@ -99,19 +96,31 @@ namespace Machine.X86_64.Intel is
         (at = PLL, value = 0xB016_0214w),
         (at = 0x60000, value = 0x112F_0EFFw), (at = 0x60004, value = 0x112F_0EFFw), (at = 0x60008, value = 0x1007_0FAFw),
         (at = 0x6000C, value = 0x08C9_086Fw), (at = 0x60010, value = 0x08C9_086Fw), (at = 0x60014, value = 0x0881_0877w),
-        (at = 0x6001C, value = 0x0EFF_086Fw), (at = 0x45270, value = 0x0041_0077w),
-        (at = PICTURE_MESSAGE + 4, value = 0x0428_1231w),
-        (at = HDMI_MESSAGE, value = 0x0005_0181w), (at = HDMI_MESSAGE + 4, value = 0x000C_0349w), (at = HDMI_MESSAGE + 8, value = 0x0120w),
-        (at = MESSAGES, value = 0x1_1100w)])
+        (at = 0x6001C, value = 0x0EFF_086Fw), (at = 0x45270, value = 0x0041_0077w)])
 
     /// 1920 by 1080 pixels, 60 times a second.
     MEDIUM: MODE => _mode(1920, 1080, [
         (at = PLL, value = 0xB016_0414w),
         (at = 0x60000, value = 0x0897_077Fw), (at = 0x60004, value = 0x0897_077Fw), (at = 0x60008, value = 0x0803_07D7w),
         (at = 0x6000C, value = 0x0464_0437w), (at = 0x60010, value = 0x0464_0437w), (at = 0x60014, value = 0x0440_043Bw),
-        (at = 0x6001C, value = 0x077F_0437w), (at = 0x45270, value = 0x0021_0077w),
-        (at = PICTURE_MESSAGE + 4, value = 0x0428_1221w), (at = PICTURE_MESSAGE + 8, value = 0x10w),
-        (at = MESSAGES, value = 0x1_1000w)])
+        (at = 0x6001C, value = 0x077F_0437w), (at = 0x45270, value = 0x0021_0077w)])
+
+    /// The sizes that this can set and the monitor lists, with the largest first.
+    ///
+    /// - most_width: the width that none of them is over
+    sizes_for(monitor: MONITOR_C, most_width: int) -> LIST[MODE] is
+        let result = LIST[MODE]()
+
+        if most_width >= 3840 /\ monitor.lists(95, 1) then
+            result.add(LARGE)
+        fi
+
+        if most_width >= 1920 /\ monitor.lists(16, 0) then
+            result.add(MEDIUM)
+        fi
+
+        result
+    si
 
     /// Changes the size of the screen.
     class OUTPUT_C(card: Card) is
@@ -151,8 +160,21 @@ namespace Machine.X86_64.Intel is
             MODE(int(size >> 16) + 1, int(size & 0xFFFFw) + 1, int(card.get(PLANE_LINE)), values)
         si
 
-        /// Shows the picture at another address of the card's own, at the same size.
-        show(address: word) is card.`set(PLANE_ADDRESS, address) si
+        /// Sets the first of these sizes that works, and returns it. Returns null if none of them does: the output is then off, or
+        /// has a size that doesn't work.
+        ///
+        /// - address: the card's own address of the picture
+        change_to_first(modes: LIST[MODE], address: word) -> MODE? is
+            for mode in modes do
+                if change(mode, address) then
+                    return mode
+                fi
+
+                card.say("{mode.width} by {mode.height} pixels didn't work")
+            od
+
+            null
+        si
 
         /// Sets a size, and returns whether the card then sends pictures. That doesn't mean that the monitor shows them.
         ///
@@ -169,14 +191,10 @@ namespace Machine.X86_64.Intel is
 
             let after = card.get(FRAMES)
 
-            card.say("frames {before} to {after}")
             has_stopped /\ after != before
         si
 
-        _set(at: int, value: word) is
-            card.say("set {at:X} {value:X}")
-            card.`set(at, value)
-        si
+        _set(at: int, value: word) is card.`set(at, value) si
 
         // Waits until bits of a register have a value, and returns whether they did in time.
         _until(what: string, at: int, bits: word, value: word, milliseconds: int) -> bool is

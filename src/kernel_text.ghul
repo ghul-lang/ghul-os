@@ -7,11 +7,7 @@ namespace KernelText is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    // The size of a character in the font, in pixels. The screen shows it at `_scale` times that size.
-    WIDTH: int => 8
-    HEIGHT: int => 16
-
-    // The width of a screen that shows characters at twice the size.
+    // The width of a screen that is shown larger characters.
     WIDE: int => 2560
 
     // The cell of the font for a character that it doesn't have.
@@ -48,7 +44,10 @@ namespace KernelText is
     // The sum of the bytes of text in the log.
     _sum: word
 
-    _scale: int
+    // The size of a character in pixels.
+    _width: int
+    _height: int
+
     _columns: int
     _rows: int
     _column: int
@@ -67,7 +66,7 @@ namespace KernelText is
 
     /// Starts to show text at the top of the screen, if there is one. Call this after `Firmware.find_screen`.
     open() is
-        let file = Machine.font()
+        let file = Machine.font(if Firmware.screen_width >= WIDE then 1 else 0 fi)
 
         // The file starts with 12 bytes that say what it is, and a header of six numbers.
         let ligatures = word(read[int](file, 28))
@@ -76,9 +75,10 @@ namespace KernelText is
         _range_count = read[int](file, 24)
         _ranges = file + 36w
         _cells = _ranges + word(_range_count) * 12w + ligatures * 28w + notice
-        _scale = if Firmware.screen_width >= WIDE then 2 else 1 fi
-        _columns = Firmware.screen_width / (WIDTH * _scale)
-        _rows = Firmware.screen_height / (HEIGHT * _scale)
+        _width = read[int](file, 12)
+        _height = read[int](file, 16)
+        _columns = Firmware.screen_width / _width
+        _rows = Firmware.screen_height / _height
 
         show()
     si
@@ -217,7 +217,7 @@ namespace KernelText is
     si
 
     _clear_row(row: int) is
-        let length = word(HEIGHT * _scale) * word(Firmware.screen_line)
+        let length = word(_height) * word(Firmware.screen_line)
 
         Machine.clear(Firmware.screen + word(row) * length, length)
     si
@@ -238,19 +238,15 @@ namespace KernelText is
 
     // Draws a cell of the font at the current row and column, in white on black. Each byte of it is two pixels.
     _draw_cell(cell: int) is
-        let from = _cells + word(cell) * word(WIDTH / 2 * HEIGHT)
-        let to = Firmware.screen +
-            word(_row * HEIGHT * _scale) * word(Firmware.screen_line) +
-            word(_column * WIDTH * _scale * 4)
+        let from = _cells + word(cell) * word(_width / 2 * _height)
+        let to = Firmware.screen + word(_row * _height) * word(Firmware.screen_line) + word(_column * _width * 4)
 
-        for y in 0..HEIGHT * _scale do
+        for y in 0.._height do
             let line = to + word(y) * word(Firmware.screen_line)
-            let source = if _scale == 2 then y / 2 else y fi
 
-            for x in 0..WIDTH * _scale do
-                let column = if _scale == 2 then x / 2 else x fi
-                let pair = int(read[ubyte](from, source * (WIDTH / 2) + column / 2))
-                let level = if column % 2 == 0 then pair >> 4 else pair & 15 fi
+            for x in 0.._width do
+                let pair = int(read[ubyte](from, y * (_width / 2) + x / 2))
+                let level = if x % 2 == 0 then pair >> 4 else pair & 15 fi
 
                 write(line, x * 4, uint(level * 0x11_1111))
             od

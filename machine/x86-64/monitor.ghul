@@ -1,0 +1,180 @@
+// Reads what the monitor on the card's third output says about itself (its EDID), to find out which sizes it can show. The
+// names and numbers of the registers are those of Linux's driver for the card.
+namespace Machine.X86_64.Intel is
+    use Collections.LIST
+
+    // The registers: which output's wires to use, what to do, how far it is, and the bytes that arrive, four at a time.
+    WIRES: int => 0xC5100
+    TRANSFER: int => 0xC5104
+    PROGRESS: int => 0xC5108
+    ARRIVED: int => 0xC510C
+
+    // The third output, at 100 kHz.
+    THIRD_OUTPUT: word => 4w
+
+    // Bits of TRANSFER: clear an error, start, stop at the end, send where to start reading, wait at the end, and read.
+    CLEARS_ERROR: word => 0x8000_0000w
+    STARTS: word => 0x4000_0000w
+    STOPS: word => 0x0800_0000w
+    SENDS_PLACE: word => 0x0400_0000w
+    WAITS: word => 0x0200_0000w
+    READS: word => 1w
+
+    // Bits of PROGRESS: it waits at the end, bytes have arrived, nothing answered, and the wires are in use.
+    IS_WAITING: word => 0x4000w
+    HAS_ARRIVED: word => 0x800w
+    NO_ANSWER: word => 0x400w
+    IS_BUSY: word => 0x200w
+
+    // The monitor's address on the wires, and how much is read at a time.
+    MONITOR: word => 0x50w
+    PART: int => 128
+
+    /// What a monitor says about itself.
+    ///
+    /// - bytes: one or more parts of 128 bytes
+    class MONITOR_C(bytes: LIST[ubyte]) is
+        // The kinds of data in the second part: the sizes that the monitor can show, and what a manufacturer adds.
+        SIZES: int static => 2
+        MANUFACTURER: int static => 3
+
+        /// Whether the monitor lists a size.
+        ///
+        /// - code: the size's number in the standard for televisions (CTA-861)
+        /// - hdmi_code: its number in version 1.4 of HDMI, or 0
+        lists(code: int, hdmi_code: int) -> bool is
+            if bytes.count < PART * 2 \/ _at(PART) != 2 then
+                return false
+            fi
+
+            let end = PART + (if _at(PART + 2) < PART then _at(PART + 2) else 0 fi)
+            let at mut = PART + 4
+
+            while at < end do
+                let length = _at(at) & 31
+                let kind = _at(at) >> 5
+                let next = at + 1 + length
+
+                if next > end then
+                    return false
+                fi
+
+                if kind == SIZES then
+                    for i in at + 1..next do
+                        // From 129 to 192, the size is one that the monitor shows best, and its number is 128 less.
+                        if _at(i) == code \/ (code <= 64 /\ _at(i) == code + 128) then
+                            return true
+                        fi
+                    od
+                elif kind == MANUFACTURER /\ hdmi_code != 0 /\ _lists_hdmi(at, next, hdmi_code) then
+                    return true
+                fi
+
+                at = next
+            od
+
+            false
+        si
+
+        // Whether HDMI's own data, from `start` to before `end`, has a size. Two optional parts can come before the sizes.
+        _lists_hdmi(start: int, end: int, code: int) -> bool is
+            if end - start < 9 \/ _at(start + 1) != 3 \/ _at(start + 2) != 12 \/ _at(start + 3) != 0 then
+                return false
+            fi
+
+            let has = _at(start + 8)
+            let at = start + 9 + (if has & 0x80 != 0 then 2 else 0 fi) + (if has & 0x40 != 0 then 2 else 0 fi)
+
+            if has & 0x20 == 0 \/ at + 1 >= end then
+                return false
+            fi
+
+            for i in at + 2..at + 2 + (_at(at + 1) >> 5) do
+                if i < end /\ _at(i) == code then
+                    return true
+                fi
+            od
+
+            false
+        si
+
+        _at(i: int) -> int => int(bytes[i])
+    si
+
+    /// Asks the monitor what it is. Returns null if it doesn't answer, or if what arrives has mistakes in it.
+    read_monitor(card: Card) -> MONITOR_C? is
+        for i in 0..3 do
+            let bytes = LIST[ubyte]()
+
+            if _read_part(card, 0, bytes) /\ (bytes[PART - 2] == 0ub \/ _read_part(card, PART, bytes)) then
+                return MONITOR_C(bytes)
+            fi
+        od
+
+        null
+    si
+
+    // Adds a part to `bytes`, and returns whether all of it arrived without a mistake.
+    _read_part(card: Card, start: int, bytes: LIST[ubyte]) -> bool is
+        let count = bytes.count
+
+        card.`set(WIRES, THIRD_OUTPUT)
+        card.`set(TRANSFER, STARTS | SENDS_PLACE | WAITS | (word(PART) << 16) | (word(start) << 8) | (MONITOR << 1) | READS)
+
+        while bytes.count < count + PART /\ _until(card, HAS_ARRIVED) do
+            let four = card.get(ARRIVED)
+
+            for i in 0..4 do
+                bytes.add(ubyte((four >> (i * 8)) & 0xFFw))
+            od
+        od
+
+        let is_whole = bytes.count == count + PART /\ _until(card, IS_WAITING)
+
+        if is_whole then
+            card.`set(TRANSFER, STOPS | STARTS)
+        fi
+
+        // An error can only be cleared when the wires aren't in use.
+        for i in 0..100 do
+            if card.get(PROGRESS) & IS_BUSY == 0w then
+                break
+            fi
+
+            card.wait(100)
+        od
+
+        if !is_whole then
+            card.`set(TRANSFER, CLEARS_ERROR)
+            card.`set(TRANSFER, 0w)
+        fi
+
+        card.`set(WIRES, 0w)
+
+        // The bytes of a part add up to a multiple of 256, and the first part starts with these.
+        let sum mut = 0
+
+        for i in count..bytes.count do
+            sum = sum + int(bytes[i])
+        od
+
+        is_whole /\ sum % 256 == 0 /\ (start != 0 \/ (bytes[0] == 0ub /\ bytes[1] == 0xFF`ub /\ bytes[6] == 0xFF`ub /\ bytes[7] == 0ub))
+    si
+
+    // Waits for a bit of PROGRESS, and returns whether it was set in time and without an error.
+    _until(card: Card, bit: word) -> bool is
+        for i in 0..500 do
+            let progress = card.get(PROGRESS)
+
+            if progress & NO_ANSWER != 0w then
+                return false
+            elif progress & bit != 0w then
+                return true
+            fi
+
+            card.wait(100)
+        od
+
+        false
+    si
+si
