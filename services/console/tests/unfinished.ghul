@@ -1,0 +1,69 @@
+// Tests that the text on the last line can be written again.
+namespace UnfinishedTests is
+    use default
+    use Terminals.GRID
+    use Terminals.UNFINISHED_LINE
+
+    run(check: (string, string, string) -> void) is
+        // Writes text to a terminal. Then clears the last line and writes it again, which mustn't change anything.
+        again(what: string, written: string) is
+            let grid = GRID(40, 6), line = UNFINISHED_LINE()
+
+            // A control sequence can arrive in parts.
+            for value in GridTests.bytes(written) do
+                line.add([value])
+            od
+
+            grid.put(GridTests.bytes(written))
+
+            let before = "{GridTests.text(grid)} {grid.row},{grid.column}"
+
+            grid.put(GridTests.bytes("\r\u001b[K"))
+            grid.put(line.bytes)
+            check("unfinished: {what}", "{GridTests.text(grid)} {grid.row},{grid.column}", before)
+            check("unfinished: {what}: it fits", "{line.fits(40)}", "true")
+        si
+
+        again("a prompt", "one\nname? ")
+        again("in parts", "a\nna\u001b[1mme\u001b[0m? ")
+        again("characters", "é界🙂? ")
+        again("replaced", "10%\r20%\r\u001b[K3%")
+        again("back", "abc\u0008\u0008x")
+        again("a tab", "a\tb")
+        again("nothing", "one\n")
+        again("a title", "\u001b]0;name\u0007x\u001b]0;name\u001b\\y? ")
+        again("moving on the line", "abcdef\u001b[3Dx\u001b[2C? ")
+
+        kept(text: string) -> string is
+            let line = UNFINISHED_LINE()
+
+            line.add(GridTests.bytes(text))
+
+            return Text.Encoding.utf8.get_string(line.bytes |> ARRAY()).replace("\u001b", "^")
+        si
+
+        check("unfinished: colors", kept("a\n\u001b[1mb\u001b[0m "), "^[1mb^[0m ")
+        check("unfinished: clearing the screen", kept("a\u001b[2J\u001b[Hb? "), "b? ")
+        check("unfinished: the cursor", kept("a\u001b[?25hb? "), "ab? ")
+
+        let long = UNFINISHED_LINE()
+
+        long.add(GridTests.bytes(repeat('a', 39) |> string()))
+        check("unfinished: almost a row", "{long.fits(40)}", "true")
+        long.add(GridTests.bytes("a"))
+        check("unfinished: a row", "{long.fits(40)}", "false")
+        long.add(GridTests.bytes("\rb"))
+        check("unfinished: after a return", "{long.fits(40)}", "true")
+        long.add(GridTests.bytes(repeat('a', 5000) |> string()))
+        check("unfinished: too long", "{long.fits(10000)} {long.bytes.count <= UNFINISHED_LINE.LONGEST}", "false true")
+        long.add(GridTests.bytes("\nb"))
+        check("unfinished: the next line", "{long.fits(40)} {long.bytes.count}", "true 1")
+
+        // A line that shows progress can be replaced any number of times.
+        for i in 0..2000 do
+            long.add(GridTests.bytes("\r{i} of 2000"))
+        od
+
+        check("unfinished: replaced often", "{long.fits(40)} {long.bytes.count <= UNFINISHED_LINE.LONGEST}", "true true")
+    si
+si
