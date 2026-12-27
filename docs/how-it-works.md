@@ -388,8 +388,7 @@ the shell only looks in that place.
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
-serial port. It can't show pictures there. Each program can use 64 MB of memory. To
-set another limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes. If you end the shell, it stops these programs
+serial port. The pictures that it shows are in that window too. Each program can use 64 MB of memory. To set another limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes. If you end the shell, it stops these programs
 first.
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
