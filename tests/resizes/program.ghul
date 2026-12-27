@@ -1,0 +1,110 @@
+// Resizes windows, on a screen with so many pixels that windows are shown at twice their size. test.sh compares pictures
+// of the screen.
+use default
+use Concurrency.Future
+use Displays.Area
+use Displays.Size
+use Gui
+
+all_of(view: Displays.View) -> Area => Area(0, 0, view.picture.width, view.picture.height)
+
+// Fills the picture of a view with a pattern.
+draw(view: Displays.View, red: int) is
+    let picture = view.picture
+
+    for y in 0..picture.height do
+        for x in 0..picture.width do
+            Ghul.Interop.write(picture.address + word(y * picture.line), x * 4, picture.pixel(red, y & 255, x & 255))
+        od
+    od
+si
+
+// Uses the display service without ghul-gui, and without the user.
+views(terminal: Terminals.Terminal) -> Future is
+    let display = Program.service("display")
+    let fixed = (await Displays.open(display, "Fixed", Size(200, 100)))!
+
+    write_line("fixed: {await fixed.resize(Size(100, 100))}")
+    fixed.close()
+
+    let view = (await Displays.open(display, Displays.Wanted("Views", Size(400, 200), false, false, true, Size(100, 50))))!
+
+    draw(view, 0)
+    (await view.show(all_of(view)))!
+    write_line("too large: {await view.resize(Size(100_000, 1))}")
+    write_line("too small: {await view.resize(Size(0, 100))}")
+
+    // The first of these is never shown. Showing part of a new picture shows all of it.
+    (await view.resize(Size(700, 100)))!
+    (await view.resize(Size(500, 250)))!
+    draw(view, 200)
+    (await view.show(Area(0, 0, 1, 1)))!
+    write_line("the picture is {view.picture.width} by {view.picture.height}")
+    await terminal.read_line("larger? ")
+
+    // Ask to show the old picture, and get a new one before that is done.
+    let early = view.show(all_of(view))
+
+    (await view.resize(Size(300, 150)))!
+    (await early)!
+    draw(view, 100)
+    (await view.show(all_of(view)))!
+    await terminal.read_line("smaller? ")
+
+    // These need much more memory together than the process can have.
+    for i in 0..60 do
+        (await view.resize(Size(900 + i, 700)))!
+        (await view.show(all_of(view)))!
+    od
+
+    // The display has enough memory for a larger picture, but this process doesn't. It can still show the one that it
+    // has, whether the window has that one already or not.
+    let rest = LIST[Shared.REGION]()
+
+    (await view.resize(Size(300, 150)))!
+    draw(view, 50)
+
+    fill() is
+        while let more = Shared.make(0x10_0000w) do rest.add(more) od
+    si
+
+    fill()
+    write_line("no memory: {isa Ghul.Result.ERROR[int, Connections.Error](await view.resize(Size(1000, 700)))}, {view.picture.width}")
+    (await view.show(all_of(view)))!
+    // That released the last large picture.
+    fill()
+    write_line("still no memory: {isa Ghul.Result.ERROR[int, Connections.Error](await view.resize(Size(1000, 700)))}, {view.picture.width}")
+    (await view.show(all_of(view)))!
+    rest |> each(more => more.close())
+    await terminal.read_line("the same? ")
+    view.close()
+si
+
+// A box that writes its size when that changes.
+class BOX(x: int, y: int, width: int, height: int): Widget is
+    super(x, y, width, height)
+
+    takes_focus: bool => false
+    draw(image: Raster.IMAGE) is box(image, 0, 0, width, height, 1.0) si
+    resized() is write_line("the box is {width} by {height}") si
+si
+
+entry() -> Future is
+    let terminal = (await Terminals.connect(Program.service("console")))!
+
+    await views(terminal)
+
+    let window = use open_window("Form", 320, 180, [WindowFeature.SHARP, WindowFeature.RESIZABLE])!
+    let form = Form(window)
+    let name = form.add(TextField(20, 20, 280, "sharp")), box = form.add(BOX(20, 60, 150, 100))
+    let button = form.add(Button(200, 130, 100, "Press", () is write_line("pressed in {window.width} by {window.height}") si))
+
+    write_line("scale {window.scale}")
+    name.across = Fit.BOTH
+    box.across = Fit.BOTH
+    box.down = Fit.BOTH
+    button.across = Fit.END
+    button.down = Fit.END
+    form.run()
+    await terminal.read_line("closed? ")
+si

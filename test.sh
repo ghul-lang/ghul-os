@@ -35,6 +35,7 @@
 # - windows: a program with ghul-gui's widgets in a window
 # - two-windows: moves, covers and closes the windows of a program that has two
 # - large-screen: the same on a screen of 3840 by 2160 pixels, where text, windows and the pointer are larger
+# - resizes: windows get another size, and ones that are as sharp as the screen, on a screen of 3840 by 2160 pixels
 # - pictures: pictures among the text on the console
 # - system: the whole system. The kernel starts only the first program
 # - saved: the files on a second disk, after the machine is turned off while a program writes them
@@ -252,6 +253,9 @@ check() {
         large-screen) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/two-windows"; type="$here/tests/large-screen/typed"
                  size=3840x2160; memory=512
                  mapfile -t expected < "$here/tests/two-windows/expected" ;;
+        resizes) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/resizes"; type="$here/tests/resizes/typed"
+                 size=3840x2160; memory=512
+                 mapfile -t expected < "$here/tests/resizes/expected" ;;
         pictures) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/pictures"; type="$here/tests/pictures/typed"
                  mapfile -t expected < "$here/tests/pictures/expected" ;;
         additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
@@ -449,7 +453,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows large-screen pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
