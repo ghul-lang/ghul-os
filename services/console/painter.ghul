@@ -6,7 +6,8 @@ namespace Terminals is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// Draws a grid in the memory of a view. It only draws what has changed since the last time.
+    /// Draws a grid in the memory of a view. It only draws what has changed since the last time. When the text scrolls up, it
+    /// copies the rows that it has already drawn.
     ///
     /// - screen: the view's pixels
     /// - font: the font. Its file is in memory at `address`
@@ -74,15 +75,22 @@ namespace Terminals is
         paint(grid: GRID) -> Displays.Area? is
             let ligatures = if !grid.is_joined then Ligatures.OFF elif grid.is_all_joined then Ligatures.ALL else Ligatures.USUAL fi
 
+            let distance = _scrolled(grid)
+
             for r in 0..rows do
                 let row = grid.shown(r)
                 let cursor = if grid.is_cursor_shown /\ grid.row + grid.back == r then grid.column else -1 fi
-                let known = _known[r]
+                let is_known = (at: int) => (let known = _known[at]; known.row == row /\ known.changes == row.changes /\ known.cursor == cursor /\ known.ligatures == ligatures)
 
-                if known.row != row \/ known.changes != row.changes \/ known.cursor != cursor \/ known.ligatures != ligatures then
+                if !is_known(r) then
+                    // The rows below this one still show what they did before.
+                    let is_below = distance > 0 /\ r + distance < rows /\ is_known(r + distance)
+
                     _known[r] = (row, row.changes, cursor, ligatures)
 
-                    if let part = row.picture then
+                    if is_below then
+                        _copy_row(r, r + distance)
+                    elif let part = row.picture then
                         _paint_picture(r, part.picture, part.row * font.height)
                     else
                         _next.lay_out(row, font, ligatures, cursor)
@@ -97,20 +105,56 @@ namespace Terminals is
             result
         si
 
-        // Draws a row, from the first cell that has changed to the last.
-        _paint_row(r: int) is
-            let shown = _shown[r]
-            let is_same = (c: int) => _next.cells[c] == shown.cells[c] /\ _next.colors[c] == shown.colors[c]
+        // Returns how many rows the text has scrolled up since the last time, or 0.
+        _scrolled(grid: GRID) -> int is
+            let top = grid.shown(0)
+
+            for r in 0..rows do
+                if _known[r].row == top then
+                    return r
+                fi
+            od
+
+            0
+        si
+
+        // Makes a row show what the row `source` shows. It only copies from the first cell that differs to the last.
+        _copy_row(r: int, source: int) is
+            let shown = _shown[r], wanted = _shown[source]
             let first mut = 0
             let last mut = columns - 1
 
-            while first < columns /\ is_same(first) do first = first + 1 od
+            while first < columns /\ shown.is_same(wanted, first) do first = first + 1 od
 
             if first == columns then
                 return
             fi
 
-            while is_same(last) do last = last - 1 od
+            while shown.is_same(wanted, last) do last = last - 1 od
+
+            for y in 0..font.height do
+                let line = screen.address + word(source * font.height + y) * word(screen.line)
+
+                _copy(line, r * font.height + y, first * font.width * 4, (last + 1) * font.width * 4)
+            od
+
+            shown.copy(wanted, first, last)
+            _add_drawn(Displays.Area(first * font.width, r * font.height, (last + 1 - first) * font.width, font.height))
+        si
+
+        // Draws a row, from the first cell that has changed to the last.
+        _paint_row(r: int) is
+            let shown = _shown[r]
+            let first mut = 0
+            let last mut = columns - 1
+
+            while first < columns /\ shown.is_same(_next, first) do first = first + 1 od
+
+            if first == columns then
+                return
+            fi
+
+            while shown.is_same(_next, last) do last = last - 1 od
 
             for c in first::last do
                 _draw(c, _next.cells[c], _next.colors[c])
