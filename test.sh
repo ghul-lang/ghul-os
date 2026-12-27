@@ -34,7 +34,7 @@
 # - shown: the console on the screen. Pictures of the screen are compared with the checksums of ones that were right
 # - windows: a program with ghul-gui's widgets in a window
 # - two-windows: moves, covers and closes the windows of a program that has two
-# - large-screen: the same on a screen of 3840 by 2160 pixels, where text, frames and the pointer are larger
+# - large-screen: the same on a screen of 3840 by 2160 pixels, where text, windows and the pointer are larger
 # - pictures: pictures among the text on the console
 # - system: the whole system. The kernel starts only the first program
 # - saved: the files on a second disk, after the machine is turned off while a program writes them

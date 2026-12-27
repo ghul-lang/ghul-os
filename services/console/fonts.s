@@ -12,7 +12,7 @@
 .section .data.rel.ro.fonts, "aw"
 .balign 8
 fonts:
-    font    24, 48
+    font    20, 40
     font    16, 32
     font    12, 24
     font    10, 20
