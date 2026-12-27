@@ -28,7 +28,8 @@ ENDED_TEXT: string => "[the program has ended: press a key to close this window]
 /// - display: the display service
 /// - ending_keys: the keys to give to the program when the user asks to close the window, or ""
 /// - started_at: when the program started
-class TERMINAL_WINDOW(display: Messages.SERVICE, title: string, ending_keys: string, started_at: word, screen: SCREEN_OUTPUT, size: Displays.Size) is
+/// - size: the size of the window's picture, and `smallest` the smallest that the user can make it
+class TERMINAL_WINDOW(display: Messages.SERVICE, title: string, ending_keys: string, started_at: word, screen: SCREEN_OUTPUT, size: Displays.Size, smallest: Displays.Size) is
     terminal: SHARED_TERMINAL
 
     /// Completes when this process should exit. The value is its exit status.
@@ -49,13 +50,13 @@ class TERMINAL_WINDOW(display: Messages.SERVICE, title: string, ending_keys: str
     si
 
     _open() -> Future is
-        case await Displays.open_full_size(display, title, size, started_at)
+        case await Displays.open_full_size(display, title, size, smallest, started_at)
         when failed: Ghul.Result.ERROR[Displays.View, Connections.Error] then
             _finish(1)
         when ok: Ghul.Result.OK[Displays.View, Connections.Error] then
             _is_opening = false
             screen.show_in(ok.value)
-            Concurrency.detach(read_view(ok.value, screen, key => _typed(key), () is _closing() si))
+            Concurrency.detach(read_view(ok.value, terminal, screen, key => _typed(key), () is _closing() si))
 
             if _has_ended then
                 _show_end()
@@ -121,7 +122,8 @@ entry(args: string[]) -> Future[int] is
     let (font, address) = choose_font(min(CHARACTER * room!.scale, largest.width / FEWEST_COLUMNS))
     let columns = min(MOST_COLUMNS, largest.width / font.width), rows = min(MOST_ROWS, largest.height / font.height)
     let screen = SCREEN_OUTPUT(font, address, columns, rows)
-    let window = TERMINAL_WINDOW(display, args[0], args[1], word(long.parse(args[2])), screen, Displays.Size(columns * font.width, rows * font.height))
+    let size = Displays.Size(columns * font.width, rows * font.height), smallest = Displays.Size(LEAST_COLUMNS * font.width, LEAST_ROWS * font.height)
+    let window = TERMINAL_WINDOW(display, args[0], args[1], word(long.parse(args[2])), screen, size, smallest)
     let server = Connections.SERVER(port, operations_for(window.terminal), (text: ubyte[]) is si)
 
     server.on_text_from = (text: ubyte[], opener: word) is window.terminal.write(text, opener) si

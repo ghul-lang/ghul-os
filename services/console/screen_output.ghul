@@ -10,16 +10,13 @@ namespace Terminals is
     /// How many columns there should be at least, if one of the fonts is small enough.
     COLUMNS: int => 160
 
+    /// The fewest columns and rows to show text in, when the user resizes the window or makes the text larger.
+    LEAST_COLUMNS: int => 20
+    LEAST_ROWS: int => 5
+
     /// Returns the largest font whose characters are at most `width` pixels wide, and the address of its file. If all of them
     /// are wider, returns the smallest font.
     choose_font(width: int) -> (font: FONT, address: word) is
-        use_font(at: word) -> (font: FONT, address: word) is
-            let address = Ghul.Interop.read[word](at, 0), length = int(Ghul.Interop.read[word](at, 8))
-            let bytes = [Ghul.Interop.read[ubyte](address, i) for i in 0..length] |> ARRAY()
-
-            return (FONT(bytes), address)
-        si
-
         // The list starts with the largest font.
         let at mut = _fonts()
 
@@ -27,7 +24,36 @@ namespace Terminals is
             at = at + 24w
         od
 
-        use_font(at)
+        _font_at(at)
+    si
+
+    /// Returns the next font that is larger than `width`, or smaller if `is_larger` is false. Returns null if there isn't one.
+    next_font(width: int, is_larger: bool) -> (font: FONT, address: word)? is
+        let at mut = _fonts()
+        let found mut = 0w
+
+        // The list starts with the largest font.
+        while Ghul.Interop.read[word](at, 0) != 0w do
+            let other = int(Ghul.Interop.read[word](at, 16))
+
+            if is_larger /\ other > width then
+                found = at
+            elif !is_larger /\ other < width /\ found == 0w then
+                found = at
+            fi
+
+            at = at + 24w
+        od
+
+        return if found != 0w then _font_at(found) else null fi
+    si
+
+    // Returns the font of an entry in the list.
+    _font_at(at: word) -> (font: FONT, address: word) is
+        let address = Ghul.Interop.read[word](at, 0), length = int(Ghul.Interop.read[word](at, 8))
+        let bytes = [Ghul.Interop.read[ubyte](address, i) for i in 0..length] |> ARRAY()
+
+        return (FONT(bytes), address)
     si
 
     /// Shows text in a view that covers the whole screen.
@@ -60,11 +86,18 @@ namespace Terminals is
         _drawn: Displays.Area?
         _is_showing: bool
 
+        // Whether the view is getting a picture of another size. Don't draw or show anything until it has one.
+        _is_resizing: bool
+
+        // The width of the font before the user changed it.
+        _usual_width: int
+
         /// Called the first time that there is something to show, if there isn't a view yet.
         on_first: (() -> void)? public
 
         init(..) is
             _grid = GRID(columns, count)
+            _usual_width = font.width
             _pictures = PICTURES(picture => _grid.forget(picture))
         si
 
@@ -72,6 +105,59 @@ namespace Terminals is
         show_in(view: Displays.View) is
             _view = view
             _painter = PAINTER(view.picture, font, address)
+            _paint()
+        si
+
+        /// Makes the view's picture another size, and fits the text to it.
+        ///
+        /// - change: called to change the size of the text. It has to call the function that it is given once
+        resize(size: Displays.Size, change: (() -> void) -> void) -> Concurrency.Future is
+            _is_resizing = true
+
+            let resized = await _view!.resize(size)
+
+            _is_resizing = false
+
+            if resized? then
+                _fit(font, address, change)
+            else
+                _paint()
+                _show_drawn()
+            fi
+        si
+
+        /// Makes the text larger or smaller, without changing the size of the view. This doesn't do anything if there isn't
+        /// another font, or if too little text would fit.
+        ///
+        /// - step: 1 for the next larger font, -1 for the next smaller one, or 0 for the one that the text had at first
+        /// - change: as for `resize`
+        zoom(step: int, change: (() -> void) -> void) is
+            if step == 0 then
+                if font.width != _usual_width then
+                    let (usual, at) = choose_font(_usual_width)
+
+                    _fit(usual, at, change)
+                fi
+            elif let (next, at) = next_font(font.width, step > 0) then
+                let picture = _view!.picture
+
+                if step < 0 \/ (picture.width / next.width >= LEAST_COLUMNS /\ picture.height / next.height >= LEAST_ROWS) then
+                    _fit(next, at, change)
+                fi
+            fi
+        si
+
+        // Shows the text in a font, with as many columns and rows as there is room for in the view's picture.
+        _fit(font: FONT, address: word, change: (() -> void) -> void) is
+            let old_height = self.font.height
+            let picture = _view!.picture
+
+            self.font = font
+            self.address = address
+            _painter!.close()
+            _painter = PAINTER(picture, font, address)
+            change(() is _grid.resize(max(1, picture.width / font.width), max(1, picture.height / font.height), old_height, font.height) si)
+            _drawn = null
             _paint()
         si
 
@@ -133,20 +219,33 @@ namespace Terminals is
         si
 
         _paint() is
+            if _is_resizing then
+                return
+            fi
+
             _last = SystemCalls.milliseconds()
 
             if let area = _painter?.paint(_grid) then
                 _drawn = if _drawn? then Displays.around(_drawn, area) else area fi
+                _show_drawn()
+            fi
+        si
 
-                if !_is_showing then
-                    _is_showing = true
-                    Concurrency.detach(_show())
-                fi
+        _show_drawn() is
+            if _drawn? /\ !_is_showing then
+                _is_showing = true
+                Concurrency.detach(_show())
             fi
         si
 
         _show() -> Concurrency.Future is
-            while let area = _drawn do
+            while !_is_resizing do
+                let area = _drawn
+
+                if !area? then
+                    break
+                fi
+
                 _drawn = null
                 let _ = await _view!.show(area)
             od
