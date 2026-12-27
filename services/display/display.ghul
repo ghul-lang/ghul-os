@@ -14,14 +14,20 @@ namespace Displays is
     /// - size: the size of its picture. The display doesn't use this for the background, which has the size of the screen
     /// - is_full_size: whether each pixel of its picture is one pixel of the screen. Otherwise a screen with many pixels shows
     ///   each one larger. The background's pixels are never larger
+    /// - is_resizable: whether the user can resize the window. The view then gets `Input.RESIZED`
+    /// - smallest: the smallest size of the picture that they can choose
     /// - behind_since: a time, as `SystemCalls.milliseconds` returns it, or 0. The view opens behind the windows that were opened
     ///   at that time or later, and doesn't take the keyboard from them. If there aren't any, or this is 0, it opens in front
     @reflected()
-    struct Wanted(title: string public, size: Size public, is_background: bool public, is_full_size: bool public, behind_since: word public);
+    struct Wanted(
+        title: string public, size: Size public, is_background: bool public, is_full_size: bool public, is_resizable: bool public, smallest: Size public,
+        behind_since: word public
+    );
 
     /// How much room the screen has for a window.
     ///
-    /// - largest: the size of the largest picture that fits on it with the window's frame, in the screen's pixels
+    /// - largest: the size of the largest picture that fits on it with the frame of a window that the user can't resize, in
+    ///   the screen's pixels
     /// - scale: how many times larger than usual things should be on this screen, which is 1 or 2
     @reflected()
     struct Room(largest: Size public, scale: int public);
@@ -32,10 +38,24 @@ namespace Displays is
     /// - has_red_first: the order of the colors in a pixel, as in `Machine.Screen`
     /// - scale: how many times larger than usual things should be on this screen, which is 1 or 2
     /// - pixels: the handle for the memory that the picture is in
+    /// - number: which of the view's pictures it is. The first one is 0
     @reflected()
     struct Opened(
-        width: int public, height: int public, line: int public, has_red_first: bool public, scale: int public, pixels: Messages.SERVICE public
+        width: int public, height: int public, line: int public, has_red_first: bool public, scale: int public, pixels: Messages.SERVICE public,
+        number: int public
     );
+
+    /// Which part of a picture to show.
+    ///
+    /// - picture: its number. If it isn't the one that the window has, the window gets this one and its size
+    @reflected()
+    struct Show(picture: int public, area: Area public);
+
+    /// Asks for a picture of another size.
+    ///
+    /// - used: the number of the picture that the process uses now, which is kept
+    @reflected()
+    struct Resize(size: Size public, used: int public);
 
     /// A picture that a process shows: in a window, or as the background, which fills the screen behind the windows.
     ///
@@ -49,12 +69,17 @@ namespace Displays is
     /// - Alt and F4: asks to close the window
     trait View is
         /// The picture to draw in. It is ordinary memory, so you can read it too. The screen doesn't change until you
-        /// call `show`.
+        /// call `show`. After `resize`, this is another picture.
         picture: Machine.Screen;
 
         /// Shows part of the picture on the screen, and returns when that is done. Don't write to that part before then.
         /// If other windows cover all of it, this doesn't do anything.
         show(area: Area) -> Future[Result[int, Error]];
+
+        /// Makes `picture` a new one of another size, for a window that the user can resize. Call this after
+        /// `Input.RESIZED`. The window keeps its old size and picture until the next `show`, which shows all of the new
+        /// picture. Don't write to the old one after that. If this returns an error, nothing has changed.
+        resize(size: Size) -> Future[Result[int, Error]];
 
         /// Waits for the user to do something in this view. Returns everything that they did since the last call. The
         /// view that had the keyboard when a key was pressed also gets its release. After a button is pressed in the
@@ -67,7 +92,46 @@ namespace Displays is
 
     /// A view that this process uses through the display service.
     class REMOTE(connection: Connections.CONNECTION, region: Shared.REGION, picture: Machine.Screen): View is
-        show(area: Area) -> Future[Result[int, Error]] => connection.call[Area, int]("show", area)
+        // The number of the picture.
+        _number: int
+
+        // The pictures before this one, until this one is shown.
+        _old: LIST[Shared.REGION]
+
+        init(..) is _old = LIST[Shared.REGION]() si
+
+        show(area: Area) -> Future[Result[int, Error]] is
+            let old = _old
+
+            _old = LIST[Shared.REGION]()
+
+            let shown = await connection.call[Show, int]("show", Show(_number, area))
+
+            for unused in old do unused.close() od
+
+            return shown
+        si
+
+        resize(size: Size) -> Future[Result[int, Error]] is
+            let answer = await connection.call[Resize, Opened]("resize", Resize(size, _number))
+
+            if let failed: Result.ERROR[Opened, Error] = answer then
+                return Result.ERROR(failed.error)
+            fi
+
+            let opened = answer!
+
+            if let next = Shared.open(opened.pixels.handle) then
+                _old.add(region)
+                region = next
+                picture = _picture(next, opened)
+                _number = opened.number
+
+                return Result.OK(0)
+            fi
+
+            return Result.ERROR(Error.FAILED("the process can't have enough memory for the picture"))
+        si
 
         inputs() -> Future[Result[LIST[Input], Error]] is
             return case await connection.call[int, Inputs]("inputs", 0)
@@ -79,15 +143,22 @@ namespace Displays is
         close() is
             connection.close()
             region.close()
+
+            for unused in _old do unused.close() od
+
+            _old.clear()
         si
     si
+
+    _picture(region: Shared.REGION, opened: Opened) -> Machine.Screen =>
+        Machine.Screen(region.address, opened.width, opened.height, opened.line, opened.has_red_first)
 
     /// Opens a window.
     ///
     /// - service: the display service
     /// - size: the size of the picture, which can't be larger than the screen
     open(service: Messages.SERVICE, title: string, size: Size) -> Future[Result[View, Error]] =>
-        _open(service, Wanted(title, size, false, false, 0w))
+        open(service, Wanted(title, size, false, false, false, size, 0w))
 
     /// Opens a window whose picture has one pixel for each pixel of the screen. `room` says how much larger than usual to draw.
     ///
@@ -96,11 +167,11 @@ namespace Displays is
     /// - behind_since: a time, as `SystemCalls.milliseconds` returns it. The window opens behind the windows that were opened at
     ///   that time or later. Use 0 to open it in front
     open_full_size(service: Messages.SERVICE, title: string, size: Size, behind_since: word) -> Future[Result[View, Error]] =>
-        _open(service, Wanted(title, size, false, true, behind_since))
+        open(service, Wanted(title, size, false, true, false, size, behind_since))
 
     /// Opens the background. There can only be one.
     open_background(service: Messages.SERVICE) -> Future[Result[View, Error]] =>
-        _open(service, Wanted("", Size(0, 0), true, true, 0w))
+        open(service, Wanted("", Size(0, 0), true, true, false, Size(0, 0), 0w))
 
     /// Returns how much room there is for a window.
     room(service: Messages.SERVICE) -> Future[Result[Room, Error]] is
@@ -118,11 +189,13 @@ namespace Displays is
         esac
     si
 
-    _open(service: Messages.SERVICE, wanted: Wanted) -> Future[Result[View, Error]] is
+    /// Opens a view that can do anything that `Wanted` has.
+    open(service: Messages.SERVICE, wanted: Wanted) -> Future[Result[View, Error]] is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Wanted, Opened]("open")
-        operations.operation[Area, int]("show")
+        operations.operation[Show, int]("show")
+        operations.operation[Resize, Opened]("resize")
         operations.operation[int, Inputs]("inputs")
 
         let connected = await Connections.connect(service, operations)
@@ -142,7 +215,7 @@ namespace Displays is
         let opened = answer!
 
         if let region = Shared.open(opened.pixels.handle) then
-            return Result.OK(REMOTE(connection, region, Machine.Screen(region.address, opened.width, opened.height, opened.line, opened.has_red_first)))
+            return Result.OK(REMOTE(connection, region, _picture(region, opened)))
         fi
 
         connection.close()

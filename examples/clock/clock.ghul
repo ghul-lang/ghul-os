@@ -4,28 +4,28 @@
 use default
 use Gui
 
-/// Waits until a time is over. Returns whether the user asked to close the window before that.
-closes_within(window: Window, milliseconds: int) -> bool is
+/// Waits until a time is over, or until the user resizes the window or asks to close it. Returns that event, or null.
+event_within(window: Window, milliseconds: int) -> Event? is
     let watch = Time.Stopwatch.start_new()
 
     do
         let left = milliseconds - int(watch.elapsed_milliseconds)
 
         if left <= 0 then
-            return false
+            return null
         fi
 
-        if let event = window.next_event(left) /\ event =~ Event.CLOSE then
-            return true
+        if let event = window.next_event(left) /\ (event =~ Event.CLOSE \/ isa Event.RESIZED(event)) then
+            return event
         fi
     od
 
-    false
+    null
 si
 
 entry(args: string[]) is
-    let window = use open_window("Clock", SIZE, SIZE)!
-    let image = Raster.IMAGE(SIZE, SIZE)
+    let window = use open_window("Clock", SIZE, SIZE, [WindowFeature.RESIZABLE])!
+    let image mut = Raster.IMAGE(SIZE, SIZE)
 
     if args.count > 0 then
         let parts = args[0].split([':']) |> map(part => int.parse(part)) |> ARRAY()
@@ -34,9 +34,16 @@ entry(args: string[]) is
         window.present(image)
         write_line("showing {args[0]}")
 
-        while !(window.next_event() =~ Event.CLOSE) do od
-
-        return
+        do
+            case window.next_event()
+            when resized: Event.RESIZED then
+                image = Raster.IMAGE(resized.width, resized.height)
+                draw_clock(image, parts[0], parts[1], parts[2])
+                window.present(image)
+            when Event.CLOSE then return
+            else
+            esac
+        od
     fi
 
     do
@@ -45,9 +52,13 @@ entry(args: string[]) is
         draw_clock(image, now.hour, now.minute, now.second)
         window.present(image)
 
-        // Draw it again when the next second starts.
-        if closes_within(window, 1000 - now.millisecond) then
-            break
+        // Draw it again when the next second starts, or for another size.
+        if let event = event_within(window, 1000 - now.millisecond) then
+            if let resized: Event.RESIZED = event then
+                image = Raster.IMAGE(resized.width, resized.height)
+            else
+                break
+            fi
         fi
     od
 si

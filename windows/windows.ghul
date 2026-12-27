@@ -5,26 +5,45 @@ namespace Windows is
     use Concurrency.SCHEDULER
     use Ghul.Result
     use Gui.Event
+    use Gui.WindowFeature
 
     /// Makes `Gui.open_window` open windows on the system's display. The process needs the service `display`, and you
     /// have to define `without_x11` when you build it.
-    use_display() is Gui.open_windows_with((title: string, width: int, height: int) => open(title, width, height)) si
+    use_display() is Gui.open_windows_with((title: string, width: int, height: int, features: WindowFeature[]) => open(title, width, height, features)) si
 
     /// Opens a window. The size is that of its contents, without the frame.
-    open(title: string, width: int, height: int) -> Result[Gui.Window, IO.Error] is
+    open(title: string, width: int, height: int, features: WindowFeature[]) -> Result[Gui.Window, IO.Error] is
         let service = Program.service("display")
 
         if service.handle.value == 0w then
             return Result.ERROR(IO.Error.UNSUPPORTED("the program wasn't given a display"))
         fi
 
-        return case Displays.open(service, title, Displays.Size(width, height)).result
-        when ok: Result.OK[Displays.View, Connections.Error] then Result.OK(WINDOW(ok.value))
+        let is_sharp = features |> any(f => f == WindowFeature.SHARP)
+        let scale mut = 1
+
+        if is_sharp then
+            case Displays.room(service).result
+            when room: Result.OK[Displays.Room, Connections.Error] then scale = room.value.scale
+            when failed: Result.ERROR[Displays.Room, Connections.Error] then
+                return Result.ERROR(IO.Error.UNSUPPORTED("{failed.error}"))
+            esac
+        fi
+
+        // Larger sizes than the screen's are refused, so this only has to keep the numbers from overflowing.
+        let size = Displays.Size(min(width, MOST) * scale, min(height, MOST) * scale)
+        let is_resizable = features |> any(f => f == WindowFeature.RESIZABLE)
+
+        return case Displays.open(service, Displays.Wanted(title, size, false, is_sharp, is_resizable, size, 0w)).result
+        when ok: Result.OK[Displays.View, Connections.Error] then Result.OK(WINDOW(ok.value, scale))
         when failed: Result.ERROR[Displays.View, Connections.Error] then Result.ERROR(IO.Error.UNSUPPORTED("{failed.error}"))
         esac
     si
 
-    class WINDOW(view: Displays.View): Gui.Window is
+    // More pixels than any screen is wide or high.
+    MOST: int => 1_000_000
+
+    class WINDOW(view: Displays.View, scale: int): Gui.Window is
         _events: Collections.QUEUE[Event]
 
         // The call to the display for the next events, if there is one.
@@ -52,14 +71,16 @@ namespace Windows is
         si
 
         next_event() -> Event is
-            while _events.count == 0 do
+            do
+                if let event = _next_event() then
+                    return event
+                fi
+
                 let next = _ask()
 
                 next.wait()
                 _take(next)
             od
-
-            return _events.dequeue()
         si
 
         next_event(wait_ms: int) -> Event? is
@@ -80,7 +101,26 @@ namespace Windows is
                 fi
             fi
 
-            return if _events.count > 0 then _events.dequeue() else null fi
+            return _next_event()
+        si
+
+        // Returns the first event that has arrived, or null if there isn't one. If the user has resized the window, this
+        // makes a picture of that size. If there isn't enough memory for it, the window stays as it is, and the program
+        // doesn't get the event.
+        _next_event() -> Event? is
+            while _events.count > 0 do
+                let event = _events.dequeue()
+
+                if let resized: Event.RESIZED = event then
+                    if isa Result.ERROR[int, Connections.Error](view.resize(Displays.Size(resized.width, resized.height)).result) then
+                        continue
+                    fi
+                fi
+
+                return event
+            od
+
+            return null
         si
 
         dispose() is view.close() si
@@ -124,6 +164,7 @@ namespace Windows is
             when move: Displays.Input.POINTER_MOVE then Event.POINTER_MOVE(move.x, move.y)
             when press: Displays.Input.POINTER_DOWN then Event.POINTER_DOWN(press.x, press.y, press.button)
             when release: Displays.Input.POINTER_UP then Event.POINTER_UP(release.x, release.y, release.button)
+            when resized: Displays.Input.RESIZED then Event.RESIZED(resized.width, resized.height)
             when closed: Displays.Input.CLOSE then Event.CLOSE
             esac
 
