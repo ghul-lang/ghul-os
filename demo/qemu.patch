@@ -1,0 +1,45 @@
+Lets QEMU run more than one instruction in each nanosecond of the machine's time, for demo/record.sh.
+
+With `-icount shift=0`, QEMU as it is released counts one instruction as one nanosecond, which makes the machine about
+seven times slower than a current PC. This divides that by the environment variable QEMU_INSTRUCTIONS_PER_NS. Without
+the variable, nothing changes. It is for QEMU 10.2.1:
+
+    patch -p1 < demo/qemu.patch
+    ./configure --target-list=x86_64-softmmu --without-default-features --enable-tcg --enable-system \
+        --enable-pixman --enable-fdt=system --enable-vvfat --enable-qcow1 --disable-docs
+
+--- a/accel/tcg/icount-common.c
++++ b/accel/tcg/icount-common.c
+@@ -154,9 +154,22 @@
+     return icount;
+ }
+ 
++/* How many instructions take one nanosecond, for -icount shift=0. */
++static int64_t instructions_per_ns(void)
++{
++    static int64_t rate;
++
++    if (!rate) {
++        const char *text = getenv("QEMU_INSTRUCTIONS_PER_NS");
++        rate = text ? MAX(1, atoi(text)) : 1;
++    }
++    return rate;
++}
++
+ int64_t icount_to_ns(int64_t icount)
+ {
+-    return icount << qatomic_read(&timers_state.icount_time_shift);
++    return (icount << qatomic_read(&timers_state.icount_time_shift)) /
++        instructions_per_ns();
+ }
+ 
+ /*
+@@ -226,7 +239,7 @@
+ int64_t icount_round(int64_t count)
+ {
+     int shift = qatomic_read(&timers_state.icount_time_shift);
+-    return (count + (1 << shift) - 1) >> shift;
++    return (count * instructions_per_ns() + (1 << shift) - 1) >> shift;
+ }
+ 
+ static void icount_warp_rt(void)
