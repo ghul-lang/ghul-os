@@ -256,7 +256,8 @@ gives it a service with the name `input`, the lines come from there instead (`li
 
 A program that you start with `start` has a console of its own. For each one, the shell starts the program `services/terminal`, which is the
 console service with a window in place of the screen and the serial port. The window opens when the program first writes or reads something.
-It has at most 100 columns and 30 rows.
+It has at most 100 columns and 30 rows. If the program has already opened a window of its own, the terminal window opens behind it, and doesn't
+take the focus.
 
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
