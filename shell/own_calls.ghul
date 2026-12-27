@@ -1,0 +1,121 @@
+// What the calls that the shell runs itself are, for Tab and Shift-Tab. The compiler doesn't know about them.
+namespace Shell is
+    use Collections.LIST
+    use Ghul.Repl.ANALYSIS_CALL
+
+    /// A call that the shell runs itself.
+    ///
+    /// - name: its name
+    /// - parameters: what it takes. The text of a string parameter ends with `: string`
+    /// - description: what it does
+    class OWN_CALL(name: string, parameters: string[], description: string) is
+        signature: string => "{name}({parameters |> Ghul.Pipes.join(", ")})"
+
+        /// Whether the call always starts with a string.
+        starts_with_string: bool => is_string(0) /\ !parameters[0].starts_with("[")
+
+        is_string(index: int) -> bool => index < parameters.count /\ parameters[index].contains(": string")
+    si
+
+    /// The calls that the shell runs itself, if they are all that a line has.
+    class OWN_CALLS is
+        init() is si
+
+        _all: Collections.List[OWN_CALL] static => [
+            OWN_CALL("cd", ["path: string"], "goes to a directory. cd() goes to the top one"),
+            OWN_CALL("edit", ["path: string"], "opens a file in the editor"),
+            OWN_CALL("exit", [], "shuts the system down"),
+            OWN_CALL("list", ["[path: string]", "[part: string]"], "lists a directory, or the names in it that have a part"),
+            OWN_CALL("run", ["path: string", "..arguments"], "compiles a program and runs it"),
+            OWN_CALL("run_with_input", ["input: string", "path: string", "..arguments"], "runs a program that reads a file as its input"),
+            OWN_CALL("search_path", ["[..paths: string]"], "lists the directories that programs can be in, or replaces them"),
+            OWN_CALL("start", ["path: string", "..arguments"], "starts a program, and doesn't wait for it to end"),
+            OWN_CALL("start_with_memory", ["megabytes: int", "path: string", "..arguments"], "starts a program that can use that much memory"),
+            OWN_CALL("started", [], "lists the programs that are running"),
+            OWN_CALL("stop", ["number: int"], "stops a program that started() lists")
+        ]
+
+        /// The call with a name, or null.
+        named(name: string) -> OWN_CALL? static => _all |> Ghul.Pipes.find(c => c.name =~ name)
+
+        /// The names that a line can start with. There aren't any if the name before the cursor isn't the first thing in the
+        /// text.
+        ///
+        /// - text: the text, which can have several lines
+        /// - column: the cursor's column, from 0
+        names(text: string, column: int) -> LIST[string] static is
+            let typed = if text.contains('\n') then null else text.substring(0, column).trim_start() fi
+
+            return
+                if typed? /\ typed |> Ghul.Pipes.all(c => is_name_character(c)) then
+                    _all |> Ghul.Pipes.map(c => c.name) |> Ghul.Pipes.filter(n => n.starts_with(typed)) |> LIST()
+                else
+                    LIST[string]()
+                fi
+        si
+
+        /// The call that the cursor is in the arguments of, or null if it isn't one of these.
+        ///
+        /// - text: the text, which can have several lines
+        /// - column: the cursor's column, from 0
+        call_at(text: string, column: int) -> ANALYSIS_CALL? static is
+            let open = text.index_of('(')
+
+            if text.contains('\n') \/ open < 0 \/ open >= column then
+                return null
+            fi
+
+            let call = named(text.substring(0, open).trim())
+
+            if !call? then
+                return null
+            fi
+
+            let before = text.substring(open + 1, column - open - 1)
+            let index mut = 0
+
+            for span in Ghul.Repl.Host.GHUL_LEXER.spans(before) do
+                if span.kind == Ghul.Repl.Host.TokenKind.PUNCTUATION then
+                    case before[span.start]
+                    when ',' then index = index + 1
+                    when '(', ')' then return null
+                    else
+                    esac
+                fi
+            od
+
+            let last = call.parameters.count - 1
+
+            // The last parameter can stand for several arguments.
+            if last >= 0 /\ call.parameters[last].contains("..") then
+                index = Ghul.Math.min(index, last)
+            fi
+
+            return ANALYSIS_CALL(
+                [call.signature],
+                call.parameters,
+                0,
+                index,
+                if index == 0 then call.starts_with_string else call.is_string(index) fi)
+        si
+
+        /// Describes the name that starts the text, if it is one of these and the column is in it, or returns null.
+        ///
+        /// - text: the text, which can have several lines
+        /// - column: a column in the name, from 0
+        description(text: string, column: int) -> string? static is
+            let start = text.length - text.trim_start().length
+            let end mut = start
+
+            while end < text.length /\ is_name_character(text[end]) do
+                end = end + 1
+            od
+
+            if text.contains('\n') \/ column < start \/ column > end then
+                return null
+            fi
+
+            return if let call = named(text.substring(start, end - start)) then "{call.signature} // {call.description}" else null fi
+        si
+    si
+si
