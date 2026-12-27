@@ -122,6 +122,8 @@ If the screen is at least 2560 pixels wide, the system shows each program's wind
 larger font instead, so its text is sharper.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
+To view the screen from another computer, add `SCREEN=spice` instead.
+[The release's README](release/README.md#viewing-the-screen-from-another-computer) says how to connect.
 
 ### at the prompt
 
