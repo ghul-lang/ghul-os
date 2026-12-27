@@ -62,6 +62,20 @@ machine_time_limit:
     mov     $TIME_LIMIT * 1000, %eax
     ret
 
+# int machine_uses_serial_port(): returns 1 if the processor says that it is virtual, or if the kernel is built to use a
+# real PC's serial port. Otherwise, it returns 0.
+.globl machine_uses_serial_port
+machine_uses_serial_port:
+    mov     %rbx, %r8
+    mov     $1, %eax
+    xor     %ecx, %ecx
+    cpuid
+    mov     %r8, %rbx
+    mov     %ecx, %eax
+    shr     $31, %eax
+    or      $SERIAL_PORT, %eax
+    ret
+
 # int machine_screen_width() and machine_screen_height(): return the size that the kernel is built to ask for, or 0.
 .globl machine_screen_width
 machine_screen_width:

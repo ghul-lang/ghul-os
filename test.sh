@@ -162,7 +162,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= size= additions=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= size= additions= port= port_is_used=0
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen ]]; then
@@ -278,8 +278,9 @@ check() {
                  mapfile -t expected < "$here/tests/pc/expected-usb" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;
-        keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; expected=('keys: 1E, status *' 'keys: 9E, status *') ;;
-        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=20
+        keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; port=1; port_is_used=1
+                 expected=('keys: 1E, status *' 'keys: 9E, status *') ;;
+        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=20; port=1
                  mapfile -t expected < <(cat "$here/tests/pc/expected-fault"; sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
         calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/calls/asker"
@@ -300,7 +301,7 @@ check() {
         return 1
     fi
 
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" SCREEN_SIZE="$size" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" SERIAL_PORT="$port_is_used" SCREEN_SIZE="$size" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
@@ -351,7 +352,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
@@ -398,6 +399,11 @@ check() {
 
     if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm"; }; then
         echo "failed: $name: the picture isn't what was drawn"
+        return 1
+    fi
+
+    if [[ -n "$port" && "$(grep -c '^starting: the kernel' "$out/port")" != "$port_is_used" ]]; then
+        echo "failed: $name: the kernel's text is on a serial port that it shouldn't use, or isn't on one that it should"
         return 1
     fi
 

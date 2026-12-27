@@ -18,6 +18,8 @@
 #   RESTART_SECONDS how long the kernel waits before it restarts a real PC, after it stops (default: 60)
 #   TIME_LIMIT      how many seconds the kernel can run for before it stops, so that a real PC restarts even if a
 #                   program hangs. It doesn't count while interrupts are off (default: 0, for no limit)
+#   SERIAL_PORT     1 to use the serial port of a real PC that has a screen (default: 0). The kernel always uses the port
+#                   in a virtual machine, or if there isn't a screen
 #   SCREEN_SIZE     how many pixels the kernel asks the firmware to give the screen, such as 3840x2160 (default: the
 #                   firmware's choice, if that isn't too small or too large). If the kernel can change the size of the
 #                   screen itself, it doesn't make it wider than this (default: as wide as the monitor says)
@@ -70,7 +72,7 @@ fi
 size="${SCREEN_SIZE:-0x0}"
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" --defsym SCREEN_WIDTH="${size%x*}" --defsym SCREEN_HEIGHT="${size#*x}" -I "$out" -I "$here" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" --defsym SERIAL_PORT="${SERIAL_PORT:-0}" --defsym SCREEN_WIDTH="${size%x*}" --defsym SCREEN_HEIGHT="${size#*x}" -I "$out" -I "$here" "$file" -o "$object"
     objects+=("$object")
 done
 

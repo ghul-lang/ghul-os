@@ -103,6 +103,9 @@ A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `b
 kernel after that many seconds. If the PC has more than 8 GB of memory, the kernel also keeps a log there, of its own text and what programs
 print. You can read the log from Linux after the restart, as `kept-log.sh` explains.
 
+On a real PC that has a screen, the system doesn't use the serial port. If you connect to that port from another computer, set `SERIAL_PORT=1`
+for `build.sh`.
+
 To use a USB keyboard and mouse, add `usb` to `SERVICES`. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
 
 To start a real PC from a USB stick, `release/pack.sh` and `release/pc.sh` make an archive with the kernel and a README that says how.
