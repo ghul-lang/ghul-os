@@ -300,7 +300,7 @@ your manifest, and write `use Pictures.show`. `show` puts the pixels in shared m
 You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor takes the keyboard while you type (`shell/typing.ghul`). You can
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
 still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
-is. In a call of `run`, `run_with_input`, `start`, `start_with_memory`, `edit` or `list`, Tab completes a path
+is. In a call of `cd`, `run`, `run_with_input`, `start`, `start_with_memory`, `edit` or `list`, Tab completes a path
 (`shell/file_names.ghul`). For a program, it shows only directories and files whose names end with `.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
@@ -313,13 +313,25 @@ its limits are 32 MB of memory and a minute of CPU time.
 (`tools/edit`). It can change files, but can only use the directory of the file that you name. Its memory limit is 128 MB, and its CPU time
 isn't limited.
 
-`list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). Leave out the second argument for all of
-its names, and leave out both arguments for the names in the top directory.
+`list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
+the second argument. To list the names in the current directory, leave out both arguments.
+
+`cd("programs")` changes the current directory, and `cd()` goes back to the top directory (`shell/directories.ghul`). The prompt shows the current
+directory, unless it is the top one. Paths that you type start from it, both in these calls and in lines such as
+`IO.File.read_all_text("notes.txt")`. A path that starts with `/` is from the top directory. A line can change the current directory too, with
+`IO.Directory.set_current_directory`. The process that runs the lines has its own current directory, so the shell sends the directory with each
+line, and the process sends it back afterwards. A tool also starts in the current directory. The path is in the bytes that hold the tool's arguments
+(`common/arguments.ghul`). A program from `run` or `start` still starts in the directory of its source, because it can't use any other.
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
 type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
 CPU time isn't limited. Press Ctrl-C to terminate it, or the compiler. If the exit status isn't 0, the shell shows it.
+
+If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
+`/saved` and then `/examples` at first, so `run("clock")` finds `/examples/clock` from anywhere. Tab uses them too. `search_path()` lists them, and
+`search_path("saved", "examples", "programs")` replaces them, until the shell ends. If a path starts with `/` or a dot, as in `run("./clock")`,
+the shell only looks in that place.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
 

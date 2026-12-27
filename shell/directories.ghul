@@ -1,0 +1,49 @@
+// The shell's current directory. Paths that you type start from it, in calls such as `run("hello.ghul")` and in lines.
+//
+// The process that runs the lines has a current directory too. The shell sends this one with each line, and takes it back
+// afterwards, because a line can change it.
+namespace Shell is
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use IO.Std.write_line
+
+    _directory: string?
+
+    /// The current directory. This starts with /.
+    current_directory: string => _directory ?? "/", = value is _directory = value si
+
+    /// Returns a path for the shell's own files. That path is from the top directory, and doesn't start with /.
+    ///
+    /// - typed: a path from the current directory, or one that starts with /
+    path_of(typed: string) -> string => FileSystems.path_from(current_directory, typed)
+
+    /// Handles the call `cd("examples")`. Without an argument, it goes to the top directory.
+    class DIRECTORIES(files: FileSystems.Directory) is
+        CD: string static => "cd"
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ CD
+
+        run(call: CALL) -> Future is
+            if call.arguments.count > 1 then
+                write_line("{CD} needs one directory")
+                return
+            fi
+
+            let typed = if call.arguments.count == 0 then "/" else call.arguments[0] fi
+            let path = path_of(typed)
+
+            case await files.about(path)
+            when failed: Result.ERROR[FileSystems.Entry, Error] then
+                write_line("{CD} can't find {typed}")
+            when ok: Result.OK[FileSystems.Entry, Error] then
+                if ok.value.is_directory then
+                    current_directory = "/{path}"
+                else
+                    write_line("{CD} needs a directory, and {typed} is a file")
+                fi
+            esac
+        si
+    si
+si

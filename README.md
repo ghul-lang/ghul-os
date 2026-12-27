@@ -140,6 +140,9 @@ cells in a file.
 `edit("notes.txt")` opens a file in a text editor, `run("hello.ghul")` compiles a program and runs it, and `list()` shows the names of the
 files.
 
+Paths start from the current directory, which is the top one at first. `cd("examples")` changes it, and `cd()` goes back to the top. The prompt
+shows where you are.
+
 `run` compiles quickly because it doesn't optimize your program's code. A program that calculates for a long time often takes about twice as
 long as it does if you build it with `ghul build`.
 
@@ -155,6 +158,9 @@ run("examples/monitor")
 ```
 
 The monitor shows how busy the processor is, and how much memory is in use.
+
+You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
+`examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
 
 You can drag the window by its title bar. To close it, click the button at the right of the title bar or press Alt-F4. To see how
 one works, open its source in the editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.

@@ -1,7 +1,9 @@
 // Encodes the arguments that a process is started with as bytes, and decodes them. The kernel passes the bytes on,
 // and doesn't interpret them.
 //
-// Each argument is its length in bytes, as four bytes with the lowest first, and then its text as UTF-8.
+// Each argument is its length in bytes, as four bytes with the lowest first, and then its text as UTF-8. If the process
+// starts in a directory other than the top one, that directory's path comes before the arguments. It is encoded in the
+// same way, but the highest bit of its length is set.
 namespace Arguments is
     use Collections.LIST
     use Ghul.Interop.read
@@ -10,21 +12,39 @@ namespace Arguments is
     /// The most bytes that a process's arguments can have when encoded. Put a longer list in a file.
     LONGEST: int => 0x1_0000
 
-    /// Returns the encoded bytes for `texts`.
-    encode(texts: Collections.Iterable[string]) -> LIST[ubyte] is
+    /// The directory that a process starts in, unless it is given another one.
+    TOP: string => "/"
+
+    // Set in the length of the directory's path.
+    IS_DIRECTORY: uint => 0x8000_0000u
+
+    /// Returns the encoded bytes for `texts`, for a process that starts in the top directory.
+    encode(texts: Collections.Iterable[string]) -> LIST[ubyte] => encode(TOP, texts)
+
+    /// Returns the encoded bytes for `texts`, for a process that starts in `directory`.
+    encode(directory: string, texts: Collections.Iterable[string]) -> LIST[ubyte] is
         let result = LIST[ubyte]()
 
+        if directory !~ TOP then
+            _add(result, directory, IS_DIRECTORY)
+        fi
+
         for text in texts do
-            let bytes = Text.Encoding.utf8.get_bytes(text)
-
-            for i in 0..4 do
-                result.add(ubyte((bytes.count >> (i * 8)) & 0xFF))
-            od
-
-            result.add_range(bytes)
+            _add(result, text, 0u)
         od
 
         result
+    si
+
+    _add(result: LIST[ubyte], text: string, mark: uint) is
+        let bytes = Text.Encoding.utf8.get_bytes(text)
+        let length = uint(bytes.count) | mark
+
+        for i in 0..4 do
+            result.add(ubyte((length >> (i * 8)) & 0xFFu))
+        od
+
+        result.add_range(bytes)
     si
 
     /// Writes `bytes` to memory at `address`.
@@ -34,11 +54,33 @@ namespace Arguments is
         od
     si
 
+    // Returns the length of the directory's path in the `length` bytes at `address`, or -1 if they don't have one.
+    _directory_length(address: word, length: word) -> word is
+        if length < 4w then
+            return -1w
+        fi
+
+        let first = read[uint](address, 0)
+        let count = word(first & \IS_DIRECTORY)
+
+        if (first & IS_DIRECTORY) == 0u \/ count > length - 4w then -1w else count fi
+    si
+
+    _text(address: word, count: word) -> string => Text.Encoding.utf8.get_string([read[ubyte](address, i) for i in 0..int(count)])
+
+    /// Returns the directory that the `length` bytes at `address` say to start in.
+    directory(address: word, length: word) -> string is
+        let count = _directory_length(address, length)
+
+        if count < 0w then TOP else _text(address + 4w, count) fi
+    si
+
     /// Returns the arguments that the `length` bytes at `address` encode. If the bytes are damaged, it stops at the
     /// first argument that wouldn't fit in them.
     decode(address: word, length: word) -> LIST[string] is
         let result = LIST[string]()
-        let at mut = 0w
+        let path = _directory_length(address, length)
+        let at mut = if path < 0w then 0w else path + 4w fi
 
         while length - at >= 4w do
             // This is unsigned, so a damaged length is never negative, only too long.
@@ -50,7 +92,7 @@ namespace Arguments is
                 break
             fi
 
-            result.add(Text.Encoding.utf8.get_string([read[ubyte](address + at, i) for i in 0..int(count)]))
+            result.add(_text(address + at, count))
             at = at + count
         od
 
