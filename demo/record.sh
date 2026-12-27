@@ -13,6 +13,9 @@
 #   SPEED   how much faster the video is in a wait that wasn't measured (default: 4)
 #   QEMU    the QEMU to run (default: qemu-system-x86_64)
 #   RATE    how many instructions the machine runs in a nanosecond, for a QEMU with demo/qemu.patch (default: 1)
+#   SEED    a number that chooses the times between keys and the paths of the pointer (default: 1). The same number gives
+#           the same video
+#   HOLD=0  leave out the `hold` lines of the scenario, so that everything is at the speed of the machine
 #   KVM=1   run on this computer's processor without stopping. This measures the waits, and doesn't make a video. The
 #           pictures are saved, so it is also a quick way to try a scenario
 #
@@ -39,6 +42,9 @@
 #   wait <text>                  record until the serial port has the text, after the place where the last one was. You
 #                                can write the end of a line as \r
 #   pause <seconds>              record for that long
+#   hold <seconds>               stop the machine, and record the same frame for that long
+#   caption <text>               show the text in the subtitles from here, until the next caption. Without a text, this
+#                                ends the one before
 #   type <text>                  type the text, about as fast as a person does
 #   key <key>...                 press keys, with a short time between them. Join keys with a dash to press them together
 #   move <x> <y> <seconds>       move the mouse's pointer to a place on the screen
@@ -48,7 +54,7 @@
 # The names of the keys are QEMU's (QKeyCode), such as ret, tab, esc, up, home, ctrl-c or alt-f4.
 #
 # Beside the video, this writes <video>.scenes: each scene's name, its first frame, how many frames it has, and its part
-# of the screen. <video>.waits has the line of each wait and the machine's seconds that it took, and <video>.serial has
+# of the screen. <video>.vtt has the captions, as subtitles for a web page. <video>.waits has the line of each wait and the machine's seconds that it took, and <video>.serial has
 # what the serial port wrote.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,6 +82,7 @@ trap '[[ -n "$machine" ]] && kill "$machine" 2> /dev/null; rm -rf "${work:?}"' E
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$work/vars.fd"
 mkfifo "$work"/{control.in,control.out,frames,never}
 : > "$work/serial"; : > "$name.waits"; : > "$name.scenes"
+echo WEBVTT > "$name.vtt"
 
 disks=()
 number=1
@@ -179,18 +186,29 @@ frame() {
     { read -r kind; read -r size; } < "$work/frame.ppm"
 
     # The firmware uses other sizes before it chooses one.
+    shown="$work/frame.ppm"
     if [[ "$size" != "1920 1080" ]]; then
         cmp -s "$work/frame.ppm" "$work/small.ppm" || {
             cp "$work/frame.ppm" "$work/small.ppm"
             magick "$work/small.ppm" -background black -gravity center -extent 1920x1080 -depth 8 "$work/large.ppm"
         }
-        cat "$work/large.ppm" >&9
-    else
-        cat "$work/frame.ppm" >&9
+        shown="$work/large.ppm"
     fi
+    add_frame
+}
 
+# add_frame: adds the picture that `frame` got last to the video.
+add_frame() {
+    cat "$shown" >&9
     recorded=$((recorded + 1))
     ((recorded % 600)) || echo "recorded $((recorded / 60)) seconds, at line $line"
+}
+
+# hold <frames>: adds the last picture again, without running the machine. KVM=1 can't stop the machine.
+hold() {
+    local i
+    ((kvm || ! ${HOLD:-1})) && return
+    for ((i = 0; i < $1; i++)); do add_frame; done
 }
 
 frames_for() { awk -v seconds="$1" 'BEGIN { printf "%d", seconds * 60 + 0.5 }'; }
@@ -254,11 +272,20 @@ declare -A keys=(
     ['>']=shift-dot ['?']=shift-slash
 )
 
-# How many frames there are between one key and the next, over and over, so that the typing isn't perfectly even.
-rhythm=(3 2 4 2 3 5 2 3 2 4 3 2 6 2 3)
+# key_gap <character>: sets `gap` to how many frames to wait after a key. A person is slower at the end of a word, and for
+# keys that need Shift, and sometimes stops for a moment.
+key_gap() {
+    gap=$((1 + RANDOM % 3 + RANDOM % 3))
+    case "$1" in
+        " ")       gap=$((gap + RANDOM % 4)) ;;
+        [a-z0-9]) ;;
+        *)         gap=$((gap + 1 + RANDOM % 4)) ;;
+    esac
+    ((RANDOM % 28)) || gap=$((gap + 7 + RANDOM % 12))
+}
 
 type_text() {
-    local i character key
+    local i character key gap
     for ((i = 0; i < ${#1}; i++)); do
         character="${1:i:1}"
         case "$character" in
@@ -267,22 +294,34 @@ type_text() {
             *)        key="${keys[$character]}" ;;
         esac
         strike "$key"
-        pause "${rhythm[typed++ % ${#rhythm[@]}]}"
+        key_gap "$character"
+        pause "$gap"
     done
 }
 
-# move_to <x> <y> <frames>: moves the pointer, slowly at the start and the end.
+# move_to <x> <y> <frames>: moves the pointer as a hand does. It starts slowly, is fastest before the middle, and takes
+# longer to stop. The path is a curve that leaves the straight line by up to an eighth of its length.
 move_to() {
-    local from_x=$x from_y=$y i to_x to_y
-    for ((i = 1; i <= $3; i++)); do
-        # 3t^2 - 2t^3, where t is i / frames.
-        to_x=$((from_x + ($1 - from_x) * i * i * (3 * $3 - 2 * i) / ($3 * $3 * $3)))
-        to_y=$((from_y + ($2 - from_y) * i * i * (3 * $3 - 2 * i) / ($3 * $3 * $3)))
+    local to_x to_y path
+    path="$(awk -v x0="$x" -v y0="$y" -v x1="$1" -v y1="$2" -v n="$3" -v bend="$((RANDOM % 2001 - 1000))" -v peak="$((RANDOM % 301))" '
+        function inside(value, last) { return value < 0 ? 0 : value > last ? last : value }
+        BEGIN {
+            bend = (bend < 0 ? -1 : 1) * (0.04 + 0.08 * (bend < 0 ? -bend : bend) / 1000)
+            peak = 0.35 + peak / 1000                  # how far along the path the curve is furthest from the line
+            power = log(0.5) / log(peak)
+            for (i = 1; i <= n; i++) {
+                t = 1 - (1 - i / n) ^ 1.35             # reaches the middle early
+                s = t * t * t * (10 - 15 * t + 6 * t * t)
+                side = i == n ? 0 : bend * sin(3.14159265 * s ^ power)
+                printf "%d %d\n", inside(x0 + (x1 - x0) * s - (y1 - y0) * side, 1919) + 0.5, inside(y0 + (y1 - y0) * s + (x1 - x0) * side, 1079) + 0.5
+            }
+        }')"
+    while read -r to_x to_y <&4; do
         ((to_x == x && to_y == y)) ||
             send "{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":$((to_x - x))}}" "{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":$((to_y - y))}}"
         x=$to_x; y=$to_y
         frame
-    done
+    done 4<<< "$path"
 }
 
 # end_scene: adds the scene that has been recorded to the list.
@@ -291,9 +330,25 @@ end_scene() {
     scene=""
 }
 
+# time_of <frame>: sets `time` to when the frame is shown, as subtitles have it.
+time_of() {
+    printf -v time '%02d:%02d:%02d.%03d' $(($1 / 216000)) $(($1 / 3600 % 60)) $(($1 / 60 % 60)) $(($1 % 60 * 1000 / 60))
+}
+
+# end_caption: adds the caption that has been shown to the subtitles.
+end_caption() {
+    local time
+    [[ -n "$caption" ]] && ((recorded > caption_start)) && {
+        time_of "$caption_start"; printf '\n%s --> ' "$time"
+        time_of "$recorded"; printf '%s\n%s\n' "$time" "$caption"
+    } >> "$name.vtt"
+    caption=""
+}
+
 # finish: ends the video, when the scenario has ended or the machine has stopped itself.
 finish() {
     end_scene
+    end_caption
     if [[ -n "$encoder" ]]; then
         exec 9>&-
         wait "$encoder"
@@ -303,8 +358,10 @@ finish() {
     exit "$failed"
 }
 
-due=0 recorded=0 now=0 last_value=0 at=0 typed=0 failed=0 line=0 scene=""
+due=0 recorded=0 now=0 last_value=0 at=0 failed=0 line=0 scene="" caption=""
+shown=""
 x=960 y=540
+RANDOM="${SEED:-1}"
 
 ask '{"execute":"qmp_capabilities"}'
 ((kvm)) && { started=${EPOCHREALTIME/./}; ask '{"execute":"cont"}'; }
@@ -316,8 +373,10 @@ while IFS= read -r text <&3 || [[ -n "$text" ]]; do
     case "$command" in
         ""|"#"*) ;;
         scene)   end_scene; scene="$rest"; scene_start=$recorded ;;
+        caption) end_caption; caption="$rest"; caption_start=$recorded ;;
         wait)    wait_for "$rest" ;;
         pause)   pause "$(frames_for "$rest")" ;;
+        hold)    hold "$(frames_for "$rest")" ;;
         type)    type_text "$rest" ;;
         key)     for key in $rest; do strike "$key"; pause 7; done ;;
         move)    read -r to_x to_y seconds <<< "$rest"; move_to "$to_x" "$to_y" "$(frames_for "$seconds")" ;;

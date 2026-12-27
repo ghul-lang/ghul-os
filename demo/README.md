@@ -30,7 +30,7 @@ files/image.sh recording/saved.img make 4096
 First measure the waits on this computer, then record. Make new copies of both disks before each run, because the demo writes to them.
 
 ```sh
-export OUT=ghul-os DISK=recording/disk.img DISK2=recording/saved.img
+export MEMORY=4096 OUT=ghul-os DISK=recording/disk.img DISK2=recording/saved.img
 KVM=1 demo/record.sh demo/scenario recording/measured.mkv
 RATE=7 QEMU=<your QEMU> demo/record.sh demo/scenario recording/first.mkv
 RATE=7 QEMU=<your QEMU> REAL=recording/measured.waits COUNTED=recording/first.waits \
@@ -39,6 +39,16 @@ demo/share.sh recording/demo.mkv recording/demo
 ```
 
 If you change the scenario, the lines of its waits can move, so measure them again.
+
+The machine in the demo has 4 GB of memory. With 3 GB, the editor doesn't have enough memory to check the file while the other
+programs are open.
+
+The video stops for a few seconds while the machine boots, so that you can read the boot messages. To record without the stop, set
+`HOLD=0`.
+
+`SEED` is a number that chooses the times between keys and the paths of the pointer. The same number always gives the same video.
+
+`recording/demo.vtt` has the captions, which are the `caption` lines of the scenario. Add it to a web page as the video's subtitles.
 
 ## making the short video
 
