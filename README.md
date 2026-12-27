@@ -164,8 +164,9 @@ The monitor shows how busy the processor is, and how much memory is in use.
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
 
-You can drag the window by its title bar. To close it, click the button at the right of the title bar or press Alt-F4. To see how
-one works, open its source in the editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
+You can drag the window by its title bar. You can also resize all of these windows except the monitor's, by dragging the right or the bottom
+border. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
+editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
 
 `run` waits until the program ends. To keep a program open while you do something else, use `start` instead:
 

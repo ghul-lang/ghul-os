@@ -201,6 +201,14 @@ click a window, it comes to the front and gets the focus. If you click the conso
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
 
+You can resize some windows, which have a wider border. Drag the right or the bottom border, or the corner between them. An outline shows the
+new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a buffer
+of the new size and draws in it. The window keeps its old size and picture until the process calls `show`.
+
+On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's picture as a square of four pixels, so that windows
+aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
+text is sharper then. The order form in `examples/order` does that.
+
 You can also use these keys:
 
 - Alt-Tab goes to the next window, or to the console after the last one

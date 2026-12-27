@@ -22,10 +22,16 @@ namespace WindowTests is
             windows = WINDOWS(size, area => changes.add(area))
         si
 
-        add(name: string, width: int, height: int, is_background: bool) -> WINDOW => add(name, width, height, is_background, 0w, 0w)
+        add(name: string, width: int, height: int, is_background: bool) -> WINDOW => add(name, width, height, is_background, null, 0w, 0w)
 
-        add(name: string, width: int, height: int, is_background: bool, now: word, behind_since: word) -> WINDOW is
-            let window = WINDOW(name, Size(width, height), is_background, false, 0w, scale, input => log.add("{name} {describe(input)}"))
+        add(name: string, width: int, height: int, is_background: bool, smallest: Size?) -> WINDOW =>
+            add(name, width, height, is_background, smallest, 0w, 0w)
+
+        add(name: string, width: int, height: int, is_background: bool, now: word, behind_since: word) -> WINDOW =>
+            add(name, width, height, is_background, null, now, behind_since)
+
+        add(name: string, width: int, height: int, is_background: bool, smallest: Size?, now: word, behind_since: word) -> WINDOW is
+            let window = WINDOW(name, Size(width, height), is_background, false, smallest, 0w, scale, input => log.add("{name} {describe(input)}"))
 
             windows.add(window, now, behind_since)
             return window
@@ -38,6 +44,7 @@ namespace WindowTests is
             when move: Input.POINTER_MOVE then "move {move.x} {move.y}"
             when down: Input.POINTER_DOWN then "{if down.button > 3 then "wheel {down.button}" else "down" fi} {down.x} {down.y}"
             when up: Input.POINTER_UP then "up {up.x} {up.y}"
+            when resized: Input.RESIZED then "resized {resized.width} {resized.height}"
             when Input.CLOSE then "close"
             esac
 
@@ -180,9 +187,61 @@ namespace WindowTests is
         check("windows: one that is larger than the screen", place(desk.add("four", 400, 300, false)), "1 24")
         check("windows: the background goes", (desk.windows.remove(back); "{desk.windows.has_background}"), "false")
 
+        resized(check)
         large(check)
 
         for seed in 0..60 do drawn(check, seed) od
+    si
+
+    // The user resizes a window.
+    resized(check: (string, string, string) -> void) is
+        let desk = DESK(Size(400, 300), 1)
+        let one = desk.add("one", 200, 100, false, Size(150, 80))
+        let area = (a: Area?) => if a? then "{a.x} {a.y} {a.width} {a.height}" else "none" fi
+
+        check("resize: a wider border", "{one.x} {one.y}, {area(one.outside)}", "100 100, 96 76 208 128")
+        check("resize: the left border doesn't do anything", (desk.drag(98, 150, 50, 150); "{desk.take()}; {area(desk.windows.outline)}"), "; none")
+        check("resize: the right border", (desk.drag(301, 130, 321, 200); desk.take()), "one resized 220 100")
+        check("resize: the bottom border", (desk.drag(150, 202, 250, 212); desk.take()), "one resized 200 110")
+        check("resize: the corner", (desk.drag(302, 202, 312, 212); desk.take()), "one resized 210 110")
+        check("resize: near the corner", (desk.drag(290, 202, 300, 212); desk.take()), "one resized 210 110")
+        check("resize: no smaller than it can be", (desk.drag(302, 202, 0, 0); desk.take()), "one resized 150 80")
+        check("resize: no larger than the screen", (desk.drag(302, 202, 399, 299); desk.take()), "one resized 296 196")
+        check("resize: back where it started", (desk.to(302, 202); desk.windows.press(1, true); desk.to(320, 220); desk.to(302, 202); desk.windows.press(1, false); desk.take()), "")
+        check("resize: another button", (desk.to(302, 202); desk.windows.press(3, true); desk.to(320, 220); desk.windows.press(3, false); desk.take()), "")
+        check("resize: the window doesn't change by itself", area(one.outside), "96 76 208 128")
+
+        desk.to(302, 202)
+        desk.windows.press(1, true)
+        desk.to(312, 212)
+        check("resize: the outline", area(desk.windows.outline), "96 76 218 138")
+
+        // It gets the size from an earlier drag now. The outline stays with the pointer.
+        desk.windows.resize(one, Size(180, 90), 0w)
+        desk.to(311, 212)
+        check("resize: during another drag", area(desk.windows.outline), "96 76 217 138")
+        desk.windows.press(1, false)
+        check("resize: the outline goes", "{desk.take()}; {area(desk.windows.outline)}", "one resized 209 110; none")
+        check("resize: the new size", area(one.outside), "96 76 188 118")
+
+        desk.to(282, 192)
+        desk.windows.press(1, true)
+        desk.to(290, 200)
+        desk.windows.remove(one)
+        check("resize: it goes while it is resized", area(desk.windows.outline), "none")
+        desk.windows.press(1, false)
+        check("resize: and doesn't hear of it", desk.take(), "")
+
+        // On a large screen, a pixel of the picture is two pixels of the screen.
+        let large = DESK(Size(800, 600), 2)
+        let two = large.add("two", 400, 200, false, Size(400, 200))
+
+        check("resize: a large one", (large.drag(604, 404, 625, 415); large.take()), "two resized 210 105")
+
+        // Part of it is outside the screen, and it keeps that.
+        large.drag(300, 180, 700, 180)
+        large.drag(650, 404, 650, 424)
+        check("resize: outside the screen", "{two.x}; {large.take()}", "600; two resized 200 110")
     si
 
     // On a large screen, the frames are twice as large.
@@ -200,7 +259,7 @@ namespace WindowTests is
         check("windows: a large one can't go above the screen", (desk.drag(210, 160, 210, 0); "{one.x} {one.y}"), "200 48")
 
         // A full-size window has a large frame too, but the pixels of its picture are those of the screen.
-        let sharp = WINDOW("sharp", Size(400, 200), false, true, 0w, 2, input => desk.log.add("sharp {desk.describe(input)}"))
+        let sharp = WINDOW("sharp", Size(400, 200), false, true, null, 0w, 2, input => desk.log.add("sharp {desk.describe(input)}"))
 
         check("windows: a full-size one", "{sharp.zoom} {sharp.line} {sharp.title_height}, {sharp.pixel_x(sharp.x + 9)} {sharp.pixel_y(sharp.y - 5)}", "1 1600 48, 9 -5")
     si
@@ -212,11 +271,16 @@ namespace WindowTests is
         let size = Size(90, 80)
         let desk = DESK(size, seed % 2 + 1)
         let open = LIST[WINDOW]()
+        let is_dragging mut = false
         let shown = repeat("", size.width * size.height) |> LIST()
 
         // Returns what should be at a place.
         wanted(x: int, y: int) -> string is
             let (window, part) = desk.windows.at(x, y)
+
+            if let outline = desk.windows.outline /\ Displays.sides(outline, WINDOWS.OUTLINE) |> any(s => s.contains(x, y)) then
+                return "outline"
+            fi
 
             return if window? then "{window.title} {x - window.x} {y - window.y} {(part == Part.TITLE_BAR \/ part == Part.CLOSE_BUTTON) /\ desk.windows.focused == window}" else "" fi
         si
@@ -224,10 +288,16 @@ namespace WindowTests is
         for step in 0..40 do
             let window = if open.count > 0 then open[random.next(open.count)] else null fi
 
-            case random.next(8)
+            // Finish a drag that was only started in the last step.
+            if is_dragging then
+                desk.windows.press(1, false)
+                is_dragging = false
+            fi
+
+            case random.next(10)
             when 0, 1 then
                 if open.count < 5 then
-                    open.add(desk.add("{step}", 1 + random.next(80), 1 + random.next(60), !desk.windows.has_background /\ random.next(2) == 0))
+                    open.add(desk.add("{step}", 1 + random.next(80), 1 + random.next(60), !desk.windows.has_background /\ random.next(2) == 0, if random.next(2) == 0 then Size(1, 1) else null fi))
                 fi
             when 2 then
                 if window? /\ random.next(2) == 0 then
@@ -236,6 +306,18 @@ namespace WindowTests is
                 fi
             when 3 then
                 if window? then desk.windows.bring(window) fi
+            when 5 then
+                if window? /\ !window.is_background then
+                    desk.windows.resize(window, Size(1 + random.next(80), 1 + random.next(60)), 0w)
+                fi
+            when 6, 7 then
+                // Start to drag the corner of a window.
+                if window? then
+                    desk.to(window.x + window.size.width, window.y + window.size.height)
+                    desk.windows.press(1, true)
+                    desk.to(random.next(size.width), random.next(size.height))
+                    is_dragging = true
+                fi
             when 4 then
                 desk.click(random.next(size.width), random.next(size.height))
             else
@@ -260,6 +342,16 @@ namespace WindowTests is
                         od
                     od
                 si)
+
+                if let outline = desk.windows.outline then
+                    for side in Displays.sides(outline, WINDOWS.OUTLINE) do
+                        let part = Displays.overlap(Displays.overlap(area, side), Area(0, 0, size.width, size.height))
+
+                        for y in part.y..part.y + part.height do
+                            for x in part.x..part.x + part.width do shown[y * size.width + x] = "outline" od
+                        od
+                    od
+                fi
             od
 
             let wrong = 0..shown.count |> find(at => times[at] > 1 \/ !(shown[at] =~ wanted(at % size.width, at / size.width)))

@@ -24,14 +24,26 @@ namespace Displays is
         return Ghul.Result.ERROR(Error.FAILED(why))
     si
 
+    /// A picture of another size for a window.
+    ///
+    /// - number: which of the view's pictures it is. The one that the view opened with is 0
+    /// - size: how large it is on the screen
+    class PICTURE(number: int, region: Shared.REGION, size: Size);
+
     /// A view, in the service.
     ///
     /// - client: the connection that opened it
     /// - region: the memory that its picture is in
     /// - size: how large its picture is on the screen
+    /// - smallest: the smallest that the user can make its picture on the screen, or null if they can't resize the window
     /// - scale: how many times larger than usual the window is
-    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, scale: int) is
+    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, smallest: Size?, scale: int) is
         window: WINDOW
+
+        // Pictures of other sizes that the client hasn't shown yet, and the number of the last one. There are
+        // at most two: the one that the client uses, and a later one that it might not have been able to open.
+        _others: LIST[PICTURE]
+        _last_number: int
 
         _inputs: LIST[Input]
 
@@ -40,15 +52,58 @@ namespace Displays is
 
         init(..) is
             _inputs = LIST[Input]()
-            window = WINDOW(title, size, is_background, is_full_size, region.address, scale, input => add(input))
+            _others = LIST[PICTURE]()
+            window = WINDOW(title, size, is_background, is_full_size, smallest, region.address, scale, input => add(input))
+        si
+
+        /// Keeps a picture of another size, until the client shows it. Returns its number.
+        ///
+        /// - used: the number of the picture that the client uses now
+        prepare(next: Shared.REGION, size: Size, used: int) -> int is
+            _keep(used)
+            _last_number = _last_number + 1
+            _others.add(PICTURE(_last_number, next, size))
+
+            return _last_number
+        si
+
+        // Releases the pictures that the client hasn't shown, except the one with this number.
+        _keep(number: int) is
+            for other in _others |> filter(p => p.number != number) |> LIST() do
+                other.region.close()
+                _others.remove(other)
+            od
+        si
+
+        /// Gives the window the picture with this number. Returns false if it has that one already.
+        use_picture(number: int, windows: WINDOWS) -> bool is
+            if let other = _others |> find(p => p.number == number) then
+                _others.remove(other)
+                _keep(number)
+                windows.resize(window, other.size, other.region.address)
+                region.close()
+                region = other.region
+
+                return true
+            fi
+
+            return false
+        si
+
+        /// Releases the memory.
+        close() is
+            region.close()
+            _keep(-1)
         si
 
         /// Adds something that the user did.
         add(input: Input) is
             let last = if _inputs.count > 0 then _inputs[_inputs.count - 1] else null fi
 
-            // If the pointer moves several times, only its last position matters.
-            if last? /\ isa Input.POINTER_MOVE(last) /\ isa Input.POINTER_MOVE(input) then
+            let is_same = (what: (Input) -> bool) => last? /\ what(last) /\ what(input)
+
+            // If the pointer moves several times, only its last position matters. The same is true of the window's size.
+            if is_same(i => isa Input.POINTER_MOVE(i)) \/ is_same(i => isa Input.RESIZED(i)) then
                 _inputs[_inputs.count - 1] = input
             elif _inputs.count < MOST_INPUTS then
                 _inputs.add(input)
@@ -145,6 +200,10 @@ namespace Displays is
 
             for area in _changes.take() do
                 _windows.visible(area, (window, part) => _draw_part(window, part))
+
+                if let outline = _windows.outline then
+                    _frames.draw_outline(outline, overlap(area, Area(0, 0, screen.width, screen.height)))
+                fi
 
                 if _is_pointing then
                     _pointer.draw(_windows.pointer_x, _windows.pointer_y, overlap(area, Area(0, 0, screen.width, screen.height)))
@@ -251,26 +310,59 @@ namespace Displays is
             fi
 
             let view = SHOWN(
-                client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, wanted.is_full_size, scale)
+                client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, wanted.is_full_size,
+                if wanted.is_resizable /\ !wanted.is_background then _smallest(wanted, zoom) else null fi, scale)
 
             client.on_closed = () is _close(view) si
             _views.add(view)
             _windows.add(view.window, SystemCalls.milliseconds(), wanted.behind_since)
             update()
 
-            return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, scale, Messages.SERVICE(region.handle)))
+            return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, scale, Messages.SERVICE(region.handle), 0))
+        si
+
+        // Returns the smallest size on the screen for a window that the user can resize. It isn't larger than the window.
+        _smallest(wanted: Wanted, zoom: int) -> Size =>
+            Size(max(1, min(wanted.smallest.width, wanted.size.width)) * zoom, max(1, min(wanted.smallest.height, wanted.size.height)) * zoom)
+
+        /// Makes a picture of another size for a view, for the "resize" operation. The screen doesn't change until the
+        /// process shows it.
+        resize(client: CLIENT, wanted: Resize) -> Future[Ghul.Result[Opened, Error]] is
+            let view = _of(client)
+
+            if !view? then
+                return await fail[Opened]("the connection has no view")
+            fi
+
+            let window = view.window, zoom = view.window.zoom, size = wanted.size
+
+            if !window.smallest? then
+                return await fail[Opened]("the window can't be resized")
+            elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
+                return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")
+            fi
+
+            let region = Shared.make(word(size.height) * word(size.width * 4))
+
+            if !region? then
+                return await fail[Opened]("there isn't enough memory for the picture")
+            fi
+
+            let number = view.prepare(region, Size(size.width * zoom, size.height * zoom), wanted.used)
+
+            return Ghul.Result.OK(Opened(size.width, size.height, size.width * 4, screen.has_red_first, window.scale, Messages.SERVICE(region.handle), number))
         si
 
         // Removes a view whose connection has ended.
         _close(view: SHOWN) is
             _views.remove(view)
             _windows.remove(view.window)
-            view.region.close()
+            view.close()
             update()
         si
 
         /// Shows part of a view, for the "show" operation.
-        show(client: CLIENT, area: Area) -> Future[Ghul.Result[int, Error]] is
+        show(client: CLIENT, what: Show) -> Future[Ghul.Result[int, Error]] is
             let view = _of(client)
 
             if !view? then
@@ -279,7 +371,10 @@ namespace Displays is
 
             let window = view.window
             let zoom = window.zoom
-            let part = overlap(Area(area.x * zoom, area.y * zoom, area.width * zoom, area.height * zoom), Area(0, 0, window.size.width, window.size.height))
+            let area = what.area
+            let is_new = view.use_picture(what.picture, _windows)
+            let whole = Area(0, 0, window.size.width, window.size.height)
+            let part = if is_new then whole else overlap(Area(area.x * zoom, area.y * zoom, area.width * zoom, area.height * zoom), whole) fi
             let drawn = _drawn
             let is_visible mut = false
 
@@ -290,8 +385,11 @@ namespace Displays is
                 fi
             si)
 
-            if is_visible then
+            if is_new \/ is_visible then
                 update()
+            fi
+
+            if is_visible then
                 await drawn
             fi
 
@@ -383,7 +481,8 @@ namespace Displays is
 
         operations.operation[Wanted, Opened]("open", (client, wanted) => display.open(client, wanted))
         operations.operation[int, Room]("room", (client, _) => display.room())
-        operations.operation[Area, int]("show", (client, area) => display.show(client, area))
+        operations.operation[Resize, Opened]("resize", (client, wanted) => display.resize(client, wanted))
+        operations.operation[Show, int]("show", (client, what) => display.show(client, what))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
 
         // Calls `use_it` with each byte that a driver sent.

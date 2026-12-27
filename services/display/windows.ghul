@@ -4,21 +4,25 @@ namespace Displays is
     use default
     use IO.KeyCode
 
-    /// The height of a window's title bar, and the width of the border on its other sides, in pixels. On a large screen
-    /// they are twice that.
+    /// The height of a window's title bar, and the width of the border on its other sides, in pixels. The border of a
+    /// window that the user can resize is wider, so that they can drag it. On a large screen they are all twice that.
     TITLE: int => 24
     BORDER: int => 1
+    WIDE_BORDER: int => 4
 
     /// A window, or the background.
     ///
     /// - size: how large its picture is on the screen
     /// - is_background: whether it fills the screen behind the windows, without a frame
     /// - is_full_size: whether each pixel of its picture is one pixel of the screen
+    /// - smallest: the smallest that the user can make its picture on the screen, or null if they can't resize the window
     /// - pixels: the address of its picture
     /// - scale: how many times larger than usual its frame is. It is also how many pixels of the screen each pixel of its
     ///   picture is wide and high, if the window isn't full size or the background
     /// - put: called with what the user does in it
-    class WINDOW(title: string, size: Size, is_background: bool, is_full_size: bool, pixels: word, scale: int, put: (Input) -> void) is
+    class WINDOW(
+        title: string, size: Size public, is_background: bool, is_full_size: bool, smallest: Size?, pixels: word public, scale: int, put: (Input) -> void
+    ) is
         /// Where the top left corner of its picture is on the screen.
         x: int public
         y: int public
@@ -28,7 +32,7 @@ namespace Displays is
 
         /// The height of its title bar, and the width of its border.
         title_height: int => TITLE * scale
-        border: int => BORDER * scale
+        border: int => (if smallest? then WIDE_BORDER else BORDER fi) * scale
 
         /// How many pixels of the screen each pixel of its picture is wide and high.
         zoom: int => if is_background \/ is_full_size then 1 else scale fi
@@ -64,8 +68,10 @@ namespace Displays is
         PICTURE,
         TITLE_BAR,
         CLOSE_BUTTON,
-        /// A border, which doesn't do anything.
+        /// A border that doesn't do anything.
         BORDER,
+        /// The right or the bottom border of a window that the user can resize.
+        RESIZE,
     si
 
     /// The windows on a screen, with the background behind them.
@@ -75,6 +81,9 @@ namespace Displays is
         // How far each new window is below and to the right of the last one, and after how many it starts again.
         STEP: int static => 28
         STEPS: int static => 8
+
+        /// How wide the lines of the outline are, in pixels.
+        OUTLINE: int static => 3
 
         // How much of a window's width always stays on the screen when the user moves it.
         LEAST: int static => 32
@@ -97,9 +106,17 @@ namespace Displays is
         _held: Part
         _held_in: WINDOW?
 
-        // Where in the window the button was pressed.
+        // Where in the window the button was pressed. If the window is being resized, this is from the bottom right
+        // corner of its picture.
         _held_x: int
         _held_y: int
+
+        // Whether the drag that resizes a window changes its width, and whether it changes its height.
+        _is_widening: bool
+        _is_heightening: bool
+
+        /// Where the window that is being resized will be, with its frame, or null if there isn't one.
+        outline: Area?
 
         /// The window that has the keyboard, or null if there isn't a window or a background.
         focused: WINDOW?
@@ -181,6 +198,7 @@ namespace Displays is
             if _held_in == window then
                 _held = Part.BORDER
                 _held_in = null
+                _outline(null)
             fi
 
             if _order.count == 0 \/ _order[0].is_background then
@@ -219,6 +237,16 @@ namespace Displays is
             fi
 
             _focus(window)
+        si
+
+        /// Gives a window a picture of another size. Its top left corner stays where it is.
+        ///
+        /// - pixels: the address of the picture
+        resize(window: WINDOW, size: Size, pixels: word) is
+            changed(window.outside)
+            window.size = size
+            window.pixels = pixels
+            changed(window.outside)
         si
 
         /// Calls `draw` for each part of an area of the screen, with the window that is visible there, or null if
@@ -265,7 +293,7 @@ namespace Displays is
                 elif window.title_bar.contains(x, y) then
                     return (window, Part.TITLE_BAR)
                 elif window.outside.contains(x, y) then
-                    return (window, Part.BORDER)
+                    return (window, if window.smallest? /\ (x >= window.x \/ y >= window.y + window.size.height) then Part.RESIZE else Part.BORDER fi)
                 fi
             od
 
@@ -337,6 +365,13 @@ namespace Displays is
                     window.put(Input.POINTER_MOVE(window.pixel_x(pointer_x), window.pixel_y(pointer_y)))
                 elif _held == Part.TITLE_BAR then
                     _move(window, pointer_x - _held_x, pointer_y - _held_y)
+                elif _held == Part.RESIZE then
+                    let size = _dragged_size(window)
+
+                    _outline(Area(
+                        window.x - window.border, window.y - window.title_height,
+                        size.width + window.border * 2, size.height + window.title_height + window.border
+                    ))
                 fi
             fi
         si
@@ -353,6 +388,42 @@ namespace Displays is
                 window.y = new_y
                 changed(window.outside)
             fi
+        si
+
+        // Changes the outline of the window that is being resized.
+        _outline(area: Area?) is
+            if let old = outline then
+                sides(old, OUTLINE) |> each(changed)
+            fi
+
+            outline = area
+
+            if area? then
+                sides(area, OUTLINE) |> each(changed)
+            fi
+        si
+
+        // Returns the size that the picture of a window will have if the user releases the button now, in pixels of the
+        // screen.
+        _dragged_size(window: WINDOW) -> Size is
+            let smallest = window.smallest ?? window.size
+
+            // The border stays on the screen, unless it is outside it already.
+            dragged(now: int, at: int, least: int, room: int) -> int =>
+                max(least, min(at, max(now, room))) / window.zoom * window.zoom
+
+            return Size(
+                if _is_widening then
+                    dragged(window.size.width, pointer_x - window.x - _held_x, smallest.width, min(screen.width, screen.width - window.x - window.border))
+                else
+                    window.size.width
+                fi,
+                if _is_heightening then
+                    dragged(window.size.height, pointer_y - window.y - _held_y, smallest.height, screen.height - window.y - window.border)
+                else
+                    window.size.height
+                fi
+            )
         si
 
         /// Handles a button of the mouse that was pressed or released.
@@ -378,6 +449,14 @@ namespace Displays is
                     window.put(Input.POINTER_UP(window.pixel_x(pointer_x), window.pixel_y(pointer_y), button))
                 elif _held == Part.CLOSE_BUTTON /\ _buttons == 0 /\ window.close_button.contains(pointer_x, pointer_y) then
                     window.put(Input.CLOSE)
+                elif _held == Part.RESIZE /\ _buttons == 0 then
+                    let size = _dragged_size(window)
+
+                    _outline(null)
+
+                    if size.width != window.size.width \/ size.height != window.size.height then
+                        window.put(Input.RESIZED(size.width / window.zoom, size.height / window.zoom))
+                    fi
                 fi
             fi
 
@@ -405,7 +484,7 @@ namespace Displays is
             fi
         si
 
-        // Handles the first button that is pressed. Only the left one, which is 1, can use the title bar.
+        // Handles the first button that is pressed. Only the left one, which is 1, can use the frame.
         _hold(button: int) is
             let (window, part) = at(pointer_x, pointer_y)
 
@@ -415,6 +494,16 @@ namespace Displays is
             if window? then
                 _held_x = pointer_x - window.x
                 _held_y = pointer_y - window.y
+
+                if _held == Part.RESIZE then
+                    _held_x = _held_x - window.size.width
+                    _held_y = _held_y - window.size.height
+
+                    // Near the corner, both borders are dragged.
+                    _is_widening = _held_x >= -window.title_height
+                    _is_heightening = _held_y >= -window.title_height
+                fi
+
                 bring(window)
             fi
         si
