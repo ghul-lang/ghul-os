@@ -43,7 +43,7 @@ quality=21
 fast=
 total=0
 caption=""
-font="$(fc-match -f '%{file}' 'sans:bold')"
+font="$(fc-match -f '%{file}' 'Fira Sans:medium')"
 
 # time_of <frame>: writes when the frame is shown, as subtitles have it.
 time_of() { awk -v f="$1" 'BEGIN { s = f / 60; printf "%02d:%02d:%06.3f", s / 3600, int(s / 60) % 60, s - int(s / 60) * 60 }'; }
