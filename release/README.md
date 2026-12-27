@@ -15,6 +15,30 @@ The firmware clears the terminal when the system starts. If there were messages 
 
 `esp/EFI/BOOT/BOOTX64.EFI` is the kernel, and `shell.img` is the disk. What you save stays on the disk.
 
+## viewing the screen from another computer
+
+If ghul-os runs on a computer that you use over ssh, you can view its screen with SPICE. On that computer, install QEMU's SPICE support and start
+the system with it:
+
+```sh
+sudo apt-get install qemu-system-modules-spice
+SCREEN=spice ./start.sh
+```
+
+On the computer in front of you, install the viewer and open an ssh tunnel, with your own user name and the name of the other computer. Then
+start the viewer:
+
+```sh
+sudo apt-get install virt-viewer
+ssh -fN -L 5930:localhost:5930 user@host
+remote-viewer spice://localhost:5930
+```
+
+Click in the viewer to use the mouse in the system, and press Shift-F12 to release it.
+
+QEMU only accepts connections from the computer that it runs on, so you need the tunnel. It doesn't ask for a password, so anyone else who
+is logged in to that computer can connect too. To use another port, set `SPICE_PORT`.
+
 ## licenses
 
 ghul-os, the ghūl runtime library, ghul-raster, ghul-cli's libraries, ghul-edit and ghul-gui are under the MIT license, in `licenses/ghul-os`. These

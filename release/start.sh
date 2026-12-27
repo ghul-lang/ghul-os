@@ -6,7 +6,10 @@
 #                     can't be compiled on the system
 #   SCREEN=<display>  gtk shows the system's screen in a window, and none doesn't. By default, there is a window if you are in a
 #                     desktop session and QEMU can open one, which needs the package qemu-system-gui. Without a window, the
-#                     system doesn't have a screen, so it can't show pictures
+#                     system doesn't have a screen, so it can't show pictures. With spice, you can view the screen from
+#                     another computer: README.md, beside this script, says how. That needs the package
+#                     qemu-system-modules-spice
+#   SPICE_PORT=<port> the port for SCREEN=spice (default: 5930). Only programs on this computer can connect to it
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
@@ -37,7 +40,19 @@ if [[ -z "$screen" ]]; then
     fi
 fi
 
-# Without a window, leave out the graphics card too. Programs then don't expect a screen that nobody can see, and the editor
+display=(-display "$screen")
+if [[ "$screen" == spice ]]; then
+    # The same package has QEMU's spice-app display, which is in this list if the package is installed.
+    qemu-system-x86_64 -display help | grep -x spice-app > /dev/null || {
+        echo "QEMU can't use SPICE. On Debian or Ubuntu, install the package qemu-system-modules-spice" >&2
+        exit 1
+    }
+    port="${SPICE_PORT:-5930}"
+    display=(-display none -spice "port=$port,addr=127.0.0.1,disable-ticketing=on")
+    tell "To see the screen, run this on this computer, or through an ssh tunnel: remote-viewer spice://localhost:$port"
+fi
+
+# Without a screen, leave out the graphics card too. Programs then don't expect a screen that nobody can see, and the editor
 # fits a terminal of 80 by 24 characters.
 graphics=()
 [[ "$screen" == none ]] && graphics=(-vga none)
@@ -53,7 +68,7 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
     -drive if=none,format=raw,read-only=on,aio=io_uring,file=vars.fd <<< quit > /dev/null 2>&1 && way=io_uring
 
 qemu-system-x86_64 \
-    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -m "${MEMORY:-3072}" -display "$screen" "${graphics[@]}" -net none -no-reboot \
+    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -m "${MEMORY:-3072}" "${display[@]}" "${graphics[@]}" -net none -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=vars.fd \
     -drive if=none,id=boot,format=raw,file=fat:rw:esp -device virtio-blk-pci,drive=boot,disable-legacy=off \
