@@ -51,8 +51,11 @@ namespace Shell is
         si
     si
 
-    /// A service that shows the pictures that a program names in its output.
-    class SHOWS(tools: TOOLS) is
+    /// A service that shows the pictures that a program names in its output. It ends when nobody has a handle for it any more.
+    ///
+    /// - console: the console to show them on, among the program's text
+    /// - directory: the directory that the program uses. The paths of its pictures start from there
+    class SHOWS(tools: TOOLS, console: SERVICE, directory: string public) is
         TOOL: string static => "show"
         MEMORY: word static => 0x1000_0000w
         MILLISECONDS: word static => 60_000w
@@ -60,22 +63,21 @@ namespace Shell is
         /// The service to give to the program, with the name "pictures".
         service: SERVICE
 
-        /// The directory that the program uses. The paths of its pictures start from there.
-        directory: string public
-
         init(..) is
             let port = Messages.PORT.open()
             let operations = Connections.OPERATIONS()
 
             operations.operation[string, int]("show", (client, path) => _show(path))
             service = port.service(1w)
-            directory = ""
 
-            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+            let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = (number: word) is port.close() si
+            Concurrency.detach(server.serve())
         si
 
         _show(path: string) -> Future[Result[int, Error]] is
-            let uses = USES(directory, false, MEMORY, MILLISECONDS, tools.console)
+            let uses = USES(directory, false, MEMORY, MILLISECONDS, console)
 
             if let why = await tools.run_beside(TOOL, [path], uses) then
                 return Result.ERROR(Error.FAILED(why))
@@ -96,8 +98,8 @@ namespace Shell is
     /// directory and the directories below it, and then runs the program. The program starts in the directory of the
     /// file, and can change the files there.
     ///
-    /// `run` waits until the program ends. `start` doesn't. That program has a console in a window of its own, but can't show
-    /// pictures between the lines there. If there isn't a screen, it can't read what is typed.
+    /// `run` waits until the program ends. `start` doesn't. That program has a console in a window of its own. If there isn't a
+    /// screen, it can't read what is typed or show pictures.
     ///
     /// - session: has the compiler that stays running
     /// - started: keeps the programs that `start` starts
@@ -168,7 +170,7 @@ namespace Shell is
 
         init(..) is
             _output = OUTPUT()
-            _shows = SHOWS(tools)
+            _shows = SHOWS(tools, tools.console, "")
             _input = INPUT()
             _no_input = INPUT()
         si
@@ -302,8 +304,19 @@ namespace Shell is
                 esac
             fi
 
+            let shows = if window? then SHOWS(tools, window.console, ready.directory) else null fi
+
+            if shows? then
+                more.add((name = "pictures", service = shows.service))
+            fi
+
             let uses = USES(ready.directory, true, memory, 0w, window?.console ?? started.console_for_next())
             let process = await tools.begin(if ready.is_quick then SESSION_LINES.first_cell else "{SYSTEM}/{MADE}" fi, given, uses, more)
+
+            // Only the program has a handle now, so the service ends when the program does.
+            if shows? then
+                shows.service.close()
+            fi
 
             if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = process then
                 window?.close()
