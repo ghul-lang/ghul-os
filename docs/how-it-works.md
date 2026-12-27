@@ -243,6 +243,9 @@ If the kernel set the size of the screen itself, on a PC with Intel HD Graphics 
 (`machine/x86-64/intel_pointer.ghul`). The display then doesn't draw anything when only the pointer moves. When it starts, the kernel checks
 that the card can show a pointer. If it can't, the display draws the pointer as on other machines.
 
+If you move a USB mouse faster, the pointer moves further for the same distance (`services/display/acceleration.ghul`). It also moves further on a screen
+that is wider than 1920 pixels.
+
 The display translates scan codes into keys, with the US keyboard layout
 (`services/display/keyboard.ghul`).
 
