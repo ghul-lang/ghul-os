@@ -2,10 +2,11 @@
 
 This is a build of [ghul-os](https://github.com/ghul-lang/ghul-os), a small operating system for x86-64 PCs, with its shell, the ghūl
 compiler and about 300 Rosetta Code programs. You start it from a USB stick, and it can keep your files there. It
-doesn't read or write the PC's own disks.
+isn't designed to read or write the PC's own disks.
 
-**This is an experimental operating system. If you run it on your own hardware, you do so at your own risk: it could destroy your files,
-or even damage the computer so that it no longer starts. If you aren't sure, don't run it, or run it in a virtual machine.**
+**This is an experimental operating system, provided without warranty of any kind (see [the license](licenses/ghul-os)). If you run it on
+your own hardware, you do so entirely at your own risk: it could destroy your files, or damage the computer permanently so that it no
+longer starts (brick it). If you aren't sure, don't run it on a real computer; run it in a virtual machine instead.**
 
 You need:
 
