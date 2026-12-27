@@ -74,6 +74,9 @@ namespace Terminals is
         // to wait while each piece is drawn.
         BETWEEN: word static => 16w
 
+        // How many rows there should be below a picture, for the text that comes after it.
+        BELOW: int static => 4
+
         _pictures: PICTURES
         _view: Displays.View?
         _painter: PAINTER?
@@ -86,14 +89,20 @@ namespace Terminals is
         _drawn: Displays.Area?
         _is_showing: bool
 
-        // Whether the view is getting a picture of another size. Don't draw or show anything until it has one.
+        // Whether the view is getting a picture of another size. Don't draw or show anything until it has one. `_next_size` is
+        // the size to ask for next.
         _is_resizing: bool
+        _next_size: Displays.Size?
 
         // The width of the font before the user changed it.
         _usual_width: int
 
         /// Called the first time that there is something to show, if there isn't a view yet.
         on_first: (() -> void)? public
+
+        /// Called before a picture is shown that is larger than the screen, with the size in pixels that has room for it and
+        /// for a few lines below it.
+        on_large: ((Displays.Size) -> void)? public
 
         init(..) is
             _grid = GRID(columns, count)
@@ -108,17 +117,38 @@ namespace Terminals is
             _paint()
         si
 
-        /// Makes the view's picture another size, and fits the text to it.
+        /// Changes how many columns and rows there are, before there is a view.
+        resize_unseen(columns: int, count: int) is _grid.resize(columns, count, font.height, font.height) si
+
+        /// The size of a character in pixels.
+        character: Displays.Size => Displays.Size(font.width, font.height)
+
+        /// Makes the view's picture another size, and fits the text to it. If this is called again before the view has that size,
+        /// the last size is used.
         ///
         /// - change: called to change the size of the text. It has to call the function that it is given once
         resize(size: Displays.Size, change: (() -> void) -> void) -> Concurrency.Future is
+            _next_size = size
+
+            if _is_resizing then
+                return
+            fi
+
+            let is_resized mut = false
+
             _is_resizing = true
 
-            let resized = await _view!.resize(size)
+            while let next = _next_size do
+                _next_size = null
+
+                if (await _view!.resize(next))? then
+                    is_resized = true
+                fi
+            od
 
             _is_resizing = false
 
-            if resized? then
+            if is_resized then
                 _fit(font, address, change)
             else
                 _paint()
@@ -167,7 +197,15 @@ namespace Terminals is
         show(picture: Picture) -> string? is
             return case _pictures.keep(picture)
             when ok: Ghul.Result.OK[KEPT_PICTURE, string] then
-                _grid.put(ok.value, (ok.value.height + font.height - 1) / font.height)
+                let count = (ok.value.height + font.height - 1) / font.height
+
+                if ok.value.width > _grid.columns * font.width \/ count + BELOW > _grid.count then
+                    if let tell = on_large then
+                        tell(Displays.Size(ok.value.width, (count + BELOW) * font.height))
+                    fi
+                fi
+
+                _grid.put(ok.value, count)
                 null
             when failed: Ghul.Result.ERROR[KEPT_PICTURE, string] then failed.error
             esac
