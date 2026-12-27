@@ -154,6 +154,7 @@ namespace Usb is
 
         // How long to wait for the controller, in milliseconds.
         LONGEST: int static => 1000
+        LONGEST_COMMAND: int static => 5000
 
         PAGE: int static => 4096
         MOST_MEMORY: int static => 0x10_0000
@@ -405,7 +406,7 @@ namespace Usb is
         /// - endpoint: the number of the endpoint's context, or 0 for the commands
         ring_bell(slot: int, endpoint: int) is _bells.`set(slot * 4, 4, word(endpoint)) si
 
-        /// Gives the controller a command, and returns how that ended.
+        /// Gives the controller a command, and returns how that ended. The code is NO_ANSWER if it takes too long.
         ///
         /// - value: what the kind of command needs, such as the controller's address of the contexts
         /// - endpoint: the number of the endpoint's context, or 0 if the command isn't for one
@@ -415,7 +416,20 @@ namespace Usb is
 
             _waiting[entry] = done
             ring_bell(0, 0)
+            Concurrency.detach(_limit(entry, done, kind, slot))
             done
+        si
+
+        // Gives up if a command takes too long. Without this, everything that is plugged in later would wait for it.
+        _limit(entry: word, waiting: Future[OUTCOME], kind: int, slot: int) -> Future is
+            await Concurrency.sleep(LONGEST_COMMAND)
+
+            // The ring could have been used up since, so another command can be waiting at the same address.
+            if _waiting.contains_key(entry) /\ _waiting[entry] == waiting then
+                _waiting.remove(entry)
+                write_line("usb: the controller didn't answer command {kind}. Its state is {_registers.get(STATUS, 4):X} and {_registers.get(COMMAND_RING, 4):X}")
+                waiting.set_result(OUTCOME(OUTCOME.NO_ANSWER, 0, slot, entry))
+            fi
         si
 
         /// Calls `handler` each time that a transfer of an endpoint ends.
