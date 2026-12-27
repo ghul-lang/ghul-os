@@ -10,6 +10,9 @@ namespace ScreenTrial is
     // The tables that the screen is mapped in.
     _tables: Machine.PageTables
 
+    // The firmware's picture.
+    _firmware: (address: word, length: word)
+
     run(tables: Machine.PageTables) is
         _tables = tables
 
@@ -28,44 +31,98 @@ namespace ScreenTrial is
             return
         fi
 
-        let firmware = (address = Firmware.screen, length = Firmware.screen_length)
+        _firmware = (address = Firmware.screen, length = Firmware.screen_length)
 
         // The second picture, still at the firmware's size.
         _use(found.second, word(found.first.line) * word(found.first.height), found.first)
-        _draw("1 of 4: another picture, at the firmware's size")
+        _draw("1 of 5: another picture, at the firmware's size")
         found.output.show(OWN_SCREEN.SECOND)
         _wait(5)
         found.output.show(0w)
-
-        _try(found, LARGE, "2 of 4", 15)
-        _try(found, MEDIUM, "3 of 4", 15)
-
-        _use(firmware.address, firmware.length, found.first)
+        _use(_firmware.address, _firmware.length, found.first)
         KernelText.open()
 
-        if !found.output.change(found.first, 0w) then
-            Console.write_line("screen: the firmware's size didn't come back")
-            Machine.X86_64.Watchdog.stop()
-            Machine.stop(5)
-        fi
+        Console.write_line("screen: the control message has {found.first.get(Machine.X86_64.Intel.CONTROL_MESSAGE):X}")
 
-        Console.write_line("screen: 4 of 4: the firmware's size again")
+        let before = _state()
+
+        _try(found, _plain(MEDIUM), "2 of 5, 1920 by 1080 without messages")
+        _try(found, MEDIUM, "3 of 5, 1920 by 1080 with messages")
+        _try(found, LARGE, "4 of 5, 3840 by 2160 with messages")
+        _try(found, _plain(LARGE), "5 of 5, 3840 by 2160 without messages")
+
+        let after = _state()
+
+        for (at, value) in before do
+            if after[at] != value then
+                Console.write_line("screen: {at:X} was {value:X} and is {after[at]:X}")
+            fi
+        od
+
         _wait(5)
         Machine.X86_64.Watchdog.stop()
     si
 
-    _try(own: OWN_SCREEN, mode: MODE, number: string, seconds: int) is
-        Console.write_line("screen: {number}: {mode.width} by {mode.height}")
+    // A size as a DVI signal, which the firmware uses: no messages, and colors from 0 to 255.
+    _plain(mode: MODE) -> MODE is
+        let values = Collections.MAP[int, word]()
+
+        for value in mode.values do
+            if value.key < 0x49000 \/ value.key > 0x49048 then
+                if value.key < Machine.X86_64.Intel.MESSAGES \/ value.key >= 0x60300 then
+                    values[value.key] = value.value
+                fi
+            fi
+        od
+
+        values[Machine.X86_64.Intel.FUNCTION] = 0xA103_0000w
+        values[Machine.X86_64.Intel.PLANE] = 0x9800_0000w
+
+        MODE(mode.width, mode.height, mode.line, values)
+    si
+
+    // Returns what the card's registers for the picture have, apart from those that count.
+    _state() -> Collections.MAP[int, word] is
+        let result = Collections.MAP[int, word]()
+        let card = Machine.X86_64.Intel.REGISTERS(Machine.X86_64.Intel.CARD_PAGES)
+
+        for (start, end) in [
+            (0x45000, 0x45300), (0x46000, 0x46300), (0x49000, 0x49100), (0x4A480, 0x4A484), (0x60000, 0x60300), (0x60400, 0x60420),
+            (0x64200, 0x64260), (0x68000, 0x68100), (0x70008, 0x70040), (0x70080, 0x700A0), (0x70180, 0x702A0)] do
+            for i in 0..(end - start) / 4 do
+                result[start + i * 4] = card.get(start + i * 4)
+            od
+        od
+
+        result
+    si
+
+    // Shows a size, and then the firmware's size again.
+    _try(own: OWN_SCREEN, mode: MODE, what: string) is
+        Console.write_line("screen: next is {what}")
+        _wait(5)
 
         let is_sent = own.output.change(mode, OWN_SCREEN.SECOND)
 
         _use(own.second, OWN_SCREEN.LENGTH, mode)
         _measure()
-        _draw("{number}: {mode.width} by {mode.height}: {if is_sent then "works" else "failed" fi}")
+        _draw("{what}: {if is_sent then "works" else "failed" fi}")
 
         if is_sent then
-            _wait(seconds)
+            _wait(15)
         fi
+
+        _use(_firmware.address, _firmware.length, own.first)
+        KernelText.open()
+
+        if !own.output.change(own.first, 0w) then
+            Console.write_line("screen: the firmware's size didn't come back")
+            Machine.X86_64.Watchdog.stop()
+            Machine.stop(5)
+        fi
+
+        Console.write_line("screen: that was {what}")
+        _wait(5)
     si
 
     // Makes the kernel draw at an address, for a size.
