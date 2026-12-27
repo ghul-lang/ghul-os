@@ -2,6 +2,10 @@
 
 ghul-os is a small operating system for x86-64 PCs, written in [ghūl](https://ghul.dev) with a little assembly.
 
+**This is an experimental operating system, provided without warranty of any kind (see [the license](LICENSE)). If you run it on your own
+hardware, you do so entirely at your own risk: it could destroy your files, or damage the computer permanently so that it no longer starts
+(brick it). If you aren't sure, don't run it on a real computer; run it in a virtual machine instead.**
+
 It boots from UEFI firmware. It has a microkernel with preemptive multitasking, and each process has its own address space. The disk
 driver, the file system, the display, the console and the shell are processes in user mode. At the shell's prompt, you type ghūl. The ghūl compiler also
 runs on the system, and compiles each line that you enter:
@@ -157,6 +161,7 @@ run("examples/clock")
 run("examples/pendulums")
 run("examples/order")
 run("examples/monitor")
+run("examples/logo")
 ```
 
 The monitor shows how busy the processor is, and how much memory is in use.
@@ -164,9 +169,9 @@ The monitor shows how busy the processor is, and how much memory is in use.
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
 
-You can drag the window by its title bar. You can also resize all of these windows except the monitor's, by dragging the right or the bottom
-border. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
-editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
+You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border. To close a window,
+click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the editor, as in
+`edit("examples/clock/face.ghul")`. You can change it and run it again.
 
 `run` waits until the program ends. To keep a program open while you do something else, use `start` instead:
 
@@ -308,7 +313,7 @@ it. Set `KVM=1` to make any of them faster.
 | `files/` | the on-disk format of the file system, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disk images |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
-| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, and a monitor for the processor and memory |
+| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `release/` | packing the system for a release or a real PC, and the script that starts it in QEMU |
