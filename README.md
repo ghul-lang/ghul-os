@@ -157,6 +157,7 @@ run("examples/clock")
 run("examples/pendulums")
 run("examples/order")
 run("examples/monitor")
+run("examples/logo")
 ```
 
 The monitor shows how busy the processor is, and how much memory is in use.
@@ -308,7 +309,7 @@ it. Set `KVM=1` to make any of them faster.
 | `files/` | the on-disk format of the file system, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disk images |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
-| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, and a monitor for the processor and memory |
+| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `release/` | packing the system for a release or a real PC, and the script that starts it in QEMU |
