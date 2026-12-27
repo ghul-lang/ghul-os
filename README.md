@@ -185,6 +185,7 @@ start("examples/pendulums")
 When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
 If a program that you start writes text or reads a line, it gets a terminal window for that. Press Ctrl-C in that window to stop the program.
+To resize the window, drag its border. To make its text larger or smaller, press Ctrl-+ or Ctrl--. These keys also work in the console.
 When the program ends, press a key to close the window.
 
 `started()` lists the programs that are running, with their numbers, and `stop(1)` ends the first one.

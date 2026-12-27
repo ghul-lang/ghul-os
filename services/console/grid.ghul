@@ -31,6 +31,9 @@ namespace Terminals is
         /// picture, starting at 0.
         picture: (picture: Image, row: int)?
 
+        /// Whether the text goes on in the next row, because it didn't fit in this one.
+        continues: bool public
+
         /// Increases each time that something in the row changes.
         changes: int
 
@@ -63,6 +66,9 @@ namespace Terminals is
             changes = changes + 1
         si
 
+        /// Whether it shows this part of the picture.
+        shows(picture: Image, row: int) -> bool => if let part = self.picture then part.picture == picture /\ part.row == row else false fi
+
         /// Clears the row, if it shows a part of the picture.
         forget(picture: Image) is
             if let part = self.picture /\ part.picture == picture then
@@ -71,10 +77,31 @@ namespace Terminals is
             fi
         si
 
+        /// Returns a row with the same cells, but another width. Cells are left out or added at the right.
+        with_columns(columns: int, color: long) -> ROW is
+            let result = ROW(columns, color)
+
+            for i in 0..min(columns, characters.count) do
+                result.characters[i] = characters[i]
+                result.colors[i] = colors[i]
+            od
+
+            // The last column can't have the first half of a wide character.
+            if columns < characters.count /\ characters[columns] == REST then
+                result.characters[columns - 1] = BLANK
+            fi
+
+            result
+        si
+
         clear(from: int, to: int, color: long) is
             for column in from..to do
                 `set(column, BLANK, color)
             od
+
+            if to >= characters.count then
+                continues = false
+            fi
         si
     si
 
@@ -195,6 +222,50 @@ namespace Terminals is
         /// Scrolls back, or forward if `distance` is negative.
         scroll(distance: int) is back = if _others? then 0 else max(0, min(_above.count, back + distance)) fi si
 
+        /// Changes the size of the screen. Lines that were split because they didn't fit are split again to fit the new width.
+        /// The second screen isn't, because a program that uses it writes everything again.
+        ///
+        /// - old_height, height: the old and the new height of a row in pixels, for the pictures
+        resize(columns: int, count: int, old_height: int, height: int) is
+            let first = _others ?? rows
+            let place = if _others? then _other_place else (row = row, column = column) fi
+            let all = _above ++ first |> LIST()
+            let used mut = first.count
+
+            // Leave out the empty rows below the text and the cursor.
+            while used > place.row + 1 /\ first[used - 1].is_blank do used = used - 1 od
+
+            all.remove_range(_above.count + used, first.count - used)
+
+            let wrapper = WRAPPER(columns, _pair(INK, PAPER), old_height, height)
+            let (placed, top) = wrapper.wrap(PLACED(all, _above.count + place.row, place.column, _is_past_end /\ !_others?), _above.count)
+
+            // If the text filled the screen, it still does if there is enough of it. If not, the same row stays at the top.
+            let least = max(0, placed.rows.count - count)
+            let start = min(placed.row, if used == first.count then least else max(least, top) fi)
+
+            self.columns = columns
+            self.count = count
+            back = 0
+            _above = placed.rows |> take(start) |> skip(max(0, start - KEPT)) |> LIST()
+
+            let fitted = placed.rows |> skip(start) |> take(count) |> LIST()
+
+            while fitted.count < count do fitted.add(ROW(columns, _pair(INK, PAPER))) od
+
+            if _others? then
+                _others = fitted
+                _other_place = (placed.row - start, placed.column)
+                rows = [if r < rows.count then rows[r].with_columns(columns, _blank) else ROW(columns, _blank) fi for r in 0..count] |> LIST()
+                _go(row, column)
+            else
+                rows = fitted
+                row = placed.row - start
+                column = placed.column
+                _is_past_end = placed.is_past_end
+            fi
+        si
+
         put(bytes: ubyte[]) is
             for value in bytes do
                 _put(int(value))
@@ -238,6 +309,7 @@ namespace Terminals is
                 when 8 then _go(row, column - 1)
                 when 9 then _go(row, (column / 8 + 1) * 8)
                 when 10 then
+                    rows[row].continues = false
                     _next_row()
                     column = 0
                 when 13 then _go(row, 0)
@@ -279,6 +351,7 @@ namespace Terminals is
             fi
 
             if _is_past_end \/ column + width > columns then
+                rows[row].continues = true
                 _next_row()
                 column = 0
             fi

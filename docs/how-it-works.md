@@ -266,11 +266,15 @@ gives it a service with the name `input`, the lines come from there instead (`li
 
 A program that you start with `start` has a console of its own. For each one, the shell starts the program `services/terminal`, which is the
 console service with a window in place of the screen and the serial port. The window opens when the program first writes or reads something.
-It has at most 100 columns and 30 rows. If the program has already opened a window of its own, the terminal window opens behind it, and doesn't
+It has at most 100 columns and 30 rows at first, and you can resize it. If the program has already opened a window of its own, the terminal window opens behind it, and doesn't
 take the focus.
 
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
+
+When you resize the window, its columns and rows change. Lines that were split because they were too long are split again to fit
+(`services/console/wrapping.ghul`), also those in the scrollback buffer. A program that uses the alternate screen, such as the editor, has to read the
+new size and draw again.
 
 The shell makes the terminal's port, and gives the program one handle to it as its service `console` (`shell/terminals.ghul`). The shell uses
 another handle to wait for Ctrl-C.
@@ -300,6 +304,9 @@ to change that:
 You can type at the keyboard as well as at the serial port. The console turns each key into the bytes that a terminal sends for it
 (`services/console/keys.ghul`). Press Shift with page up or page down to scroll half a screen. On a machine without a
 framebuffer, you can only type at the serial port.
+
+Press Ctrl-+ for the next larger font, Ctrl-- for the next smaller one, and Ctrl-0 for the first one again. These work in terminal
+windows too. The window keeps its size, so its columns and rows change.
 
 The console redraws at most about 60 times a second, however much a program writes (`services/console/screen_output.ghul`).
 

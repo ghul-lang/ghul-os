@@ -1,0 +1,179 @@
+// Fits the rows of a screen to another width.
+namespace Terminals is
+    use default
+
+    /// Rows, with the place of the cursor in them. If `is_past_end` is true, the last column has a character already, and the
+    /// next one goes on a new row.
+    struct PLACED(rows: LIST[ROW] public, row: int public, column: int public, is_past_end: bool public);
+
+    /// Wraps text again, for a screen of another width. Lines that didn't fit in the old width are joined, and lines that don't
+    /// fit in the new one are split.
+    ///
+    /// - columns: the new width
+    /// - blank: the colors of an empty cell
+    /// - old_height, height: the old and the new height of a row in pixels. A picture takes as many rows as it needs
+    class WRAPPER(columns: int, blank: long, old_height: int, height: int) is
+        /// The rows that are ready.
+        rows: LIST[ROW]
+
+        // The line that is being joined. Each cell has its character and its colors.
+        _characters: LIST[int]
+        _colors: LIST[long]
+
+        init(..) is
+            rows = LIST[ROW]()
+            _characters = LIST[int]()
+            _colors = LIST[long]()
+        si
+
+        /// Wraps rows again. `top` is the place in `from.rows` of a row to look for. Returns the new rows with the cursor in them,
+        /// and the new place of the text that the row started with.
+        wrap(from: PLACED, top: int) -> (placed: PLACED, top: int) is
+            // For the cursor and the start of the row, how far into the line it is, or -1 if it isn't in this line.
+            let cursor mut = -1, start mut = -1
+            let result mut = PLACED(rows, 0, 0, false)
+            let new_top mut = 0
+            let r mut = 0
+
+            while r < from.rows.count do
+                let row = from.rows[r]
+
+                if let part = row.picture then
+                    let last mut = r
+
+                    while last + 1 < from.rows.count /\ from.rows[last + 1].shows(part.picture, part.row + last + 1 - r) do last = last + 1 od
+
+                    let first = rows.count, begins = part.row * old_height / height
+
+                    _add_picture(part.picture, begins, min(part.picture.height, (part.row + last + 1 - r) * old_height))
+
+                    let place = (at: int) => min(rows.count - 1, first + max(0, (part.row + at - r) * old_height / height - begins))
+
+                    if from.row >= r /\ from.row <= last then
+                        result.row = place(from.row)
+                    fi
+
+                    if top >= r /\ top <= last then
+                        new_top = place(top)
+                    fi
+
+                    r = last + 1
+                    continue
+                fi
+
+                if r == from.row then
+                    cursor = _characters.count + from.column + (if from.is_past_end then 1 else 0 fi)
+                fi
+
+                if r == top then
+                    start = _characters.count
+                fi
+
+                _join(row, if r + 1 < from.rows.count then from.rows[r + 1] else null fi)
+
+                if !row.continues \/ r + 1 == from.rows.count \/ from.rows[r + 1].picture? then
+                    let first = rows.count
+                    let starts = _split(cursor)
+
+                    if cursor >= 0 then
+                        let i = (starts |> count(s => s <= cursor)) - 1
+                        let column = cursor - starts[i]
+
+                        result.row = first + i
+                        result.column = min(column, columns - 1)
+                        result.is_past_end = column >= columns
+                    fi
+
+                    if start >= 0 then
+                        new_top = first + (starts |> count(s => s <= start)) - 1
+                    fi
+
+                    cursor = -1
+                    start = -1
+                    _characters.clear()
+                    _colors.clear()
+                fi
+
+                r = r + 1
+            od
+
+            (result, new_top)
+        si
+
+        // Adds the rows for the lines of a picture from the row `begins` to the line `end`.
+        _add_picture(picture: Image, begins: int, end: int) is
+            for i in begins..max(begins + 1, (end + height - 1) / height) do
+                let row = ROW(columns, blank)
+
+                row.show(picture, i)
+                rows.add(row)
+            od
+        si
+
+        // Adds a row's cells to the line.
+        _join(row: ROW, next: ROW?) is
+            let count mut = row.characters.count
+
+            // A wide character that didn't fit at the end of the row left an empty cell.
+            if row.continues /\ next? /\ row.characters[count - 1] == ROW.BLANK /\ next.characters.count > 1 /\ next.characters[1] == ROW.REST then
+                count = count - 1
+            fi
+
+            for i in 0..count do
+                _characters.add(row.characters[i])
+                _colors.add(row.colors[i])
+            od
+        si
+
+        // Splits the line into rows, without the empty cells at its end. Returns where in the line each row starts.
+        _split(cursor: int) -> LIST[int] is
+            let count mut = _characters.count
+
+            while count > 0 /\ _characters[count - 1] == ROW.BLANK /\ _colors[count - 1] == blank do count = count - 1 od
+
+            let starts = LIST[int]()
+            let at mut = 0
+
+            do
+                let row = ROW(columns, blank)
+                let column mut = 0
+
+                starts.add(at)
+                rows.add(row)
+
+                while at < count do
+                    let width = if at + 1 < _characters.count /\ _characters[at + 1] == ROW.REST then 2 else 1 fi
+
+                    // On a screen with one column, a wide character goes away.
+                    if width > columns then
+                        at = at + width
+                        continue
+                    elif column + width > columns then
+                        break
+                    fi
+
+                    for i in 0..width do
+                        row.characters[column + i] = _characters[at + i]
+                        row.colors[column + i] = _colors[at + i]
+                    od
+
+                    at = at + width
+                    column = column + width
+                od
+
+                // The cursor can be after the text.
+                if at >= count then
+                    if cursor > at + columns - column then
+                        at = at + columns - column
+                    else
+                        break
+                    fi
+                fi
+
+                row.continues = true
+            od
+
+            starts
+        si
+    si
+si

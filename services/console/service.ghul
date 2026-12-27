@@ -227,6 +227,20 @@ namespace Terminals is
             _flush()
         si
 
+        /// Changes the size of the text on the screen. The line that is being typed is written again after that, unless a process
+        /// has the keyboard.
+        ///
+        /// - change: changes the size
+        resize(change: () -> void) is
+            if _taken? then
+                change()
+            else
+                _make_way()
+                change()
+                _go_on()
+            fi
+        si
+
         /// Returns the size of the first output that knows its size.
         size() -> Ghul.Result[Size, Error] =>
             if let known = outputs |> find_map(o => o.size) then
@@ -477,11 +491,13 @@ namespace Terminals is
         si
     si
 
-    /// Reads what the user does in a view, until the display ends or the view is closed. This handles the keys that scroll.
+    /// Reads what the user does in a view, until the display ends or the view is closed. This handles the keys that scroll and
+    /// that change the size of the text, and changes to the size of the view.
     ///
+    /// - terminal: the terminal whose text the view shows
     /// - typed: called with each of the other keys
     /// - closing: called when the user asks to close the view
-    read_view(view: Displays.View, screen: SCREEN_OUTPUT, typed: (Displays.Key) -> void, closing: () -> void) -> Future is
+    read_view(view: Displays.View, terminal: SHARED_TERMINAL, screen: SCREEN_OUTPUT, typed: (Displays.Key) -> void, closing: () -> void) -> Future is
         while let inputs: Ghul.Result.OK[LIST[Displays.Input], Error] = await view.inputs() do
             for input in inputs.value do
                 if let down: Displays.Input.KEY_DOWN = input then
@@ -489,10 +505,14 @@ namespace Terminals is
 
                     if back != 0 then
                         screen.scroll(back)
+                    elif let step = zooms(down.key) then
+                        screen.zoom(step, change => terminal.resize(change))
                     else
                         screen.show_end()
                         typed(down.key)
                     fi
+                elif let resized: Displays.Input.RESIZED = input then
+                    await screen.resize(Displays.Size(resized.width, resized.height), change => terminal.resize(change))
                 elif isa Displays.Input.CLOSE(input) then
                     closing()
                 fi
