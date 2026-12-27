@@ -103,9 +103,18 @@ A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `b
 kernel after that many seconds. If the PC has more than 8 GB of memory, the kernel also keeps a log there, of its own text and what programs
 print. You can read the log from Linux after the restart, as `kept-log.sh` explains.
 
+On a real PC that has a screen, the system doesn't use the serial port. If you connect to that port from another computer, set `SERIAL_PORT=1`
+for `build.sh`.
+
 To use a USB keyboard and mouse, add `usb` to `SERVICES`. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
 
 To start a real PC from a USB stick, `release/pack.sh` and `release/pc.sh` make an archive with the kernel and a README that says how.
+
+On a PC with Intel HD Graphics 6000, the kernel can use more pixels than the firmware does. If the monitor lists 3840 by 2160 pixels at 30 Hz, the
+kernel uses that size, or else 1920 by 1080 at 60 Hz. If you then don't see a picture, restart the PC and press Escape when the kernel asks, within 3
+seconds. The screen then keeps the firmware's size until the next restart. On other machines, the kernel always uses a size that the firmware has.
+
+If the screen is at least 2560 pixels wide, the system shows each program's window at twice its size.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
 

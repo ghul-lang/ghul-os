@@ -1,0 +1,107 @@
+// Tests the text for a port that is slower than what is written to it.
+namespace SlowPortTests is
+    use default
+    use Terminals.SLOW_PORT
+
+    // A port that takes a few bytes at a time.
+    class PORT(most: int) is
+        text: LIST[ubyte]
+        room: int public
+        is_gone: bool public
+        waiting: (() -> void)?
+        slow: SLOW_PORT
+
+        init(..) is
+            text = LIST[ubyte]()
+            slow = SLOW_PORT(most, (address, length) => _take(address, length), next is waiting = next si)
+        si
+
+        _take(address: word, length: word) -> word is
+            if is_gone then
+                return -1w
+            fi
+
+            let count = min(room, int(length))
+
+            for i in 0..count do text.add(Ghul.Interop.read[ubyte](address, i)) od
+            room = room - count
+            return word(count)
+        si
+
+        put(line: string) is
+            let bytes = GridTests.bytes(line)
+            let address = SystemCalls.take_memory(word(bytes.count))
+
+            for (i, value) in bytes |> index() do Ghul.Interop.write(address, i, value) od
+            slow.put(address, bytes.count)
+            SystemCalls.give_back_memory(address, word(bytes.count))
+        si
+
+        // Gives the port room for more bytes, and lets the time pass.
+        pass(more: int) is
+            room = more
+
+            if let next = waiting then
+                waiting = null
+                next()
+            fi
+        si
+
+        shown: string => Text.Encoding.utf8.get_string(text |> ARRAY())
+    si
+
+    run(check: (string, string, string) -> void) is
+        let fast = PORT(100)
+
+        fast.room = 1000
+        fast.put("one ")
+        fast.put("two")
+        check("slow port: a fast one", "{fast.shown}, {fast.waiting?}", "one two, false")
+
+        let slow = PORT(100)
+
+        slow.room = 2
+        slow.put("one ")
+        slow.put("two")
+        check("slow port: what it takes at once", "{slow.shown}, {slow.waiting?}", "on, true")
+        slow.pass(3)
+        check("slow port: a little later", "{slow.shown}, {slow.waiting?}", "one t, true")
+        slow.pass(3)
+        check("slow port: the rest", "{slow.shown}, {slow.waiting?}", "one two, false")
+
+        let full = PORT(100)
+
+        for _ in 0..20 do full.put("0123456789") od
+        for _ in 0..10 do full.pass(50) od
+        full.put("end")
+        full.pass(50)
+        check("slow port: too much", full.shown, "01234567890123456789012345678901234567890123456789{SLOW_PORT.LEFT_OUT}end")
+
+        let gone = PORT(100)
+
+        gone.put("one")
+        gone.is_gone = true
+        gone.pass(0)
+        gone.put("two")
+        check("slow port: one that is gone", "{gone.shown}, {gone.waiting?}", ", false")
+
+        // Whatever the port takes and when, it gets everything in order.
+        for seed in 0..100 do
+            let random = Ghul.Random(seed)
+            let port = PORT(200)
+            let wanted = LIST[string]()
+
+            for i in 0..200 do
+                port.room = random.next(12)
+                let line = "{i}, "
+                wanted.add(line)
+                port.put(line)
+                if random.next(3) == 0 then port.pass(random.next(40)) fi
+                if i % 10 == 9 then port.pass(300) fi
+            od
+
+            port.pass(1000)
+            assert port.shown =~ (wanted |> string()) else "seed {seed}: {port.shown}"
+        od
+    si
+si

@@ -62,6 +62,31 @@ machine_time_limit:
     mov     $TIME_LIMIT * 1000, %eax
     ret
 
+# int machine_uses_serial_port(): returns 1 if the processor says that it is virtual, or if the kernel is built to use a
+# real PC's serial port. Otherwise, it returns 0.
+.globl machine_uses_serial_port
+machine_uses_serial_port:
+    mov     %rbx, %r8
+    mov     $1, %eax
+    xor     %ecx, %ecx
+    cpuid
+    mov     %r8, %rbx
+    mov     %ecx, %eax
+    shr     $31, %eax
+    or      $SERIAL_PORT, %eax
+    ret
+
+# int machine_screen_width() and machine_screen_height(): return the size that the kernel is built to ask for, or 0.
+.globl machine_screen_width
+machine_screen_width:
+    mov     $SCREEN_WIDTH, %eax
+    ret
+
+.globl machine_screen_height
+machine_screen_height:
+    mov     $SCREEN_HEIGHT, %eax
+    ret
+
 # word processor_id(leaf, register): runs cpuid, and returns eax, ebx, ecx or edx for a register of 0, 1, 2 or 3.
 .globl processor_id
 processor_id:
@@ -134,6 +159,19 @@ port_out_long:
     mov     %edi, %edx
     mov     %esi, %eax
     outl    %eax, %dx
+    ret
+
+.globl port_out_word
+port_out_word:
+    mov     %edi, %edx
+    mov     %esi, %eax
+    outw    %ax, %dx
+    ret
+
+# machine_flush(): writes everything that is in the caches to memory.
+.globl machine_flush
+machine_flush:
+    wbinvd
     ret
 
 .globl port_in_long

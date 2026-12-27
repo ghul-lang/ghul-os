@@ -1,0 +1,290 @@
+// Changes the size of the screen on a pretend graphics card, which checks the order of the changes.
+use default
+use Machine.X86_64.Intel
+
+let problems mut = 0
+
+check(is_right: bool, what: string) is
+    if !is_right then
+        write_line("wrong: {what}")
+        problems = problems + 1
+    fi
+si
+
+/// A graphics card that keeps what is written to it, and says when something is changed while it is in use.
+///
+/// - pipe_sticks: whether the pipe never stops
+/// - output_sticks: whether the output never says that it has stopped
+/// - dead_clock: a clock that the pipe doesn't count frames with, or 0
+class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
+    values: Collections.MAP[int, word]
+    broken: LIST[string]
+    said: LIST[string]
+    waited: int
+    _frames: word
+
+    /// The monitor's bytes, or null if nothing answers, and how many times it gives a wrong byte first.
+    monitor: ubyte[]? public
+    mistakes: int public
+
+    // Which byte of the monitor's is next, how many are left, and whether the monitor hasn't answered.
+    _next: int
+    _left: int
+    _is_refused: bool
+
+    init(..) is
+        values = Collections.MAP[int, word]()
+        broken = LIST[string]()
+        said = LIST[string]()
+
+        // What the firmware of the PC sets, for 1600 by 1200 pixels.
+        for (at, value) in [
+            (at = PLL, value = 0xB012_040Fw), (at = OUTPUT_CLOCK, value = 0x8000_0000w), (at = PIPE_CLOCK, value = 0x6000_0000w),
+            (at = 0x60000, value = 0x086F_063Fw), (at = 0x60004, value = 0x086F_063Fw), (at = 0x60008, value = 0x073F_067Fw),
+            (at = 0x6000C, value = 0x04E1_04AFw), (at = 0x60010, value = 0x04E1_04AFw), (at = 0x60014, value = 0x04B3_04B0w),
+            (at = 0x6001C, value = 0x063F_04AFw), (at = FUNCTION, value = 0xA103_0000w), (at = MESSAGES, value = 0x1000w), (at = CONTROL_MESSAGE, value = 1w),
+            (at = PICTURE_MESSAGE, value = 0xD_0282w), (at = PICTURE_MESSAGE + 4, value = 0x3_006Cw),
+            (at = PIPE, value = 0xC000_0000w), (at = 0x70030, value = 0x10w), (at = PLANE, value = 0x9800_0000w), (at = PLANE_LINE, value = 0x1900w),
+            (at = 0x71008, value = 0x4000_0000w), (at = 0x72008, value = 0x4000_0000w),
+            (at = FITTER_SIZE, value = 0x0640_04B0w), (at = FITTER, value = 0x8080_0000w), (at = OUTPUT, value = ON),
+            (at = 0x45100, value = 0x78_7838w)] do
+            values[at] = value
+        od
+    si
+
+    get(at: int) -> word =>
+        if at == FRAMES then _frames
+        elif at == PROGRESS then
+            if _is_refused then NO_ANSWER elif _left > 0 then HAS_ARRIVED elif get(TRANSFER) & WAITS != 0w then IS_WAITING else 0w fi
+        elif at == ARRIVED then _take()
+        elif values.contains_key(at) then values[at]
+        else 0w
+        fi
+
+    _take() -> word is
+        let result mut = 0w
+
+        for i in 0..4 do
+            result = result | (word(monitor![_next + i]) << (i * 8))
+        od
+
+        if mistakes > 0 then
+            mistakes = mistakes - 1
+            result = result ^ 0x100w
+        fi
+
+        _next = _next + 4
+        _left = _left - 4
+        result
+    si
+
+    _is_on(at: int) -> bool => get(at) & ON != 0w
+
+    _needs(is_right: bool, at: int, what: string) is
+        if !is_right then
+            broken.add("{at:X}: {what}")
+        fi
+    si
+
+    `set(at: int, value: word) is
+        let turns_on = value & ON != 0w
+
+        if at == PLL then
+            _needs(get(OUTPUT_CLOCK) == 0xE000_0000w /\ get(PIPE_CLOCK) == 0w, at, "the clock is in use")
+            _needs(!turns_on \/ !_is_on(PLL), at, "the clock is on")
+        elif at == OUTPUT_CLOCK then
+            _needs(!_is_on(OUTPUT), at, "the output is on")
+            _needs(value == 0xE000_0000w \/ _is_on(PLL), at, "the clock is off")
+        elif at == PIPE_CLOCK then
+            _needs(!_is_on(FUNCTION), at, "the pipe has an output")
+        elif at == FUNCTION then
+            _needs(get(PIPE) & IS_RUNNING == 0w \/ pipe_sticks, at, "the pipe is running")
+            _needs(!turns_on \/ get(PIPE_CLOCK) != 0w, at, "the pipe doesn't have a clock")
+        elif at == PIPE then
+            _needs(turns_on == false \/ _is_on(FUNCTION), at, "the pipe doesn't have an output")
+            _needs(turns_on \/ !_is_on(PLANE), at, "the plane is on")
+        elif at == OUTPUT then
+            _needs(turns_on == false \/ get(PIPE) & IS_RUNNING != 0w, at, "the pipe isn't running")
+        elif at == PLANE then
+            _needs(!turns_on \/ _is_on(OUTPUT), at, "the output is off")
+        elif at == TRANSFER then
+            if value & READS != 0w then
+                _needs(get(WIRES) == 4w /\ value & 0xFEw == 0xA0w, at, "another output or address")
+                _next = int((value >> 8) & 0xFFw)
+                _left = if monitor? then int((value >> 16) & 0x1FFw) else 0 fi
+                _is_refused = !monitor?
+            elif value & CLEARS_ERROR != 0w then
+                _is_refused = false
+                _left = 0
+            fi
+        elif TIMINGS |> any(t => t == at) \/ (at >= MESSAGES /\ at < 0x60300) then
+            _needs(!_is_on(FUNCTION), at, "the pipe has an output")
+        fi
+
+        values[at] = value
+
+        if at == PIPE then
+            values[at] = value & \IS_RUNNING | (if turns_on \/ pipe_sticks then IS_RUNNING else 0w fi)
+        elif at == OUTPUT then
+            values[at] = value & \HAS_STOPPED | (if turns_on \/ output_sticks then 0w else HAS_STOPPED fi)
+        fi
+    si
+
+    wait(microseconds: int) is
+        waited = waited + microseconds
+
+        if _is_on(PIPE) /\ _is_on(PLL) /\ _is_on(OUTPUT) /\ get(PLL) != dead_clock then
+            _frames = _frames + 1w
+        fi
+    si
+
+    say(text: string) is said.add(text) si
+si
+
+// Returns the registers that differ from what a size has, apart from the address of the picture.
+differences(card: PRETEND, mode: MODE) -> string =>
+    card.values |> filter(v => v.key != PLANE_ADDRESS /\ v.key < 0x71000 /\ v.value & \IS_RUNNING != mode.get(v.key) & \IS_RUNNING) |> map(v => "{v.key:X}") |> join(" ")
+
+changes() is
+    let card = PRETEND(false, false, 0w)
+    let output = OUTPUT_C(card)
+    let first = output.read()
+
+    check(output.problem() == null, "the PC's own settings are refused")
+    check(first.width == 1600 /\ first.height == 1200 /\ first.line == 6400, "the first size is {first.width} by {first.height}")
+
+    for mode in [LARGE, MEDIUM, first] do
+        check(output.change(mode, 0x200_0000w), "{mode.width} doesn't work")
+        check(differences(card, mode) =~ "", "{mode.width} differs at {differences(card, mode)}")
+        check(card.get(PLANE_ADDRESS) == 0x200_0000w, "{mode.width} has another picture")
+        check(output.problem() == null, "{mode.width} can't be changed again")
+    od
+
+    check(card.broken.count == 0, card.broken |> join("; "))
+si
+
+// The numbers of a size have to agree with each other, and with how often it is shown.
+sizes() is
+    for (mode, rate) in [(LARGE, 30.0), (MEDIUM, 60.0)] do
+        let across = mode.get(0x60000)
+        let down = mode.get(0x6000C)
+        let clock = mode.get(PLL)
+
+        // Twice 2700 MHz, times one number, and divided by two others. The output uses a tenth of that.
+        let hertz = 2.7e9 * 2.0 * double((clock >> 16) & 0xFFw) / 10.0 / double((clock >> 8) & 0x3Fw) / double(clock & 0xFFw)
+        let shown = hertz / double((across >> 16) + 1w) / double((down >> 16) + 1w)
+
+        check(int(across & 0xFFFFw) + 1 == mode.width /\ int(down & 0xFFFFw) + 1 == mode.height, "the timings of {mode.width}")
+        check(mode.get(0x6001C) == (word(mode.width - 1) << 16) | word(mode.height - 1), "the picture of {mode.width}")
+        check(shown > rate - 0.01 /\ shown < rate + 0.01, "{mode.width} is shown {shown} times a second")
+    od
+si
+
+stuck() is
+    for card in [PRETEND(true, false, 0w), PRETEND(false, true, 0w)] do
+        let output = OUTPUT_C(card)
+        let first = output.read()
+
+        check(!output.change(LARGE, 0x200_0000w), "a part that didn't stop isn't reported")
+        check(card.said |> any(s => s.ends_with("in time")), "a part that didn't stop isn't in the log")
+        check(card.waited < 500_000, "it waited for {card.waited} microseconds")
+        output.change(first, 0w)
+        check(differences(card, first) =~ "", "going back differs at {differences(card, first)}")
+    od
+si
+
+refusals() is
+    for (at, value) in [(PLL, 0w), (OUTPUT_CLOCK, 0xA000_0000w), (PIPE_CLOCK, 0x4000_0000w), (FUNCTION, 0x9103_0000w), (PIPE, 0w), (OUTPUT, 0w), (PLANE, 0w), (0x71008, ON)] do
+        let card = PRETEND(false, false, 0w)
+
+        card.values[at] = value
+        check(OUTPUT_C(card).problem()?, "{at:X} with {value:X} isn't refused")
+    od
+si
+
+// What a monitor says, with this data in the second part. There isn't one if the data is empty.
+monitor(data: int[]) -> ubyte[] is
+    let first = [0, 255, 255, 255, 255, 255, 255, 0] ++ repeat(0, 118) ++ [if data.count > 0 then 1 else 0 fi]
+    let parts = LIST[int](first)
+
+    parts.add((256 - (first |> sum()) % 256) % 256)
+
+    if data.count > 0 then
+        let second = [2, 3, data.count + 4, 0] ++ data ++ repeat(0, 123 - data.count) |> LIST()
+
+        parts.add_range(second)
+        parts.add((256 - (second |> sum()) % 256) % 256)
+    fi
+
+    parts |> map(n => ubyte(n)) |> ARRAY()
+si
+
+monitors() is
+    // Which data gives which widths. The first byte of each piece of data has its kind and length.
+    for (data, widths) in [
+        ([0x43, 95, 16, 4], "3840 1920"),
+        ([0x42, 4, 0x90], "1920"),
+        ([0x41, 95], "3840"),
+        ([0x42, 97, 4], ""),
+        ([0x23, 95, 16, 95], ""),
+        ([0x41, 16, 0x6D, 3, 12, 0, 0x10, 0, 0x38, 0x44, 0x20, 0, 0x60, 1, 2, 3], "3840 1920"),
+        ([0x6F, 3, 12, 0, 0x10, 0, 0x38, 0x44, 0xA0, 1, 1, 0, 0x20, 1, 0, 0], "3840"),
+        ([0x6A, 3, 12, 0, 0x10, 0, 0x38, 0x44, 0x20, 0, 0x20], ""),
+        ([0x65, 3, 12, 0, 0x10, 0], ""),
+        ([0x6D, 4, 12, 0, 0x10, 0, 0x38, 0x44, 0x20, 0, 0x60, 1, 2, 3], ""),
+        ([0x5F, 95, 16], ""),
+        ([], "")] do
+        let card = PRETEND(false, false, 0w)
+
+        card.monitor = monitor(data)
+
+        if let found = read_monitor(card) then
+            let answer = sizes_for(found, int.max_value) |> map(m => m.width) |> join(" ")
+
+            check(answer =~ widths, "{data} gives '{answer}'")
+            check(!(sizes_for(found, 1920) |> any(m => m.width > 1920)), "{data} is wider than it can be")
+        else
+            check(false, "{data} can't be read")
+        fi
+
+        check(card.broken.count == 0 /\ card.get(WIRES) == 0w, "reading {data}: {card.broken |> join("; ")}")
+    od
+
+    // It asks again after a mistake, but not forever, and gives up if nothing answers.
+    for (mistakes, is_there, is_read) in [(1, true, true), (1000, true, false), (0, false, false)] do
+        let card = PRETEND(false, false, 0w)
+
+        card.mistakes = mistakes
+        card.monitor = if is_there then monitor([0x41, 95]) else null fi
+        check(read_monitor(card)? == is_read, "a monitor with {mistakes} mistakes")
+        check(card.waited < 500_000, "it waited for {card.waited} microseconds for the monitor")
+        check(card.get(WIRES) == 0w, "the wires are still in use")
+    od
+si
+
+// If a size doesn't work, the next one is used, and then the firmware's can be set again.
+choices() is
+    let modes = [LARGE, MEDIUM] |> LIST()
+    let card = PRETEND(false, false, LARGE.get(PLL))
+    let output = OUTPUT_C(card)
+
+    check((output.change_to_first(modes, 0x200_0000w)?.width ?? 0) == 1920, "the second size isn't used")
+    check(differences(card, MEDIUM) =~ "", "the second size differs at {differences(card, MEDIUM)}")
+
+    let other = PRETEND(false, false, LARGE.get(PLL))
+    let first = OUTPUT_C(other).read()
+
+    check(OUTPUT_C(other).change_to_first([LARGE] |> LIST(), 0x200_0000w) == null, "a size that doesn't work is used")
+    check(OUTPUT_C(other).change(first, 0w) /\ differences(other, first) =~ "", "the first size doesn't come back")
+    check(card.broken.count == 0 /\ other.broken.count == 0, "{card.broken} {other.broken}")
+si
+
+changes()
+sizes()
+monitors()
+choices()
+stuck()
+refusals()
+write_line(if problems == 0 then "passed" else "{problems} problems" fi)
+
+if problems > 0 then exit(1) fi

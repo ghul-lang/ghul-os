@@ -1,0 +1,185 @@
+// The Intel graphics card that `Intel` can set the size of the screen on, and the memory for the larger pictures.
+namespace Machine.X86_64.Intel is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// Writes everything that is in the processor's caches to memory.
+    @extern("", "machine_flush")
+    _flush()
+
+    /// The card's registers.
+    ///
+    /// - registers: the address that the kernel uses them at
+    class REGISTERS(registers: word): Card is
+        get(at: int) -> word => word(read[uint](registers + word(at), 0))
+        `set(at: int, value: word) is write(registers + word(at), 0, uint(value & 0xFFFF_FFFFw)) si
+
+        wait(microseconds: int) is
+            let end = Clock.microseconds + word(microseconds)
+
+            Watchdog.again()
+
+            while Clock.microseconds < end do
+            od
+        si
+
+        // The text is in memory before the change is made, so that the log has it even if the processor stops there.
+        say(text: string) is
+            Console.write_line("screen: {text}")
+            _flush()
+        si
+    si
+
+    /// The card, and a second picture beside the firmware's.
+    ///
+    /// - aperture: the physical address of a window on the memory that the card's own addresses are for
+    class OWN_SCREEN(card: REGISTERS, aperture: word) is
+        // Where the card's table of pages is, the register that makes the card read it again, and the kind of card.
+        TABLE: int static => 0x80_0000
+        READ_AGAIN: int static => 0x10_1008
+        KIND: word static => 0x1626_8086w
+
+        // The card's own address of the second picture. The firmware's is at 0. The pages after a picture are also
+        // read, so they repeat its last one.
+        SECOND: word static => 0x200_0000w
+        SPARE_PAGES: int static => 256
+
+        output: OUTPUT_C
+        first: MODE
+
+        init(..) is
+            output = OUTPUT_C(card)
+            first = output.read()
+        si
+
+        /// The physical address of the second picture, for the processor to draw at.
+        second: word => aperture + SECOND
+
+        /// Gives the second picture its memory, and returns whether there was enough. The picture is black.
+        take_memory(length: word) -> bool is
+            let memory = Memory.take_run(length)
+
+            if memory == 0w then
+                return false
+            fi
+
+            clear(memory, length)
+
+            // From now on, only the card's window is used for this memory. If some of it stayed in the caches, it could be
+            // written over the picture later.
+            _flush()
+
+            let pages = int((length + Memory.PAGE - 1w) / Memory.PAGE)
+
+            for i in 0..pages + SPARE_PAGES do
+                let page = if i < pages then i else pages - 1 fi
+                let entry = TABLE + (int(SECOND / Memory.PAGE) + i) * 8
+                let value = (memory + word(page) * Memory.PAGE) | 1w
+
+                card.`set(entry + 4, value >> 32)
+                card.`set(entry, value)
+            od
+
+            card.`set(READ_AGAIN, 1w)
+            true
+        si
+    si
+
+    // Where the card is on the PCI bus.
+    PLACE: word => 0x8000_1000w
+
+    // Where the kernel maps the card's registers.
+    CARD_PAGES: word => DEVICE_PAGES + 0x4000_0000w
+    CARD_LENGTH: word => 0x100_0000w
+
+    /// Returns the card, or null if the machine doesn't have this card or uses it in another way.
+    find_own(tables: PageTables) -> OWN_SCREEN? is
+        let device = PCI_DEVICE(PLACE, tables)
+
+        if device.kind != OWN_SCREEN.KIND then
+            return null
+        fi
+
+        let aperture = device.config(0x18) & 0xFFFF_FFF0w | (device.config(0x1C) << 32)
+
+        tables.map(CARD_PAGES, device.config(0x10) & 0xFFFF_FFF0w | (device.config(0x14) << 32), CARD_LENGTH, Access.DEVICE)
+
+        let card = REGISTERS(CARD_PAGES)
+        let result = OWN_SCREEN(card, aperture)
+
+        if let why = result.output.problem() then
+            card.say("not changed: {why}")
+            return null
+        elif Firmware.screen != aperture \/ card.get(PLANE_ADDRESS) != 0w then
+            card.say("not changed: the firmware's picture is at another address")
+            return null
+        elif result.first.width != Firmware.screen_width \/ result.first.height != Firmware.screen_height \/ result.first.line != Firmware.screen_line then
+            card.say("not changed: the card has another size than the firmware says")
+            return null
+        fi
+
+        result
+    si
+
+    /// Gives the screen the largest size that the monitor lists and this can set, if the machine has this card. The kernel
+    /// then shows its text at that size. If that doesn't work, the screen keeps the firmware's size.
+    ///
+    /// - most_width: the width that the size can't be over
+    set_own_size(tables: PageTables, most_width: int) is
+        let own = find_own(tables)
+
+        if !own? then
+            return
+        fi
+
+        let monitor = read_monitor(own.card)
+
+        if !monitor? then
+            own.card.say("not changed: the monitor didn't answer")
+            return
+        fi
+
+        let modes = sizes_for(monitor, most_width)
+
+        if modes.count == 0 \/ modes[0].width <= own.first.width then
+            own.card.say("not changed: the monitor doesn't list a larger size that the kernel can set")
+            return
+        fi
+
+        let length = word(modes[0].line) * word(modes[0].height)
+
+        if !own.take_memory(length) then
+            own.card.say("not changed: there isn't enough memory")
+            return
+        fi
+
+        if !Watchdog.start(tables) then
+            own.card.say("the PC can't restart by itself if this hangs")
+        fi
+
+        if let mode = own.output.change_to_first(modes, OWN_SCREEN.SECOND) then
+            KernelText.hide()
+            Firmware.set_screen(own.second, length, mode.width, mode.height, mode.line)
+            Screen.map(tables)
+            KernelText.open()
+            own.card.say("{mode.width} by {mode.height} pixels")
+        elif !own.output.change(own.first, 0w) then
+            own.card.say("the firmware's size didn't come back")
+            Watchdog.stop()
+            Machine.stop(5)
+        fi
+
+        Watchdog.stop()
+    si
+si
+
+namespace Machine is
+    /// Whether the kernel might be able to change the size of the screen itself. This can be used before the kernel can allocate.
+    has_own_sizes() -> bool => X86_64.kind_at(X86_64.Intel.PLACE) == X86_64.Intel.OWN_SCREEN.KIND
+
+    /// Gives the screen the monitor's own size, on a machine where the firmware can't and the kernel can. Call this when the clock
+    /// runs, and before a process uses the screen.
+    ///
+    /// - most_width: the width that the size can't be over
+    set_own_size(tables: PageTables, most_width: int) is X86_64.Intel.set_own_size(tables, most_width) si
+si

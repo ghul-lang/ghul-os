@@ -22,6 +22,7 @@
 # - fonts: the fonts for the screen, on Linux
 # - files: the disk and file services. The machine starts twice with the same disk, which is then checked on Linux
 # - starts: programs start others from a file
+# - intel-screen: how the kernel changes the size of the screen, with a pretend graphics card. This runs on Linux
 # - shares: programs share memory, and what happens to it when each one ends
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
@@ -33,6 +34,7 @@
 # - shown: the console on the screen. Pictures of the screen are compared with the checksums of ones that were right
 # - windows: a program with ghul-gui's widgets in a window
 # - two-windows: moves, covers and closes the windows of a program that has two
+# - large-screen: the same on a screen of 3840 by 2160 pixels, where text, windows and the pointer are larger
 # - pictures: pictures among the text on the console
 # - system: the whole system. The kernel starts only the first program
 # - saved: the files on a second disk, after the machine is turned off while a program writes them
@@ -160,12 +162,12 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= additions=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= size= additions= port= port_is_used=0
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen ]]; then
         mkdir -p "$out"
-        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
+        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
             return 1
         fi
@@ -243,6 +245,9 @@ check() {
                  mapfile -t expected < "$here/tests/windows/expected" ;;
         two-windows) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/two-windows"; type="$here/tests/two-windows/typed"
                  mapfile -t expected < "$here/tests/two-windows/expected" ;;
+        large-screen) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/two-windows"; type="$here/tests/large-screen/typed"
+                 size=3840x2160; memory=512
+                 mapfile -t expected < "$here/tests/two-windows/expected" ;;
         pictures) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/pictures"; type="$here/tests/pictures/typed"
                  mapfile -t expected < "$here/tests/pictures/expected" ;;
         additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
@@ -273,8 +278,9 @@ check() {
                  mapfile -t expected < "$here/tests/pc/expected-usb" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;
-        keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; expected=('keys: 1E, status *' 'keys: 9E, status *') ;;
-        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=20
+        keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; port=1; port_is_used=1
+                 expected=('keys: 1E, status *' 'keys: 9E, status *') ;;
+        pc-fault) file="$here/tests/stops/executed-data"; pc=1; type="$here/tests/pc/typed-fault"; memory=9216; restart=20; port=1
                  mapfile -t expected < <(cat "$here/tests/pc/expected-fault"; sed -n 's|^// expect: ||p' "$file"/*.ghul) ;;
         calls)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=512
                  run="$here/tests/calls/asker"
@@ -295,7 +301,7 @@ check() {
         return 1
     fi
 
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" SERIAL_PORT="$port_is_used" SCREEN_SIZE="$size" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
@@ -346,7 +352,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
@@ -396,6 +402,11 @@ check() {
         return 1
     fi
 
+    if [[ -n "$port" && "$(grep -c '^starting: the kernel' "$out/port")" != "$port_is_used" ]]; then
+        echo "failed: $name: the kernel's text is on a serial port that it shouldn't use, or isn't on one that it should"
+        return 1
+    fi
+
     if [[ "$name" == usb ]] && cmp -s "$out/before.ppm" "$out/after.ppm"; then
         echo "failed: $name: the pointer doesn't move when nothing else is drawn"
         return 1
@@ -422,7 +433,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows large-screen pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

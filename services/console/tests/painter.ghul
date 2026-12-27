@@ -1,0 +1,123 @@
+// Tests the painter. Whatever was drawn before, the screen has to show the same as one that was drawn all at once.
+namespace PainterTests is
+    use default
+    use Fonts.FONT
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Terminals.GRID
+    use Terminals.PAINTER
+
+    // A picture where every pixel is different.
+    class PIXELS(width: int, height: int): Terminals.Image is
+        width: int
+        height: int
+        _address: word
+
+        init(..) is
+            _address = SystemCalls.take_memory(word(width * height * 4))
+
+            for i in 0..width * height do
+                write(_address, i * 4, uint(i * 7919 + 1))
+            od
+        si
+
+        line(y: int) -> word => _address + word(y * width * 4)
+    si
+
+    run(check: (string, string, string) -> void) is
+        let bytes = IO.File.read_all_bytes("fonts/fira-code-8x16.font")
+        let font = FONT(bytes)
+        let address = SystemCalls.take_memory(word(bytes.count))
+
+        for (i, value) in bytes |> index() do
+            write(address, i, value)
+        od
+
+        check("painter: the area of a scroll", scrolls(font, address), "0 0 160 64")
+        for seed in 0..60 do anything(font, address, seed) od
+    si
+
+    screen(columns: int, rows: int, font: FONT) -> Machine.Screen is
+        let width = columns * font.width, height = rows * font.height
+
+        return Machine.Screen(SystemCalls.take_memory(word(width * height * 4)), width, height, width * 4, false)
+    si
+
+    close(screen: Machine.Screen) is
+        SystemCalls.give_back_memory(screen.address, word(screen.line * screen.height))
+    si
+
+    // Scrolls four rows of text up by one. The painter reports the area of all the rows, as they are all different.
+    scrolls(font: FONT, address: word) -> string is
+        let shown = screen(20, 4, font)
+        let grid = GRID(20, 4)
+        let painter = PAINTER(shown, font, address)
+
+        grid.put(GridTests.bytes("aaaaaaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbbbbbb\ncccccccccccccccccccc\ndddddddddddddddddddd"))
+        painter.paint(grid)
+        grid.put(GridTests.bytes("\neeeeeeeeeeeeeeeeeeee"))
+
+        let area = painter.paint(grid)!
+
+        compare(shown, grid, font, address, "scrolling")
+        close(shown)
+        return "{area.x} {area.y} {area.width} {area.height}"
+    si
+
+    // Checks that a screen shows what a new painter draws for the grid.
+    compare(shown: Machine.Screen, grid: GRID, font: FONT, address: word, what: string) is
+        let wanted = screen(shown.width / font.width, shown.height / font.height, font)
+
+        PAINTER(wanted, font, address).paint(grid)
+
+        for i in 0..shown.width * shown.height do
+            assert read[uint](shown.address, i * 4) == read[uint](wanted.address, i * 4) else "{what}: {i % shown.width} {i / shown.width}"
+        od
+
+        close(wanted)
+    si
+
+    // Writes random text, scrolls, and draws from time to time.
+    anything(font: FONT, address: word, seed: int) is
+        let random = Ghul.Random(seed)
+        let columns = 4 + random.next(12), rows = 2 + random.next(6)
+        let shown = screen(columns, rows, font)
+        let grid = GRID(columns, rows)
+        let painter = PAINTER(shown, font, address)
+        let picture = PIXELS(20, 40)
+        let parts = ["a", "bc", "|> ", "->", "界", "\n", "\n", "one\n", "two three\n", "\u001b[31m", "\u001b[m", "\u001b[H", "\u001b[K", "\u001b[2J", "\u001b[?1049h", "\u001b[?1049l", "\u001b[?25l", "\u001b[?25h", "\u001b[?9101h", "\u001b[?9101l"]
+
+        for step in 0..60 do
+            for _ in 0..random.next(8) do
+                grid.put(GridTests.bytes(parts[random.next(parts.count)]))
+            od
+
+            if random.next(12) == 0 then grid.put(picture, painter.rows_for(picture)) fi
+            if random.next(6) == 0 then grid.scroll(random.next(7) - 3) fi
+
+            painter.paint(grid)
+            compare(shown, grid, font, address, "seed {seed}, step {step}")
+        od
+
+        close(shown)
+    si
+si
+
+// What the painter needs from the system.
+namespace Memory is
+    PAGE: word => 0x1000w
+si
+
+namespace SystemCalls is
+    @extern("c", "calloc")
+    _calloc(count: word, length: word) -> word
+
+    @extern("c", "free")
+    _free(address: word)
+
+    take_memory(length: word) -> word => _calloc(1w, length)
+    give_back_memory(address: word, length: word) is _free(address) si
+
+    // Only for a process that was given the screen.
+    map_screen(handle: word, about: word) -> word => 0w
+si

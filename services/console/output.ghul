@@ -24,7 +24,8 @@ namespace Terminals is
     // Written once, after the first picture.
     NO_SCREEN: string => "There isn't a screen to show pictures on. In QEMU, start the system with SCREEN=gtk to see them in a window.\n"
 
-    /// Shows the console's text on the serial port.
+    /// Shows the console's text on the serial port. If there is a screen too, this never waits for the port, because the screen
+    /// would then have to wait too.
     ///
     /// - device: the handle for the serial port
     /// - has_screen: whether there is a screen too. If there isn't, the text after the first picture says how to get one
@@ -34,7 +35,16 @@ namespace Terminals is
         _count: int
         _says_how: bool
 
+        // The most bytes that can wait for the port.
+        MOST: int static => 0x1_0000
+
+        _slow: SLOW_PORT?
+
         init(..) is
+            if has_screen then
+                _slow = SLOW_PORT(MOST, (address, length) => SystemCalls.put_bytes(device, address, length), next is Concurrency.detach(_later(next)) si)
+            fi
+
             _says_how = !has_screen
             _page = SystemCalls.take_memory(Memory.PAGE)
         si
@@ -72,8 +82,18 @@ namespace Terminals is
         si
 
         flush() is
-            Console.put_bytes(device, _page, word(_count))
+            if let slow = _slow then
+                slow.put(_page, _count)
+            else
+                Console.put_bytes(device, _page, word(_count))
+            fi
+
             _count = 0
+        si
+
+        _later(next: () -> void) -> Concurrency.Future is
+            await Concurrency.sleep(1)
+            next()
         si
     si
 si

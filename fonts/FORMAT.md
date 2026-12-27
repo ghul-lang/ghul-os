@@ -12,7 +12,7 @@ copy a font, or something that has one in it, include `OFL.txt`. Fira Code's aut
 | 10x20 | 1600 |
 | 12x24 | 1920 |
 | 16x32 | 2560 |
-| 24x48 | 3840 |
+| 20x40 | 3200 |
 
 The characters are Latin, Greek, Cyrillic, punctuation, arrows, mathematics, boxes and shapes. Fira Code doesn't have ∘ ⊕ ⊗ ⊙ and ⋅, so
 `make.sh` draws those itself.

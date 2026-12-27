@@ -4,34 +4,52 @@ namespace Displays is
     use default
     use IO.KeyCode
 
-    /// The height of a window's title bar, and the width of the border on its other sides, in pixels.
+    /// The height of a window's title bar, and the width of the border on its other sides, in pixels. On a large screen
+    /// they are twice that.
     TITLE: int => 24
     BORDER: int => 1
 
     /// A window, or the background.
     ///
+    /// - size: how large its picture is on the screen
     /// - is_background: whether it fills the screen behind the windows, without a frame
     /// - pixels: the address of its picture
+    /// - scale: how many times larger than usual its frame is, and how many pixels of the screen each pixel of its picture is
+    ///   wide and high. The background's pixels aren't larger
     /// - put: called with what the user does in it
-    class WINDOW(title: string, size: Size, is_background: bool, pixels: word, put: (Input) -> void) is
+    class WINDOW(title: string, size: Size, is_background: bool, pixels: word, scale: int, put: (Input) -> void) is
         /// Where the top left corner of its picture is on the screen.
         x: int public
         y: int public
 
+        /// The height of its title bar, and the width of its border.
+        title_height: int => TITLE * scale
+        border: int => BORDER * scale
+
+        /// How many pixels of the screen each pixel of its picture is wide and high.
+        zoom: int => if is_background then 1 else scale fi
+
         /// How many bytes there are from the start of one line of its picture to the next.
-        line: int => size.width * 4
+        line: int => size.width / zoom * 4
+
+        /// Returns which pixel of its picture is at a place on the screen, which can be outside the picture.
+        pixel_x(at: int) -> int => _pixel(at - x)
+        pixel_y(at: int) -> int => _pixel(at - y)
+
+        // Rounds down, for numbers below 0 too.
+        _pixel(distance: int) -> int => if distance >= 0 then distance / zoom else (distance - zoom + 1) / zoom fi
 
         /// Where its picture is on the screen.
         inside: Area => Area(x, y, size.width, size.height)
 
         /// Where the window is on the screen, with its frame.
-        outside: Area => if is_background then inside else Area(x - BORDER, y - TITLE, size.width + BORDER * 2, size.height + TITLE + BORDER) fi
+        outside: Area => if is_background then inside else Area(x - border, y - title_height, size.width + border * 2, size.height + title_height + border) fi
 
         /// Where its title bar is. This is empty for the background.
-        title_bar: Area => if is_background then Area(0, 0, 0, 0) else Area(x - BORDER, y - TITLE, size.width + BORDER * 2, TITLE) fi
+        title_bar: Area => if is_background then Area(0, 0, 0, 0) else Area(x - border, y - title_height, size.width + border * 2, title_height) fi
 
         /// Where the button that closes it is, at the right end of the title bar. This is empty for the background.
-        close_button: Area => overlap(title_bar, Area(x + size.width + BORDER - TITLE, y - TITLE, TITLE, TITLE))
+        close_button: Area => overlap(title_bar, Area(x + size.width + border - title_height, y - title_height, title_height, title_height))
     si
 
     /// What is at a place on the screen.
@@ -116,8 +134,8 @@ namespace Displays is
 
             // The windows start from the middle of the screen. If one is too large for that, its title bar is still on
             // the screen.
-            window.x = max(BORDER, min((screen.width - window.size.width) / 2 + _steps * STEP, screen.width - window.size.width - BORDER))
-            window.y = max(TITLE, min((screen.height - window.size.height) / 2 + _steps * STEP, screen.height - window.size.height - BORDER))
+            window.x = max(window.border, min((screen.width - window.size.width) / 2 + _steps * STEP * window.scale, screen.width - window.size.width - window.border))
+            window.y = max(window.title_height, min((screen.height - window.size.height) / 2 + _steps * STEP * window.scale, screen.height - window.size.height - window.border))
             _steps = (_steps + 1) % STEPS
 
             _opened.add(window)
@@ -288,11 +306,11 @@ namespace Displays is
                 let (window, part) = at(pointer_x, pointer_y)
 
                 if window? /\ part == Part.PICTURE then
-                    window.put(Input.POINTER_MOVE(pointer_x - window.x, pointer_y - window.y))
+                    window.put(Input.POINTER_MOVE(window.pixel_x(pointer_x), window.pixel_y(pointer_y)))
                 fi
             elif let window = _held_in then
                 if _held == Part.PICTURE then
-                    window.put(Input.POINTER_MOVE(pointer_x - window.x, pointer_y - window.y))
+                    window.put(Input.POINTER_MOVE(window.pixel_x(pointer_x), window.pixel_y(pointer_y)))
                 elif _held == Part.TITLE_BAR then
                     _move(window, pointer_x - _held_x, pointer_y - _held_y)
                 fi
@@ -301,8 +319,9 @@ namespace Displays is
 
         // Moves a window, but keeps some of its title bar on the screen.
         _move(window: WINDOW, x: int, y: int) is
-            let new_x = max(LEAST - window.size.width, min(x, screen.width - LEAST))
-            let new_y = max(TITLE, min(y, screen.height))
+            let least = LEAST * window.scale
+            let new_x = max(least - window.size.width, min(x, screen.width - least))
+            let new_y = max(window.title_height, min(y, screen.height))
 
             if new_x != window.x \/ new_y != window.y then
                 changed(window.outside)
@@ -322,7 +341,7 @@ namespace Displays is
                 fi
 
                 if _held == Part.PICTURE /\ _held_in? then
-                    _held_in.put(Input.POINTER_DOWN(pointer_x - _held_in.x, pointer_y - _held_in.y, button))
+                    _held_in.put(Input.POINTER_DOWN(_held_in.pixel_x(pointer_x), _held_in.pixel_y(pointer_y), button))
                 fi
 
                 return
@@ -332,7 +351,7 @@ namespace Displays is
 
             if let window = _held_in then
                 if _held == Part.PICTURE then
-                    window.put(Input.POINTER_UP(pointer_x - window.x, pointer_y - window.y, button))
+                    window.put(Input.POINTER_UP(window.pixel_x(pointer_x), window.pixel_y(pointer_y), button))
                 elif _held == Part.CLOSE_BUTTON /\ _buttons == 0 /\ window.close_button.contains(pointer_x, pointer_y) then
                     window.put(Input.CLOSE)
                 fi

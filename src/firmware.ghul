@@ -8,8 +8,15 @@ namespace Firmware is
     BOOT_SERVICES: int => 96
     GET_MEMORY_MAP: int => 56
     EXIT_BOOT_SERVICES: int => 232
+    STALL: int => 248
     HANDLE_PROTOCOL: int => 152
     LOCATE_HANDLES: int => 312
+
+    // The offset of the firmware's keyboard in the system table, and of the function that reads a key. Then its number for
+    // Escape.
+    CONSOLE_INPUT: int => 48
+    READ_KEY: int => 8
+    ESCAPE: int => 0x17
 
     // What LOCATE_HANDLES looks for: the handles that have a protocol.
     BY_PROTOCOL: word => 2w
@@ -100,6 +107,15 @@ namespace Firmware is
         od
     si
 
+    /// Sets the `screen` properties after the kernel has changed the size itself.
+    set_screen(address: word, length: word, width: int, height: int, line: int) is
+        screen = address
+        screen_length = length
+        screen_width = width
+        screen_height = height
+        screen_line = line
+    si
+
     // Sets the `screen` properties from a graphics protocol, and returns whether the kernel can draw on its screen.
     // `space` is 16 bytes that this can use.
     _use_screen(graphics: word, space: word) -> bool is
@@ -107,7 +123,7 @@ namespace Firmware is
 
         let first_width = read[int](read[word](mode, MODE_ABOUT), ABOUT_WIDTH)
 
-        if first_width > WIDTH \/ first_width < LEAST_WIDTH then
+        if Machine.screen_width() != 0 \/ first_width > WIDTH \/ first_width < LEAST_WIDTH then
             _use_better_mode(graphics, mode, space)
         fi
 
@@ -139,11 +155,15 @@ namespace Firmware is
         true
     si
 
-    // Changes the size of the screen, as WIDTH says. This leaves it as it is if the firmware only has sizes that are
+    // Changes the size of the screen, as WIDTH or the option SCREEN_SIZE of build.sh says. This leaves it as it is if the firmware only has sizes that are
     // narrower than LEAST_WIDTH. The firmware writes the length and address of what it says about each mode in `space`.
     _use_better_mode(graphics: word, mode: word, space: word) is
         let best mut = -1
         let most mut = 0
+        let is_asked = Machine.screen_width() != 0
+        let wanted_width = if is_asked then Machine.screen_width() else WIDTH fi
+        let wanted_height = if is_asked then Machine.screen_height() else HEIGHT fi
+        let most_height = if is_asked then wanted_height else MOST_HEIGHT fi
 
         for number in 0..read[int](mode, MODE_COUNT) do
             if Machine.firmware_call(read[word](graphics, QUERY_MODE), graphics, word(number), space, space + 8w, 0w) == 0w then
@@ -152,8 +172,8 @@ namespace Firmware is
                 let width = read[int](about, ABOUT_WIDTH)
                 let height = read[int](about, ABOUT_HEIGHT)
 
-                if (format == 0 \/ format == 1) /\ width >= LEAST_WIDTH /\ width <= WIDTH /\ height > 0 /\ height <= MOST_HEIGHT then
-                    let pixels = if width == WIDTH /\ height == HEIGHT then int.max_value else width * height fi
+                if (format == 0 \/ format == 1) /\ width >= LEAST_WIDTH /\ width <= wanted_width /\ height > 0 /\ height <= most_height then
+                    let pixels = if width == wanted_width /\ height == wanted_height then int.max_value else width * height fi
 
                     if pixels > most then
                         best = number
@@ -190,6 +210,31 @@ namespace Firmware is
         od
 
         Console.write_line(" pixels")
+    si
+
+    /// Waits until the user presses Escape, or for this many seconds. Returns whether they did. The firmware reads the
+    /// keyboard, so this can be one on USB. Call this before `leave`.
+    is_escape_pressed(system_table: word, seconds: int) -> bool is
+        let input = read[word](system_table, CONSOLE_INPUT)
+        let stall = read[word](read[word](system_table, BOOT_SERVICES), STALL)
+        let space = Machine.workspace()
+
+        if input == 0w then
+            return false
+        fi
+
+        for i in 0..seconds * 50 do
+            // The firmware writes a number for a key that doesn't have a character, and then the character.
+            while Machine.firmware_call(read[word](input, READ_KEY), input, space, 0w, 0w, 0w) == 0w do
+                if read[int](space, 0) & 0xFFFF == ESCAPE then
+                    return true
+                fi
+            od
+
+            Machine.firmware_call(stall, 20_000w, 0w, 0w, 0w, 0w)
+        od
+
+        false
     si
 
     /// Ends the firmware's control of the machine, and returns whether that worked. After it has, the kernel can't
