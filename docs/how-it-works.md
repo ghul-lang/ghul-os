@@ -126,6 +126,8 @@ kernel halts, the kernel clears the screen and shows the last of its text again.
 
 The kernel looks for a PS/2 controller, which virtual machines and many laptops have. A process that the keyboard is assigned to gets its
 scan codes (`src/keyboard.ghul`). The mouse is on the same controller, and the kernel assigns it separately (`src/mouse.ghul`).
+The kernel also detects whether the mouse has a wheel. A mouse with a wheel sends packets of four bytes instead of three.
+
 The USB service (`services/usb`) is a driver for USB keyboards and mice. `services/first` starts one for each USB controller that follows the
 xHCI standard, if the kernel's image contains the service. It translates what the devices send into the codes that a PS/2 keyboard and mouse
 send, and passes those to the display service, which only accepts them from a driver. You can plug a keyboard or mouse in at any time, into
@@ -189,7 +191,7 @@ await view.show(Displays.Area(0, 0, 500, 300))
 
 The picture is a buffer in memory that the process shares with the display. `show` copies the area that you name to the framebuffer. `inputs`
 waits for input events: a key or button is pressed or released, the mouse moves, or you ask to close the window
-(`services/display/display.ghul`).
+(`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11.
 
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their pictures.
@@ -197,7 +199,7 @@ windows, and doesn't have a frame. There can be eight views, including the conso
 One window at a time has the keyboard focus, and its title bar is blue. A new window opens in front of the others and gets the focus. If you
 click a window, it comes to the front and gets the focus. If you click the console, you can type there, and the windows stay in front of it.
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
-focus.
+focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
 
 You can also use these keys:
 
@@ -340,6 +342,11 @@ the prompt (`shell/answers.ghul` and `tools/edit/shell_analyser.ghul`). The firs
 compiler also gets the other `.ghul` files in the directory and in those below it, as with `run("examples/clock")`. If the open file has
 fewer errors when it's checked without those other files, the editor leaves them out. It reads them when it starts, so if you change one of them,
 open the file again to check it with the change.
+
+`explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
+program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell compiles one program at a
+time. If it is busy with a line or another program, it refuses the request, and the explorer shows `the shell is busy`. On a machine without a
+screen, `explore()` only shows a message.
 
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
 the second argument. To list the names in the current directory, leave out both arguments.
