@@ -28,6 +28,9 @@ namespace Terminals is
         _readers: LIST[READING]
         _typed: EDITED_LINE
 
+        // The text before the line that is being typed. A process that writes its own prompt has written it here.
+        _unfinished: UNFINISHED_LINE
+
         // Whether a line that ended with Tab is still on the screen.
         _is_left: bool
 
@@ -52,6 +55,7 @@ namespace Terminals is
         init(..) is
             _readers = LIST[READING]()
             _typed = EDITED_LINE((bytes: ubyte[]) is _put(bytes) si)
+            _unfinished = UNFINISHED_LINE()
             _histories = MAP[CLIENT, HISTORY]()
             _ahead = QUEUE[ubyte]()
             _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
@@ -67,6 +71,17 @@ namespace Terminals is
 
         _put(text: string) is _put(Text.Encoding.utf8.get_bytes(text)) si
 
+        // Shows text that a process has written.
+        _put_written(bytes: ubyte[]) is
+            _unfinished.add(bytes)
+            _put(bytes)
+        si
+
+        _end_line() is
+            _unfinished.clear()
+            _put("\n")
+        si
+
         _flush() is
             for output in outputs do
                 output.flush()
@@ -78,8 +93,16 @@ namespace Terminals is
         write(bytes: ubyte[], opener: word) is
             if let taken = _taken then
                 if taken.client.opener == opener then
+                    let was_on_other_screen = taken.is_on_other_screen
+
                     taken.wrote(bytes)
-                    _put(bytes)
+
+                    if was_on_other_screen \/ taken.is_on_other_screen then
+                        _put(bytes)
+                    else
+                        _put_written(bytes)
+                    fi
+
                     _flush()
                 else
                     taken.hold(bytes)
@@ -91,10 +114,15 @@ namespace Terminals is
 
         _write(bytes: ubyte[]) is
             _make_way()
-            _put(bytes)
 
-            if _readers.count > 0 /\ bytes.count > 0 /\ bytes[bytes.count - 1] != 10ub then
-                _put("\n")
+            if _readers.count == 0 then
+                _put_written(bytes)
+            else
+                _put(bytes)
+
+                if bytes.count > 0 /\ bytes[bytes.count - 1] != 10ub then
+                    _put("\n")
+                fi
             fi
 
             _go_on()
@@ -106,12 +134,31 @@ namespace Terminals is
             _clear_left()
 
             if _readers.count > 0 then
-                _put(CLEAR)
+                _clear_line()
             fi
+        si
+
+        // Clears the last line. The next step is to write `_unfinished` again. If the text in that is on more than one row, this
+        // leaves it where it is instead, and goes to a new line.
+        _clear_line() is
+            let columns = if let known = outputs |> find_map(o => o.size) then known.columns else 80 fi
+
+            if _unfinished.fits(columns) then
+                _put(CLEAR)
+            else
+                _end_line()
+            fi
+        si
+
+        // Clears what has been typed on the last line, and leaves what processes have written.
+        _clear_typed() is
+            _clear_line()
+            _put(_unfinished.bytes)
         si
 
         _go_on() is
             if _readers.count > 0 then
+                _put(_unfinished.bytes)
                 _put(_readers[0].draft.prompt)
                 _typed.show()
             fi
@@ -141,6 +188,11 @@ namespace Terminals is
 
             let problems = [output.show(picture) for output in outputs]
 
+            // The picture ends the line.
+            if _readers.count == 0 then
+                _unfinished.clear()
+            fi
+
             _go_on()
 
             return problems |> find_map(p => p)
@@ -163,7 +215,7 @@ namespace Terminals is
         _clear_left() is
             if _is_left then
                 _is_left = false
-                _put(CLEAR)
+                _clear_typed()
             fi
         si
 
@@ -302,10 +354,10 @@ namespace Terminals is
             fi
 
             _put("\u001b[m\u001b[?25h")
-            _put(taken.held)
+            _put_written(taken.held)
 
             if let loss = taken.loss then
-                _put(loss)
+                _put_written(Text.Encoding.utf8.get_bytes(loss))
             fi
 
             for value in taken.take() do
@@ -313,7 +365,7 @@ namespace Terminals is
             od
 
             if _readers.count > 0 then
-                _put(CLEAR)
+                _clear_typed()
                 _begin()
             fi
 
@@ -341,7 +393,7 @@ namespace Terminals is
 
             // Keep what was typed, for the next process that reads.
             if had then
-                _put(CLEAR)
+                _clear_typed()
 
                 if _readers.count > 0 then
                     _ask()
@@ -394,7 +446,8 @@ namespace Terminals is
             let watchers = _watchers
 
             _is_left = false
-            _put("^C\n")
+            _put("^C")
+            _end_line()
             _typed.take()
             _ahead.clear()
             _readers = LIST[READING]()
@@ -457,7 +510,7 @@ namespace Terminals is
         _end_input() is
             let reading = _readers[0]
 
-            _put("\n")
+            _end_line()
             _readers.remove_at(0)
 
             if _readers.count > 0 then
@@ -475,7 +528,7 @@ namespace Terminals is
             let line = _typed.take()
 
             if is_entered then
-                _put("\n")
+                _end_line()
                 reading.history.add(line)
             else
                 _is_left = true

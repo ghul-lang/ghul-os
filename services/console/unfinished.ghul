@@ -1,0 +1,143 @@
+// Remembers the text on the terminal's last line, so that it can be written again.
+namespace Terminals is
+    use default
+
+    /// The text that processes have written since the last line feed. This doesn't have what someone types after it.
+    class UNFINISHED_LINE is
+        /// The most bytes to keep.
+        LONGEST: int static => 4096
+
+        TEXT: int static => 0
+        ESCAPE: int static => 1
+        CONTROL: int static => 2
+        STRING: int static => 3
+        CHARACTER_SET: int static => 4
+
+        _bytes: LIST[ubyte]
+
+        // Which part of a control sequence the next byte belongs to: one of the values above. `_sequence` has the bytes of it
+        // that have arrived.
+        _state: int
+        _sequence: LIST[ubyte]
+
+        // About how many columns the text takes. A wide character counts as one.
+        _columns: int
+
+        // Whether the line has too much text to keep. It stays like that until the next line.
+        _is_too_long: bool
+
+        init() is
+            _bytes = LIST[ubyte]()
+            _sequence = LIST[ubyte]()
+        si
+
+        /// The text, with the control sequences that set its colors.
+        bytes: ubyte[] => _bytes |> ARRAY()
+
+        /// Whether all the text is on one row of a terminal that has this many columns. If it isn't, clearing the row that the
+        /// cursor is in would leave the start of the text on the rows above.
+        fits(columns: int) -> bool => !_is_too_long /\ _columns < columns
+
+        /// Forgets the text. Call this when something else has moved to a new line.
+        clear() is
+            _bytes.clear()
+            _columns = 0
+            _is_too_long = false
+        si
+
+        /// Adds text that a process has written.
+        add(bytes: ubyte[]) is
+            for value in bytes do
+                _add(value)
+            od
+        si
+
+        _add(value: ubyte) is
+            case _state
+            when ESCAPE then _after_escape(value)
+            when CONTROL then
+                _sequence.add(value)
+
+                if value >= 0x40ub then
+                    _state = TEXT
+                    _end_control(char(int(value)))
+                fi
+            when STRING then
+                // A string ends with BEL, or with ESC \.
+                if value == 7ub then
+                    _state = TEXT
+                elif value == 27ub then
+                    _state = ESCAPE
+                fi
+            when CHARACTER_SET then _state = TEXT
+            else _in_text(value)
+            esac
+        si
+
+        _in_text(value: ubyte) is
+            if value == 27ub then
+                _state = ESCAPE
+            elif value == 10ub then
+                clear()
+            elif value == 13ub \/ value == 8ub then
+                _keep([value])
+
+                _columns = if value == 13ub then 0 else max(0, _columns - 1) fi
+            elif value == 9ub then
+                _keep([value])
+                _columns = _columns + 8 - _columns % 8
+            elif value >= 32ub then
+                _keep([value])
+
+                // The other bytes of a character start with the bits 10.
+                if value & 0xC0ub != 0x80ub then
+                    _columns = _columns + 1
+                fi
+            fi
+        si
+
+        _after_escape(value: ubyte) is
+            _state = TEXT
+
+            case char(int(value))
+            when '[' then
+                _sequence.clear()
+                _sequence.add_range([27ub, value])
+                _state = CONTROL
+            when ']', 'P', 'X', '^', '_' then _state = STRING
+            when '(', ')' then _state = CHARACTER_SET
+            when 'c', 'D', 'E', 'M', '7', '8' then
+                // These can move the cursor to another line.
+                clear()
+            else
+            esac
+        si
+
+        // Handles a control sequence that is complete. Keeps those that only change this line or its colors. Those that show
+        // the cursor and so on don't change the line, and the others move the cursor to another line or clear the screen.
+        _end_control(last: char) is
+            case last
+            when 'm', 'K', 'C', 'D', 'G', 'P', '@', 'X' then _keep(_sequence)
+            when 'h', 'l', 'n', 'q' then
+            else clear()
+            esac
+        si
+
+        _keep(bytes: Collections.List[ubyte]) is
+            if _bytes.count + bytes.count > LONGEST then
+                // The text before a carriage return has probably been replaced.
+                let start mut = _bytes.count - 1
+
+                while start > 0 /\ _bytes[start] != 13ub do start = start - 1 od
+
+
+                _bytes.remove_range(0, if start > 0 then start else _bytes.count fi)
+                _is_too_long = _is_too_long \/ start <= 0
+            fi
+
+            if !_is_too_long then
+                _bytes.add_range(bytes)
+            fi
+        si
+    si
+si
