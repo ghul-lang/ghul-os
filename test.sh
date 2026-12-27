@@ -273,7 +273,7 @@ check() {
                  mapfile -t expected < "$here/tests/edit/expected" ;;
         pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
                  mapfile -t expected < "$here/tests/pc/expected" ;;
-        usb)     file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
+        usb)     file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed-usb"
                  usb="usb-hub,port=1 usb-hub,port=1.3 usb-kbd,port=1.3.2 usb-mouse,port=2"
                  mapfile -t expected < "$here/tests/pc/expected-usb" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
@@ -398,6 +398,11 @@ check() {
 
     if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm"; }; then
         echo "failed: $name: the picture isn't what was drawn"
+        return 1
+    fi
+
+    if [[ "$name" == usb ]] && cmp -s "$out/before.ppm" "$out/after.ppm"; then
+        echo "failed: $name: the pointer doesn't move when nothing else is drawn"
         return 1
     fi
 
