@@ -30,8 +30,8 @@ namespace Shell is
         // The longest request, in bytes. The shell has little memory.
         MOST_BYTES: int static => 0x10_0000
 
-        // The reply if there isn't an answer now, but there can be one later.
-        NOT_NOW: string static => "{{\"kind\":\"error\"}}"
+        // The reply to a request that doesn't make sense.
+        ERROR: string static => "{{\"kind\":\"error\"}}"
 
         _askers: MAP[word, ASKER]
 
@@ -79,10 +79,17 @@ namespace Shell is
                 return Result.ERROR(Error.FAILED("the compiler that checks files has stopped"))
             fi
 
-            asker.reply = Encoding.utf8.get_bytes(reply ?? NOT_NOW)
+            asker.reply = Encoding.utf8.get_bytes(reply ?? _not_now())
             asker.next = 0
 
             return await _more(asker)
+        si
+
+        // The reply if there isn't an answer now, but there can be one later. The editor shows why, and asks again.
+        _not_now() -> string is
+            let why = if analyser.can_run then "the compiler is restarting" else "there isn't enough memory to check this file" fi
+
+            "{{\"kind\":\"unavailable\",\"message\":\"{why}\"}}"
         si
 
         _more(asker: ASKER) -> Future[Result[Part, Error]] is
@@ -118,8 +125,17 @@ namespace Shell is
 
             let files = asker.files
 
+            if !files? then
+                return ERROR
+            fi
+
             // Don't start the compiler while another program needs the memory.
-            if !files? \/ !analyser.can_run then
+            if !analyser.can_run then
+                return null
+            fi
+
+            if kind =~ "edit" /\ analyser.is_nearly_full then
+                await analyser.restart()
                 return null
             fi
 
@@ -127,7 +143,7 @@ namespace Shell is
             when "edit" then await analyser.ask(files, null, "diagnostics")
             when "complete" then await analyser.ask(files, request, "completion")
             when "hover", "signature" then await analyser.ask(files, request, kind)
-            else null
+            else ERROR
             esac
         si
     si
