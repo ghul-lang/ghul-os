@@ -252,6 +252,21 @@ raw mode. The shell asks for Ctrl-C to always be a key.
 from standard input, which are those that you type at the console. Press Ctrl-D at the start of a line for end of file. If the parent process
 gives it a service with the name `input`, the lines come from there instead (`library/keys/lines.ghul`).
 
+## terminal windows
+
+A program that you start with `start` has a console of its own. For each one, the shell starts the program `services/terminal`, which is the
+console service with a window in place of the screen and the serial port. The window opens when the program first writes or reads something.
+It has at most 100 columns and 30 rows.
+
+Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
+stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
+
+The shell makes the terminal's port, and gives the program one handle to it as its service `console` (`shell/terminals.ghul`). The shell uses
+another handle to wait for Ctrl-C.
+
+On a machine without a screen, these programs share the shell's console. The shell keeps what they write until the prompt is there, and shows
+it above the line that you are typing (`shell/beside.ghul`). They can't read what you type, and Ctrl-C doesn't stop them.
+
 ## the console on the screen
 
 If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/`
@@ -311,9 +326,11 @@ If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts
 `tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool has read-only access to every file, and
 its limits are 32 MB of memory and a minute of CPU time.
 
-`edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) with the console's screen and keys
-(`tools/edit`). It can change files, but can only use the directory of the file that you name. Its memory limit is 128 MB, and its CPU time
-isn't limited.
+`edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
+`shell/editors.ghul`). The shell doesn't wait for it, so you can edit several files at once. To close the editor, press Ctrl-Q or close its
+window, and it asks whether to save your changes. The shell doesn't end while an editor is open. The editor can change files, but can only
+use the directory of the file that you name. Its memory limit is 128 MB, and its CPU time isn't limited. On a machine without a screen, the
+editor uses the whole console, and the shell waits for it.
 
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
 the second argument. To list the names in the current directory, leave out both arguments.
@@ -339,9 +356,8 @@ the shell only looks in that place.
 
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
-that number. A program can also end by itself, for example when you close its window. If it goes wrong, the shell shows its exit status. The
-shell keeps what these programs write until the prompt is there, and shows it above the line that you are typing (`shell/beside.ghul`). They
-can't read what you type at the prompt, or show pictures in the console, and Ctrl-C doesn't stop them. Each one can use 64 MB of memory. To
+that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
+serial port. It can't show pictures there. Each program can use 64 MB of memory. To
 set another limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes. If you end the shell, it stops these programs
 first.
 
