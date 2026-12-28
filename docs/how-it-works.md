@@ -176,8 +176,9 @@ checksum, so if the disk returns corrupt data, the process gets an error. [files
 
 ## the network
 
-The network service (`services/network`) is the driver for a virtio network card, which QEMU and other virtual machines provide. It isn't part of
-the system yet: only the test `network` starts it. The kernel assigns the card to it, and gives it the computer's address as an argument.
+The network service (`services/network`) is the driver for a network card. It can use a virtio card, which QEMU and other virtual machines
+provide, or an Intel 82576 or I211. It has only been tested in QEMU, which doesn't have an I211. It isn't part of the system yet: only the tests
+start it. The kernel assigns the card to it, and gives it the computer's address as an argument.
 
 A process that has a handle for the service can open UDP ports, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its ports.

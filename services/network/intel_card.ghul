@@ -1,0 +1,397 @@
+// Drives the network cards of Intel's 82576 and I210 families: the 82576, which QEMU has, and the I211, which many small
+// computers have. They have the same registers for everything that this uses.
+//
+// The process and the card share two rings of entries in memory. The process owns some entries, one after another, and the
+// card owns the rest. A register for each ring has the number of the entry after the card's last one. The card writes in an
+// entry when it is done with it.
+namespace Intel is
+    use default
+    use Ghul.Interop.write
+    use Machine.Registers
+
+    /// The kinds of card that this drives, as `SystemCalls.read_device` returns them: the 82576 and the I211.
+    KINDS: word[] => [0x10C9_8086w, 0x1539_8086w]
+
+    /// A card. Making one starts it, and waits for up to 5 seconds for the cable. It throws a `Network.CARD_EXCEPTION` if the
+    /// card can't be started.
+    ///
+    /// - device: the process's handle for the card
+    class CARD(device: word): Network.Card is
+        // Registers for the whole card.
+        CONTROL: int static => 0x0
+        STATUS: int static => 0x8
+        LOADING: int static => 0x10
+        POWER: int static => 0xE14
+        ADDRESS: int static => 0x5400
+        GROUPS: int static => 0x5200
+
+        // Bits of CONTROL. IS_UP connects the card to the cable, and the speed and direction are negotiated unless one of the
+        // two FORCES bits is set.
+        STOPS_MEMORY: word static => 0x4w
+        IS_UP: word static => 0x40w
+        FORCES_SPEED: word static => 0x800w
+        FORCES_DIRECTION: word static => 0x1000w
+        RESETS: word static => 0x400_0000w
+
+        // Bits of STATUS: there is a cable with something at the other end, and the card can use memory.
+        HAS_CABLE: word static => 0x2w
+        USES_MEMORY: word static => 0x8_0000w
+
+        // The bit of LOADING that says that the card has read its own settings, the one of POWER that keeps it disconnected,
+        // and the one that says that an address is there.
+        HAS_LOADED: word static => 0x200w
+        IS_DISCONNECTED: word static => 0x20w
+        IS_VALID: word static => 0x8000_0000w
+
+        // The register for reading and writing the 16-bit registers of the part of the card that drives the cable (the PHY), and
+        // its bits. The PHY's number is 1.
+        CABLE: int static => 0x20
+        CABLE_PART: word static => 0x20_0000w
+        CABLE_WRITE: word static => 0x400_0000w
+        CABLE_READ: word static => 0x800_0000w
+        CABLE_IS_DONE: word static => 0x1000_0000w
+        CABLE_HAS_FAILED: word static => 0x4000_0000w
+
+        // Bits of that part's first register, which controls it: agree on the speed with the other end, start that now, and
+        // turn the part off.
+        NEGOTIATES: word static => 0x1000w
+        STARTS_NEGOTIATION: word static => 0x200w
+        IS_OFF: word static => 0x800w
+
+        // Registers for interrupts. The CAUSE and MASK registers for the older kind are still used when the cable changes.
+        CAUSE: int static => 0xC0
+        MASK_SET: int static => 0xD0
+        MASK_CLEAR: int static => 0xD8
+        INTERRUPT_MODE: int static => 0x1514
+        ENTRY_MASK_SET: int static => 0x1524
+        ENTRY_MASK_CLEAR: int static => 0x1528
+        ENTRY_CLEARS: int static => 0x152C
+        ENTRY_MASKS: int static => 0x1530
+        QUEUE_ENTRIES: int static => 0x1700
+        OTHER_ENTRIES: int static => 0x1740
+
+        // The mode has an entry in the table of interrupts for each cause, and lets a read of CAUSE clear it.
+        USES_TABLE: word static => 0x8000_0011w
+
+        // Use the first entry of the table, which is the only one that the kernel sets up.
+        FIRST_ENTRY: word static => 0x80w
+        CABLE_CHANGED: word static => 0x4w
+
+        // Registers for receiving and sending, and their bits: on, accept what is for everyone, remove the checksum of the
+        // frame, and add zeros to short frames. The last is how often to try again on a cable that is in use.
+        RECEIVE: int static => 0x100
+        SEND: int static => 0x400
+        IS_ON: word static => 0x2w
+        FOR_EVERYONE: word static => 0x8000w
+        WITHOUT_CHECKSUM: word static => 0x400_0000w
+        FILLS: word static => 0x8w
+        TRIES: word static => 0xF0w
+        ALL_TRIES: word static => 0xFF0w
+
+        // The registers of the first ring of each kind, and the offsets from there. LAST is the one that gives entries to the
+        // card.
+        RECEIVE_RING: int static => 0x2800
+        SEND_RING: int static => 0x3800
+        RING_LENGTH: int static => 0x8
+        RING_BUFFERS: int static => 0xC
+        RING_FIRST: int static => 0x10
+        RING_LAST: int static => 0x18
+        RING_CONTROL: int static => 0x28
+        RING_IS_ON: word static => 0x200_0000w
+
+        // Read up to 8 entries ahead, and write each entry as soon as it is done.
+        RECEIVE_THRESHOLDS: word static => 0x1_0808w
+        SEND_THRESHOLDS: word static => 0x0108w
+
+        // Each entry has one piece of memory of 2 KB.
+        ONE_BUFFER: word static => 0x200_0002w
+
+        // An entry has 16 bytes. The card writes a word with these bits at STATE when it is done with a received frame, and
+        // the length after that. IS_LAST means that the frame doesn't continue in the next entry. It writes the first bit at
+        // SENT_STATE for a frame that was sent.
+        ENTRY: int static => 16
+        STATE: int static => 8
+        SENT_STATE: int static => 12
+        IS_DONE: word static => 1w
+        IS_LAST: word static => 2w
+
+        // What to do with an entry of the send ring: it has a whole frame, add the checksum, and say when it is sent.
+        SENDS: uint static => 0x2B30_0000u
+
+        MOST_RECEIVED: int static => 256
+        MOST_SENT: int static => 128
+        BUFFER: int static => 2048
+
+        // Offsets in the shared memory: the two rings, and the memory for the frames.
+        SEND_ENTRIES: int static => 0x1000
+        RECEIVED: int static => 0x4000
+        SENT: int static => RECEIVED + MOST_RECEIVED * BUFFER
+        SIZE: int static => SENT + MOST_SENT * BUFFER
+
+        LONGEST_WAIT: int static => 5_000
+
+        address: LIST[ubyte]
+        has_cable: bool => _registers.get(STATUS, 4) & HAS_CABLE != 0w
+
+        _registers: Registers
+
+        // The address of the shared memory, for the process and for the card.
+        _memory: word
+        _physical: word
+
+        // The next entry of the receive ring that the card will be done with.
+        _next: int
+
+        // The next entry of the send ring to use, and the oldest that the card isn't done with. If they are the same, the
+        // card doesn't have any.
+        _next_sent: int
+        _oldest: int
+
+        _arrived: ((LIST[ubyte]) -> void)?
+
+        init(..) is
+            _registers = Registers(SystemCalls.map_device(device, 0w))
+
+            if _registers.address == 0w then
+                throw Network.CARD_EXCEPTION("its registers can't be used")
+            fi
+
+            _reset()
+            _read_address()
+
+            let shared = SystemCalls.take_device_memory(device, word(SIZE))
+
+            if shared.address == 0w then
+                throw Network.CARD_EXCEPTION("there isn't enough memory")
+            fi
+
+            _memory = shared.address
+            _physical = shared.physical
+            _connect()
+            _set_interrupts()
+            _start_receiving()
+            _start_sending()
+
+            for i in 0..LONGEST_WAIT / 10 do
+                if has_cable then
+                    break
+                fi
+
+                SystemCalls.sleep(10w)
+            od
+        si
+
+        // Waits for bits of a register for up to `limit` milliseconds. Returns whether they became `wanted`.
+        _wait_for(register: int, bits: word, wanted: word, limit: int) -> bool is
+            for i in 0..limit do
+                if _registers.get(register, 4) & bits == wanted then
+                    return true
+                fi
+
+                SystemCalls.sleep(1w)
+            od
+
+            return false
+        si
+
+        _change(register: int, clear: word, `set: word) is
+            _registers.`set(register, 4, _registers.get(register, 4) & \clear | `set)
+        si
+
+        // Stops what the firmware or an earlier process started. A reset while the card is using memory could make it hang, so
+        // this first waits until it isn't.
+        _reset() is
+            _registers.`set(MASK_CLEAR, 4, 0xFFFF_FFFFw)
+            _registers.`set(ENTRY_MASK_CLEAR, 4, 0xFFFF_FFFFw)
+            _registers.`set(RECEIVE, 4, 0w)
+            _registers.`set(SEND, 4, FILLS)
+            _change(CONTROL, 0w, STOPS_MEMORY)
+            _wait_for(STATUS, USES_MEMORY, 0w, 80)
+            SystemCalls.sleep(10w)
+            _change(CONTROL, 0w, RESETS)
+
+            // The card doesn't answer for a while.
+            SystemCalls.sleep(10w)
+
+            if !_wait_for(CONTROL, RESETS, 0w, 100) then
+                throw Network.CARD_EXCEPTION("it doesn't finish its reset")
+            fi
+
+            // A card without settings of its own never sets this.
+            _wait_for(LOADING, HAS_LOADED, HAS_LOADED, 100)
+            _registers.`set(MASK_CLEAR, 4, 0xFFFF_FFFFw)
+            _registers.`set(ENTRY_MASK_CLEAR, 4, 0xFFFF_FFFFw)
+            _registers.get(CAUSE, 4)
+        si
+
+        // The card reads its address from its own settings when it is reset.
+        _read_address() is
+            let low = _registers.get(ADDRESS, 4)
+            let high = _registers.get(ADDRESS + 4, 4)
+
+            if high & IS_VALID == 0w \/ low == 0w then
+                throw Network.CARD_EXCEPTION("it doesn't have a hardware address")
+            fi
+
+            address = 0..6 |> map(i => ubyte(((((high & 0xFFFFw) << 32) | low) >> (i * 8)) & 0xFFw)) |> LIST()
+        si
+
+        _connect() is
+            // Only the I211 has this register.
+            if SystemCalls.read_device(device, 0w) == KINDS[1] then
+                _change(POWER, IS_DISCONNECTED, 0w)
+            fi
+
+            _change(CONTROL, STOPS_MEMORY | FORCES_SPEED | FORCES_DIRECTION, IS_UP)
+
+            let settings = _ask_cable(CABLE_READ)
+
+            _ask_cable(CABLE_WRITE | (settings & 0xFFFFw & \IS_OFF) | NEGOTIATES | STARTS_NEGOTIATION)
+        si
+
+        // Reads or writes the first register of the part that drives the cable. Returns what was read, in the lowest 16 bits.
+        _ask_cable(what: word) -> word is
+            _registers.`set(CABLE, 4, what | CABLE_PART)
+
+            if !_wait_for(CABLE, CABLE_IS_DONE | CABLE_HAS_FAILED, CABLE_IS_DONE, 100) then
+                throw Network.CARD_EXCEPTION("the part that drives the cable doesn't answer")
+            fi
+
+            return _registers.get(CABLE, 4)
+        si
+
+        // Interrupts when a frame has arrived, or the cable has changed. Sending doesn't interrupt.
+        _set_interrupts() is
+            _registers.`set(INTERRUPT_MODE, 4, USES_TABLE)
+
+            // The lowest byte is for the first receive ring, and the next one for the first send ring.
+            _registers.`set(QUEUE_ENTRIES, 4, FIRST_ENTRY)
+            _registers.`set(OTHER_ENTRIES, 4, FIRST_ENTRY << 8)
+
+            // The card clears the entry's cause by itself, and doesn't stop the entry's later interrupts.
+            _registers.`set(ENTRY_CLEARS, 4, 1w)
+            _registers.`set(ENTRY_MASKS, 4, 0w)
+            Events.on_interrupt(device, () is _interrupted() si)
+            _registers.`set(ENTRY_MASK_SET, 4, 1w)
+            _registers.`set(MASK_SET, 4, CABLE_CHANGED)
+        si
+
+        // Turns on a ring.
+        //
+        // - ring: its first register
+        // - entries: the offset of its entries in the shared memory
+        _start_ring(ring: int, entries: int, count: int, thresholds: word) is
+            _registers.`set(ring + RING_CONTROL, 4, 0w)
+            _registers.set_long(ring, _physical + word(entries))
+            _registers.`set(ring + RING_LENGTH, 4, word(count * ENTRY))
+            _registers.`set(ring + RING_FIRST, 4, 0w)
+            _registers.`set(ring + RING_LAST, 4, 0w)
+            _registers.`set(ring + RING_CONTROL, 4, thresholds | RING_IS_ON)
+
+            if !_wait_for(ring + RING_CONTROL, RING_IS_ON, RING_IS_ON, 100) then
+                throw Network.CARD_EXCEPTION("its queue doesn't start")
+            fi
+        si
+
+        _start_receiving() is
+            // Don't accept frames for groups of computers.
+            for i in 0..128 do
+                _registers.`set(GROUPS + i * 4, 4, 0w)
+            od
+
+            for i in 0..MOST_RECEIVED do
+                _offer(i)
+            od
+
+            _registers.`set(RECEIVE_RING + RING_BUFFERS, 4, ONE_BUFFER)
+            _start_ring(RECEIVE_RING, 0, MOST_RECEIVED, RECEIVE_THRESHOLDS)
+            _registers.`set(RECEIVE, 4, IS_ON | FOR_EVERYONE | WITHOUT_CHECKSUM)
+
+            // The card can't have every entry, because the ring would then look empty.
+            _registers.`set(RECEIVE_RING + RING_LAST, 4, word(MOST_RECEIVED - 1))
+        si
+
+        _start_sending() is
+            _start_ring(SEND_RING, SEND_ENTRIES, MOST_SENT, SEND_THRESHOLDS)
+            _change(SEND, ALL_TRIES, IS_ON | FILLS | TRIES)
+        si
+
+        // Fills in an entry of the receive ring. The card wrote over it when it was last used.
+        _offer(index: int) is
+            write(_memory, index * ENTRY, _physical + word(RECEIVED + index * BUFFER))
+            write(_memory, index * ENTRY + STATE, 0w)
+        si
+
+        start(arrived: (LIST[ubyte]) -> void) is
+            _arrived = arrived
+            _receive()
+        si
+
+        send(frame: LIST[ubyte]) -> bool is
+            if frame.count > Network.MOST_FRAME \/ !has_cable then
+                return false
+            fi
+
+            _take_back()
+
+            let next = (_next_sent + 1) % MOST_SENT
+
+            if next == _oldest then
+                return false
+            fi
+
+            let at = SEND_ENTRIES + _next_sent * ENTRY
+            let buffer = SENT + _next_sent * BUFFER
+
+            Network.write_frame(_memory + word(buffer), frame)
+            write(_memory, at, _physical + word(buffer))
+            write(_memory, at + STATE, SENDS | uint(frame.count))
+            write(_memory, at + SENT_STATE, uint(frame.count) << 14)
+            _next_sent = next
+
+            // The card can read the entry from here on, so this has to be last.
+            _registers.`set(SEND_RING + RING_LAST, 4, word(next))
+
+            return true
+        si
+
+        // Takes back the entries whose frames were sent.
+        _take_back() is
+            while _oldest != _next_sent /\ Registers(_memory).get(SEND_ENTRIES + _oldest * ENTRY + SENT_STATE, 4) & IS_DONE != 0w do
+                _oldest = (_oldest + 1) % MOST_SENT
+            od
+        si
+
+        _interrupted() is
+            // Reading this lets the card interrupt again when the cable changes.
+            _registers.get(CAUSE, 4)
+            _receive()
+        si
+
+        // Passes on the frames that have arrived. They stay in the ring until there is something to pass them to.
+        _receive() is
+            if let tell = _arrived then
+                do
+                    let state = Registers(_memory).get(_next * ENTRY + STATE, 4)
+
+                    if state & IS_DONE == 0w then
+                        break
+                    fi
+
+                    let length = int(Registers(_memory).get(_next * ENTRY + STATE + 4, 2))
+                    let is_whole = state & IS_LAST != 0w /\ length <= Network.MOST_FRAME
+                    let frame = if is_whole then Network.read_frame(_memory + word(RECEIVED + _next * BUFFER), length) else LIST[ubyte]() fi
+
+                    // Give the entry back to the card, now that the frame is copied.
+                    _offer(_next)
+                    _registers.`set(RECEIVE_RING + RING_LAST, 4, word(_next))
+                    _next = (_next + 1) % MOST_RECEIVED
+
+                    if frame.count > 0 then
+                        tell(frame)
+                    fi
+                od
+            fi
+        si
+    si
+si

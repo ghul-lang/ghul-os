@@ -29,6 +29,7 @@
 # - assigns: a process assigns the serial port and a disk to its children
 # - network: a process sends messages to a program on this computer through a network card, and compares the answers
 # - network-frames: the same, but the program is a whole computer, which also sends many damaged frames
+# - network-intel, network-intel-frames: the same two with an Intel card
 # - network-protocols: the protocols on their own, on Linux
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
@@ -194,7 +195,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0 peer= connected=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols ]]; then
@@ -266,8 +267,9 @@ check() {
         assigns) file="$here/tests/kernels/assigns"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/assigns/typed"
                  run="$here/tests/assigns"
                  mapfile -t expected < "$here/tests/assigns/expected" ;;
-        network|network-frames) file="$here/tests/kernels/network"; rtti=1; services=network; type="$out/typed"
+        network|network-frames|network-intel|network-intel-frames) file="$here/tests/kernels/network"; rtti=1; services=network; type="$out/typed"
                  run="$here/tests/network"
+                 [[ "$name" == *intel* ]] && network_card=igb
                  mapfile -t expected < "$here/tests/network/expected" ;;
         image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
@@ -401,13 +403,13 @@ check() {
         check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, behind a hub: $(cat "$out/check" "$out/behind-hub")"; return 1; }
     fi
 
-    if [[ "$name" == network* ]] && ! start_peer "$out" "$([[ "$name" == network ]] && echo messages || echo frames)"; then
+    if [[ "$name" == network* ]] && ! start_peer "$out" "$([[ "$name" == *-frames ]] && echo frames || echo messages)"; then
         echo "failed: $name:"; tail -5 "$out/peer.log"
         return 1
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
@@ -493,7 +495,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-protocols image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

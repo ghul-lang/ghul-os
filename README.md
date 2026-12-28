@@ -29,8 +29,8 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The system has also run on one real PC. It doesn't support multiprocessing (SMP). Programs can't use a network yet: there is a driver for a virtual
-network card, but only its test starts it.
+The system has also run on one real PC. It doesn't support multiprocessing (SMP). Programs can't use a network yet: there are drivers for network
+cards, but only their tests start them.
 
 ## running a release
 
