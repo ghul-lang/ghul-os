@@ -183,8 +183,9 @@ checksum, so if the disk returns corrupt data, the process gets an error. [files
 ## the network
 
 The network service (`services/network`) is the driver for a network interface card (NIC). It can use virtio-net, which QEMU and other virtual
-machines provide, or an Intel 82576 or I211. It has only been tested in QEMU, which doesn't have an I211. If the machine has one of those
-NICs, and the kernel's image has the service, the first process starts it.
+machines provide, or an Intel 82576 or I211. The I211 has been tested on one PC. The 82576 and virtio-net have been tested only in QEMU. If
+the machine has any of those NICs, and the kernel's image has the service, the first process starts it. The service uses the first NIC that
+has a link.
 
 The file `network` on the disk has the computer's IPv4 address and prefix length, the gateway, and the proxy's address and port, such as
 `10.0.2.15/24 10.0.2.2 10.0.2.2:4680`. The first process also uses those addresses if the file isn't there, because they are the ones for

@@ -29,7 +29,7 @@
 # - assigns: a process assigns the serial port and a disk to its children
 # - network: a process sends messages to a program on this computer through a virtio-net NIC, and compares the answers
 # - network-frames: the same, but the program is a whole computer, which also sends many corrupted frames
-# - network-intel, network-intel-frames: the same two with an Intel 82576
+# - network-intel, network-intel-frames: the same two with an Intel 82576, after another one that has no link
 # - network-protocols: the ARP, IPv4 and UDP stack on its own, on Linux
 # - requests: the request protocol over a simulated network that loses packets, on Linux
 # - proxy: a process sends requests to the proxy, which runs on this computer
@@ -422,7 +422,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
 
     # Compare only the lines that are left on the terminal, not each step of the typing.

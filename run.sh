@@ -22,6 +22,7 @@
 #   NETWORK=<...>     add a network card. The value says what it is connected to, and is for QEMU's -netdev option, such as
 #                     user for a network that QEMU makes
 #   NETWORK_CARD=igb  make it an Intel card instead of a virtio card
+#   NO_LINK=1         add another NIC like it before it, which doesn't have a link. This needs NETWORK_CARD=igb and TYPE
 #   USB=<devices>     add a USB controller and these of QEMU's devices, such as "usb-kbd usb-mouse"
 #   USB_OPTIONS=<...> more options for the controller, such as p3=0 to leave out the ports for the fastest devices
 #   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
@@ -84,6 +85,12 @@ if [[ "${PC:-}" == 1 ]]; then
     serial=(-serial "$([[ "${PORT:-}" == 1 ]] && echo "file:$out/port" || echo none)" "${serial[@]:2}")
 fi
 
+if [[ "${NO_LINK:-}" == 1 ]]; then
+    # Two of QEMU's igb cards can't be on the same bus.
+    disk+=(-device pcie-root-port,id=port1,chassis=1 -device pcie-root-port,id=port2,chassis=2 -device "$NETWORK_CARD,id=unused,bus=port1,romfile=")
+    NETWORK_CARD+=,bus=port2
+    echo "set_link unused off" > "$out/monitor.in"
+fi
 [[ -n "${NETWORK:-}" ]] && disk+=(-netdev "$NETWORK,id=network" -device "${NETWORK_CARD:-virtio-net-pci,disable-legacy=on},netdev=network,romfile=")
 
 # The controller interrupts in the way that real ones do (MSI). The machine has no other keyboard or mouse.
