@@ -16,6 +16,11 @@ carries on. The executables of the first processes are in the kernel's image. Pr
 The kernel also counts the time when no process can run. `Totals.read` (`program/totals.ghul`) returns that time and the time since the kernel
 started, and how much memory the machine has and how much of it is free. Any process can call it.
 
+At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
+that start with `scheduler:` to its log (`src/scheduler_times.ghul`). They say for how long 0, 1, 2 or more processes could run at once, how
+long processes waited after they became ready, and how long the kernel itself ran. The kernel's time is divided into messages, switches
+between processes, clearing and copying memory, and the rest.
+
 ### starting a process
 
 A process starts a child process with `Processes.start` (`program/processes.ghul`). `FileSystems.load` reads the executable from a file. The
@@ -234,25 +239,25 @@ that it has all its memory back afterwards.
 ## the display
 
 The display service (`services/display`) is the display server. The framebuffer, the keyboard and the mouse are assigned to it. A process
-that is given the service `display` can show pictures and read input events:
+that is given the service `display` can open windows, draw in them and read input events:
 
 ```ghul
 let view = (await Displays.open(Program.service("display"), "Orange", Displays.Size(500, 300)))!
-let picture = view.picture
+let surface = view.surface
 
 for x in 0..500 do
-    Ghul.Interop.write(picture.address, x * 4, picture.pixel(255, 160, 0))
+    Ghul.Interop.write(surface.address, x * 4, surface.pixel(255, 160, 0))
 od
 
 await view.show(Displays.Area(0, 0, 500, 300))
 ```
 
-The picture is a buffer in memory that the process shares with the display. `show` copies the area that you name to the framebuffer. `inputs`
+A surface is the pixel memory that a program draws a window in. The process shares it with the display. `show` copies the area that you name to the framebuffer. `inputs`
 waits for input events: a key or button is pressed or released, the mouse moves, or you ask to close the window
 (`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11.
 
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen behind the
-windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their pictures.
+windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
 One window at a time has the keyboard focus, and its title bar is blue. A new window opens in front of the others and gets the focus. If you
 click a window, it comes to the front and gets the focus. If you click the console, you can type there, and the windows stay in front of it.
@@ -260,13 +265,13 @@ To move a window, drag its title bar. If a window that has the focus closes, or 
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
 
 You can resize some windows, which have a wider border. Drag the right or the bottom border, or the corner between them. An outline shows the
-new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a buffer
-of the new size and draws in it. The window keeps its old size and picture until the process calls `show`. If there isn't enough memory for
-the new buffer, the window keeps its size, and its title bar says so until you click the window.
+new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a surface
+of the new size and draws in it. The window keeps its old size and surface until the process calls `show`. If there isn't enough memory for
+the new surface, the window keeps its size, and its title bar says so until you click the window.
 A process can also call `resize` when the user hasn't resized the window. If the window grows past the right or the bottom of the screen, the
 display moves it so that it fits.
 
-On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's picture as a square of four pixels, so that windows
+On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
 text is sharper then. The order form in `examples/order` does that.
 
@@ -280,17 +285,16 @@ You can also use these keys:
 `services/console/tests` can test it on Linux. The display draws the parts that changed, at most once every 16 milliseconds, and copies only the
 pixels that you can see.
 
-If the graphics card can show either of two pictures, the display draws on the one that you can't see, and then asks the kernel to show it. This
-is page flipping, and it means that you never see a window that is only partly drawn. The next time, the display draws on the other picture. That
-one doesn't have the last changes yet, so the display draws those again too (`services/display/turns.ghul`). This works on two kinds of card:
+If the graphics card can switch between two framebuffers, the display uses page flipping. It draws in the back buffer, and then asks the kernel to
+make that the front buffer, so you never see a window that is only partly drawn. The other framebuffer is then the back buffer. It doesn't have
+the last changes yet, so the display draws those again too (`services/display/back_buffer.ghul`). Page flipping works on two kinds of card:
 
-- Intel HD Graphics 6000, if the kernel set the size of the screen itself (`machine/x86-64/intel_pictures.ghul`). The card changes to the other
-  picture between two frames, and the display waits for that before it draws again
-- the standard graphics card of a virtual machine in QEMU, if its memory has room for two pictures (`machine/x86-64/virtual_pictures.ghul`). It
-  changes immediately
+- Intel HD Graphics 6000, if the kernel set the size of the screen itself (`machine/x86-64/intel_framebuffers.ghul`). The card flips
+  at the next vertical blank, and the display waits for that before it draws again
+- the standard graphics card of a virtual machine in QEMU, if its memory has room for two framebuffers
+  (`machine/x86-64/virtual_framebuffers.ghul`). It flips immediately
 
-On other machines, the display draws directly on the picture that you see. It also does that if the card doesn't change to the other picture within
-200 milliseconds.
+On other machines, the display draws directly in the front buffer. It also does that if a page flip takes longer than 200 milliseconds.
 
 The display draws the mouse's pointer in front of the windows. The pointer appears when you move the mouse, and disappears when you press a key.
 On a PC with Intel HD Graphics 6000, if the kernel set the size of the screen itself, the graphics card shows the pointer instead
@@ -478,9 +482,9 @@ the shell only looks in that place.
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
 serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
 
-Each program that `start` starts can use at least 64 MB of memory. A window's picture takes more memory on a larger screen. So the shell adds the
-size of four pictures of the whole screen to 48 MB, and uses the result as the limit if it is more than 64 MB. For 3840 by 2160 pixels, the limit is
-about 170 MB. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such pictures to 24 MB
+Each program that `start` starts can use at least 64 MB of memory. A window's surface takes more memory on a larger screen. So the shell adds the
+size of four surfaces as large as the screen to 48 MB, and uses the result as the limit if it is more than 64 MB. For 3840 by 2160 pixels, the limit is
+about 170 MB. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
 (`shell/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
