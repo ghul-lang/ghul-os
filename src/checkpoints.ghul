@@ -77,12 +77,12 @@ namespace Checkpoints is
 
         // Memory that the process had at the checkpoint and has unmapped since. It can't be freed while the process
         // can roll back.
-        _removed: Collections.LIST[Processes.PIECE]
-        _removed_views: Collections.LIST[Shared.VIEW]
+        _removed: Collections.LIST[Processes.MAPPING]
+        _removed_shared_mappings: Collections.LIST[Shared.MAPPING]
 
         // Memory for executables that the process has loaded since the checkpoint. It is at the addresses that the
         // executables ask for, which are below `_next`.
-        _loaded: Collections.LIST[Processes.PIECE]
+        _loaded: Collections.LIST[Processes.MAPPING]
 
         // Events that the process has received since the checkpoint, and has to receive again if it rolls back.
         _told: Collections.LIST[Messages.EVENT]
@@ -102,9 +102,9 @@ namespace Checkpoints is
         init(..) is
             _tables = process.tables.root
             _state = Memory.allocate_page()
-            _removed = Collections.LIST[Processes.PIECE]()
-            _removed_views = Collections.LIST[Shared.VIEW]()
-            _loaded = Collections.LIST[Processes.PIECE]()
+            _removed = Collections.LIST[Processes.MAPPING]()
+            _removed_shared_mappings = Collections.LIST[Shared.MAPPING]()
+            _loaded = Collections.LIST[Processes.MAPPING]()
             _told = Collections.LIST[Messages.EVENT]()
             process.tables.protect(Processes.STACK_START, Processes.STACK_SIZE)
         si
@@ -120,14 +120,14 @@ namespace Checkpoints is
             commit()
             _end_written(false)
 
-            for piece in process.pieces do
-                if piece.address >= _next /\ piece.address < Processes.STACK_START then
-                    process.tables.protect(piece.address, piece.length)
+            for mapping in process.mappings do
+                if mapping.address >= _next /\ mapping.address < Processes.STACK_START then
+                    process.tables.protect(mapping.address, mapping.length)
                 fi
             od
 
-            for piece in _loaded do
-                process.tables.protect(piece.address, piece.length)
+            for mapping in _loaded do
+                process.tables.protect(mapping.address, mapping.length)
             od
 
             _loaded.clear()
@@ -170,12 +170,12 @@ namespace Checkpoints is
         si
 
         /// Records the memory for an executable that the process has loaded.
-        was_loaded(pieces: Collections.Iterable[Processes.PIECE]) is
-            _loaded.add_range(pieces)
+        was_loaded(mappings: Collections.Iterable[Processes.MAPPING]) is
+            _loaded.add_range(mappings)
         si
 
         // Whether the memory is for an executable that the process has loaded since the checkpoint.
-        _was_loaded(piece: Processes.PIECE) -> bool => _loaded |> Ghul.Pipes.any(p => p.address == piece.address)
+        _was_loaded(mapping: Processes.MAPPING) -> bool => _loaded |> Ghul.Pipes.any(p => p.address == mapping.address)
 
         /// Puts the process's memory, registers and handles back to how they were at the checkpoint. The process
         /// mustn't be running. When it next runs, it continues from the system call that made the checkpoint, which
@@ -186,35 +186,35 @@ namespace Checkpoints is
         roll_back(reason: word) is
             is_active = false
 
-            let at mut = process.pieces.count
+            let at mut = process.mappings.count
 
             while at > 0 do
                 at = at - 1
 
-                let piece = process.pieces[at]
+                let mapping = process.mappings[at]
 
-                if (piece.address >= _next /\ piece.address < Processes.STACK_START) \/ _was_loaded(piece) then
-                    Memory.free_pages(piece.physical, piece.length)
-                    process.uncharge(piece.length)
-                    process.pieces.remove_at(at)
+                if (mapping.address >= _next /\ mapping.address < Processes.STACK_START) \/ _was_loaded(mapping) then
+                    Memory.free_pages(mapping.physical, mapping.length)
+                    process.uncharge(mapping.length)
+                    process.mappings.remove_at(at)
                 fi
             od
 
-            at = process.views.count
+            at = process.shared_mappings.count
 
             while at > 0 do
                 at = at - 1
 
-                let view = process.views[at]
+                let mapping = process.shared_mappings[at]
 
-                if view.address >= _next then
-                    process.views.remove_at(at)
-                    process.drop_view(view)
+                if mapping.address >= _next then
+                    process.shared_mappings.remove_at(at)
+                    process.release_mapping(mapping)
                 fi
             od
 
-            for piece in _loaded do
-                process.tables.clear(piece.address, piece.length)
+            for mapping in _loaded do
+                process.tables.clear(mapping.address, mapping.length)
             od
 
             _loaded.clear()
@@ -225,20 +225,20 @@ namespace Checkpoints is
                 process.image = 0w
             fi
 
-            for piece in _removed do
-                process.tables.map(piece.address, piece.physical, piece.length, Machine.Access.USER_READ_WRITE)
-                process.tables.protect(piece.address, piece.length)
-                process.pieces.add(piece)
+            for mapping in _removed do
+                process.tables.map(mapping.address, mapping.physical, mapping.length, Machine.Access.USER_READ_WRITE)
+                process.tables.protect(mapping.address, mapping.length)
+                process.mappings.add(mapping)
             od
 
             _removed.clear()
 
-            for view in _removed_views do
-                process.tables.map(view.address, view.region.physical, view.region.length, Machine.Access.USER_READ_WRITE)
-                process.views.add(view)
+            for mapping in _removed_shared_mappings do
+                process.tables.map(mapping.address, mapping.region.physical, mapping.region.length, Machine.Access.USER_READ_WRITE)
+                process.shared_mappings.add(mapping)
             od
 
-            _removed_views.clear()
+            _removed_shared_mappings.clear()
             _end_written(true)
             process.handles.roll_back()
             process.roll_back(_told)
@@ -254,22 +254,22 @@ namespace Checkpoints is
         /// Called when the process unmaps memory. If the process had the memory at the checkpoint and can still
         /// roll back, this keeps the memory for it and returns true. Otherwise it returns false, and the caller has to
         /// free the memory.
-        holds(piece: Processes.PIECE) -> bool is
-            if !is_active \/ piece.address >= _next \/ _was_loaded(piece) then
+        holds(mapping: Processes.MAPPING) -> bool is
+            if !is_active \/ mapping.address >= _next \/ _was_loaded(mapping) then
                 return false
             fi
 
-            _removed.add(piece)
+            _removed.add(mapping)
             true
         si
 
         /// The same, for a shared region that the process closes.
-        holds(view: Shared.VIEW) -> bool is
-            if !is_active \/ view.address >= _next then
+        holds(mapping: Shared.MAPPING) -> bool is
+            if !is_active \/ mapping.address >= _next then
                 return false
             fi
 
-            _removed_views.add(view)
+            _removed_shared_mappings.add(mapping)
             true
         si
 
@@ -391,18 +391,18 @@ namespace Checkpoints is
 
         // Frees the memory that the process has unmapped since the checkpoint.
         _free_removed() is
-            for piece in _removed do
-                Memory.free_pages(piece.physical, piece.length)
-                process.uncharge(piece.length)
+            for mapping in _removed do
+                Memory.free_pages(mapping.physical, mapping.length)
+                process.uncharge(mapping.length)
             od
 
             _removed.clear()
 
-            for view in _removed_views do
-                process.drop_view(view)
+            for mapping in _removed_shared_mappings do
+                process.release_mapping(mapping)
             od
 
-            _removed_views.clear()
+            _removed_shared_mappings.clear()
         si
 
         /// Frees everything that the checkpoint has. Called when the process has exited.

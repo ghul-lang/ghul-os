@@ -50,7 +50,7 @@ namespace Processes is
     /// - address: its address in the process
     /// - physical: its physical address
     /// - length: its length in bytes
-    struct PIECE(address: word, physical: word, length: word)
+    struct MAPPING(address: word, physical: word, length: word)
 
     /// An executable in the kernel's memory, or in the running process's.
     ///
@@ -75,10 +75,10 @@ namespace Processes is
     /// - limits: what it can use
     class PROCESS(tables: Machine.PageTables, limits: LIMITS) is
         /// The memory that only this process has.
-        pieces: Collections.LIST[PIECE]
+        mappings: Collections.LIST[MAPPING]
 
         /// The shared regions that it uses. `used` includes them.
-        views: Collections.LIST[Shared.VIEW]
+        shared_mappings: Collections.LIST[Shared.MAPPING]
 
         /// The address that the next memory it asks for will have. An address isn't used again after its memory is
         /// freed.
@@ -162,8 +162,8 @@ namespace Processes is
         held: word public
 
         init(..) is
-            pieces = Collections.LIST[PIECE]()
-            views = Collections.LIST[Shared.VIEW]()
+            mappings = Collections.LIST[MAPPING]()
+            shared_mappings = Collections.LIST[Shared.MAPPING]()
             next = HEAP_START
             handles = Messages.HANDLES()
             events = Collections.QUEUE[Messages.EVENT]()
@@ -374,21 +374,21 @@ namespace Processes is
         /// Lets it use a shared region, and returns the address that it finds the region at. If it is already using
         /// the region, it gets the same address. Returns 0 if there isn't enough memory, or if every process that
         /// used the region has closed it or ended.
-        view(region: Shared.REGION) -> word is
-            for view in views do
-                if view.region == region then
-                    return view.address
+        map_shared(region: Shared.REGION) -> word is
+            for mapping in shared_mappings do
+                if mapping.region == region then
+                    return mapping.address
                 fi
             od
 
-            if region.is_gone \/ !has_room_for(region.length) then
+            if region.is_freed \/ !has_room_for(region.length) then
                 return 0w
             fi
 
             let address = map(region.physical, region.length, Machine.Access.USER_READ_WRITE)
 
-            region.use_it()
-            views.add(Shared.VIEW(address, region))
+            region.retain()
+            shared_mappings.add(Shared.MAPPING(address, region))
             charge(region.length)
 
             address
@@ -396,9 +396,9 @@ namespace Processes is
 
         /// Stops counting a region as part of the memory that it uses. Call this once the process can't use the
         /// region any more.
-        drop_view(view: Shared.VIEW) is
-            uncharge(view.region.length)
-            view.region.leave_it()
+        release_mapping(mapping: Shared.MAPPING) is
+            uncharge(mapping.region.length)
+            mapping.region.release()
         si
 
         /// Adds zeroed memory to the process at `address`. Returns the physical address of that memory, which the
@@ -418,7 +418,7 @@ namespace Processes is
 
             if physical != 0w then
                 charge(size)
-                pieces.add(PIECE(address, physical, size))
+                mappings.add(MAPPING(address, physical, size))
                 tables.map(address, physical, size, access)
             fi
 
@@ -428,13 +428,13 @@ namespace Processes is
         /// Frees all but the first `count` blocks of its memory. Loading an executable uses this to undo what it did
         /// if it fails. The process must be the running one, and mustn't have used the memory.
         drop_pieces(count: int) is
-            while pieces.count > count do
-                let piece = pieces[pieces.count - 1]
+            while mappings.count > count do
+                let mapping = mappings[mappings.count - 1]
 
-                unmap(piece.address, piece.length)
-                pieces.remove_at(pieces.count - 1)
-                Memory.free_pages(piece.physical, piece.length)
-                uncharge(piece.length)
+                unmap(mapping.address, mapping.length)
+                mappings.remove_at(mappings.count - 1)
+                Memory.free_pages(mapping.physical, mapping.length)
+                uncharge(mapping.length)
             od
         si
 
@@ -469,38 +469,38 @@ namespace Processes is
         /// - address: the address that the memory starts at
         /// - length: the length in bytes, which has to be all of it
         remove(address: word, length: word) -> bool is
-            for i in 0..pieces.count do
-                let piece = pieces[i]
+            for i in 0..mappings.count do
+                let mapping = mappings[i]
 
-                if piece.address == address /\ length > 0w /\ length <= piece.length /\ length + Memory.PAGE > piece.length then
+                if mapping.address == address /\ length > 0w /\ length <= mapping.length /\ length + Memory.PAGE > mapping.length then
                     let at mut = 0w
 
-                    while at < piece.length do
+                    while at < mapping.length do
                         tables.unmap(address + at)
                         at = at + Memory.PAGE
                     od
 
-                    pieces.remove_at(i)
+                    mappings.remove_at(i)
 
-                    if !(checkpoint? /\ checkpoint.holds(piece)) then
-                        Memory.free_pages(piece.physical, piece.length)
-                        uncharge(piece.length)
+                    if !(checkpoint? /\ checkpoint.holds(mapping)) then
+                        Memory.free_pages(mapping.physical, mapping.length)
+                        uncharge(mapping.length)
                     fi
 
                     return true
                 fi
             od
 
-            for i in 0..views.count do
-                let view = views[i]
-                let size = view.region.length
+            for i in 0..shared_mappings.count do
+                let mapping = shared_mappings[i]
+                let size = mapping.region.length
 
-                if view.address == address /\ length > 0w /\ length <= size /\ length + Memory.PAGE > size then
+                if mapping.address == address /\ length > 0w /\ length <= size /\ length + Memory.PAGE > size then
                     unmap(address, size)
-                    views.remove_at(i)
+                    shared_mappings.remove_at(i)
 
-                    if !(checkpoint? /\ checkpoint.holds(view)) then
-                        drop_view(view)
+                    if !(checkpoint? /\ checkpoint.holds(mapping)) then
+                        release_mapping(mapping)
                     fi
 
                     return true
@@ -521,12 +521,12 @@ namespace Processes is
 
             checkpoint?.release()
 
-            for piece in pieces do
-                Memory.free_pages(piece.physical, piece.length)
+            for mapping in mappings do
+                Memory.free_pages(mapping.physical, mapping.length)
             od
 
-            for view in views do
-                drop_view(view)
+            for mapping in shared_mappings do
+                release_mapping(mapping)
             od
 
             if state != 0w then
