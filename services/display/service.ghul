@@ -181,8 +181,9 @@ namespace Displays is
         // How long to wait for a page flip, in milliseconds. If it takes longer, only one framebuffer is used from then on.
         FLIP_TIMEOUT: word static => 200w
 
-        // How often to do each copy that is timed.
-        TIMED_COPIES: int static => 20
+        // How many times to time each way of copying, and how many copies to make each time.
+        TIMED_ROUNDS: int static => 7
+        TIMED_COPIES: int static => 10
 
         _views: LIST[SHOWN]
         _windows: WINDOWS
@@ -380,28 +381,38 @@ namespace Displays is
 
             let to = _targets[_targets.count - 1].screen.address
 
-            for method in [0, 1, 2, 0, 1, 2] do
-                let start = SystemCalls.milliseconds()
+            let times = [LIST[double]() for _ in 0..6]
 
-                for _ in 0..TIMED_COPIES do
-                    copy_pixels(to, region.address, screen.line, width * 4, width, height, method)
-                od
+            // Take turns, so that something else that takes time for a while doesn't slow only one of them.
+            for round in 1::TIMED_ROUNDS do
+                for method in 0::2 do
+                    let start = SystemCalls.milliseconds()
 
-                finish_copies()
-
-                let middle = SystemCalls.milliseconds()
-
-                for _ in 0..TIMED_COPIES do
-                    for y in 0..height do
-                        copy_doubled_line(to + word(y) * word(screen.line), region.address + word(y / 2 * width * 4), false, width, method)
+                    for _ in 0..TIMED_COPIES do
+                        copy_pixels(to, region.address, screen.line, width * 4, width, height, method)
                     od
+
+                    finish_copies()
+
+                    let middle = SystemCalls.milliseconds()
+
+                    for _ in 0..TIMED_COPIES do
+                        for y in 0..height do
+                            copy_doubled_line(to + word(y) * word(screen.line), region.address + word(y / 2 * width * 4), false, width, method)
+                        od
+                    od
+
+                    finish_copies()
+                    times[method * 2].add(double(middle - start) / TIMED_COPIES)
+                    times[method * 2 + 1].add(double(SystemCalls.milliseconds() - middle) / TIMED_COPIES)
                 od
+            od
 
-                finish_copies()
+            for (i, taken) in times |> index() do
+                let sorted = taken |> sort() |> LIST()
 
-                let end = SystemCalls.milliseconds()
-
-                write_line("copy {width}x{height}, method {method}: {double(middle - start) / TIMED_COPIES} ms, doubled {double(end - middle) / TIMED_COPIES} ms")
+                write_line(
+                    "copy {width}x{height}{if i % 2 == 1 then ", doubled" else "" fi}, method {i / 2}: median {sorted[TIMED_ROUNDS / 2]} ms, of {taken |> join(" ")}")
             od
 
             region.close()
