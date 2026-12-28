@@ -25,15 +25,15 @@ fi
 
 # What is compiled into it from here.
 own=("$root"/library/*.{ghul,s} "$here"/server.{ghul,s} "$root"/services/{files/files,console/terminal}.ghul "$root/shell/questions.ghul")
-sum="$(cat "${own[@]}" | sha256sum)"
+sum="$({ echo "$RUNTIME_VERSION"; cat "$here/build.sh" "${own[@]}"; } | sha256sum)"
 
 if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/null)" != "$from" || "$(cat "$out/compiler/from-files" 2> /dev/null)" != "$sum" ]]; then
     [[ -n "${GHUL_SOURCE:-}" ]] || GHUL_SOURCE="$(fetched ghul "$from")"
     "$GHUL_SOURCE/build/llvm-self-sources.sh" "$out/lists" "$GHUL_RUNTIME"
 
     echo "building the compiler"
-    # This compiler ends soon, so collecting before it has used most of its memory would waste time.
-    HEAP_PERCENT=66 RTTI=1 OPTIMISE=1 build_program "$out/compiler" "${own[@]}" \
+    # Collecting before the compiler has used most of its memory would waste time.
+    HEAP_PERCENT=85 RTTI=1 OPTIMISE=1 build_program "$out/compiler" "${own[@]}" \
         --underscore-access legacy "@$out/lists/sources.rsp"
     echo "$from" > "$out/compiler/from"
     echo "$sum" > "$out/compiler/from-files"
