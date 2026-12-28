@@ -21,9 +21,11 @@ OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed"
 
 tr -d '\r' < "$out/log" | grep -xF "starting: ghūl OS $SYSTEM_VERSION" > /dev/null || { echo "failed: shell/test.sh: the kernel didn't show its version"; exit 1; }
 
-# check_lines <log> <expected>: compares the lines that are left on the terminal.
+# check_lines <log> <expected>: compares the lines that are left on the terminal. It leaves out the reports of compilers that
+# ran out of memory because of other programs, because there can be one or two of them each time.
 check_lines() {
-    LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' > "$1.shown"
+    LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' |
+        sed -z 's/\n\nprocess terminated: out of memory\n  [0-9]* bytes were asked for, and other programs are using the memory//g' > "$1.shown"
     diff <(sed "s/VERSION$/$SYSTEM_VERSION/" "$root/tests/shell/$2") "$1.shown" || { echo "failed: shell/test.sh: $2"; exit 1; }
 }
 
