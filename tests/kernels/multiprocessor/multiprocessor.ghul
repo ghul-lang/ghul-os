@@ -1,5 +1,5 @@
 // Runs processes on every processor, checks what they compute, and stops them while they run on another processor. With a
-// time limit, it does this again and again until 20 seconds before then.
+// time limit, it does this again and again until another round might not end before then.
 namespace Kernel is
     use default
     use Collections.LIST
@@ -13,13 +13,15 @@ namespace Kernel is
         let round mut = 1
 
         do
+            let from = Clock.milliseconds
+
             together()
             checked()
             terminated()
             rolled_back()
             committed()
 
-            if Clock.milliseconds + 20_000w >= limit then break fi
+            if Clock.milliseconds + (Clock.milliseconds - from) * 2w >= limit then break fi
 
             Console.write_line("kernel: round {round} has ended, after {Clock.milliseconds / 1000w} s, with {Memory.free_bytes + Memory.used} bytes of {held}")
             SchedulerTimes.report()
@@ -136,14 +138,30 @@ namespace Kernel is
         Console.write_line("kernel: rolled back {count} times")
     si
 
-    /// Makes a process roll back while it makes checkpoints and commits them.
+    /// Makes a process roll back while it makes checkpoints and commits them. If there are several processors, this one doesn't
+    /// run it.
     committed() is
         let process = start(17)
         let from = Clock.milliseconds
         let count mut = 0
 
+        let has_others = (Processors.used |> count()) > 1
+
         while count < 200 /\ Clock.milliseconds - from < 10_000w do
-            Processes.run_for(1w)
+            if has_others then
+                let end = Clock.milliseconds + 2w
+
+                Processes.wake_for_new()
+
+                while Clock.milliseconds < end do Machine.let_others_run() od
+            else
+                Processes.run_for(1w)
+            fi
+
+            // Keep the kernel lock for long enough that the process waits for it.
+            let until = Clock.microseconds + 50w
+
+            while Clock.microseconds < until do od
 
             if Processes.roll_back_other(process, Checkpoints.ROLLED_BACK_BY_PARENT) then
                 count = count + 1
