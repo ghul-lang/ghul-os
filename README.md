@@ -153,8 +153,9 @@ show(image)
 
 Press Tab to complete a name. If several names fit, the shell lists them. In a string, Tab completes the path of a file or
 directory. After the `(` of a call, it shows the parameters. Lines that start with `:` are commands: `:help` lists them all,
-`:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
-cells in a file.
+`:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, `:save` writes the cells
+to a file, and `:load` runs the cells in one. `:ls` and `:cd` do the same as `list` and `cd`, but you write the path without quotes, as in `:cd examples/clock`.
+Tab completes the directories in it.
 
 `edit("notes.txt")` opens a file in [the text editor](#editing-a-file), `run("hello.ghul")` compiles a program and runs it, and `list()` shows
 the names of the files.
