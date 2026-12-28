@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests the proxy with a pretend service on this computer. Nothing here uses the internet.
+# Tests the proxy with a simulated service on this computer. Nothing here uses the internet.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${OUT:-$here/../out/proxy-tests}"

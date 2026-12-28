@@ -1,9 +1,9 @@
-// Tests the network protocols on Linux, with two computers that are joined by a pretend cable.
+// Tests the network protocols on Linux, with two computers that are joined by a simulated cable.
 use default
 use Network.Card
 use Network.DATAGRAM
 use Network.NETWORK
-use Network.Settings
+use Network.InterfaceSettings
 use Network.UDP
 
 let failed mut = 0
@@ -18,14 +18,14 @@ si
 
 /// A card whose frames go to another one. `sent` keeps them, and `is_broken` loses them.
 class CABLE(last: ubyte): Card is
-    address: LIST[ubyte]
+    mac_address: LIST[ubyte]
     sent: LIST[LIST[ubyte]]
     other: CABLE? public
     is_broken: bool public
     _arrived: ((LIST[ubyte]) -> void)?
 
     init(..) is
-        address = [2ub, 0ub, 0ub, 0ub, 0ub, last] |> LIST()
+        mac_address = [2ub, 0ub, 0ub, 0ub, 0ub, last] |> LIST()
         sent = LIST[LIST[ubyte]]()
     si
 
@@ -50,7 +50,7 @@ class CABLE(last: ubyte): Card is
 si
 
 /// A computer that keeps the datagrams for port 7.
-class COMPUTER(settings: Settings, last: ubyte) is
+class COMPUTER(settings: InterfaceSettings, last: ubyte) is
     card: CABLE
     network: NETWORK
     udp: UDP
@@ -71,8 +71,8 @@ address(text: string) -> uint => Network.parse_address(text)!
 bytes(text: string) -> LIST[ubyte] => Text.Encoding.utf8.get_bytes(text) |> LIST()
 
 pair() -> (COMPUTER, COMPUTER) is
-    let a = COMPUTER(Settings(address("10.0.2.15"), 24, address("10.0.2.2")), 1ub)
-    let b = COMPUTER(Settings(address("10.0.2.2"), 24, 0u), 2ub)
+    let a = COMPUTER(InterfaceSettings(address("10.0.2.15"), 24, address("10.0.2.2")), 1ub)
+    let b = COMPUTER(InterfaceSettings(address("10.0.2.2"), 24, 0u), 2ub)
 
     a.card.other = b.card
     b.card.other = a.card
@@ -87,11 +87,11 @@ texts() is
         check("no address in {text}", !Network.parse_address(text)?)
     od
 
-    let settings = Settings(address("192.168.4.7"), 22, 0u)
+    let settings = InterfaceSettings(address("192.168.4.7"), 22, 0u)
 
     check("local", settings.is_local(address("192.168.7.1")) /\ !settings.is_local(address("192.168.8.1")))
-    check("for all", settings.is_for_all(address("192.168.7.255")) /\ settings.is_for_all(address("255.255.255.255")) /\ !settings.is_for_all(address("192.168.4.255")))
-    check("everything is local", Settings(1u, 0, 0u).is_local(address("200.1.1.1")))
+    check("broadcast", settings.is_broadcast(address("192.168.7.255")) /\ settings.is_broadcast(address("255.255.255.255")) /\ !settings.is_broadcast(address("192.168.4.255")))
+    check("everything is local", InterfaceSettings(1u, 0, 0u).is_local(address("200.1.1.1")))
 si
 
 /// Compares what is sent with bytes that were worked out separately.
@@ -117,13 +117,13 @@ datagrams() is
     check("empty", a.udp.send(5000, address("10.0.2.2"), 7, bytes("")) /\ b.had.count == 3 /\ b.had[2].bytes.count == 0)
 
     // The longest, one of an odd length, and one that is too long.
-    for length in [UDP.MOST_BYTES, 999] do
+    for length in [UDP.MAX_PAYLOAD, 999] do
         let some = 0..length |> map(i => ubyte(i % 251)) |> LIST()
 
         check("{length} bytes", a.udp.send(5000, address("10.0.2.2"), 7, some) /\ b.had[b.had.count - 1].bytes =~ some)
     od
 
-    check("too long", !a.udp.send(5000, address("10.0.2.2"), 7, repeat(0ub, UDP.MOST_BYTES + 1) |> LIST()))
+    check("too long", !a.udp.send(5000, address("10.0.2.2"), 7, repeat(0ub, UDP.MAX_PAYLOAD + 1) |> LIST()))
     check("another port", a.udp.send(5000, address("10.0.2.2"), 8, bytes("no")) /\ b.had.count == 5)
     check("bad ports", !a.udp.send(5000, address("10.0.2.2"), 0, bytes("no")) /\ !a.udp.send(5000, address("10.0.2.2"), 70_000, bytes("no")))
 
@@ -131,8 +131,8 @@ datagrams() is
     check("no way", !b.udp.send(7, address("8.8.8.8"), 7, bytes("no")))
 
     // This goes to the router, which isn't the computer that it is for.
-    check("through the router", a.udp.send(5000, address("8.8.8.8"), 7, bytes("no")) /\ b.had.count == 5 /\ b.network.ignored == 1)
-    check("for all", a.udp.send(5000, address("10.0.2.255"), 7, bytes("all")) /\ b.had.count == 6)
+    check("through the router", a.udp.send(5000, address("8.8.8.8"), 7, bytes("no")) /\ b.had.count == 5 /\ b.network.dropped == 1)
+    check("broadcast", a.udp.send(5000, address("10.0.2.255"), 7, bytes("all")) /\ b.had.count == 6)
 
     check("open twice", b.udp.open(7, d => b.had.add(d)) == 0)
 
@@ -148,7 +148,7 @@ no_answer() is
 
     b.card.is_broken = true
 
-    for i in 0..NETWORK.MOST_WAITING do
+    for i in 0..NETWORK.MAX_PENDING do
         check("waits", a.udp.send(5000, address("10.0.2.2"), 7, bytes("{i}")))
     od
 
@@ -179,9 +179,9 @@ no_answer() is
     check("asked after a while", a.udp.send(5000, address("10.0.2.2"), 7, bytes("late")) /\ a.card.sent.count == count + 2 /\ b.texts.ends_with("late"))
 
     // More addresses than it keeps.
-    let many = COMPUTER(Settings(address("10.0.2.15"), 8, 0u), 3ub)
+    let many = COMPUTER(InterfaceSettings(address("10.0.2.15"), 8, 0u), 3ub)
 
-    for i in 0..NETWORK.MOST_NEIGHBORS do
+    for i in 0..NETWORK.MAX_NEIGHBORS do
         many.udp.send(1, address("10.1.0.0") + uint(i), 7, bytes("x"))
     od
 
@@ -205,8 +205,8 @@ damaged() is
         for i in 0..values.count do frame[at + i] = ubyte(values[i]) od
 
         if fixed then
-            Network.set_short(frame, 24, 0)
-            Network.set_short(frame, 24, Network.checksum(Network.add_up(Network.PART(frame, 14, 20), 0L)))
+            Network.set_16(frame, 24, 0)
+            Network.set_16(frame, 24, Network.checksum(Network.add_to_sum(Network.SLICE(frame, 14, 20), 0L)))
         fi
 
         b.card.pass(frame)
@@ -242,7 +242,7 @@ damaged() is
 
     let without = LIST[ubyte](good)
 
-    Network.set_short(without, 40, 0)
+    Network.set_16(without, 40, 0)
     b.card.pass(without)
     check("good ones", b.had.count == had + 2)
 
@@ -252,7 +252,7 @@ damaged() is
     b.card.pass(asks)
     check("an answer for each question", b.card.sent.count == sent + 1)
     b.udp.send(7, address("10.0.2.15"), 7, bytes("x"))
-    check("it still has to ask", Network.whole(b.card.sent[sent + 1]).short(12) == NETWORK.ARP)
+    check("it still has to ask", Network.slice_of(b.card.sent[sent + 1]).get_16(12) == NETWORK.ARP)
 si
 
 /// Changes a good frame at random, many times. Nothing here may throw an exception.
@@ -273,8 +273,8 @@ random_changes() is
 
         // Correct the header's checksum in most of them, so that later checks run too.
         if round % 2 == 1 /\ random.next(4) != 0 then
-            Network.set_short(frame, 24, 0)
-            Network.set_short(frame, 24, Network.checksum(Network.add_up(Network.PART(frame, 14, 20), 0L)))
+            Network.set_16(frame, 24, 0)
+            Network.set_16(frame, 24, Network.checksum(Network.add_to_sum(Network.SLICE(frame, 14, 20), 0L)))
         fi
 
         b.card.pass(frame |> take(if random.next(3) == 0 then random.next(frame.count + 1) else frame.count fi) |> LIST())

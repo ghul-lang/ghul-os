@@ -23,7 +23,7 @@
 # - files: the disk and file services. The machine starts twice with the same disk, which is then checked on Linux
 # - starts: programs start others from a file
 # - reserves: the memory of programs is charged to the ones that started them, and can be reserved
-# - intel-screen: how the kernel changes the size of the screen, with a pretend graphics card. This runs on Linux
+# - intel-screen: how the kernel changes the size of the screen, with a simulated graphics card. This runs on Linux
 # - shares: programs share memory, and what happens to it when each one ends
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children

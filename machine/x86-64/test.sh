@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the test of how the kernel changes the size of the screen, with a pretend graphics card, as a Linux process, and runs it.
+# Builds the test of how the kernel changes the size of the screen, with a simulated graphics card, as a Linux process, and runs it.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../../tools.sh"
