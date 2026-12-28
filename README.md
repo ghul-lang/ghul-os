@@ -118,6 +118,7 @@ To start a real PC from a USB stick, `release/pack.sh` and `release/pc.sh` make 
 On a PC with Intel HD Graphics 6000, the kernel can use more pixels than the firmware does. If the monitor lists 3840 by 2160 pixels at 30 Hz, the
 kernel uses that size, or else 1920 by 1080 at 60 Hz. If you then don't see a picture, restart the PC and press Escape when the kernel asks, within 3
 seconds. The screen then keeps the firmware's size until the next restart. On other machines, the kernel always uses a size that the firmware has.
+On a PC with that graphics hardware, the kernel keeps two pictures of the screen in memory. At 3840 by 2160 pixels, they take about 64 MB.
 
 If the screen is at least 2560 pixels wide, the system shows each program's window at twice its size. A terminal window uses a
 larger font instead, so its text is sharper.

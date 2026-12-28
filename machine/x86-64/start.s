@@ -154,6 +154,13 @@ port_in:
     inb     %dx, %al
     ret
 
+.globl port_in_word
+port_in_word:
+    mov     %edi, %edx
+    xor     %eax, %eax
+    inw     %dx, %ax
+    ret
+
 .globl port_out_long
 port_out_long:
     mov     %edi, %edx

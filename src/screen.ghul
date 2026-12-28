@@ -13,6 +13,9 @@ namespace Screen is
         // The address of the pixels in the owner's address space, or 0 until the owner asks for it.
         _address: word
 
+        // The same for the screen's second picture.
+        _second: word
+
         /// Makes a right that another process didn't assign.
         init() is init(null) si
 
@@ -24,9 +27,14 @@ namespace Screen is
             // If the process has exited, its page tables are about to be freed, so this doesn't have to change them.
             if let process = owner /\ _address != 0w /\ !process.exit_status? then
                 process.unmap(_address, _length)
+
+                if _second != 0w then
+                    process.unmap(_second, _picture_length)
+                fi
             fi
 
             _address = 0w
+            _second = 0w
             Machine.hide_pointer()
         si
 
@@ -34,11 +42,24 @@ namespace Screen is
         map(process: PROCESS) -> word is
             if _address == 0w then
                 KernelText.hide()
+                Machine.show_picture(0)
                 _drawer = process
                 _address = process.map(Firmware.screen, _length, Machine.Access.USER_SCREEN)
             fi
 
             _address
+        si
+
+        /// Lets the running process use the pixels of the screen's second picture, and returns the address that it finds them at.
+        /// Returns 0 if there is only one picture, or the process doesn't use the first one yet.
+        map_second(process: PROCESS) -> word is
+            let physical = Machine.second_picture()
+
+            if _second == 0w /\ _address != 0w /\ physical != 0w then
+                _second = process.map(physical, _picture_length, Machine.Access.USER_SCREEN)
+            fi
+
+            _second
         si
     si
 
@@ -55,6 +76,9 @@ namespace Screen is
 
     // The size of the screen's memory in bytes, rounded up to whole pages.
     _length: word => (Firmware.screen_length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+    // The size of one picture in bytes, rounded up to whole pages.
+    _picture_length: word => (word(Firmware.screen_line) * word(Firmware.screen_height) + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
     /// Lets the kernel draw on the screen with these page tables, each address mapped to itself. If the screen's memory
     /// is at addresses that processes use, the kernel can't, so this stops it from showing its text.

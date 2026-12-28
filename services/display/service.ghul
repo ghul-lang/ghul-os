@@ -138,6 +138,17 @@ namespace Displays is
         si
     si
 
+    /// One of the pictures that the screen can show, and what draws on it.
+    class TARGET(screen: Machine.Screen, font: Fonts.FONT) is
+        frames: FRAMES
+        pointer: POINTER
+
+        init(..) is
+            frames = FRAMES(screen, font)
+            pointer = POINTER(screen, scale_for(screen.width))
+        si
+    si
+
     /// The screen, and the views on it.
     ///
     /// - handle: the handle for the screen
@@ -148,13 +159,21 @@ namespace Displays is
         // The least time between drawing twice, in milliseconds.
         BETWEEN: word static => 16w
 
+        // How long to wait for the graphics card to show the other picture, in milliseconds. If it takes longer, only one picture is
+        // used from then on.
+        LONGEST_CHANGE: word static => 200w
+
         _views: LIST[SHOWN]
         _windows: WINDOWS
-        _frames: FRAMES
+
+        // The pictures that the screen can show, and the one that is being drawn on.
+        _targets: LIST[TARGET]
+        _target: TARGET
+        _turns: TURNS
+        _times: TIMES
 
         // The mouse's pointer. It appears when the user moves the mouse or presses a button, and disappears when they
         // press a key.
-        _pointer: POINTER
         _is_pointing: bool
 
         // Whether the graphics card shows the pointer, so that it isn't drawn here, and whether it has to be told of a change.
@@ -172,9 +191,21 @@ namespace Displays is
             _views = LIST[SHOWN]()
             _changes = CHANGES()
             _windows = WINDOWS(Size(screen.width, screen.height), area => _changes.add(area))
-            _frames = FRAMES(screen, title_font(scale_for(screen.width)))
-            _pointer = POINTER(screen, scale_for(screen.width))
-            _is_on_card = _pointer.give_to_card(handle)
+
+            let font = title_font(scale_for(screen.width))
+            let second = SystemCalls.second_picture(handle)
+
+            _targets = LIST[TARGET]()
+            _targets.add(TARGET(screen, font))
+
+            if second != 0w then
+                _targets.add(TARGET(Machine.Screen(second, screen.width, screen.height, screen.line, screen.has_red_first), font))
+            fi
+
+            _target = _targets[0]
+            _turns = TURNS(second != 0w)
+            _times = TIMES()
+            _is_on_card = _target.pointer.give_to_card(handle)
             _drawn = Future()
             _changes.add(Area(0, 0, screen.width, screen.height))
             update()
@@ -199,16 +230,40 @@ namespace Displays is
 
             let passed = SystemCalls.milliseconds() - _last
 
-            if passed >= BETWEEN then
+            if passed >= BETWEEN /\ _can_draw then
                 _draw()
             else
                 _is_waiting = true
-                Concurrency.detach(_draw_later(int(BETWEEN - passed)))
+                Concurrency.detach(_draw_later(if passed < BETWEEN then int(BETWEEN - passed) else 1 fi))
             fi
         si
 
+        // Whether the screen doesn't show the picture that is drawn on next. After the last one was drawn, the graphics card shows
+        // that from its next frame on.
+        _can_draw: bool => !_turns.is_double \/ SystemCalls.shown_picture(handle) != word(_turns.next)
+
         _draw_later(milliseconds: int) -> Future is
             await Concurrency.sleep(milliseconds)
+
+            let has_to_wait = !_can_draw
+
+            while !_can_draw do
+                if SystemCalls.milliseconds() - _times.shown > LONGEST_CHANGE then
+                    let shown = SystemCalls.shown_picture(handle)
+
+                    SystemCalls.show_picture(handle, shown)
+                    _turns.use_one(int(shown))
+                    _changes.add(Area(0, 0, screen.width, screen.height))
+                    write_line("display: the graphics card doesn't show the other picture, so only one is used")
+                else
+                    await Concurrency.sleep(1)
+                fi
+            od
+
+            if has_to_wait then
+                _times.wait()
+            fi
+
             _is_waiting = false
             _draw()
         si
@@ -218,33 +273,42 @@ namespace Displays is
 
             _last = SystemCalls.milliseconds()
             _drawn = Future()
+            _target = _targets[_turns.next]
 
-            for area in _changes.take() do
+            let areas = _turns.take(_changes)
+
+            for area in areas do
                 _windows.visible(area, (window, part) => _draw_part(window, part))
 
                 if let outline = _windows.outline then
-                    _frames.draw_outline(outline, overlap(area, Area(0, 0, screen.width, screen.height)))
+                    _target.frames.draw_outline(outline, overlap(area, Area(0, 0, screen.width, screen.height)))
                 fi
 
                 if _is_pointing /\ !_is_on_card then
-                    _pointer.draw(_windows.pointer_x, _windows.pointer_y, overlap(area, Area(0, 0, screen.width, screen.height)))
+                    _target.pointer.draw(_windows.pointer_x, _windows.pointer_y, overlap(area, Area(0, 0, screen.width, screen.height)))
                 fi
             od
 
+            if _turns.is_double then
+                SystemCalls.show_picture(handle, word(_turns.next))
+                _turns.change()
+            fi
+
+            _times.draw(_last, areas |> map(a => a.width * a.height) |> sum())
             drawn.state.complete()
         si
 
         // Draws an area where one window is visible, or the background, or neither.
         _draw_part(window: WINDOW?, area: Area) is
             if !window? then
-                fill(screen, area, 0u)
+                fill(_target.screen, area, 0u)
                 return
             fi
 
             _copy(window, overlap(area, window.inside))
 
             if !window.is_background then
-                _frames.draw(window, window == _windows.focused, area)
+                _target.frames.draw(window, window == _windows.focused, area)
             fi
         si
 
@@ -257,7 +321,7 @@ namespace Displays is
 
             for y in area.y..area.y + area.height do
                 let from = window.pixels + word((y - window.y) * window.line) + word((area.x - window.x) * 4)
-                let to = screen.address + word(y) * word(screen.line) + word(area.x * 4)
+                let to = _target.screen.address + word(y) * word(screen.line) + word(area.x * 4)
                 let at mut = 0
 
                 while at + 8 <= area.width * 4 do
@@ -275,7 +339,7 @@ namespace Displays is
         _copy_doubled(window: WINDOW, area: Area) is
             for y in area.y..area.y + area.height do
                 let from = window.pixels + word(window.pixel_y(y) * window.line)
-                let to = screen.address + word(y) * word(screen.line)
+                let to = _target.screen.address + word(y) * word(screen.line)
                 let end = area.x + area.width
                 let x mut = area.x
 
@@ -448,7 +512,7 @@ namespace Displays is
             if _is_on_card then
                 _has_moved = true
             else
-                _changes.add(_pointer.area(_windows.pointer_x, _windows.pointer_y))
+                _changes.add(_target.pointer.area(_windows.pointer_x, _windows.pointer_y))
             fi
         si
 

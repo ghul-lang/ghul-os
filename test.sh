@@ -158,13 +158,16 @@ take_apart() (
 )
 export -f take_apart
 
-# draw_quarters: writes the picture that tests/screen should draw.
+# draw_quarters [second]: writes the first picture that tests/screen should draw, or the second one, which has the quarters in the opposite
+# order.
 draw_quarters() {
     local row
     printf 'P6\n1280 800\n255\n'
     row() { printf "$1%.0s" {1..640}; printf "$2%.0s" {1..640}; }
-    for ((row = 0; row < 400; row++)); do row '\xff\0\0' '\0\xff\0'; done
-    for ((row = 0; row < 400; row++)); do row '\0\0\xff' '\x10\x20\x30'; done
+    local colors=('\xff\0\0' '\0\xff\0' '\0\0\xff' '\x10\x20\x30')
+    [[ "${1:-}" == second ]] && colors=("${colors[3]}" "${colors[2]}" "${colors[1]}" "${colors[0]}")
+    for ((row = 0; row < 400; row++)); do row "${colors[0]}" "${colors[1]}"; done
+    for ((row = 0; row < 400; row++)); do row "${colors[2]}" "${colors[3]}"; done
 }
 export -f draw_quarters
 
@@ -422,7 +425,8 @@ check() {
         return 1
     fi
 
-    if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm"; }; then
+    if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && draw_quarters second > "$out/opposite.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm" &&
+        cmp "$out/quarters.ppm" "$out/hidden.ppm" && cmp "$out/opposite.ppm" "$out/second.ppm" && cmp "$out/quarters.ppm" "$out/first.ppm"; }; then
         echo "failed: $name: the picture isn't what was drawn"
         return 1
     fi

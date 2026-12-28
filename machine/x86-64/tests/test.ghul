@@ -21,7 +21,7 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
     values: Collections.MAP[int, word]
     broken: LIST[string]
     said: LIST[string]
-    waited: int
+    waited: int public
     _frames: word
 
     /// The monitor's bytes, or null if nothing answers, and how many times it gives a wrong byte first.
@@ -30,6 +30,9 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
 
     /// Whether the card never shows a pointer.
     has_no_pointer: bool public
+
+    /// Whether the card never shows another picture.
+    is_stuck: bool public
 
     // What was written for the pointer, and will be used when the next frame starts.
     _next_pointer: (kind: word, address: word)?
@@ -151,6 +154,10 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
         if _is_on(PIPE) /\ _is_on(PLL) /\ _is_on(OUTPUT) /\ get(PLL) != dead_clock then
             _frames = _frames + 1w
 
+            if !is_stuck then
+                values[PLANE_SHOWN] = get(PLANE_ADDRESS)
+            fi
+
             if !has_no_pointer /\ _next_pointer? then
                 _shown_kind = _next_pointer.kind
                 values[POINTER_SHOWN] = _next_pointer.address
@@ -164,7 +171,7 @@ si
 
 // Returns the registers that differ from what a size has, apart from the address of the picture.
 differences(card: PRETEND, mode: MODE) -> string =>
-    card.values |> filter(v => v.key != PLANE_ADDRESS /\ v.key < 0x71000 /\ v.value & \IS_RUNNING != mode.get(v.key) & \IS_RUNNING) |> map(v => "{v.key:X}") |> join(" ")
+    card.values |> filter(v => v.key != PLANE_ADDRESS /\ v.key != PLANE_SHOWN /\ v.key < 0x71000 /\ v.value & \IS_RUNNING != mode.get(v.key) & \IS_RUNNING) |> map(v => "{v.key:X}") |> join(" ")
 
 changes() is
     let card = PRETEND(false, false, 0w)
@@ -328,8 +335,36 @@ pointers() is
     check(other.waited < 200_000 /\ other.get(POINTER_KIND) == 0w, "it waited for {other.waited} microseconds, or left the pointer on")
 si
 
+// Both pictures are tried before they are used. A change is only complete when the next frame starts.
+pictures() is
+    let card = PRETEND(false, false, 0w)
+
+    OUTPUT_C(card).change(LARGE, 0x200_0000w)
+
+    let both = CARD_PICTURES(card, 0x200_0000w, 0x520_0000w, 0w)
+
+    check(both.try_them() /\ both.shown == 0, "the card doesn't change between two pictures")
+
+    for number in [1, 0, 1] do
+        both.show(number)
+        check(both.shown == 1 - number, "picture {number} is shown before the next frame")
+        card.wait(100)
+        check(both.shown == number, "picture {number} isn't shown")
+    od
+
+    let other = PRETEND(false, false, 0w)
+
+    OUTPUT_C(other).change(LARGE, 0x200_0000w)
+    other.is_stuck = true
+    other.waited = 0
+    check(!CARD_PICTURES(other, 0x200_0000w, 0x520_0000w, 0w).try_them(), "pictures that aren't shown are used")
+    check(other.waited < 500_000 /\ other.get(PLANE_ADDRESS) == 0x200_0000w, "it waited for {other.waited} microseconds, or left the second picture on")
+    check(card.broken.count == 0, card.broken |> join("; "))
+si
+
 changes()
 pointers()
+pictures()
 sizes()
 monitors()
 choices()

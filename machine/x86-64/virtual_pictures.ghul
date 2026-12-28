@@ -1,0 +1,86 @@
+// Shows one of two pictures with the graphics card that QEMU has for a virtual machine if you don't ask for another one. Its
+// memory has room for more than one picture, and a register says which row of it is at the top of the screen. The card doesn't
+// have frames, so a change is immediate.
+namespace Machine.X86_64.Virtual is
+    // The kind of card.
+    KIND: word => 0x1111_1234w
+
+    // The ports, and the card's registers: writing a register's number to the first port chooses what the second one is for.
+    CHOOSE: int => 0x1CE
+    VALUE: int => 0x1CF
+    WIDTH: int => 1
+    HEIGHT: int => 2
+    LINE_WIDTH: int => 6
+    TOP: int => 9
+    MEMORY: int => 10
+
+    // The register for the memory counts pieces of this many bytes.
+    PIECE: word => 0x1_0000w
+
+    /// Reads two bytes from an input port.
+    @extern("", "port_in_word")
+    _in(port: int) -> int
+
+    /// Writes two bytes to an output port.
+    @extern("", "port_out_word")
+    _out(port: int, value: int)
+
+    _get(register: int) -> int is
+        _out(CHOOSE, register)
+        _in(VALUE)
+    si
+
+    /// The card's two pictures. The second is right after the first.
+    ///
+    /// - height: how many rows a picture has
+    /// - second: the physical address of the second picture
+    class CARD_PICTURES(height: int, second: word public) is
+        /// Which picture is shown: 0 or 1.
+        shown: int
+
+        /// Shows a picture. This is also called after a fault, so it doesn't allocate.
+        ///
+        /// - number: 0 for the first picture, or 1 for the second
+        show(number: int) is
+            _out(CHOOSE, TOP)
+            _out(VALUE, number * height)
+            shown = number
+        si
+    si
+
+    // The card's pictures, if it has room for two.
+    _pictures: CARD_PICTURES?
+
+    /// Returns the card's pictures, or null if it can't show two.
+    pictures() -> CARD_PICTURES? => _pictures
+
+    /// Lets a process use two pictures, if the machine has this card, and the card has enough memory and shows the picture that
+    /// the firmware chose.
+    find_pictures() is
+        let length = word(Firmware.screen_line) * word(Firmware.screen_height)
+
+        if Firmware.screen == 0w \/ length % Memory.PAGE != 0w \/ !_has_card() then
+            return
+        fi
+
+        if
+            _get(WIDTH) == Firmware.screen_width /\ _get(HEIGHT) == Firmware.screen_height /\
+            _get(LINE_WIDTH) * 4 == Firmware.screen_line /\ _get(TOP) == 0 /\ word(_get(MEMORY)) * PIECE >= length * 2w
+        then
+            _pictures = CARD_PICTURES(Firmware.screen_height, Firmware.screen + length)
+        fi
+    si
+
+    // Whether the first bus has the card, with the firmware's picture at the start of its memory.
+    _has_card() -> bool is
+        for number in 0..32 do
+            let place = 0x8000_0000w | (word(number) << 11)
+
+            if kind_at(place) == KIND then
+                return config_at(place, 0x10) & 0xFFFF_FFF0w == Firmware.screen
+            fi
+        od
+
+        false
+    si
+si

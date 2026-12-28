@@ -47,6 +47,9 @@ namespace Machine.X86_64.Intel is
         // The card's own address of the pointer's picture, which is after the largest second picture.
         POINTER: word static => 0x500_0000w
 
+        // The card's own address of another picture of the same size as the second one, so that the screen has two to show.
+        OTHER: word static => 0x520_0000w
+
         output: OUTPUT_C
         first: MODE
 
@@ -59,7 +62,22 @@ namespace Machine.X86_64.Intel is
         second: word => aperture + SECOND
 
         /// Gives the second picture its memory, and returns whether there was enough. The picture is black.
-        take_memory(length: word) -> bool is
+        take_memory(length: word) -> bool => _take_memory(SECOND, length)
+
+        /// Returns the second picture and another one of the same size, or null if there isn't enough memory for that or the card
+        /// doesn't change between them.
+        take_pictures(length: word) -> CARD_PICTURES? is
+            if !_take_memory(OTHER, length) then
+                return null
+            fi
+
+            let result = CARD_PICTURES(card, SECOND, OTHER, aperture + OTHER)
+
+            // If it doesn't work, the memory isn't freed, because the card might still read it.
+            if result.try_them() then result else null fi
+        si
+
+        _take_memory(address: word, length: word) -> bool is
             let memory = Memory.take_run(length)
 
             if memory == 0w then
@@ -71,7 +89,7 @@ namespace Machine.X86_64.Intel is
             // From now on, only the card's window is used for this memory. If some of it stayed in the caches, it could be
             // written over the picture later.
             _flush()
-            _map(SECOND, memory, length)
+            _map(address, memory, length)
             true
         si
 
@@ -125,6 +143,12 @@ namespace Machine.X86_64.Intel is
 
     /// Returns the card's own pointer, or null if it can't be used.
     pointer() -> OWN_POINTER? => _pointer
+
+    // The card's two pictures, if the kernel set the size of the screen and the card can change between them.
+    _pictures: CARD_PICTURES?
+
+    /// Returns the card's two pictures, or null if they can't be used.
+    pictures() -> CARD_PICTURES? => _pictures
 
     // Where the card is on the PCI bus.
     PLACE: word => 0x8000_1000w
@@ -206,6 +230,9 @@ namespace Machine.X86_64.Intel is
             own.card.say("{mode.width} by {mode.height} pixels")
             _pointer = own.take_pointer()
             own.card.say(if _pointer? then "the card shows the mouse's pointer" else "the card can't show the mouse's pointer" fi)
+
+            _pictures = own.take_pictures(length)
+            own.card.say(if _pictures? then "the card can change between two pictures" else "the card can't change between two pictures" fi)
         elif !own.output.change(own.first, 0w) then
             own.card.say("the firmware's size didn't come back")
             Watchdog.stop()
