@@ -15,7 +15,7 @@ namespace Virtio is
     /// - number: the virtqueue's number
     class VIRTQUEUE(memory: word, physical: word, count: int, doorbell: Registers, number: int) is
         // The flag of a descriptor whose memory the device writes to.
-        IS_WRITTEN_TO: ushort static => 2us
+        WRITE_ONLY: ushort static => 2us                // VIRTQ_DESC_F_WRITE
 
         /// The offsets of the available ring, which has the descriptors that the device can use, and of the used ring, which has those
         /// that the device is done with.
@@ -37,7 +37,7 @@ namespace Virtio is
         `set(index: int, at: word, length: int, is_written_to: bool) is
             write(memory, index * 16, at)
             write(memory, index * 16 + 8, uint(length))
-            write(memory, index * 16 + 12, if is_written_to then IS_WRITTEN_TO else 0us fi)
+            write(memory, index * 16 + 12, if is_written_to then WRITE_ONLY else 0us fi)
             write(memory, index * 16 + 14, 0us)
         si
 
@@ -77,33 +77,33 @@ namespace Virtio is
     /// - device: the process's handle for the device
     class DEVICE(device: word) is
         // The groups of registers. The device's capabilities have the group's number and where its registers are.
-        COMMON: int static => 1
-        NOTIFY: int static => 2
-        SETTINGS: int static => 4
+        COMMON_CONFIG: int static => 1                  // VIRTIO_PCI_CAP_COMMON_CFG
+        NOTIFY_CONFIG: int static => 2                  // VIRTIO_PCI_CAP_NOTIFY_CFG
+        DEVICE_CONFIG: int static => 4                  // VIRTIO_PCI_CAP_DEVICE_CFG
 
-        // Offsets in the COMMON group.
-        FEATURES_FROM: int static => 0
-        FEATURES: int static => 4
-        CHOSEN_FROM: int static => 8
-        CHOSEN: int static => 12
-        STATUS: int static => 20
-        QUEUE_NUMBER: int static => 22
-        QUEUE_SIZE: int static => 24
-        QUEUE_INTERRUPT: int static => 26
-        QUEUE_ON: int static => 28
-        QUEUE_NOTIFY: int static => 30
-        QUEUE_ENTRIES: int static => 32
-        QUEUE_OFFERED: int static => 40
-        QUEUE_DONE: int static => 48
+        // Offsets in the COMMON_CONFIG group. The comments have the standard's names.
+        DEVICE_FEATURE_SELECT: int static => 0          // device_feature_select
+        DEVICE_FEATURE: int static => 4                 // device_feature
+        DRIVER_FEATURE_SELECT: int static => 8          // driver_feature_select
+        DRIVER_FEATURE: int static => 12                // driver_feature
+        DEVICE_STATUS: int static => 20                 // device_status
+        QUEUE_SELECT: int static => 22                  // queue_select
+        QUEUE_SIZE: int static => 24                    // queue_size
+        QUEUE_MSIX_VECTOR: int static => 26             // queue_msix_vector
+        QUEUE_ENABLE: int static => 28                  // queue_enable
+        QUEUE_NOTIFY_OFFSET: int static => 30           // queue_notify_off
+        QUEUE_DESCRIPTORS: int static => 32             // queue_desc
+        QUEUE_AVAILABLE: int static => 40               // queue_driver
+        QUEUE_USED: int static => 48                    // queue_device
 
-        // Bits of the STATUS register, which the methods set one after another.
-        FOUND: word static => 1w
-        HAS_DRIVER: word static => 2w
-        IS_RUNNING: word static => 4w
-        AGREED: word static => 8w
+        // Bits of the DEVICE_STATUS register, which the methods set one after another.
+        ACKNOWLEDGE: word static => 1w
+        DRIVER: word static => 2w
+        DRIVER_OK: word static => 4w
+        FEATURES_OK: word static => 8w
 
         // The bit in the second half of the features for version 1 of the standard.
-        IS_VERSION_1: word static => 1w
+        VERSION_1: word static => 1w                    // VIRTIO_F_VERSION_1
 
         /// The registers that only this kind of device has.
         settings: Registers
@@ -118,13 +118,13 @@ namespace Virtio is
             _find_registers()
 
             // This stops anything that the firmware or an earlier process started.
-            _common.`set(STATUS, 1, 0w)
+            _common.`set(DEVICE_STATUS, 1, 0w)
 
-            while _common.get(STATUS, 1) != 0w do
+            while _common.get(DEVICE_STATUS, 1) != 0w do
                 SystemCalls.sleep(1w)
             od
 
-            _common.`set(STATUS, 1, FOUND | HAS_DRIVER)
+            _common.`set(DEVICE_STATUS, 1, ACKNOWLEDGE | DRIVER)
         si
 
         // Reads from the device's configuration.
@@ -147,7 +147,7 @@ namespace Virtio is
                     let part = int(capability >> 24)
                     let range = int(_config(at + 4) & 0xFFw)
 
-                    if (part == COMMON \/ part == NOTIFY \/ part == SETTINGS) /\ !found.contains_key(part) then
+                    if (part == COMMON_CONFIG \/ part == NOTIFY_CONFIG \/ part == DEVICE_CONFIG) /\ !found.contains_key(part) then
                         if !ranges.contains_key(range) then
                             ranges[range] = SystemCalls.map_device(device, word(range))
                         fi
@@ -156,7 +156,7 @@ namespace Virtio is
                             found[part] = Registers(ranges[range] + _config(at + 8))
                         fi
 
-                        if part == NOTIFY then
+                        if part == NOTIFY_CONFIG then
                             _factor = _config(at + 16)
                         fi
                     fi
@@ -169,31 +169,31 @@ namespace Virtio is
                 throw Network.CARD_EXCEPTION("it isn't a virtio device that this program knows")
             fi
 
-            _common = found[COMMON]
-            _doorbells = found[NOTIFY]
-            settings = found[SETTINGS]
+            _common = found[COMMON_CONFIG]
+            _doorbells = found[NOTIFY_CONFIG]
+            settings = found[DEVICE_CONFIG]
         si
 
         /// Negotiates the features with the device. Returns those of `wanted` that it has, which are bits in the first
         /// half of the features.
         negotiate_features(wanted: word) -> word is
-            _common.`set(FEATURES_FROM, 4, 1w)
+            _common.`set(DEVICE_FEATURE_SELECT, 4, 1w)
 
-            if _common.get(FEATURES, 4) & IS_VERSION_1 == 0w then
+            if _common.get(DEVICE_FEATURE, 4) & VERSION_1 == 0w then
                 throw Network.CARD_EXCEPTION("it follows an older standard")
             fi
 
-            _common.`set(FEATURES_FROM, 4, 0w)
+            _common.`set(DEVICE_FEATURE_SELECT, 4, 0w)
 
-            let chosen = _common.get(FEATURES, 4) & wanted
+            let chosen = _common.get(DEVICE_FEATURE, 4) & wanted
 
-            _common.`set(CHOSEN_FROM, 4, 0w)
-            _common.`set(CHOSEN, 4, chosen)
-            _common.`set(CHOSEN_FROM, 4, 1w)
-            _common.`set(CHOSEN, 4, IS_VERSION_1)
-            _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED)
+            _common.`set(DRIVER_FEATURE_SELECT, 4, 0w)
+            _common.`set(DRIVER_FEATURE, 4, chosen)
+            _common.`set(DRIVER_FEATURE_SELECT, 4, 1w)
+            _common.`set(DRIVER_FEATURE, 4, VERSION_1)
+            _common.`set(DEVICE_STATUS, 1, ACKNOWLEDGE | DRIVER | FEATURES_OK)
 
-            if _common.get(STATUS, 1) & AGREED == 0w then
+            if _common.get(DEVICE_STATUS, 1) & FEATURES_OK == 0w then
                 throw Network.CARD_EXCEPTION("it needs something that this program doesn't have")
             fi
 
@@ -206,25 +206,25 @@ namespace Virtio is
         /// - count: how many descriptors to use, which is a power of 2
         /// - memory, physical: the address of zeroed memory for the virtqueue, for the process and for the device
         set_up_queue(number: int, count: int, memory: word, physical: word) -> VIRTQUEUE is
-            _common.`set(QUEUE_NUMBER, 2, word(number))
+            _common.`set(QUEUE_SELECT, 2, word(number))
 
             if _common.get(QUEUE_SIZE, 2) < word(count) then
                 throw Network.CARD_EXCEPTION("its queue is too small")
             fi
 
-            let queue = VIRTQUEUE(memory, physical, count, Registers(_doorbells.address + _common.get(QUEUE_NOTIFY, 2) * _factor), number)
+            let queue = VIRTQUEUE(memory, physical, count, Registers(_doorbells.address + _common.get(QUEUE_NOTIFY_OFFSET, 2) * _factor), number)
 
             _common.`set(QUEUE_SIZE, 2, word(count))
-            _common.`set(QUEUE_INTERRUPT, 2, 0w)
-            _common.set_long(QUEUE_ENTRIES, physical)
-            _common.set_long(QUEUE_OFFERED, physical + word(queue.available_at))
-            _common.set_long(QUEUE_DONE, physical + word(queue.used_at))
-            _common.`set(QUEUE_ON, 2, 1w)
+            _common.`set(QUEUE_MSIX_VECTOR, 2, 0w)
+            _common.set_long(QUEUE_DESCRIPTORS, physical)
+            _common.set_long(QUEUE_AVAILABLE, physical + word(queue.available_at))
+            _common.set_long(QUEUE_USED, physical + word(queue.used_at))
+            _common.`set(QUEUE_ENABLE, 2, 1w)
 
             return queue
         si
 
         /// Starts the device.
-        run() is _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED | IS_RUNNING) si
+        run() is _common.`set(DEVICE_STATUS, 1, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK) si
     si
 si
