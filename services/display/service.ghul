@@ -7,7 +7,7 @@ namespace Displays is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// How many views there can be. Each takes as much memory as its picture, so if they are large, there is only
+    /// How many views there can be. Each takes as much memory as its surface, so if they are large, there is only
     /// enough memory for fewer.
     MAX_VIEWS: int => 8
 
@@ -24,25 +24,25 @@ namespace Displays is
         return Ghul.Result.ERROR(Error.FAILED(why))
     si
 
-    /// A picture of another size for a window.
+    /// A surface of another size for a window.
     ///
-    /// - number: which of the view's pictures it is. The one that the view opened with is 0
+    /// - number: which of the view's surfaces it is. The one that the view opened with is 0
     /// - size: how large it is on the screen
-    class PICTURE(number: int, region: Shared.REGION, size: Size);
+    class SURFACE(number: int, region: Shared.REGION, size: Size);
 
     /// A view, in the service.
     ///
     /// - client: the connection that opened it
-    /// - region: the memory that its picture is in
-    /// - size: how large its picture is on the screen
-    /// - min_size: the minimum size that the user can give its picture on the screen, or null if they can't resize the window
+    /// - region: the memory that its surface is in
+    /// - size: how large its surface is on the screen
+    /// - min_size: the minimum size that the user can give its surface on the screen, or null if they can't resize the window
     /// - scale: how many times larger than usual the window is
     class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, min_size: Size?, scale: int) is
         window: WINDOW
 
-        // Pictures of other sizes that the client hasn't shown yet, and the number of the last one. There are
+        // Surfaces of other sizes that the client hasn't shown yet, and the number of the last one. There are
         // at most two: the one that the client uses, and a later one that it might not have been able to open.
-        _others: LIST[PICTURE]
+        _others: LIST[SURFACE]
         _last_number: int
 
         _inputs: LIST[Input]
@@ -52,22 +52,22 @@ namespace Displays is
 
         init(..) is
             _inputs = LIST[Input]()
-            _others = LIST[PICTURE]()
+            _others = LIST[SURFACE]()
             window = WINDOW(title, size, is_background, is_full_size, min_size, region.address, scale, input => add(input))
         si
 
-        /// Keeps a picture of another size, until the client shows it. Returns its number.
+        /// Keeps a surface of another size, until the client shows it. Returns its number.
         ///
-        /// - used: the number of the picture that the client uses now
+        /// - used: the number of the surface that the client uses now
         prepare(next: Shared.REGION, size: Size, used: int) -> int is
             keep(used)
             _last_number = _last_number + 1
-            _others.add(PICTURE(_last_number, next, size))
+            _others.add(SURFACE(_last_number, next, size))
 
             return _last_number
         si
 
-        /// Releases the pictures that the client hasn't shown, except the one with this number.
+        /// Releases the surfaces that the client hasn't shown, except the one with this number.
         keep(number: int) is
             for other in _others |> filter(p => p.number != number) |> LIST() do
                 other.region.close()
@@ -75,8 +75,8 @@ namespace Displays is
             od
         si
 
-        /// Gives the window the picture with this number. Returns false if it has that one already.
-        use_picture(number: int, windows: WINDOWS) -> bool is
+        /// Gives the window the surface with this number. Returns false if it has that one already.
+        use_surface(number: int, windows: WINDOWS) -> bool is
             if let other = _others |> find(p => p.number == number) then
                 _others.remove(other)
                 keep(number)
@@ -304,7 +304,7 @@ namespace Displays is
             fi
         si
 
-        // Copies part of a window's picture to an area of the screen.
+        // Copies part of a window's surface to an area of the screen.
         _copy(window: WINDOW, area: Area) is
             if window.zoom == 2 then
                 _copy_doubled(window, area)
@@ -327,7 +327,7 @@ namespace Displays is
             od
         si
 
-        // Does this for a picture whose pixels are two pixels of the screen wide and high.
+        // Does this for a surface whose pixels are two pixels of the screen wide and high.
         _copy_doubled(window: WINDOW, area: Area) is
             for y in area.y..area.y + area.height do
                 let from = window.pixels + word(window.pixel_y(y) * window.line)
@@ -385,7 +385,7 @@ namespace Displays is
             let region = Shared.make(word(size.height) * word(size.width * 4))
 
             if !region? then
-                return await fail[Opened]("there isn't enough memory for the picture")
+                return await fail[Opened]("there isn't enough memory for the surface")
             fi
 
             let view = SHOWN(
@@ -404,7 +404,7 @@ namespace Displays is
         _min_size(wanted: Wanted, zoom: int) -> Size =>
             Size(max(1, min(wanted.min_size.width, wanted.size.width)) * zoom, max(1, min(wanted.min_size.height, wanted.size.height)) * zoom)
 
-        /// Makes a picture of another size for a view, for the "resize" operation. The screen doesn't change until the
+        /// Makes a surface of another size for a view, for the "resize" operation. The screen doesn't change until the
         /// process shows it.
         resize(client: CLIENT, wanted: Resize) -> Future[Ghul.Result[Opened, Error]] is
             let view = _of(client)
@@ -425,7 +425,7 @@ namespace Displays is
 
             if !region? then
                 await keep_size(client, wanted.used)
-                return await fail[Opened]("there isn't enough memory for the picture")
+                return await fail[Opened]("there isn't enough memory for the surface")
             fi
 
             let number = view.prepare(region, Size(size.width * zoom, size.height * zoom), wanted.used)
@@ -434,9 +434,9 @@ namespace Displays is
         si
 
         /// Tells the user that a window keeps its size, for the "keep_size" operation. A process calls this if it can't have
-        /// the memory for the picture that `resize` made.
+        /// the memory for the surface that `resize` made.
         ///
-        /// - used: the number of the picture that the process uses now
+        /// - used: the number of the surface that the process uses now
         keep_size(client: CLIENT, used: int) -> Future[Ghul.Result[int, Error]] is
             if let view = _of(client) then
                 view.keep(used)
@@ -466,7 +466,7 @@ namespace Displays is
             let window = view.window
             let zoom = window.zoom
             let area = what.area
-            let is_new = view.use_picture(what.picture, _windows)
+            let is_new = view.use_surface(what.surface, _windows)
             let whole = Area(0, 0, window.size.width, window.size.height)
             let part = if is_new then whole else overlap(Area(area.x * zoom, area.y * zoom, area.width * zoom, area.height * zoom), whole) fi
             let drawn = _drawn
