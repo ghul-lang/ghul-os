@@ -315,6 +315,8 @@ check() {
                  mapfile -t expected < "$here/tests/screen/expected" ;;
         shares)  file="$here/tests/kernels/shares"; run="$here/tests/shares"
                  mapfile -t expected < "$here/tests/shares/expected" ;;
+        processes) file="$here/tests/kernels/processes"; run="$here/tests/processes"
+                 mapfile -t expected < "$here/tests/processes/expected" ;;
         slices)  file="$here/tests/kernels/slices"; run="$here/tests/slices"
                  expected=('kernel: the process is waiting' 'process terminated: it used more CPU time than its limit' 'kernel: works') ;;
         shown)   file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/shown"; type="$here/tests/shown/typed"
