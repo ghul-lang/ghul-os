@@ -552,9 +552,9 @@ stop(clock)
 for name in list("programs") do write_line(name) od
 ```
 
-- `run` and `run_with_input` return the exit status of the program, and `start` and `start_with_memory` return the number that `stop` takes. All four
-  return null if the program doesn't start.
-- `list`, `started` and `search_path` return a list. The shell only shows it if that call is all that the line has.
+- `run` and `run_with_input` return the exit status of the program, and `start`, `start_with_memory` and `monitor` return the number that `stop`
+  takes. All five return null if the program doesn't start.
+- `list`, `started`, `search_path` and `processes` return a list. The shell only shows it if that call is all that the line has.
 - You can pass up to 4 arguments of any type for a program, or a `string[]` with any number of them. `search_path` works the
   same way.
 - `exit`, `programs`, `shell` and `version` aren't functions, so they only work alone on a line.

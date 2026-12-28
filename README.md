@@ -309,6 +309,18 @@ large screen.
 
 The last rows are for the kernel, the memory that processes share, what is free, and the total.
 
+You can also use the list in an expression. These lines show the programs that have more than 100 MB of memory:
+
+```ghul
+for p in processes() do
+    if !p.is_service /\ p.memory > 100_000_000L then
+        write_line(p.name)
+    fi
+od
+```
+
+The other fields are `number`, `state`, `cpu`, which is a percentage, and `seconds`, which is the CPU time.
+
 `monitor()` opens the monitor in a window. Press Tab or click Processes to change from the graphs to the same list, which is updated every second.
 If the list doesn't fit, scroll it with the mouse wheel or the arrow keys, or make the window larger. The monitor that you open with
 `start("monitor")` can only show the graphs.
