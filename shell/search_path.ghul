@@ -10,14 +10,17 @@ namespace Shell is
     /// Finds programs, and handles the call `search_path()`. That call lists the directories, or replaces them with
     /// those that you name.
     class SEARCH_PATH(files: FileSystems.Directory) is
+        /// The directories of the first shell, when it starts.
+        USUAL: Collections.List[string] static => ["saved", "examples"]
+
         CALL_NAME: string static => "search_path"
 
-        // The paths of the directories, from the top one, in the order to look in them. One of these doesn't have to
-        // exist: `saved` is only there if the machine has a disk or a stick for it.
-        _directories: LIST[string]
+        /// The paths of the directories, from the top one, in the order to look in them. One of these doesn't have to
+        /// exist: `saved` is only there if the machine has a disk or a stick for it.
+        directories: Collections.List[string] public
 
         init(..) is
-            _directories = LIST[string](["saved", "examples"])
+            directories = USUAL
         si
 
         /// Whether this handles a call.
@@ -25,7 +28,7 @@ namespace Shell is
 
         run(call: CALL) -> Future is
             if call.arguments.count == 0 then
-                _directories |> Ghul.Pipes.each(path => write_line("/{path}"))
+                directories |> Ghul.Pipes.each(path => write_line("/{path}"))
                 return
             fi
 
@@ -36,28 +39,33 @@ namespace Shell is
                 fi
             od
 
-            _directories = call.arguments |> Ghul.Pipes.map(typed => path_of(typed)) |> LIST()
+            directories = call.arguments |> Ghul.Pipes.map(typed => path_of(typed)) |> LIST()
         si
 
         /// Returns the path, from the top directory, of what was typed as a program. That is in the current directory if
         /// it exists there or doesn't exist anywhere.
-        find(typed: string) -> Future[string] is
-            for path in places(typed) do
+        find(typed: string) -> Future[string] => find(typed, current_directory, directories)
+
+        /// Does the same for another shell, with its current directory and the directories of its search path.
+        find(typed: string, current: string, others: Collections.List[string]) -> Future[string] is
+            for path in _places(typed, current, others) do
                 if (await files.about(path))? then
                     return path
                 fi
             od
 
-            return path_of(typed)
+            return FileSystems.path_from(current, typed)
         si
 
         /// Returns the paths that a program's path can stand for, in the order to try them. A path that starts with /
         /// or a dot only stands for one.
-        places(typed: string) -> LIST[string] is
-            let result = LIST[string]([path_of(typed)])
+        places(typed: string) -> LIST[string] => _places(typed, current_directory, directories)
+
+        _places(typed: string, current: string, others: Collections.List[string]) -> LIST[string] is
+            let result = LIST[string]([FileSystems.path_from(current, typed)])
 
             if !typed.starts_with("/") /\ !typed.starts_with(".") then
-                for directory in _directories do
+                for directory in others do
                     result.add("{directory}/{typed}".trim(['/']))
                 od
             fi

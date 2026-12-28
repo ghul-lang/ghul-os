@@ -1,15 +1,15 @@
 // Opens files in the text editor, each in a window of its own. Without a screen, the editor is a tool like the others, and
 // uses the whole console.
 namespace Shell is
+    use Collections.LIST
     use Concurrency.Future
     use Ghul.Result
     use IO.Std.write_line
 
     /// Handles the call `edit("notes.txt")` if there is a screen.
     ///
-    /// - session: gives up memory if the editor needs it
     /// - started: keeps the editors, with the other programs that run beside the shell
-    class EDITORS(tools: TOOLS, session: SESSION_LINES, terminals: TERMINALS, started: STARTED_PROGRAMS) is
+    class EDITORS(tools: TOOLS, terminals: TERMINALS, started: STARTED_PROGRAMS) is
         EDIT: string static => "edit"
 
         // Control-Q, which makes the editor quit. It first asks whether to save changes.
@@ -18,21 +18,13 @@ namespace Shell is
         /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ EDIT /\ call.arguments.count == 1 /\ terminals.has_screen
 
-        run(call: CALL) -> Future is
-            if let problem = await open(call, line => write_line(line)) then
-                write_line("{EDIT} {problem}")
-            fi
-        si
-
         /// Opens a file. Returns the reason if it can't, or null.
-        ///
-        /// - say: writes a line for the user
-        open(call: CALL, say: (string) -> void) -> Future[string?] is
-            let (arguments, uses) = tools.given(call)
-            let path = path_of(call.arguments[0])
+        open(call: CALL, caller: CALLER) -> Future[string?] is
+            let path = FileSystems.path_from(caller.directory, call.arguments[0])
+            let (arguments, uses) = tools.given(CALL(call.name, LIST[string](["/{path}"])))
 
             // Do this first, because the window needs memory too.
-            await session.make_room(uses.memory + terminals.memory)
+            await tools.starter.make_room(uses.memory + terminals.memory)
 
             let opened = await terminals.open(path, QUIT)
 
@@ -43,21 +35,20 @@ namespace Shell is
             let window = opened!
 
             uses.console = window.console
-            let _ = await started.next_directory()
 
-            let process = await tools.begin(tools.path_of_tool(EDIT), arguments, uses, tools.editor_services)
+            let process = await tools.starter.begin(tools.path_of_tool(EDIT), arguments, uses, tools.editor_services)
 
-            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = process then
+            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
                 window.close()
                 return failed.error.why
             fi
 
-            started.add(path, process!, window, true, say)
+            started.add(await started.make_place(), path, process!, window, StartedKind.EDITOR, caller.say)
 
             return null
         si
 
-        /// Whether the shell can end. If files are still open, this writes which ones, because they can have changes that
+        /// Whether the system can shut down. If files are still open, this writes which ones, because they can have changes that
         /// aren't saved.
         can_end() -> bool is
             let open = started.editors

@@ -16,9 +16,10 @@ mv "$work/ghul-os-pc/EFI" "$work/esp"
 OUT="$work/tool" "$root/services/usb/test.sh" make "$work/stick.img" "$work/ghul-os-pc/ghul-os.files"
 cat > "$work/typed" <<'TYPED'
 is used for saved/=>
-1> =>@ r u n shift-9 shift-apostrophe r o s e t t a slash s u d o k u shift-apostrophe shift-0 ret
+is a keyboard=>
+1>=>@ r u n shift-9 shift-apostrophe r o s e t t a slash s u d o k u shift-apostrophe shift-0 ret
 puzzle:=>
-1> =>@ e x i t shift-9 shift-0 ret
+1>=>@ e x i t shift-9 shift-0 ret
 the first process exited with status 0=>@end
 TYPED
 

@@ -4,12 +4,21 @@ namespace Shell is
     use Ghul.Result
     use Text.Encoding
 
+    /// Compiles programs with the compiler that stays running.
+    trait Compiler is
+        /// Compiles a program. Returns whether that worked, and what the compiler wrote. Returns null if this
+        /// compiler can't do it, and you have to start one only for this program.
+        ///
+        /// - arguments: the name of the file with the compiler's arguments for the program, from the directory `system`
+        compile(arguments: string) -> Future[(is_made: bool, report: string)?];
+    si
+
     /// The compiler, which stays running. It compiles the libraries only once, and starts from there for each program.
     /// It reads its requests as lines from a console service that the shell gives it, and writes there each one's exit
-    /// status.
+    /// status. The shells and what they start all use it, and it compiles one program at a time.
     ///
     /// - directory: the directory with the compiler and the libraries. The compiler can't use anything outside it
-    class COMPILER(tools: TOOLS, directory: string) is
+    class COMPILER(starter: Starter, directory: string): Compiler is
         // The argument that names the file with the compiler's arguments for the libraries.
         ARGUMENTS: string static => "@server-arguments"
 
@@ -29,7 +38,7 @@ namespace Shell is
         // Completes when the compiler has started, with the reason if it couldn't. This is null if the compiler isn't
         // running or starting.
         _started: Future[string?]?
-        _process: Processes.PROCESS?
+        _process: Running?
 
         /// How many bytes of memory the compiler could still use when it last asked for a request. It sends this
         /// number as its prompt.
@@ -38,7 +47,11 @@ namespace Shell is
         // Completes when a request has been handled, or with null if the compiler has exited.
         _answer: Future[string?]?
 
+        // Held by the program that the compiler is working on.
+        _turn: Concurrency.Mutex
+
         init(..) is
+            _turn = Concurrency.Mutex()
             _feed = FEED((text: ubyte[]) is _wrote(text) si)
             _bytes = LIST[ubyte]()
         si
@@ -53,9 +66,9 @@ namespace Shell is
         si
 
         _start() -> Future[string?] is
-            let result = await tools.begin("{directory}/compiler-server", ["--fork-server", ARGUMENTS], USES(directory, true, MEMORY, 0w, _feed.service), [])
+            let result = await starter.begin("{directory}/compiler-server", ["--fork-server", ARGUMENTS], USES(directory, true, MEMORY, 0w, _feed.service), [])
 
-            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = result then
+            if let failed: Result.ERROR[Running, Processes.Refusal] = result then
                 return failed.error.why
             fi
 
@@ -65,7 +78,7 @@ namespace Shell is
             return null
         si
 
-        _watch(process: Processes.PROCESS) -> Future is
+        _watch(process: Running) -> Future is
             await process.wait()
 
             _process = null
@@ -107,11 +120,17 @@ namespace Shell is
             fi
         si
 
-        /// Compiles a program. Returns whether that worked, and what the compiler wrote. Returns null if this
-        /// compiler can't do it, and you have to start one only for this program.
-        ///
-        /// - arguments: the name of the file with the compiler's arguments for the program
         compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
+            await _turn.acquire()
+
+            try
+                return await _compile(arguments)
+            finally
+                _turn.release()
+            yrt
+        si
+
+        _compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
             if await start()? then
                 await _stop()
                 return null

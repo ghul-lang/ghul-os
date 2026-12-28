@@ -1,0 +1,225 @@
+// How a shell in a window uses the first shell, which starts its processes and compiles for it.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.CONNECTION
+    use Connections.Error
+    use FirstShell.Ended
+    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Ghul.Repl.ANALYSIS_REQUESTS
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// A process that the first shell started for this one.
+    class REMOTE_PROCESS(connection: CONNECTION, number: int): Running is
+        _ended: Future[Processes.ExitStatus]
+
+        init(..) is
+            _ended = _wait()
+        si
+
+        _wait() -> Future[Processes.ExitStatus] is
+            if let ok: Result.OK[Ended, Error] = await connection.call[int, Ended]("wait", number) then
+                if !ok.value.was_terminated then
+                    return Processes.ExitStatus.EXITED(ok.value.status)
+                fi
+            fi
+
+            return Processes.ExitStatus.TERMINATED
+        si
+
+        wait() -> Future[Processes.ExitStatus] => _ended
+
+        terminate() is Concurrency.detach(_terminate()) si
+
+        _terminate() -> Future is
+            let _ = await connection.call[int, int]("terminate", number)
+        si
+
+        roll_back() -> Future[bool] is
+            return if let ok: Result.OK[bool, Error] = await connection.call[int, bool]("roll_back", number) then ok.value else false fi
+        si
+    si
+
+    /// Starts processes through the first shell.
+    class REMOTE_STARTER(connection: CONNECTION): Starter is
+        begin(
+            path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
+        ) -> Future[Result[Running, Processes.Refusal]] is
+            let start = FirstShell.Start(
+                path, FirstShell.texts(arguments), uses.directory, uses.can_write, long(uses.memory), long(uses.milliseconds), uses.starts_in,
+                uses.console, more |> Ghul.Pipes.map(m => FirstShell.Named(m.name, m.service)) |> LIST())
+
+            return case await connection.call[FirstShell.Start, int]("start", start)
+            when failed: Result.ERROR[int, Error] then Result.ERROR(Processes.Refusal(Connections.why(failed.error)))
+            when ok: Result.OK[int, Error] then Result.OK(cast Running(REMOTE_PROCESS(connection, ok.value)))
+            esac
+        si
+
+        has_room(memory: word) -> Future[bool] is
+            return if let ok: Result.OK[bool, Error] = await connection.call[long, bool]("has_room", long(memory)) then ok.value else false fi
+        si
+
+        make_room(memory: word) -> Future is
+            let _ = await connection.call[long, int]("make_room", long(memory))
+        si
+    si
+
+    /// Reads the longer results of the first shell. It can only have one of them at a time.
+    class REMOTE_TEXTS(connection: CONNECTION) is
+        _turn: Concurrency.Mutex
+
+        init(..) is
+            _turn = Concurrency.Mutex()
+        si
+
+        /// Calls an operation, and returns its whole result.
+        text_of[A](operation: string, value: A) -> Future[Result[string, Error]] is
+            await _turn.acquire()
+
+            try
+                return await Analysis.whole(connection, await connection.call[A, Analysis.Part](operation, value)!)
+            finally
+                _turn.release()
+            yrt
+        si
+    si
+
+    /// The first shell's compiler.
+    class REMOTE_COMPILER(texts: REMOTE_TEXTS): Compiler is
+        compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
+            let result = await texts.text_of("compile", arguments)
+
+            if !result? \/ result!.length == 0 \/ result![0] == FirstShell.CANNOT_COMPILE then
+                return null
+            fi
+
+            return (is_made = result![0] == FirstShell.MADE, report = result!.substring(1))
+        si
+    si
+
+    /// The calls that the first shell does for this one.
+    class REMOTE_CALLS(connection: CONNECTION, texts: REMOTE_TEXTS, search_path: SEARCH_PATH): SharedCalls is
+        // An editor needs exactly one argument. Without it, the tool says so.
+        has(call: CALL) -> bool =>
+            case call.name
+            when STARTS.START, STARTS.START_WITH_MEMORY, STARTED_PROGRAMS.LIST_THEM, STARTED_PROGRAMS.STOP then true
+            when EXPLORERS.EXPLORE, OTHER_SHELLS.SHELL then true
+            when EDITORS.EDIT then call.arguments.count == 1
+            else false
+            esac
+
+        run(call: CALL) -> Future is
+            let asked = FirstShell.Call(call.name, FirstShell.texts(call.arguments), current_directory, FirstShell.texts(search_path.directories))
+
+            case await texts.text_of("call", asked)
+            when ok: Result.OK[string, Error] then IO.Std.write(ok.value)
+            when failed: Result.ERROR[string, Error] then IO.Std.write_line("{call.name} can't ask the first shell: {Connections.why(failed.error)}")
+            esac
+        si
+
+        interrupt() is Concurrency.detach(_interrupt()) si
+
+        _interrupt() -> Future is
+            let _ = await connection.call[int, int]("interrupt", 0)
+        si
+    si
+
+    /// The compiler that answers questions, which the shells and the editors share.
+    class REMOTE_ANALYSER(connection: CONNECTION): Analyser is
+        // Held by the question that the first shell is working on. This can be one that the shell doesn't wait for any more.
+        _turn: Concurrency.Mutex
+
+        // The answer that the shell is waiting for.
+        _answer: Future[string?]?
+
+        // The files that the first shell has.
+        _given: QUESTION_FILES?
+        _problem: string?
+
+        init(..) is
+            _turn = Concurrency.Mutex()
+        si
+
+        is_asked: bool => _answer?
+
+        // The question isn't stopped, because the compiler can be working for somebody else.
+        stop() is _finish(null) si
+
+        _finish(reply: string?) is
+            if let answer = _answer then
+                _answer = null
+                answer.set_result(reply)
+            fi
+        si
+
+        take_problem() -> string? is
+            let result = _problem
+
+            _problem = null
+            result
+        si
+
+        ask(files: QUESTION_FILES, request: string?, kind: string) -> Future[string?] is
+            let answer = Future[string?]()
+
+            _answer = answer
+            Concurrency.detach(_ask(files, request, answer))
+
+            return await answer
+        si
+
+        _ask(files: QUESTION_FILES, request: string?, answer: Future[string?]) -> Future is
+            await _turn.acquire()
+
+            try
+                let reply = await _reply(files, request)
+
+                if _answer == answer then
+                    _finish(reply)
+                fi
+            finally
+                _turn.release()
+            yrt
+        si
+
+        _reply(files: QUESTION_FILES, request: string?) -> Future[string?] is
+            let edit = ANALYSIS_REQUESTS.edit(files.in_place_of(_given))
+            let checked mut = await _send(edit)
+
+            // The compiler can have been started again instead.
+            if !checked? then
+                checked = await _send(edit)
+            fi
+
+            if !checked? then
+                return null
+            fi
+
+            _given = files
+            _problem = null
+
+            return if request? then await _send(request) else checked fi
+        si
+
+        // Returns the reply, or null if there isn't an answer now.
+        _send(request: string) -> Future[string?] is
+            let reply = await Analysis.ask(connection, request)
+
+            if let failed: Result.ERROR[string, Error] = reply then
+                _problem = "completion and types aren't available: {Connections.why(failed.error)}"
+                return null
+            fi
+
+            if (ANALYSIS_MESSAGES.kind_of(reply!) ?? "") =~ "unavailable" then
+                let message = ANALYSIS_MESSAGES.parse(reply!)
+                let why = if message? then ANALYSIS_MESSAGES.text(message, "message") ?? "" else "" fi
+
+                _problem = "completion and types aren't available: {why.replace(" to check this file", "")}"
+                return null
+            fi
+
+            return reply!
+        si
+    si
+si

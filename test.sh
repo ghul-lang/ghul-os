@@ -27,7 +27,7 @@
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
-# - shell-source: how the shell reads what you type, on Linux
+# - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
 # - image: a program reads the executables in the kernel's image
 # - additions: a program loads others into itself. They share its types, values and exceptions
 # - screen: processes assign the screen to each other and draw on it. A picture of the screen is compared with the right one
@@ -152,7 +152,8 @@ take_apart() (
     source "$here/tools.sh"
     build_linux "$1/calls" "$here/tests/shell/calls"
     build_linux "$1/statements" "$here/tests/shell/statements"
-    "$1/calls" && "$1/statements"
+    build_linux "$1/drawn" "$here/tests/shell/drawn"
+    "$1/calls" && "$1/statements" && "$1/drawn"
 )
 export -f take_apart
 

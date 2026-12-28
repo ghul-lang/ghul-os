@@ -1,0 +1,165 @@
+// Compiles lines, and programs that load as quickly as a line, with the compiler that stays running.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Text.Encoding
+
+    /// Writes what the compiler needs for a cell, and asks it to compile that.
+    ///
+    /// - files: the shell's own files
+    /// - own: where this keeps its files in SYSTEM: the path of a directory, with a / at the end, or "" for SYSTEM itself.
+    ///   Each shell has a different one, so that they don't overwrite each other's files
+    class CELL_BUILDS(files: FileSystems.Directory, compiler: Compiler, own: string) is
+        /// The directory with the compiler and the libraries. The compiler can't use anything outside it.
+        SYSTEM: string static => "system"
+
+        // The directory that has the cells.
+        CELLS: string static => "cells"
+
+        /// The name of the first cell. That cell is the program that a session runs in.
+        START: string static => "start"
+
+        /// The path of that program, which also loads and runs what `compile_program` made.
+        FIRST_CELL: string static => "{SYSTEM}/{CELLS}/{START}"
+
+        /// The path of its source, from SYSTEM.
+        FIRST_SOURCE: string static => "{CELLS}/{START}.ghul"
+
+        // The file with the compiler's arguments for the libraries.
+        LIBRARIES: string static => "library-arguments"
+
+        // The name in a compiled program for the function that it starts with.
+        ENTRY: string static => "$ghul_entry"
+
+        // The most bytes of a compiled program.
+        MOST_CODE: int static => 0x100_0000
+
+        /// The address for the code of the first line, and the distance from each line to the next. The session's
+        /// program is below these addresses, and its heap is above them.
+        FIRST: word static => 0x80_1000_0000w
+        APART: word static => 0x100_0000w
+
+        _libraries: string?
+
+        /// The path of the directory for this one's files, from the top directory. It ends with a /.
+        directory: string => "{SYSTEM}/{own}"
+
+        /// The path of the directory with the cells.
+        cells_directory: string => "{directory}{CELLS}"
+
+        /// The file with the compiler's arguments for a cell, from SYSTEM.
+        arguments: string => "{own}cell-arguments"
+
+        /// The path of a cell, from the top directory.
+        path_of(name: string) -> string => "{cells_directory}/{name}"
+
+        /// The path of a cell's source, from SYSTEM.
+        source_of(name: string) -> string => "{own}{CELLS}/{name}.ghul"
+
+        /// Makes the directories, and removes what was in them before.
+        make_directories() -> Future is
+            let path = directory.trim_end(['/'])
+
+            await remove_all(files, path)
+
+            // Ignore the error if the directory above it exists already.
+            let _ = await files.make_directory(path.substring(0, Ghul.Math.max(0, path.last_index_of('/'))))
+            let _ = await files.make_directory(path)
+            let _ = await files.make_directory(cells_directory)
+
+            // The compiler looks for what the first cell defines beside the cell that it makes. Ignore an error here, because
+            // the compiler then reports it.
+            if let ok: Result.OK[LIST[ubyte], Error] = await FileSystems.read_all(files, "{FIRST_CELL}.symbols", MOST_CODE) then
+                let _ = await write_all(files, "{path_of(START)}.symbols", ok.value)
+            fi
+        si
+
+        /// Writes the compiler's arguments for a cell. Returns the reason if it can't, or null.
+        ///
+        /// - earlier: how many of the sources belong to earlier cells
+        /// - is_one: whether all the other sources are one cell, which gets `name` as its namespace
+        /// - sources: the paths of the sources, from SYSTEM
+        write_arguments(address: word, earlier: int, name: string, is_one: bool, sources: Collections.Iterable[string]) -> Future[string?] is
+            if !_libraries? then
+                case await read("{SYSTEM}/{LIBRARIES}")
+                when failed: Result.ERROR[string, string] then return failed.error
+                when ok: Result.OK[string, string] then _libraries = ok.value
+                esac
+            fi
+
+            let all = sources |> Ghul.Pipes.join("\n")
+            let options = if is_one then "--cell-name\n{name}\n" else "" fi
+
+            return await write(
+                "{SYSTEM}/{arguments}",
+                "--cell-link\n{earlier}\n{options}--x86-base\n0x{long(address):x}\n{_libraries}-o\n{own}{CELLS}/{name}\n{all}\n")
+        si
+
+        /// Compiles the cell that `write_arguments` wrote the arguments for. The result is that of `Compiler.compile`.
+        compile() -> Future[(is_made: bool, report: string)?] => compiler.compile(arguments)
+
+        // Whether the compiler would also report an error if the program weren't a cell. The rules for a cell are stricter.
+        // For example, a later cell could extend its classes, so the compiler knows less about what a call changes. This
+        // is only true for errors in the syntax, and for names that don't exist.
+        _is_certain(d: Ghul.Repl.CELL_DIAGNOSTIC) -> bool static =>
+            if let code = d.code then
+                d.location? /\ (code =~ "symbol-not-found" \/ code =~ "literal-unterminated" \/ code.starts_with("expected-"))
+            else
+                false
+            fi
+
+        /// Compiles a program that the first cell can load and run. This is much faster than compiling the libraries
+        /// with the program. The result is null if you have to do that instead, because this way doesn't work or the
+        /// program would behave differently.
+        ///
+        /// - name: the name for the compiled program, in the directory of the cells
+        /// - sources: the paths of the source files, from SYSTEM
+        compile_program(
+            name: string, sources: Collections.Iterable[string]
+        ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
+            if (await write_arguments(FIRST, 1, name, true, [FIRST_SOURCE] |> Ghul.Pipes.cat(sources)))? then
+                return null
+            fi
+
+            let made = await compile()
+
+            if !made? then
+                return null
+            fi
+
+            let diagnostics = diagnostics_in(made.report)
+
+            if !made.is_made then
+                let is_certain = diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
+
+                return if is_certain then (is_made = false, diagnostics = diagnostics) else null fi
+            fi
+
+            // A warning can also be only about cells.
+            if diagnostics.count > 0 then
+                return null
+            fi
+
+            // The compiler accepts a cell without an entry point, but not a program. A cell also evaluates the value of
+            // its last line, to show it.
+            let report = await read("{path_of(name)}.cells.json")
+            let code = await FileSystems.read_all(files, path_of(name), MOST_CODE)
+            let is_usable = report? /\ !CELL_REPORT.has_value(report!) /\ code? /\ Encoding.utf8.get_string(code! |> ARRAY()).contains(ENTRY)
+
+            return if is_usable then (is_made = true, diagnostics = diagnostics) else null fi
+        si
+
+        /// Reads a text file.
+        read(path: string) -> Future[Result[string, string]] is
+            return case await FileSystems.read_all(files, path, 0x10_0000)
+            when ok: Result.OK[LIST[ubyte], Error] then Result.OK(Encoding.utf8.get_string(ok.value |> ARRAY()))
+            when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("{failed.error}")
+            esac
+        si
+
+        /// Writes a text file. Returns the reason if it can't, or null.
+        write(path: string, text: string) -> Future[string?] => write_all(files, path, Encoding.utf8.get_bytes(text) |> LIST())
+    si
+si

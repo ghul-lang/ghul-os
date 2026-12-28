@@ -1,0 +1,180 @@
+// Starts programs from their source, and doesn't wait for them to end.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// The shell or the explorer that a call of `start`, `edit`, `explore` or `shell` comes from.
+    ///
+    /// - say: writes a line for the user there
+    /// - directory: its current directory
+    /// - search_path: the directories where it looks for programs
+    class CALLER(say: (string) -> void, directory: string, search_path: Collections.List[string]) is si
+
+    /// Handles calls such as `start("hello.ghul", "an argument")`, from any of the shells. The program starts in the directory of
+    /// its source, and can change the files there. It has a console in a window of its own. If there isn't a screen, it can't read
+    /// what is typed or show pictures.
+    ///
+    /// - tools: starts the programs. Nothing else runs programs with it
+    /// - programs: compiles the programs. Nothing else uses it, so a shell can run another program in the meantime
+    /// - started: keeps the programs
+    /// - terminals: opens the windows
+    class STARTS(
+        files: FileSystems.Directory, tools: TOOLS, programs: PROGRAMS, search_path: SEARCH_PATH, started: STARTED_PROGRAMS, terminals: TERMINALS
+    ) is
+        START: string static => "start"
+
+        /// Does the same as `START`, but the first argument is the most memory that the program can use, in MB.
+        START_WITH_MEMORY: string static => "start_with_memory"
+
+        // The most memory that `START_WITH_MEMORY` takes, in MB.
+        MOST_MEGABYTES: int static => 0x1_0000
+
+        // The directory that a program has as /tmp. It is empty when the program starts.
+        TEMPORARY: string static => "temporary"
+
+        // The input of a program without a window, which doesn't have any lines.
+        _no_input: INPUT
+
+        // Held while a program is being compiled and started, because they all use the same files for that.
+        _turn: Concurrency.Mutex
+
+        // The caller whose program that is.
+        _caller: CALLER?
+
+        init(..) is
+            _no_input = INPUT()
+            _turn = Concurrency.Mutex()
+        si
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ START \/ call.name =~ START_WITH_MEMORY
+
+        /// Starts a program. Everything that it reads later is in a directory of its own, so the shell can compile other
+        /// programs in the meantime. Returns the reason if it can't, or null.
+        start(call: CALL, caller: CALLER) -> Future[string?] is
+            await _turn.acquire()
+
+            try
+                _caller = caller
+                return await _start(call, caller)
+            finally
+                _caller = null
+                _turn.release()
+            yrt
+        si
+
+        /// Gives up a program that is being compiled, if it is this caller's.
+        interrupt(caller: CALLER) is
+            if _caller == caller then
+                tools.interrupt()
+            fi
+        si
+
+        _start(call: CALL, caller: CALLER) -> Future[string?] is
+            let given = LIST[string](call.arguments)
+            let memory mut = terminals.program_memory
+
+            if call.name =~ START_WITH_MEMORY then
+                let megabytes mut = 0
+
+                if given.count < 2 \/ !int.try_parse(given[0], megabytes ref) \/ megabytes < 1 \/ megabytes > MOST_MEGABYTES then
+                    return "needs the memory in MB and the program's file or directory"
+                fi
+
+                memory = word(megabytes) << 20
+                given.remove_at(0)
+            elif given.count == 0 then
+                return "needs the program's file or directory"
+            fi
+
+            let prepared = await programs.prepare(
+                given[0], await search_path.find(given[0], caller.directory, caller.search_path), caller.say)
+
+            if let failed: Result.ERROR[READY, string] = prepared then
+                return failed.error
+            fi
+
+            given.remove_at(0)
+
+            let ready = prepared!
+            let own = await started.make_place()
+            let problem = await _start_in(own, ready, given, memory, caller)
+
+            if problem? then
+                await started.give_up(own)
+            fi
+
+            return problem
+        si
+
+        // Starts a program that was compiled, with `own` as its place.
+        _start_in(own: PLACE, ready: READY, given: LIST[string], memory: word, caller: CALLER) -> Future[string?] is
+            let more = LIST[(name: string, service: SERVICE)](tools.others)
+
+            await programs.add_temporary("{own.directory}/{TEMPORARY}", more)
+
+            if !terminals.has_screen then
+                more.add((name = "input", service = _no_input.service))
+            fi
+
+            if ready.is_quick then
+                if let why = await _copy_code(own.directory) then
+                    return "can't use the compiled program: {why}"
+                fi
+
+                let made = await files.share(own.directory, false)
+
+                if let failed: Result.ERROR[SERVICE, Error] = made then
+                    return "can't use the compiled program: {failed.error}"
+                fi
+
+                more.add((name = Sessions.PROGRAM, service = made!))
+            fi
+
+            await tools.starter.make_room(memory + (if terminals.has_screen then terminals.memory else 0w fi))
+
+            let window: TERMINAL_WINDOW? mut = null
+
+            if terminals.has_screen then
+                case await terminals.open(ready.path, "")
+                when failed: Result.ERROR[TERMINAL_WINDOW, string] then return failed.error
+                when ok: Result.OK[TERMINAL_WINDOW, string] then window = ok.value
+                esac
+            fi
+
+            let shows = if window? then SHOWS(tools, window.console, ready.directory) else null fi
+
+            if shows? then
+                more.add((name = "pictures", service = shows.service))
+            fi
+
+            let uses = USES(ready.directory, true, memory, 0w, window?.console ?? started.console_for(own))
+            let process = await tools.starter.begin(if ready.is_quick then CELL_BUILDS.FIRST_CELL else programs.made fi, given, uses, more)
+
+            // Only the program has a handle now, so the service ends when the program does.
+            if shows? then
+                shows.service.close()
+            fi
+
+            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+                window?.close()
+                return failed.error.why
+            fi
+
+            started.add(own, ready.path, process!, window, StartedKind.PROGRAM, caller.say)
+
+            return null
+        si
+
+        // Copies the program that the first cell runs to `directory`. Returns the reason if it can't, or null.
+        _copy_code(directory: string) -> Future[string?] is
+            return case await FileSystems.read_all(files, "{programs.loaded_in}/{PROGRAMS.LOADED}", PROGRAMS.MOST_BYTES)
+            when failed: Result.ERROR[LIST[ubyte], Error] then "{failed.error}"
+            when ok: Result.OK[LIST[ubyte], Error] then await write_all(files, "{directory}/{PROGRAMS.LOADED}", ok.value)
+            esac
+        si
+    si
+si

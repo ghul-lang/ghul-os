@@ -1,0 +1,280 @@
+// Opens more shells, each in a window, and does for them what only the first shell can do.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use FirstShell.Ended
+    use Ghul.Result
+    use Messages.SERVICE
+    use Text.Encoding
+
+    // One of the other shells, as the first one knows it.
+    class OTHER_SHELL is
+        // The processes that it started and that haven't ended, by their numbers.
+        _processes: MAP[int, Running]
+        _last: int
+        _is_closed: bool
+
+        // The text that it is reading, and where the next part starts.
+        _text: ubyte[]
+        _next: int
+
+        /// The caller of the call that it is waiting for, or null.
+        caller: CALLER? public
+
+        init() is
+            _processes = MAP[int, Running]()
+            _text = []
+        si
+
+        /// Keeps a process, and returns the number for it.
+        add(process: Running) -> int is
+            _last = _last + 1
+
+            // The shell can have ended while the process was starting.
+            if _is_closed then
+                process.terminate()
+            else
+                _processes[_last] = process
+            fi
+
+            return _last
+        si
+
+        /// The process with a number, or null if it has ended.
+        process_of(number: int) -> Running? => if _processes.contains_key(number) then _processes[number] else null fi
+
+        wait(number: int) -> Future[Result[Ended, Error]] is
+            let process = process_of(number)
+
+            if !process? then
+                return Result.ERROR(Error.FAILED("there is no process {number}"))
+            fi
+
+            let status = await process.wait()
+
+            _processes.remove(number)
+
+            return Result.OK(
+                case status
+                when e: Processes.ExitStatus.EXITED then Ended(false, e.status)
+                when t: Processes.ExitStatus.TERMINATED then Ended(true, 0)
+                esac)
+        si
+
+        /// Ends its processes, because the shell has ended.
+        close() is
+            _is_closed = true
+            _processes.values |> Ghul.Pipes.each(p => p.terminate())
+        si
+
+        /// Keeps a text for the shell to read, and returns the first part.
+        give(text: string) -> Analysis.Part is
+            _text = Encoding.utf8.get_bytes(text)
+            _next = 0
+
+            return more()
+        si
+
+        more() -> Analysis.Part is
+            let part = Analysis.part_of(_text, _next)
+
+            _next = _next + part.bytes.count
+
+            return part
+        si
+    si
+
+    /// Handles the call `shell()`, which opens another shell. That is a process of its own, with its own session. It asks this
+    /// one to start processes and to compile.
+    ///
+    /// - calls: the calls that all the shells share
+    /// - analyser: the service for questions about text
+    class OTHER_SHELLS(
+        tools: TOOLS, compiler: Compiler, calls: SHARED_CALLS, terminals: TERMINALS, started: STARTED_PROGRAMS, analyser: SERVICE
+    ) is
+        SHELL: string static => "shell"
+
+        // The most memory that the shell itself can use. Its session has memory of its own.
+        MEMORY: word static => 0x400_0000w
+
+        // The keys to give to the shell when the user asks to close its window: control-C, which clears what is typed, and
+        // control-D, which ends the shell.
+        LEAVE: string static => "\u0003\u0004"
+
+        _service: SERVICE
+        _shells: MAP[word, OTHER_SHELL]
+
+        init(..) is
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+
+            _shells = MAP[word, OTHER_SHELL]()
+
+            operations.operation[FirstShell.Start, int]("start", (client, start) => _start(_shell(client), start))
+            operations.operation[int, Ended]("wait", (client, number) => _shell(client).wait(number))
+
+            operations.operation[int, int]("terminate", (client, number) => _terminate(_shell(client).process_of(number)))
+
+            operations.operation[int, bool]("roll_back", (client, number) => _roll_back(_shell(client).process_of(number)))
+            operations.operation[long, bool]("has_room", (client, memory) => _has_room(word(memory)))
+            operations.operation[long, int]("make_room", (client, memory) => _make_room(word(memory)))
+            operations.operation[string, Analysis.Part]("compile", (client, arguments) => _compile(_shell(client), arguments))
+            operations.operation[FirstShell.Call, Analysis.Part]("call", (client, call) => _call(_shell(client), call))
+            operations.operation[int, Analysis.Part]("more", (client, _) => _more(_shell(client)))
+
+            operations.operation[int, int]("interrupt", (client, _) => _interrupt(_shell(client)))
+
+            _service = port.service(1w)
+            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+        si
+
+        _shell(client: Connections.CLIENT) -> OTHER_SHELL is
+            if !_shells.contains_key(client.number) then
+                let shell = OTHER_SHELL()
+
+                _shells[client.number] = shell
+
+                client.on_closed = () is
+                    _shells.remove(client.number)
+                    shell.close()
+                si
+            fi
+
+            _shells[client.number]
+        si
+
+        _start(shell: OTHER_SHELL, start: FirstShell.Start) -> Future[Result[int, Error]] is
+            let uses = USES(start.directory, start.can_write, word(start.memory), word(start.milliseconds), start.console)
+            let services = start.services |> Ghul.Pipes.map(s => (name = s.name, service = s.service)) |> LIST()
+
+            uses.starts_in = start.starts_in
+
+            let result = await tools.starter.begin(start.path, FirstShell.strings(start.arguments), uses, services)
+
+            // Only the process has these now, so a service can tell when it ends.
+            start.console.close()
+            start.services |> Ghul.Pipes.each(s => s.service.close())
+
+            return case result
+            when failed: Result.ERROR[Running, Processes.Refusal] then Result.ERROR(Error.FAILED(failed.error.why))
+            when ok: Result.OK[Running, Processes.Refusal] then Result.OK(shell.add(ok.value))
+            esac
+        si
+
+        _terminate(process: Running?) -> Future[Result[int, Error]] is
+            process?.terminate()
+
+            return Result.OK(0)
+        si
+
+        _more(shell: OTHER_SHELL) -> Future[Result[Analysis.Part, Error]] is
+            return Result.OK(shell.more())
+        si
+
+        _roll_back(process: Running?) -> Future[Result[bool, Error]] is
+            return Result.OK(if process? then await process.roll_back() else false fi)
+        si
+
+        _has_room(memory: word) -> Future[Result[bool, Error]] is
+            return Result.OK(await tools.starter.has_room(memory))
+        si
+
+        _make_room(memory: word) -> Future[Result[int, Error]] is
+            await tools.starter.make_room(memory)
+
+            return Result.OK(0)
+        si
+
+        _compile(shell: OTHER_SHELL, arguments: string) -> Future[Result[Analysis.Part, Error]] is
+            let made = await compiler.compile(arguments)
+
+            return Result.OK(
+                shell.give(
+                    if !made? then "{FirstShell.CANNOT_COMPILE}"
+                    else "{if made.is_made then FirstShell.MADE else FirstShell.NOT_MADE fi}{made.report}"
+                    fi))
+        si
+
+        _call(shell: OTHER_SHELL, call: FirstShell.Call) -> Future[Result[Analysis.Part, Error]] is
+            let text = Text.StringBuilder()
+            let caller = CALLER((line: string) is let _ = text.append(line).append("\n") si, call.directory, FirstShell.strings(call.search_path))
+
+            shell.caller = caller
+            await calls.run(CALL(call.name, FirstShell.strings(call.arguments)), caller)
+            shell.caller = null
+
+            return Result.OK(shell.give(text.to_string()))
+        si
+
+        _interrupt(shell: OTHER_SHELL) -> Future[Result[int, Error]] is
+            if let caller = shell.caller then
+                calls.interrupt(caller)
+            fi
+
+            return Result.OK(0)
+        si
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ SHELL
+
+        /// Opens a shell. It starts in the caller's current directory, with the caller's search path. Returns the reason if it
+        /// can't, or null.
+        open(call: CALL, caller: CALLER) -> Future[string?] is
+            if !terminals.has_screen then
+                return "needs a screen"
+            elif call.arguments.count > 0 then
+                return "doesn't take arguments"
+            fi
+
+            let memory = MEMORY + terminals.memory + SESSION_PROCESS.MEMORY
+
+            await tools.starter.make_room(memory)
+
+            if !await tools.starter.has_room(memory) then
+                return "can't open: there isn't enough memory. Stop a program or close an editor first"
+            fi
+
+            let place = await started.make_place()
+            let problem = await _open_in(place, caller)
+
+            if problem? then
+                await started.give_up(place)
+            fi
+
+            return problem
+        si
+
+        _open_in(place: PLACE, caller: CALLER) -> Future[string?] is
+            let opened = await terminals.open("{SHELL} {place.number}", LEAVE)
+
+            if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
+                return failed.error
+            fi
+
+            let window = opened!
+            let services = LIST[(name: string, service: SERVICE)](tools.others)
+
+            services.add((name = "first-shell", service = _service))
+            services.add((name = "analyser", service = analyser))
+
+            // The shell keeps its files in the directory of its place, so they are removed when it ends.
+            let own = "{place.directory.substring(CELL_BUILDS.SYSTEM.length + 1)}/"
+            let arguments = LIST[string]([own, caller.directory])
+
+            arguments.add_range(caller.search_path)
+
+            let process = await tools.starter.begin(SHELL, arguments, USES("", true, MEMORY, 0w, window.console), services)
+
+            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+                window.close()
+                return failed.error.why
+            fi
+
+            started.add(place, SHELL, process!, window, StartedKind.SHELL, caller.say)
+
+            return null
+        si
+    si
+si
