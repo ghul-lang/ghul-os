@@ -13,6 +13,29 @@ namespace Sessions is
     /// directory of that program's file.
     PROGRAM: string => "program"
 
+    // The connection to the shell, or null if this process runs a program.
+    _shell: Connections.CONNECTION?
+
+    /// Runs a program, and returns its exit status. The functions that the shell makes for programs call this.
+    ///
+    /// - name: the name of the function
+    /// - path: the path of the program's directory
+    /// - waits: whether to wait until the program ends
+    call_program(name: string, path: string, waits: bool, arguments: Collections.Iterable[string]) -> int is
+        // The program might read the keyboard, and what the line has written has to come first.
+        LibraryKeys.release()
+        Console.flush()
+
+        let ended = Steps.call(_shell!, Steps.ProgramCall(name, path, waits, arguments |> Ghul.Pipes.map(a => Steps.Text(a)) |> LIST())).result
+
+        if let failed: Result.ERROR[int, Connections.Error] = ended then
+            write_line("{name} can't be called: {failed.error}")
+            return -1
+        fi
+
+        return ended!
+    si
+
     /// Runs the lines that the shell sends, or a program.
     run() is
         if Program.handle(PROGRAM) == 0w then
@@ -59,6 +82,7 @@ namespace Sessions is
         fi
 
         Console.value_label = if step.value_type.length > 0 then "{step.value_type}: " else "" fi
+        Console.hides_value = step.hides_value
 
         try
             module!.run()
@@ -118,6 +142,8 @@ namespace Sessions is
         let files = (await FileSystems.connect(Program.service("files")))!
         let shell = (await Steps.connect(Program.service("session")))!
         let last mut = _outcome(true, "")
+
+        _shell = shell
 
         do
             case await Steps.next(shell, last)

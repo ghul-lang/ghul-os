@@ -1,0 +1,206 @@
+// The programs that lines can call as functions, as in `clock("10:08:36")`. Each one describes its functions in its
+// ghul-project.json. The session compiles a cell with these functions, and they ask the shell to run the program.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Collections.SET
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use IO.Std.write_line
+    use Text.Encoding
+
+    /// Finds the programs in the directories of the search path, and runs them.
+    ///
+    /// - tools: the names of its tools aren't used for programs
+    /// - run_program: runs a program and waits for it. It gets the name of the function, and a call of `run`. It returns the exit
+    ///   status, or -1 if the program didn't start or was terminated
+    /// - start_program: starts a program. It gets a call of `start`, and returns 0
+    /// - has_screen: whether a program can have a window
+    class PROGRAM_CALLS(
+        files: FileSystems.Directory, search_path: SEARCH_PATH, tools: TOOLS,
+        run_program: (string, CALL) -> Future[int], start_program: (CALL) -> Future[int], has_screen: bool
+    ) is
+        MANIFEST: string static => "ghul-project.json"
+
+        /// Lists the functions, and reads the manifests again.
+        PROGRAMS: string static => "programs"
+
+        // The names that lines can use without a `use`. A program can't have one of these.
+        TAKEN: string static => "system/default-names"
+
+        MAX_BYTES: int static => 0x10_0000
+
+        _functions: LIST[PROGRAM_FUNCTION]
+
+        // What is wrong with manifests, and which functions were left out.
+        _problems: LIST[string]
+        _taken: SET[string]?
+        _is_running: bool
+
+        init(..) is
+            _functions = LIST[PROGRAM_FUNCTION]()
+            _problems = LIST[string]()
+        si
+
+        /// The functions, in the order of the search path.
+        functions: Collections.List[PROGRAM_FUNCTION] => _functions
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ PROGRAMS /\ call.arguments.count == 0
+
+        /// Whether a program has a function with a name.
+        has_function(name: string) -> bool => _functions |> Ghul.Pipes.any(f => f.name =~ name)
+
+        /// Says how to call the functions with a name.
+        explain(name: string) is
+            write_line("{name} is a function, so it needs parentheses:")
+            write_line(signatures(name))
+        si
+
+        /// The signature and the description of each function with a name, on a line each.
+        signatures(name: string) -> string =>
+            _functions |> Ghul.Pipes.filter(f => f.name =~ name) |> Ghul.Pipes.map(f => _line(f)) |> Ghul.Pipes.join("\n")
+
+        /// The source of some of the functions, for a cell of a session.
+        source_of(functions: LIST[PROGRAM_FUNCTION]) -> string =>
+            functions |> Ghul.Pipes.map(f => "{f.source(_waits(f))}\n") |> Ghul.Pipes.join("")
+
+        _waits(function: PROGRAM_FUNCTION) -> bool => function.opens == Opens.CONSOLE \/ (function.opens == Opens.TERMINAL /\ !has_screen)
+
+        /// Runs a program for a line that called its function. Returns its exit status, as `Steps.call` does.
+        run(what: Steps.ProgramCall) -> Future[int] is
+            // A line can make several calls at once, but the shell only runs one program at a time.
+            while _is_running do
+                await Concurrency.sleep(10)
+            od
+
+            let arguments = LIST[string](["/{what.path}"])
+
+            arguments.add_range(what.arguments |> Ghul.Pipes.map(a => a.text))
+            _is_running = true
+
+            let status = if what.waits then await run_program(what.name, CALL(RUNS.RUN, arguments)) else await start_program(CALL(STARTS.START, arguments)) fi
+
+            _is_running = false
+
+            return status
+        si
+
+        _line(function: PROGRAM_FUNCTION) -> string static =>
+            if function.description.length > 0 then "{function.signature} // {function.description}" else function.signature fi
+
+        /// Lists the functions, for the call `programs()`.
+        list() -> Future is
+            await read()
+            _functions |> Ghul.Pipes.each(f => write_line(_line(f)))
+            write_problems()
+        si
+
+        /// Writes what is wrong with the manifests, and which functions were left out.
+        write_problems() is _problems |> Ghul.Pipes.each(problem => write_line(problem)) si
+
+        /// Reads the manifests of the programs that are directly in the directories of the search path.
+        read() -> Future is
+            let functions = LIST[PROGRAM_FUNCTION]()
+            let problems = LIST[string]()
+
+            // The program that has each name.
+            let paths = MAP[string, string]()
+
+            for directory in search_path.directories do
+                for name in await _directories(directory) do
+                    await _read("{directory}/{name}".trim(['/']), functions, problems, paths)
+                od
+            od
+
+            _functions = functions
+            _problems = problems
+        si
+
+        _read(path: string, functions: LIST[PROGRAM_FUNCTION], problems: LIST[string], paths: MAP[string, string]) -> Future is
+            let bytes = await FileSystems.read_all(files, "{path}/{MANIFEST}", MAX_BYTES)
+
+            // A program doesn't need a manifest.
+            if !bytes? then
+                return
+            fi
+
+            let read = MANIFEST_READER(path).read(Encoding.utf8.get_string(bytes! |> ARRAY()))
+
+            if let failed: Result.ERROR[LIST[PROGRAM_FUNCTION], string] = read then
+                problems.add("can't use /{path}/{MANIFEST}: {failed.error}")
+                return
+            fi
+
+            for function in read! do
+                let why = await _why_not(function, paths)
+
+                if why? then
+                    problems.add("{function.signature} doesn't call /{path}: {why}")
+                else
+                    paths[function.name] = path
+                    functions.add(function)
+                fi
+            od
+        si
+
+        // Returns why a function can't be used, or null.
+        _why_not(function: PROGRAM_FUNCTION, paths: MAP[string, string]) -> Future[string?] is
+            let other: string mut = _
+
+            if OWN_CALLS.is_own(function.name) \/ await tools.has(function.name) then
+                return "the shell has a call with that name"
+            elif (await _names_taken()).contains(function.name) then
+                return "ghūl has a function with that name"
+            elif _is_keyword(function.name) then
+                return "{function.name} is a keyword"
+            elif let parameter = function.parameters |> Ghul.Pipes.find(p => _is_keyword(p.name)) then
+                return "{parameter.name} is a keyword"
+            elif paths.try_get_value(function.name, other ref) /\ !(other =~ function.path) then
+                return "/{other} has that name"
+            elif function.parameters |> Ghul.Pipes.any(p => p.type_name =~ "file" \/ p.type_name =~ "directory") then
+                return "the shell can't give a program a file or a directory yet"
+            fi
+
+            return null
+        si
+
+        _is_keyword(name: string) -> bool static =>
+            Ghul.Repl.Host.GHUL_LEXER.spans(name) |>
+                Ghul.Pipes.any(s => s.kind == Ghul.Repl.Host.TokenKind.KEYWORD \/ s.kind == Ghul.Repl.Host.TokenKind.CONTROL)
+
+        _names_taken() -> Future[SET[string]] is
+            if !_taken? then
+                let bytes = await FileSystems.read_all(files, TAKEN, MAX_BYTES)
+                let text = if bytes? then Encoding.utf8.get_string(bytes! |> ARRAY()) else "" fi
+
+                _taken = SET[string](text.split(['\n']))
+            fi
+
+            return _taken!
+        si
+
+        _directories(path: string) -> Future[LIST[string]] is
+            let result = LIST[string]()
+            let after mut = ""
+
+            // The files service lists a directory in parts.
+            do
+                let some = await files.list(path, after)
+
+                if !some? \/ some!.count == 0 then
+                    return result
+                fi
+
+                for entry in some! do
+                    after = entry.name
+
+                    if entry.is_directory then
+                        result.add(entry.name)
+                    fi
+                od
+            od
+        si
+    si
+si

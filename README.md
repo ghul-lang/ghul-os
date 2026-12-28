@@ -66,6 +66,8 @@ You need:
   curl -fsSL https://raw.githubusercontent.com/ghul-lang/ghul-cli/main/install.sh | sh
   ```
 
+  You need version 13.14 or later. If you have an older one, run `ghul update`
+
 - GNU binutils, QEMU and the OVMF firmware. On Debian or Ubuntu, run:
 
   ```sh
@@ -210,6 +212,28 @@ The monitor shows how busy each processor is, the total for all of them, and how
 
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
+
+You can also call these programs by name. `clock` has a second function, which shows a time that you give it:
+
+```ghul
+clock()
+clock("10:08:36")
+```
+
+These are ordinary ghūl functions, so you can pass any expressions as the arguments, and call them in a loop:
+
+```ghul
+for hour in 1::3 do clock("0{hour}:00:00") od
+```
+
+A function returns the exit status of its program if the shell waits for that program to end. A function for a program with a window returns
+nothing, and doesn't wait.
+
+To list these functions, type `programs()`. Press Tab to complete their names, and Shift-Tab to see their parameters.
+
+To call a program of your own like this, describe its functions in the `shell` section of its `ghul-project.json`, as in
+`examples/clock/ghul-project.json`. [The documentation of ghul-cli](https://github.com/ghul-lang/ghul-cli/blob/main/docs/projects.md) explains
+that section. Put the program's folder in a directory of the search path, and type `programs()` so that the shell reads the file.
 
 You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border, or the corner between
 them. To maximize one, click the square button in the title bar or press Alt-F10. Do the same

@@ -1,0 +1,278 @@
+// Reads the functions that a program's ghul-project.json describes, so that you can call the program by name. The
+// documentation of ghul-cli describes them, in docs/projects.md, and ghul-cli checks them more strictly.
+namespace Shell is
+    use Collections.LIST
+    use Ghul.Result
+    use Json.Value
+
+    /// How a program shows what it does.
+    enum Opens is
+        /// In the shell's console. The shell waits until the program ends.
+        CONSOLE,
+
+        /// In windows that it opens itself. The shell doesn't wait.
+        WINDOW,
+
+        /// In a terminal window, or in the shell's console if there isn't a screen.
+        TERMINAL,
+    si
+
+    /// A parameter of a function that calls a program.
+    ///
+    /// - type_name: its type in the manifest, such as `int` or `strings`
+    class PARAMETER(name: string, type_name: string, description: string) is
+        /// Its type in ghūl.
+        in_call: string =>
+            case type_name
+            when "strings" then "string[]"
+            when "file", "directory" then "string"
+            else type_name
+            esac
+    si
+
+    /// A function that calls a program. Several of them can have the same name.
+    ///
+    /// - path: the path of the program's directory, from the top one
+    /// - arguments: what the program gets, with parameters as `{name}`, or null for all the parameters in order
+    class PROGRAM_FUNCTION(
+        name: string, description: string, parameters: Collections.List[PARAMETER], arguments: Collections.List[string]?, opens: Opens, path: string
+    ) is
+        signature: string => "{name}({parameters |> Ghul.Pipes.map(p => "{p.name}: {p.in_call}") |> Ghul.Pipes.join(", ")})"
+
+        /// The source of the function. It has the manifest's description as its doc comment.
+        ///
+        /// - waits: whether it waits until the program ends
+        source(waits: bool) -> string is
+            let result = LIST[string]()
+
+            result.add("/// {_line(if description.length > 0 then description else "Starts {path}." fi)}")
+
+            for parameter in parameters do
+                if parameter.description.length > 0 then
+                    result.add("/// - {parameter.name}: {_line(parameter.description)}")
+                fi
+            od
+
+            let call = "Sessions.call_program(\"{name}\", \"{_escaped(path)}\", {waits}, {_arguments()})"
+
+            result.add(if opens == Opens.CONSOLE then "{signature} -> int => {call}" else "{signature} is let _ = {call} si" fi)
+
+            return result |> Ghul.Pipes.join("\n")
+        si
+
+        // Returns the expression for what the program gets.
+        _arguments() -> string is
+            let templates = arguments ?? parameters |> Ghul.Pipes.map(p => "{{{p.name}}}") |> LIST()
+            let parts = LIST[string]()
+
+            for template in templates do
+                if let all = parameters |> Ghul.Pipes.find(p => p.type_name =~ "strings" /\ template =~ "{{{p.name}}}") then
+                    parts.add(all.name)
+                else
+                    parts.add("[\"{_filled(template)}\"]")
+                fi
+            od
+
+            return if parts.count == 0 then "[]" else parts |> Ghul.Pipes.join(" ++ ") fi
+        si
+
+        // Returns the inside of a string literal for a template. Braces mean the same in both.
+        _filled(template: string) -> string is
+            let result mut = _escaped(template)
+
+            for parameter in parameters do
+                if parameter.type_name =~ "strings" then
+                    result = result.replace("{{{parameter.name}}}", "{{{parameter.name} |> Ghul.Pipes.join(\" \")}}")
+                fi
+            od
+
+            return result
+        si
+
+        _escaped(text: string) -> string static =>
+            text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+        _line(text: string) -> string static => text.replace("\r", " ").replace("\n", " ")
+    si
+
+    /// Reads the section `shell` of a manifest.
+    ///
+    /// - path: the path of the program's directory
+    class MANIFEST_READER(path: string) is
+        TYPES: string[] static => ["string", "int", "long", "double", "bool", "file", "directory", "strings"]
+
+        /// Returns the functions that the manifest describes, which can be none, or what is wrong with it.
+        read(text: string) -> Result[LIST[PROGRAM_FUNCTION], string] is
+            // Most programs don't have this section.
+            if !text.contains("\"shell\"") then
+                return Result.OK(LIST[PROGRAM_FUNCTION]())
+            fi
+
+            try
+                let section = _member(Json.parse(without_comments(text)), "shell")
+
+                return if section? then _functions(section) else Result.OK(LIST[PROGRAM_FUNCTION]()) fi
+            catch e: Json.ParseException
+                return Result.ERROR("it isn't valid JSON: {e.message}")
+            yrt
+        si
+
+        _functions(section: Value) -> Result[LIST[PROGRAM_FUNCTION], string] is
+            let opens =
+                case _text(section, "opens") ?? "console"
+                when "console" then Opens.CONSOLE
+                when "window" then Opens.WINDOW
+                when "terminal" then Opens.TERMINAL
+                else return Result.ERROR("shell.opens must be console, window or terminal")
+                esac
+
+            let result = LIST[PROGRAM_FUNCTION]()
+
+            for each in _items(section, "functions") do
+                case _function(each, opens, "shell.functions[{result.count}]")
+                when ok: Result.OK[PROGRAM_FUNCTION, string] then result.add(ok.value)
+                when failed: Result.ERROR[PROGRAM_FUNCTION, string] then return Result.ERROR(failed.error)
+                esac
+            od
+
+            return Result.OK(result)
+        si
+
+        _function(value: Value, opens: Opens, at: string) -> Result[PROGRAM_FUNCTION, string] is
+            let name = _text(value, "name") ?? ""
+            let parameters = LIST[PARAMETER]()
+
+            if !_is_name(name) then
+                return Result.ERROR("{at} needs a name with only lowercase letters, digits and _")
+            fi
+
+            for each in _items(value, "parameters") do
+                let parameter = PARAMETER(_text(each, "name") ?? "", _text(each, "type") ?? "", _text(each, "description") ?? "")
+
+                if !_is_name(parameter.name) then
+                    return Result.ERROR("{at}.parameters[{parameters.count}] needs a name with only lowercase letters, digits and _")
+                elif !(TYPES |> Ghul.Pipes.any(t => t =~ parameter.type_name)) then
+                    return Result.ERROR("{at}.parameters[{parameters.count}].type must be {TYPES |> Ghul.Pipes.join(", ")}")
+                fi
+
+                parameters.add(parameter)
+            od
+
+            let arguments: LIST[string]? = if _member(value, "arguments")? then LIST[string]() else null fi
+
+            for each in _items(value, "arguments") do
+                let text = if let ok: Value.STRING = each then ok.value else null fi
+
+                if !text? \/ !_is_template(text, parameters) then
+                    return Result.ERROR("{at}.arguments[{arguments!.count}] must be text, with only parameters in braces")
+                fi
+
+                arguments!.add(text)
+            od
+
+            return Result.OK(PROGRAM_FUNCTION(name, _text(value, "description") ?? "", parameters, arguments, opens, path))
+        si
+
+        _is_name(text: string) -> bool static =>
+            text.length > 0 /\ text[0] >= 'a' /\ text[0] <= 'z' /\
+            (text |> Ghul.Pipes.all(c => is_name_character(c) /\ !(c >= 'A' /\ c <= 'Z')))
+
+        // Whether each brace is one of two, or belongs to the name of a parameter.
+        _is_template(text: string, parameters: LIST[PARAMETER]) -> bool static is
+            let at mut = 0
+
+            while at < text.length do
+                let c = text[at]
+
+                if (c == '{' \/ c == '}') /\ at + 1 < text.length /\ text[at + 1] == c then
+                    at = at + 2
+                elif c == '{' then
+                    let end = text.index_of('}', at)
+
+                    if end < 0 \/ !(parameters |> Ghul.Pipes.any(p => p.name =~ text.substring(at + 1, end - at - 1))) then
+                        return false
+                    fi
+
+                    at = end + 1
+                elif c == '}' then
+                    return false
+                else
+                    at = at + 1
+                fi
+            od
+
+            return true
+        si
+
+        _member(value: Value, name: string) -> Value? static =>
+            if let object: Value.OBJECT = value then
+                (let found = object.fields |> Ghul.Pipes.filter(f => f.key =~ name) |> LIST(); if found.count > 0 then found[0].value else null fi)
+            else
+                null
+            fi
+
+        _text(value: Value, name: string) -> string? static => if let text: Value.STRING = _member(value, name) then text.value else null fi
+
+        _items(value: Value, name: string) -> Value{} static => if let array: Value.ARRAY = _member(value, name) then array.items else [] fi
+
+        /// Removes the comments, and each comma after the last item of a list or an object. Manifests can have both, but
+        /// JSON doesn't.
+        without_comments(text: string) -> string static is
+            let result = LIST[char]()
+
+            // Where the last comma is, if only spaces have followed it.
+            let comma mut = -1
+            let at mut = 0
+
+            while at < text.length do
+                let c = text[at]
+                let next = if at + 1 < text.length then text[at + 1] else ' ' fi
+
+                if c == '"' then
+                    comma = -1
+
+                    do
+                        result.add(text[at])
+                        at = at + 1
+
+                        if at >= text.length then
+                            break
+                        elif text[at] == '\\' /\ at + 1 < text.length then
+                            result.add(text[at])
+                            at = at + 1
+                        elif text[at] == '"' then
+                            result.add('"')
+                            at = at + 1
+                            break
+                        fi
+                    od
+                elif c == '/' /\ next == '/' then
+                    let end = text.index_of('\n', at)
+
+                    at = if end < 0 then text.length else end fi
+                elif c == '/' /\ next == '*' then
+                    let end = text.index_of("*/", at + 2)
+
+                    at = if end < 0 then text.length else end + 2 fi
+                else
+                    if c == ',' then
+                        comma = result.count
+                    elif c == ']' \/ c == '}' then
+                        if comma >= 0 then
+                            result[comma] = ' '
+                        fi
+
+                        comma = -1
+                    elif c > ' ' then
+                        comma = -1
+                    fi
+
+                    result.add(c)
+                    at = at + 1
+                fi
+            od
+
+            result |> string()
+        si
+    si
+si

@@ -24,7 +24,8 @@ namespace Shell is
     /// - files: the shell's own files
     /// - builds: compiles the lines
     /// - analyser: answers questions about text that isn't run
-    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER): Ghul.Repl.CommandHost is
+    /// - programs: the programs that have functions
+    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER, programs: PROGRAM_CALLS): Ghul.Repl.CommandHost is
         // The limits for a compiler that is started only for one line. That happens if the compiler that stays
         // running can't compile the line.
         BUILD_MILLISECONDS: word static => 120_000w
@@ -42,6 +43,11 @@ namespace Shell is
         // The lines that have been given an address, including those that failed.
         _placed: LIST[CELL_REQUEST]
         _is_interrupted: bool
+        _is_only_program: bool
+
+        // The source of the functions for programs that the session has, and the names of the cells with them.
+        _program_source: string
+        _program_cells: Collections.SET[string]
 
         // The source of each cell that the text can use: the first cell, and those in `_cells`.
         _sources: MAP[string, string]
@@ -60,7 +66,9 @@ namespace Shell is
             _notebook = NOTEBOOK()
             _sources = MAP[string, string]()
             commands = Ghul.Repl.CELL_COMMANDS(self)
-            _process = SESSION_PROCESS(tools, CELL_BUILDS.FIRST_CELL)
+            _process = SESSION_PROCESS(tools, CELL_BUILDS.FIRST_CELL, what => programs.run(what))
+            _program_source = ""
+            _program_cells = Collections.SET[string]()
             _output = OUTPUT()
             _cells = LIST[string]()
             _placed = LIST[CELL_REQUEST]()
@@ -78,13 +86,52 @@ namespace Shell is
             session
         si
 
-        /// Ends whatever is running.
+        /// Ends whatever is running. If the line only calls a program, that program ends and not the line.
         interrupt() is
-            _is_interrupted = true
-            _process.interrupt()
+            if !_is_only_program \/ !_process.is_calling then
+                _is_interrupted = true
+                _process.interrupt()
+            fi
 
             if analyser.is_asked then
                 analyser.stop()
+            fi
+        si
+
+        // Whether a line that was typed has defined a name.
+        _defines(name: string) -> bool is
+            let names = _session.visible_names()
+
+            return names.contains_key(name) /\ !_program_cells.contains(names[name].name)
+        si
+
+        // Compiles the functions for programs as a cell, if the source might use one and the session doesn't have them. The cell
+        // comes before the line that uses them, so what the user defines replaces them.
+        //
+        // - is_typing: whether the last name in the source might not be complete
+        _add_programs(source: string, is_typing: bool) -> Future is
+            let functions = programs.functions |> Ghul.Pipes.filter(f => !_defines(f.name)) |> LIST()
+            let text = programs.source_of(functions)
+
+            if text =~ _program_source \/ !Statements.has_name(source, name => functions |> Ghul.Pipes.any(f => if is_typing then f.name.starts_with(name) else f.name =~ name fi)) then
+                return
+            fi
+
+            _is_interrupted = false
+
+            let added = await _run_line(text, 0, false)
+
+            if added.status == CellStatus.INTERRUPTED then
+                return
+            fi
+
+            // Don't try again for each line if this went wrong.
+            _program_source = text
+
+            if let why = added.problem then
+                write_line("the programs can't be called by name: {why}")
+            elif added.status == CellStatus.OK then
+                _program_cells.add(_cells[_cells.count - 1])
             fi
         si
 
@@ -129,10 +176,14 @@ namespace Shell is
             _session = _new_session()
             _notebook = NOTEBOOK()
             _cells.clear()
+            _program_source = ""
+            _program_cells.clear()
             _placed.clear()
         si
 
         complete(text: string, line: int, column: int) -> Future[Collections.List[ANALYSIS_COMPLETION]?] is
+            await _add_programs(text, true)
+
             let request = _session.prepare(text)
             let reply = await _ask(request, ANALYSIS_REQUESTS.complete(ANALYSER_PROCESS.PATH, request, line, column))
 
@@ -140,14 +191,31 @@ namespace Shell is
         si
 
         hover(text: string, line: int, column: int) -> Future[string?] is
+            await _add_programs(text, true)
+
             let request = _session.prepare(text)
             let reply = await _ask(request, ANALYSIS_REQUESTS.hover(ANALYSER_PROCESS.PATH, request, line, column))
 
-            return if reply? then ANALYSIS_REQUESTS.signature(reply) else null fi
+            if !reply? then
+                return null
+            fi
+
+            let shown = ANALYSIS_REQUESTS.signature(reply)
+
+            // The compiler doesn't list the functions if several have the same name.
+            for name in programs.functions |> Ghul.Pipes.map(f => f.name) |> LIST() do
+                if shown? /\ shown =~ "{name}(...)" /\ !_defines(name) then
+                    return programs.signatures(name)
+                fi
+            od
+
+            return shown
         si
 
         /// Finds the call that a position is in the arguments of, or gives null if there isn't one.
         call(text: string, line: int, column: int) -> Future[Ghul.Repl.ANALYSIS_CALL?] is
+            await _add_programs(text, true)
+
             let request = _session.prepare(text)
             let reply = await _ask(request, ANALYSIS_REQUESTS.call(ANALYSER_PROCESS.PATH, request, line, column))
 
@@ -196,7 +264,28 @@ namespace Shell is
         si
 
         _run(source: string, number: int) -> Future[CellStatus] is
-            let ended = await _run_line(source, number)
+            let name = source.trim([' ', '\n', ';'])
+
+            if programs.has_function(name) /\ !_defines(name) then
+                programs.explain(name)
+                return CellStatus.OK
+            fi
+
+            await _add_programs(source, false)
+
+            if _is_interrupted then
+                return CellStatus.INTERRUPTED
+            fi
+
+            // A program that fails has said so already.
+            let called = Statements.called_in(source)
+            let hides_value = if called? then programs.has_function(called) /\ !_defines(called) else false fi
+
+            _is_only_program = hides_value
+
+            let ended = await _run_line(source, number, hides_value)
+
+            _is_only_program = false
 
             if let why = ended.problem then
                 write_line("the line can't be run: {why}")
@@ -207,7 +296,9 @@ namespace Shell is
 
         // Compiles and runs a line. Returns how it ended. If the line couldn't run because something is wrong with
         // the system, `problem` says what.
-        _run_line(source: string, number: int) -> Future[(status: CellStatus, problem: string?)] is
+        //
+        // - hides_value: whether to leave out the value of the line
+        _run_line(source: string, number: int, hides_value: bool) -> Future[(status: CellStatus, problem: string?)] is
             let request mut = _session.prepare(source, number)
             let compiled mut = await _compile(request)
 
@@ -236,7 +327,7 @@ namespace Shell is
                 return (status = CellStatus.FAILED, problem = cast string?(failed.error))
             fi
 
-            let ran = await _process.run(Steps.Step(builds.path_of(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory))
+            let ran = await _process.run(Steps.Step(builds.path_of(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory, hides_value))
             let undone = if _is_interrupted then CellStatus.INTERRUPTED else CellStatus.THREW fi
 
             case ran
@@ -326,6 +417,8 @@ namespace Shell is
         _forget() -> Future is
             _session.forget_cells()
             _cells.clear()
+            _program_source = ""
+            _program_cells.clear()
         si
 
         _compile(request: CELL_REQUEST) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC], problem: string?)] is

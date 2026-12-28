@@ -103,13 +103,22 @@ put() { "$root/files/image.sh" "$image" put "$@"; }
 
 echo shell > "$work/start"
 echo "$SYSTEM_VERSION" > "$tree/version"
+
+# List the functions that a line can use without a `use`, because a program can't have one of their names.
+{
+    printf '%s\n' write_line parse run dbl sgl
+    find "$tree" -name '*.ghul' -exec awk '
+        /^namespace / { is_default = $2 ~ /^Ghul\.(Pipes|Math|NumberTheory|Functional)$/ }
+        is_default && /^    [a-z][a-z_0-9]*[[(]/ { sub(/[[(].*/, ""); print $1 }' {} +
+} | sort -u > "$tree/default-names"
 mkdir "$work/tools"
 for tool in edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
 
 # Add the examples, without what a build on Linux makes.
 cp -r "$root/examples" "$work/examples"
 rm -rf "$work"/examples/{tests,*/out}
-find "$work/examples" -type f ! -name '*.ghul' -delete
+# The shell reads the functions that call each example from its manifest.
+find "$work/examples" -type f ! -name '*.ghul' ! -name ghul-project.json -delete
 
 others=()
 for file in "$@"; do

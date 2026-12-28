@@ -467,7 +467,7 @@ change any line of what you are typing until you enter it. Enter runs it if it's
 still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
 is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
 `start_with_memory`, it shows only directories and files whose names end with `.ghul`. The compiler doesn't know the calls that the shell
-runs itself, such as `cd` and `run`, so the shell has their names and parameters in `shell/own_calls.ghul`. The up arrow brings back what you
+handles, such as `cd` and `run`, so the shell has their names and parameters in `shell/own_calls.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
 
@@ -509,6 +509,27 @@ If the program isn't in the current directory, `run` and `start` look in the dir
 `/saved` and then `/examples` at first, so `run("clock")` finds `/examples/clock` from anywhere. Tab uses them too. `search_path()` lists them, and
 `search_path("saved", "examples", "programs")` replaces them, until the shell ends. If a path starts with `/` or a dot, as in `run("./clock")`,
 the shell only looks in that place.
+
+The shell can also call a program by name, as in `clock("10:08:36")`, if the section `shell` of its `ghul-project.json` describes that function
+(`shell/manifests.ghul` and `shell/program_calls.ghul`). The shell reads the manifests of the programs that are directly in the directories of
+the search path. It does that when it starts, after a call of `search_path` that replaces the directories, and when you call `programs()`, which lists the
+functions.
+
+- The first time that a line contains the name of one of these functions, the shell writes the source of all of them from the manifests, and
+  the compiler compiles that before the line. This takes less than a second. The compiler then treats them like the functions that you define.
+- Such a function doesn't start the program itself. It sends a request to the shell (`call` in `shell/cells/steps.ghul`), and waits for the
+  reply.
+- The function returns the program's exit status for `console`, or -1 if the program was terminated or didn't start. For `window` and
+  `terminal`, it doesn't return a value. If a line only calls such a function, the shell doesn't show the exit status.
+- If you press Ctrl-C while a line waits for a program, the program ends. If the line does more than call that program, the line ends too. The
+  time that a program takes doesn't count towards a line's one-minute limit.
+- `opens` in the manifest decides what happens next. For `console`, the shell does the same as for `run`, and for `window` the same as for `start`. For
+  `terminal`, it does the same as for `start`, or as for `run` if the machine doesn't have a screen.
+- A program can't take a name that the shell, one of its tools or a function in `use default` has. If two programs have a function with the same
+  name, the first one in the search path gets it. If you define a function with the same name and parameters in a line, later lines call
+  yours. If its parameters are different, later lines can call both. `programs()` lists the functions that the shell
+  left out, and the manifests that it can't use.
+- A function with a parameter of type `file` or `directory` doesn't work yet, because a program can only use its own directory.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
 
