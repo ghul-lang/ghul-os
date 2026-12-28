@@ -36,8 +36,8 @@ When a process allocates memory, the kernel adds the size to what the process us
 process (`src/processes.ghul`). If that would put any of them over its limit, the allocation fails. The kernel only grants an allocation if
 there is physical memory for all of it, and subtracts it again when the process frees it.
 
-A process's limit is the most that it can use, but doesn't promise that much. The limits of a process's children can add up to more than its own
-limit, so an allocation can also fail because other processes are using the memory. To promise a child some of its memory, the parent
+A process's limit is the most that it can use, but the kernel doesn't guarantee that much. The limits of a process's children can add up to more than its own
+limit, so an allocation can also fail because other processes are using the memory. To guarantee a child some of its memory, the parent
 reserves it when it starts the child (`LIMITS` in `program/processes.ghul`). The reservation counts towards the parent's limit from the start,
 even while the child uses less. If the parent doesn't have that much left, the child doesn't start. A process can also keep part of its limit
 for itself with `SystemCalls.keep_memory`, and then its children can't use that part.
