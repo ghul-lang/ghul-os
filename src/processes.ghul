@@ -154,8 +154,8 @@ namespace Processes is
         /// The reason that it is about to roll back to its checkpoint, or 0 if it isn't.
         rolls_back_for: word public
 
-        /// The period that it is in now. See `Checkpoints.SINCE`.
-        since: Checkpoints.SINCE public
+        /// The epoch that it is in now. See `Checkpoints.EPOCH`.
+        epoch: Checkpoints.EPOCH public
 
         /// How many bytes it has in messages that haven't been received: calls that it has made and answers that it
         /// has been sent. `Messages.MOST_BYTES` is the limit.
@@ -168,7 +168,7 @@ namespace Processes is
             handles = Messages.HANDLES()
             events = Collections.QUEUE[Messages.EVENT]()
             given = Collections.LIST[(name: string, handle: word)]()
-            since = Checkpoints.SINCE()
+            epoch = Checkpoints.EPOCH()
         si
 
         /// How many bytes its parent is charged for it: what it is using, or what is reserved for it if that is more.
@@ -278,7 +278,7 @@ namespace Processes is
             if let port: Messages.PORT = thing then
                 port.owner = self
                 port.handle = handle
-            elif let assignment: Assignments.ASSIGNMENT = thing then
+            elif let assignment: Assignments.Assignment = thing then
                 assignment.start(self, handle)
             fi
 
@@ -286,7 +286,7 @@ namespace Processes is
         si
 
         /// Queues an event for it. If it is waiting for one, it can run again.
-        tell(event: Messages.EVENT) is
+        notify(event: Messages.EVENT) is
             if event.kind == Messages.ANSWERED then
                 held = held + event.body.cost
             fi
@@ -315,16 +315,16 @@ namespace Processes is
         si
 
         /// Puts its events in order when it rolls back to its checkpoint. It drops the answers to calls that the
-        /// process made after the checkpoint. The process receives the events in `told` again, before the others.
+        /// process made after the checkpoint. The process receives the events in `notified` again, before the others.
         ///
-        /// - told: the events that it received after the checkpoint and has to receive again, in order
-        roll_back(told: Collections.LIST[Messages.EVENT]) is
-            since.is_undone = true
-            since = Checkpoints.SINCE()
+        /// - notified: the events that it received after the checkpoint and has to receive again, in order
+        roll_back(notified: Collections.LIST[Messages.EVENT]) is
+            epoch.is_undone = true
+            epoch = Checkpoints.EPOCH()
 
             let left = events.count
 
-            for event in told do
+            for event in notified do
                 if event.kind != Messages.UNREACHABLE then
                     events.enqueue(event)
                 elif let port = event.port /\ port.owner == self then
@@ -333,11 +333,11 @@ namespace Processes is
                 fi
             od
 
-            // Those that it hasn't been told of come after.
+            // Those that it hasn't received come after.
             for i in 0..left do
                 let event = events.dequeue()
 
-                if let call = event.call /\ event.kind != Messages.CALLED /\ call.since.is_undone then
+                if let call = event.call /\ event.kind != Messages.CALLED /\ call.epoch.is_undone then
                     if event.kind == Messages.ANSWERED then
                         held = held - event.body.cost
                     fi
@@ -741,10 +741,10 @@ namespace Processes is
     // time slice. If no process can run, it waits for an interrupt.
     _run_next() is
         _terminate_those()
-        Serial.tell()
-        Keyboard.tell()
-        Mouse.tell()
-        Devices.tell()
+        Serial.notify()
+        Keyboard.notify()
+        Mouse.notify()
+        Devices.notify()
 
         let time = Clock.microseconds
         let now = time / 1000w
@@ -786,10 +786,10 @@ namespace Processes is
         process.tables.activate()
 
         if process.buffer != 0w then
-            let is_told = Messages.receive(process, process.buffer)
+            let has_event = Messages.receive(process, process.buffer)
 
             process.buffer = 0w
-            Machine.set_system_call_result(process.state, if is_told then 1w else 0w fi)
+            Machine.set_system_call_result(process.state, if has_event then 1w else 0w fi)
         fi
 
         // Start the time slice while the processor doesn't accept interrupts. If interrupts used it up before the process

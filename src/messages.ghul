@@ -43,13 +43,13 @@ namespace Messages is
     // - how many bytes there are
     // - how many handles there are
     //
-    // The handles start at HANDLES_AT and the bytes at BYTES. ARRIVED means that bytes have arrived from the serial
+    // The handles start at HANDLES_AT and the bytes at BYTES. INPUT_READY means that bytes have arrived from the serial
     // port, the keyboard or another source, and only has a kind. A word that an event doesn't use is 0.
     CALLED: word => 1w
     ANSWERED: word => 2w
     FAILED: word => 3w
     UNREACHABLE: word => 4w
-    ARRIVED: word => 5w
+    INPUT_READY: word => 5w
     INTERRUPT: word => 6w
     ENDED: word => 7w
     HANDLES_AT: word => 64w
@@ -133,7 +133,7 @@ namespace Messages is
 
             if _copies == 0 then
                 if let process = port.owner then
-                    process.tell(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
+                    process.notify(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
                 fi
             fi
         si
@@ -201,14 +201,14 @@ namespace Messages is
     /// - tag: a number that the caller chose, which comes back with the answer so that it can tell which call was
     ///   answered. It is 0 if the caller doesn't want an answer
     class CALL(caller: PROCESS, tag: word) is
-        /// The period that the caller made the call in. See `Checkpoints.SINCE`.
-        since: Checkpoints.SINCE
+        /// The epoch that the caller made the call in. See `Checkpoints.EPOCH`.
+        epoch: Checkpoints.EPOCH
 
-        init(..) is since = caller.since si
+        init(..) is epoch = caller.epoch si
 
         // Whether the caller won't receive the answer: it didn't want one, it has exited, or it rolled back to before
         // it made the call.
-        _is_forgotten: bool => tag == 0w \/ caller.exit_status? \/ since.is_undone
+        _is_forgotten: bool => tag == 0w \/ caller.exit_status? \/ epoch.is_undone
 
         /// Sends the caller the answer. If the caller already has too many bytes waiting, the call fails with
         /// TOO_MANY instead.
@@ -224,7 +224,7 @@ namespace Messages is
                 event.drop()
                 fail(TOO_MANY)
             else
-                caller.tell(event)
+                caller.notify(event)
             fi
         si
 
@@ -233,7 +233,7 @@ namespace Messages is
         /// - why: the reason, such as CLOSED
         fail(why: word) is
             if !_is_forgotten then
-                caller.tell(EVENT(FAILED, self, null, why, BODY(0w, 0w), []))
+                caller.notify(EVENT(FAILED, self, null, why, BODY(0w, 0w), []))
             fi
         si
     si
@@ -252,13 +252,13 @@ namespace Messages is
     ) is
         /// Whether a process has to receive this event again if it rolls back to its checkpoint. It does for the result
         /// of a call that it made before the checkpoint, and for an UNREACHABLE event.
-        is_told_again(process: PROCESS) -> bool is
+        is_redelivered(process: PROCESS) -> bool is
             if !(process.checkpoint? /\ process.checkpoint.is_active) then
                 false
             elif kind == UNREACHABLE then
                 true
             elif kind == ANSWERED \/ kind == FAILED then
-                call? /\ call.since != process.since
+                call? /\ call.epoch != process.epoch
             else
                 false
             fi
@@ -561,7 +561,7 @@ namespace Messages is
 
         process.held = process.held + cost
         _pass(process, handles, things)
-        owner.tell(EVENT(CALLED, CALL(process, tag), service.port, service.number, body, things))
+        owner.notify(EVENT(CALLED, CALL(process, tag), service.port, service.number, body, things))
 
         NONE
     si
@@ -617,11 +617,11 @@ namespace Messages is
             let count = event.things.count
             let has_room = process.handles.count + count < MOST_HANDLES
             let kind = event.kind
-            let again = if event.is_told_again(process) then event.again() else null fi
+            let again = if event.is_redelivered(process) then event.again() else null fi
             let name mut = 0w
 
             if again? then
-                process.checkpoint?.was_told(again)
+                process.checkpoint?.was_notified(again)
             fi
 
             // If the same event has to be received again, keep its bytes.
@@ -668,7 +668,7 @@ namespace Messages is
                 port.services = port.services - 1
             elif kind == INTERRUPT then
                 if let device: Devices.ASSIGNMENT = process.handles.find(event.value) then
-                    device.is_told = false
+                    device.is_notified = false
                 fi
             fi
 

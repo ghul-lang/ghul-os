@@ -16,7 +16,7 @@ namespace Events is
     ANSWERED: word => 2w
     FAILED: word => 3w
     UNREACHABLE: word => 4w
-    ARRIVED: word => 5w
+    INPUT_READY: word => 5w
     INTERRUPT: word => 6w
     ENDED: word => 7w
     HANDLES_AT: word => 64w
@@ -39,11 +39,11 @@ namespace Events is
     _ports: MAP[word, Messages.PORT]
 
     // What to call when a device has interrupted or a process has exited, by its handle.
-    _tells: MAP[word, () -> void]
+    _handlers: MAP[word, () -> void]
 
     /// Called when bytes have arrived from the serial port, the keyboard or the mouse, if the process was given it.
     /// This is null if the process doesn't want to know.
-    on_arrived: (() -> void)? public
+    on_input_ready: (() -> void)? public
 
     // The address of the buffer that the kernel writes events to.
     _incoming: word
@@ -52,22 +52,22 @@ namespace Events is
     open() is
         _awaited = MAP[word, (EVENT?) -> void]()
         _ports = MAP[word, Messages.PORT]()
-        _tells = MAP[word, () -> void]()
+        _handlers = MAP[word, () -> void]()
         _incoming = Memory.allocate_or_exit(BYTES + word(Messages.LONGEST))
     si
 
-    /// Starts passing a port's calls to its `arrived` method.
+    /// Starts passing a port's calls to its `deliver` method.
     add_port(port: Messages.PORT) is _ports[port.handle] = port si
 
-    /// Calls `tell` whenever a device that the process was given has interrupted. The device can have interrupted
+    /// Calls `handler` whenever a device that the process was given has interrupted. The device can have interrupted
     /// more than once since the last call.
-    on_interrupt(device: word, tell: () -> void) is _tells[device] = tell si
+    on_interrupt(device: word, handler: () -> void) is _handlers[device] = handler si
 
-    /// Calls `tell` when a process that this one started has exited.
-    on_ended(process: word, tell: () -> void) is _tells[process] = tell si
+    /// Calls `handler` when a process that this one started has exited.
+    on_ended(process: word, handler: () -> void) is _handlers[process] = handler si
 
     /// Stops the calls that `on_interrupt` or `on_ended` set up.
-    forget(handle: word) is _tells.remove(handle) si
+    forget(handle: word) is _handlers.remove(handle) si
 
     /// Stops passing a port's calls on.
     remove_port(port: Messages.PORT) is _ports.remove(port.handle) si
@@ -75,7 +75,7 @@ namespace Events is
     // Tells the scheduler whether an event could still complete something. If it couldn't, the scheduler throws an
     // exception instead of waiting for ever. The scheduler decides that from whether the current thread is one that
     // the process started.
-    _tell_scheduler() is
+    _notify_scheduler() is
         Ghul.Internal.THREAD_LOCALS.current.is_started_thread = _awaited.count > 0
     si
 
@@ -109,7 +109,7 @@ namespace Events is
 
         _last_tag = tag
         _awaited[tag] = value => (result = value; finish())
-        _tell_scheduler()
+        _notify_scheduler()
 
         tag
     si
@@ -121,7 +121,7 @@ namespace Events is
             let complete = _awaited[tag]
 
             _awaited.remove(tag)
-            _tell_scheduler()
+            _notify_scheduler()
             complete(event)
         fi
     si
@@ -143,18 +143,18 @@ namespace Events is
             if kind == ANSWERED \/ kind == FAILED then
                 finish(event.tag, event)
             elif kind == INTERRUPT \/ kind == ENDED then
-                if _tells.contains_key(event.number) then
-                    _tells[event.number]()
+                if _handlers.contains_key(event.number) then
+                    _handlers[event.number]()
                 fi
-            elif kind == ARRIVED then
-                if let tell = on_arrived then
-                    tell()
+            elif kind == INPUT_READY then
+                if let handler = on_input_ready then
+                    handler()
                 fi
             else
                 let port = read[word](_incoming, 8)
 
                 if _ports.contains_key(port) then
-                    _ports[port].arrived(event)
+                    _ports[port].deliver(event)
                 elif kind == CALLED then
                     SystemCalls.close(event.tag)
                 fi

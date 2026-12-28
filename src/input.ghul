@@ -1,47 +1,46 @@
 // Bytes that arrive from outside the machine, such as what someone types. The timer's interrupt collects them here,
-// and they stay here until a process takes them. The kernel doesn't interpret them.
-namespace Arrivals is
+// and they stay here until a process reads them. The kernel doesn't interpret them.
+namespace Input is
     use Ghul.Internal.ATOMICS
-    use Ghul.Interop.read
     use Ghul.Interop.write
     use Processes.PROCESS
 
     /// The right to use a source of bytes, such as the serial port or the keyboard.
     ///
     /// - assigned_by: the right that this one was assigned from, or null if the kernel gave it
-    /// - bytes: the bytes that arrive from the source
+    /// - buffer: the bytes that arrive from the source
     /// - reads: whether the owner gets those bytes. If not, it can only use the source in other ways, such as writing
     ///   to the serial port
-    class ASSIGNMENT(assigned_by: Assignments.ASSIGNMENT?, bytes: BYTES, reads: bool): Assignments.ASSIGNMENT abstract is
+    class Assignment(assigned_by: Assignments.Assignment?, buffer: BUFFER, reads: bool): Assignments.Assignment abstract is
         super(assigned_by)
 
         /// The bytes that arrive from the source.
-        bytes: BYTES
+        buffer: BUFFER
 
-        // Whether the owner has been sent an ARRIVED event since it last took every byte. It is only sent one event
+        // Whether the owner has been sent an INPUT_READY event since it last read every byte. It is only sent one event
         // until it does.
-        is_told: bool public
+        is_notified: bool public
 
         begin() is
-            is_told = false
+            is_notified = false
 
             if reads then
-                bytes.reader = self
+                buffer.reader = self
             fi
         si
 
         end() is
-            if bytes.reader == self then
-                bytes.reader = null
+            if buffer.reader == self then
+                buffer.reader = null
             fi
         si
     si
 
-    /// The bytes that have arrived from one source and that no process has taken yet. There is room for one page of
+    /// The bytes that have arrived from one source and that no process has read yet. There is room for one page of
     /// them.
-    class BYTES is
-        // The page is a ring buffer. `_start` and `_end` count every byte ever taken and added, so their remainders
-        // give the places in the page. Only the interrupt changes `_end`, and only `take` changes `_start`, so
+    class BUFFER is
+        // The page is a ring buffer. `_start` and `_end` count every byte ever read and added, so their remainders
+        // give the places in the page. Only the interrupt changes `_end`, and only `read` changes `_start`, so
         // neither needs a lock.
         _held: word
         _start: word field
@@ -49,7 +48,7 @@ namespace Arrivals is
 
         /// The right whose owner gets the bytes, or null if no process does. If several can read, it is the one that
         /// most recently became usable.
-        reader: ASSIGNMENT? public
+        reader: Assignment? public
 
         init() is _held = Memory.allocate_page() si
 
@@ -62,12 +61,12 @@ namespace Arrivals is
             ATOMICS.store(_end ref, _end + 1w)
         si
 
-        /// Sends the reader an ARRIVED event if there are bytes that it hasn't been told of.
-        tell() is
+        /// Sends the reader an INPUT_READY event if there are bytes that it hasn't been notified of.
+        notify() is
             if let assignment = reader then
-                if !assignment.is_told /\ ATOMICS.load(_end ref) != _start then
-                    assignment.is_told = true
-                    assignment.owner?.tell(Messages.EVENT(Messages.ARRIVED, null, null, 0w, Messages.BODY(0w, 0w), []))
+                if !assignment.is_notified /\ ATOMICS.load(_end ref) != _start then
+                    assignment.is_notified = true
+                    assignment.owner?.notify(Messages.EVENT(Messages.INPUT_READY, null, null, 0w, Messages.BODY(0w, 0w), []))
                 fi
             fi
         si
@@ -77,8 +76,8 @@ namespace Arrivals is
         ///
         /// - assignment: the right that the running process is reading with
         /// - address: where to put the bytes. The caller has checked that the process can write there
-        /// - length: the most bytes to move
-        take(assignment: ASSIGNMENT, address: word, length: word) -> word is
+        /// - length: the maximum number of bytes to move
+        read(assignment: Assignment, address: word, length: word) -> word is
             let count mut = 0w
 
             if reader != assignment then
@@ -86,13 +85,13 @@ namespace Arrivals is
             fi
 
             while count < length /\ ATOMICS.load(_end ref) != _start do
-                write(address + count, 0, read[ubyte](_held + _start % Memory.PAGE, 0))
+                write(address + count, 0, Ghul.Interop.read[ubyte](_held + _start % Memory.PAGE, 0))
                 ATOMICS.store(_start ref, _start + 1w)
                 count = count + 1w
             od
 
             if count < length then
-                assignment.is_told = false
+                assignment.is_notified = false
             fi
 
             count

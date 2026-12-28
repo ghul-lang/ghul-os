@@ -43,11 +43,11 @@ namespace Checkpoints is
     ENTRY: word => 24w
     MOST: word => 170w
 
-    /// Identifies a period in a process's life. A new period starts when the process makes a checkpoint and when it
-    /// rolls back to one. Each call to a service records the period that it was made in, so the kernel can tell whether
+    /// Identifies a period in a process's life. A new epoch starts when the process makes a checkpoint and when it
+    /// rolls back to one. Each call to a service records the epoch that it was made in, so the kernel can tell whether
     /// the process has since rolled back to before the call.
-    class SINCE is
-        /// Whether the process rolled back to the start of this period.
+    class EPOCH is
+        /// Whether the process rolled back to the start of this epoch.
         is_undone: bool public
 
         init() is si
@@ -85,7 +85,7 @@ namespace Checkpoints is
         _loaded: Collections.LIST[Processes.MAPPING]
 
         // Events that the process has received since the checkpoint, and has to receive again if it rolls back.
-        _told: Collections.LIST[Messages.EVENT]
+        _notified: Collections.LIST[Messages.EVENT]
 
         // How many of the process's calls were still waiting for a result at the checkpoint.
         _unanswered: int
@@ -105,7 +105,7 @@ namespace Checkpoints is
             _removed = Collections.LIST[Processes.MAPPING]()
             _removed_shared_mappings = Collections.LIST[Shared.MAPPING]()
             _loaded = Collections.LIST[Processes.MAPPING]()
-            _told = Collections.LIST[Messages.EVENT]()
+            _notified = Collections.LIST[Messages.EVENT]()
             process.tables.protect(Processes.STACK_START, Processes.STACK_SIZE)
         si
 
@@ -136,7 +136,7 @@ namespace Checkpoints is
             _until = if milliseconds == 0w then 0w else process.time + milliseconds * 1000w fi
             Machine.copy(process.state, _state, Memory.PAGE)
             process.handles.checkpoint()
-            process.since = SINCE()
+            process.epoch = EPOCH()
             _unanswered = process.unanswered
             is_active = true
         si
@@ -149,16 +149,16 @@ namespace Checkpoints is
                 process.handles.commit()
                 _drop_copies()
                 _free_removed()
-                _drop_told()
+                _drop_notified()
             fi
         si
 
         /// Records an event that the process has to receive again if it rolls back.
-        was_told(event: Messages.EVENT) is _told.add(event) si
+        was_notified(event: Messages.EVENT) is _notified.add(event) si
 
         // Drops the events that were recorded for the process to receive again.
-        _drop_told() is
-            for event in _told do
+        _drop_notified() is
+            for event in _notified do
                 if event.kind == Messages.ANSWERED then
                     process.held = process.held - event.body.cost
                 fi
@@ -166,7 +166,7 @@ namespace Checkpoints is
                 event.drop()
             od
 
-            _told.clear()
+            _notified.clear()
         si
 
         /// Records the memory for an executable that the process has loaded.
@@ -182,7 +182,7 @@ namespace Checkpoints is
         /// returns `reason` this time. A process can roll back to a checkpoint only once.
         ///
         /// - reason: why it rolled back: ASKED or EXITED, with a number in the low 32 bits, or FAULTED, OUT_OF_TIME or
-        ///   SENT_BACK
+        ///   ROLLED_BACK_BY_PARENT
         roll_back(reason: word) is
             is_active = false
 
@@ -241,8 +241,8 @@ namespace Checkpoints is
             _removed_shared_mappings.clear()
             _end_written(true)
             process.handles.roll_back()
-            process.roll_back(_told)
-            _told.clear()
+            process.roll_back(_notified)
+            _notified.clear()
             process.unanswered = _unanswered
             process.buffer = 0w
             process.ready_at = 0w
@@ -410,7 +410,7 @@ namespace Checkpoints is
             is_active = false
             _drop_copies()
             _free_removed()
-            _drop_told()
+            _drop_notified()
 
             while _written != 0w do
                 let next = read[word](_written, 0)
