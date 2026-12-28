@@ -21,6 +21,8 @@ namespace Kernel is
             rolled_back()
             committed()
             cleared()
+            stopped_while_clearing()
+            woken()
 
             if Clock.milliseconds + (Clock.milliseconds - from) * 2w >= limit then break fi
 
@@ -155,7 +157,7 @@ namespace Kernel is
                 Processes.run_for(1w)
             fi
 
-            if process.used > (process.mappings |> map(m => m.length) |> reduce(0w, (a, b) => a + b)) then
+            if is_clearing(process) then
                 seen = seen + 1
             fi
         od
@@ -164,6 +166,57 @@ namespace Kernel is
 
         Processes.terminate(process)
         Console.write_line("kernel: had the lock while memory was cleared: {(seen == 20) == has_others /\ !has_failed}")
+    si
+
+    // Whether another processor is clearing memory for a process now.
+    is_clearing(process: PROCESS) -> bool => process.used > (process.mappings |> map(m => m.length) |> reduce(0w, (a, b) => a + b))
+
+    /// Terminates processes, and makes others roll back, at the moment when another processor is clearing memory for them.
+    stopped_while_clearing() is
+        if (Processors.used |> count()) == 1 then
+            Console.write_line("kernel: stopped 100 processes while memory was cleared")
+            return
+        fi
+
+        let held = Memory.free_bytes + Memory.used
+        let rolls_back = start(19)
+        let stopped mut = 0
+
+        while stopped < 100 do
+            let process = if stopped % 2 == 0 then start(18) else rolls_back fi
+            let from = Clock.milliseconds
+
+            // The one that rolls back could still be about to do that for the last time.
+            Machine.let_others_run()
+
+            while !is_clearing(process) do
+                assert !process.exit_status? /\ Clock.milliseconds - from < 5_000w else "it doesn't allocate memory"
+                Processes.wake_for_new()
+                Machine.let_others_run()
+            od
+
+            if stopped % 2 == 0 then
+                Processes.terminate(process)
+                assert process.exit_status? else "it still runs"
+                stopped = stopped + 1
+            elif Processes.roll_back_other(process, Checkpoints.ROLLED_BACK_BY_PARENT) then
+                stopped = stopped + 1
+            fi
+        od
+
+        Processes.terminate(rolls_back)
+        assert Memory.free_bytes + Memory.used == held else "memory is lost"
+        Console.write_line("kernel: stopped {stopped} processes while memory was cleared")
+    si
+
+    /// Waits again and again for something that happens on another processor just when this one is about to halt. If it missed
+    /// that, it would halt for good.
+    woken() is
+        for i in 0..500 do
+            Processes.wait_for(start(6))
+        od
+
+        Console.write_line("kernel: found out that 500 processes exited")
     si
 
     /// Makes a process roll back while it makes checkpoints and commits them. If there are several processors, this one doesn't
