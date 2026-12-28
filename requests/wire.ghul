@@ -1,0 +1,141 @@
+// Sends requests to a proxy on another computer over UDP, and receives each reply in parts. One side asks, and the other
+// only answers. Each question gets one answer, and a request has only one question on its way, so only the side that asks
+// has to send anything again.
+//
+//   question                         answer
+//   HELLO                            HERE, with the run of the proxy
+//   PART n of the request            HAVE n
+//   WANT n of the reply              REPLY n, or NOTHING if it isn't there yet. REPLY n then follows once by itself
+//   CANCEL                           CANCELLED
+//
+// Any question can also get WRONG_RUN, if the proxy was restarted after its HERE, or FORGOTTEN, if it doesn't know the
+// request. WANT n also means that everything before n arrived.
+namespace Requests is
+    use default
+
+    /// What a packet is.
+    enum Kind is
+        HELLO = 1, PART = 2, WANT = 3, CANCEL = 4,
+        HERE = 65, HAVE = 66, REPLY = 67, NOTHING = 68, CANCELLED = 69, WRONG_RUN = 70, FORGOTTEN = 71
+    si
+
+    KINDS: Kind[] => [
+        Kind.HELLO, Kind.PART, Kind.WANT, Kind.CANCEL,
+        Kind.HERE, Kind.HAVE, Kind.REPLY, Kind.NOTHING, Kind.CANCELLED, Kind.WRONG_RUN, Kind.FORGOTTEN
+    ]
+
+    /// How a part continues: more parts follow, it is the last one, or the reply failed and this says why.
+    enum Then is MORE = 0, ENDS = 1, FAILS = 2 si
+
+    /// A packet.
+    ///
+    /// - run: a random number that the proxy chose when it started, or 0 in a HELLO
+    /// - asker: a random number that the side that asks chose when it started
+    /// - request: the number of the request. Each asker counts from 1
+    /// - number: which part this is about, from 0
+    struct Packet(kind: Kind public, `then: Then public, run: word public, asker: word public, request: uint public, number: uint public, body: LIST[ubyte] public) is
+        HEADER: int static => 26
+
+        /// The most bytes of a request or a reply in one packet. A packet with its headers then fits in an Ethernet frame.
+        MOST_BODY: int static => 1_400
+
+        to_bytes() -> LIST[ubyte] is
+            let result = LIST[ubyte](HEADER + body.count)
+
+            result.add(ubyte(cast int(kind)))
+            result.add(ubyte(cast int(`then)))
+            _put(result, run, 8)
+            _put(result, asker, 8)
+            _put(result, word(request), 4)
+            _put(result, word(number), 4)
+            result.add_range(body)
+
+            result
+        si
+
+        /// Returns the packet that these bytes are, or null if they aren't one.
+        read(bytes: LIST[ubyte]) -> Packet? static is
+            if bytes.count < HEADER \/ bytes.count > HEADER + MOST_BODY \/ bytes[1] > 2ub then
+                return null
+            fi
+
+            if let kind = KINDS |> find(k => cast int(k) == int(bytes[0])) then
+                return Packet(
+                    kind,
+                    [Then.MORE, Then.ENDS, Then.FAILS][int(bytes[1])],
+                    _get(bytes, 2, 8),
+                    _get(bytes, 10, 8),
+                    uint(_get(bytes, 18, 4)),
+                    uint(_get(bytes, 22, 4)),
+                    slice(bytes, HEADER, bytes.count - HEADER)
+                )
+            fi
+
+            return null
+        si
+
+        _put(to: LIST[ubyte], value: word, count: int) static is
+            for i in 0..count do
+                to.add(ubyte((value >> ((count - 1 - i) * 8)) & 0xFFw))
+            od
+        si
+
+        _get(from: LIST[ubyte], at: int, count: int) -> word static is
+            let result mut = 0w
+
+            for i in 0..count do
+                result = (result << 8) | word(from[at + i])
+            od
+
+            result
+        si
+    si
+
+    /// Copies `count` bytes from `from`.
+    slice(bytes: LIST[ubyte], from: int, count: int) -> LIST[ubyte] is
+        let result = LIST[ubyte](count)
+
+        for i in from..from + count do
+            result.add(bytes[i])
+        od
+
+        result
+    si
+
+    text_to_bytes(text: string) -> LIST[ubyte] => Text.Encoding.utf8.get_bytes(text) |> LIST()
+    bytes_to_text(bytes: LIST[ubyte]) -> string => Text.Encoding.utf8.get_string(bytes |> ARRAY())
+
+    /// The most bytes in a request and in a reply.
+    MOST_REQUEST: int => 0x40_0000
+    MOST_REPLY: int => 0x100_0000
+
+    /// The most bytes in the name of a service.
+    MOST_NAME: int => 100
+
+    /// Puts the name of the service before a request, as it is sent. The first byte is the length of the name.
+    with_name(service: string, body: LIST[ubyte]) -> LIST[ubyte] is
+        let name = text_to_bytes(service)
+        let result = LIST[ubyte](1 + name.count + body.count)
+
+        result.add(ubyte(name.count))
+        result.add_range(name)
+        result.add_range(body)
+
+        result
+    si
+
+    /// The start of a reply, which is in its first part before anything else.
+    ///
+    /// - status: the status from the service, such as 200
+    /// - retry_after: how many seconds the service asks to wait before another request, or -1
+    struct Start(status: int public, retry_after: int public) is
+        LENGTH: int static => 8
+
+        to_bytes() -> LIST[ubyte] =>
+            [status, retry_after] |> flat_map(n => [24, 16, 8, 0] |> map(by => ubyte((n >> by) & 0xFF))) |> LIST()
+
+        read(bytes: LIST[ubyte]) -> Start static => Start(_get(bytes, 0), _get(bytes, 4))
+
+        _get(bytes: LIST[ubyte], at: int) -> int static => 0..4 |> reduce(0, (sum, i) => (sum << 8) | int(bytes[at + i]))
+    si
+si
