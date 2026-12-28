@@ -29,10 +29,10 @@ namespace Shell is
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[Result[Running, Processes.Refusal]];
 
-        /// Whether a program that starts now can have this many bytes of memory. If not, `begin` gives it what there is.
+        /// Whether this many bytes of memory are free for new programs.
         has_room(memory: word) -> Future[bool];
 
-        /// Stops the compiler that answers questions if there otherwise isn't enough memory for a program that needs this much.
+        /// Stops the compiler that answers questions if there otherwise isn't enough memory for a program that uses this much.
         make_room(memory: word) -> Future;
     si
 
@@ -46,14 +46,20 @@ namespace Shell is
     ///
     /// - files: the shell's own files
     class OWN_STARTER(files: FileSystems.Directory): Starter is
-        // How much memory the shell keeps for itself.
-        OWN_MEMORY: word static => 0x100_0000w
+        // How much memory the shell keeps for itself. It keeps less on a machine that doesn't have four times as much.
+        OWN_MEMORY: word static => 0x400_0000w
 
         /// Stops the compiler that answers questions, and waits until its memory is free.
         on_short: (() -> Future)? public
 
-        /// How much memory there is for new processes.
-        left: word static => Memory.allowed() - OWN_MEMORY
+        init(..) is
+            let quarter = Memory.allowed() / 4w
+
+            SystemCalls.keep_memory(if quarter < OWN_MEMORY then quarter else OWN_MEMORY fi)
+        si
+
+        /// How much memory there is for new processes, and for those that are running and don't have it reserved.
+        left: word static => Memory.allowed_for_child
 
         has_room(memory: word) -> Future[bool] => Future.from_result(left >= memory)
 
@@ -88,7 +94,7 @@ namespace Shell is
                     return Result.ERROR(Processes.Refusal("wasn't started: the shell has too little memory left"))
                 fi
 
-                let limits = Processes.LIMITS(if left < uses.memory then left else uses.memory fi, uses.milliseconds)
+                let limits = Processes.LIMITS(uses.memory, uses.milliseconds, if left < uses.reserved then left else uses.reserved fi)
                 let services = LIST[(name: string, service: SERVICE)]([(name = "console", service = uses.console), (name = "files", service = shared!)])
 
                 services.add_range(more)
