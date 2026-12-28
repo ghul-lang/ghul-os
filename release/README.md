@@ -10,8 +10,7 @@ sudo apt-get install ovmf qemu-system-gui qemu-system-x86
 Then run `./start.sh`, and type ghūl at the prompt, in the window or in the terminal. `:help` lists the commands, and `exit()` shuts the system
 down. The comments at the top of `start.sh` list its options.
 
-The virtual machine has 3 GB of memory. If you want the text editor to check your ghūl source while other programs are running, start it with
-`MEMORY=4096 ./start.sh`.
+The virtual machine has 3 GB of memory. To give it more, start it with `MEMORY=4096 ./start.sh`.
 
 The firmware clears the terminal when the system starts. If there were messages before that, `start.sh` shows them again when the system stops.
 

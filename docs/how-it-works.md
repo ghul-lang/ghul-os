@@ -354,7 +354,7 @@ its limits are 32 MB of memory and a minute of CPU time.
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
 `shell/editors.ghul`). The shell doesn't wait for it, so you can edit several files at once. To close the editor, press Ctrl-Q or close its
 window, and it asks whether to save your changes. The shell doesn't end while an editor is open. The editor can change files, but can only
-use the directory of the file that you name. Its memory limit is 128 MB, and its CPU time isn't limited. On a machine without a screen, the
+use the directory of the file that you name. Its memory limit is 64 MB, and its CPU time isn't limited. On a machine without a screen, the
 editor uses the whole console, and the shell waits for it.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
@@ -398,8 +398,12 @@ the shell only looks in that place.
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
-serial port. The pictures that it shows are in that window too. Each program can use 64 MB of memory. To set another limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes. If you end the shell, it stops these programs
-first.
+serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
+
+Each program that `start` starts can use at least 64 MB of memory. A window's picture takes more memory on a larger screen. So the shell adds the
+size of four pictures of the whole screen to 48 MB, and uses the result as the limit if it is more than 64 MB. For 3840 by 2160 pixels, the limit is
+about 170 MB. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such pictures to 24 MB
+(`shell/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
 has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
@@ -442,7 +446,7 @@ If a line declares a type again, earlier functions and variables go on using the
 The commands that start with `:` and the search for names come from the same library, so they are the same as in ghūl's REPL. The shell
 doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
 starts a second compiler process (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and returns answers to
-questions about text without compiling it to a program. Its memory limit is 768 MB. If there isn't enough memory for it, the shell says so
+questions about text without compiling it to a program. Its memory limit is 512 MB. If there isn't enough memory for it, the shell says so
 and goes on without it. If `run` needs that memory, the shell terminates the second compiler, and restarts it when you next need it.
 
 The prompt and the text editors share that compiler, and take turns to ask it. It keeps the files of the last one that asked. When another one

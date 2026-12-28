@@ -50,8 +50,7 @@ The system's screen is in a window, and you can type there or in the terminal. I
 `qemu-system-gui`. The system then doesn't have a screen, so it can't show pictures.
 
 The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
-2560, the system can run out of memory when it compiles some programs. With `MEMORY=4096`, the text editor can also check your ghūl source while
-other programs are running.
+2304, there might not be enough memory for the text editor to check your ghūl source while other programs are running.
 
 ## building it
 
@@ -216,8 +215,9 @@ window.
 The pictures that a program shows are in its terminal window too. If a picture is too large for the window, the window grows, unless you have
 resized it yourself.
 
-`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use 64 MB of memory. If a
-program needs more, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
+`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use 64 MB of memory. The
+limit is higher if your screen is larger than about 1280 by 800 pixels. If a program needs more, use
+`start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
 
