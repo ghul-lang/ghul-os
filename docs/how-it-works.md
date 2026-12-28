@@ -545,7 +545,7 @@ for name in list("programs") do write_line(name) od
 
 - `run` and `run_with_input` return the exit status of the program, and `start` and `start_with_memory` return the number that `stop` takes. All four
   return null if the program doesn't start.
-- `list`, `started` and `search_path` return a list. They only write it if that call is all that the line has.
+- `list`, `started` and `search_path` return a list. The shell only shows it if that call is all that the line has.
 - You can pass up to 4 arguments of any type for a program, or a `string[]` with any number of them. `search_path` works the
   same way.
 - `exit`, `programs`, `shell` and `version` aren't functions, so they only work alone on a line.
@@ -553,7 +553,7 @@ for name in list("programs") do write_line(name) od
   lists the directory `abc`. If you pass `list` itself as a function, the compiler sometimes can't tell which one you mean. Write
   `xs => list(xs)` then.
 
-`run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
+`run_with_input("numbers.txt", "adds.ghul")` runs `adds.ghul` as `run` does, but the program reads its input from `numbers.txt`.
 
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`shell/starts.ghul` and `shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
