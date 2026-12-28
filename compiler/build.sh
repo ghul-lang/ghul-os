@@ -25,9 +25,9 @@ fi
 
 # What is compiled into it from here.
 own=("$root"/library/*.{ghul,s} "$here"/server.{ghul,s} "$root"/services/{files/files,console/terminal}.ghul "$root/shell/questions.ghul")
-from_all="$from $(cat "${own[@]}" | sha256sum | cut -d ' ' -f 1)"
+sum="$(cat "${own[@]}" | sha256sum)"
 
-if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/null)" != "$from_all" ]]; then
+if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/null)" != "$from" || "$(cat "$out/compiler/from-files" 2> /dev/null)" != "$sum" ]]; then
     [[ -n "${GHUL_SOURCE:-}" ]] || GHUL_SOURCE="$(fetched ghul "$from")"
     "$GHUL_SOURCE/build/llvm-self-sources.sh" "$out/lists" "$GHUL_RUNTIME"
 
@@ -35,7 +35,8 @@ if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/nu
     # This compiler ends soon, so collecting before it has used most of its memory would waste time.
     HEAP_PERCENT=66 RTTI=1 OPTIMISE=1 build_program "$out/compiler" "${own[@]}" \
         --underscore-access legacy "@$out/lists/sources.rsp"
-    echo "$from_all" > "$out/compiler/from"
+    echo "$from" > "$out/compiler/from"
+    echo "$sum" > "$out/compiler/from-files"
 fi
 
 # This compiler rolls back to a checkpoint after each program that it compiles. Between the checkpoint and the rollback,
