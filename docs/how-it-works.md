@@ -269,7 +269,7 @@ focus. The mouse wheel scrolls the window under the pointer, even if another one
 You can resize some windows, which have a button to maximize them. Drag the right or the bottom border, or the corner between them. An outline shows the
 new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a surface
 of the new size and draws in it. The window keeps its old size and surface until the process calls `show`. If there isn't enough memory for
-the new surface, the window keeps its size, and its title bar is amber and says so until you click the window.
+the new surface, the window keeps its size, and its title bar is amber and shows a message until you click the window.
 A process can also call `resize` when the user hasn't resized the window. If the window grows past the right or the bottom of the screen, the
 display moves it so that it fits.
 
