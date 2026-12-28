@@ -43,9 +43,8 @@ namespace Displays is
 
         _inputs: LIST[Input]
 
-        // How often a minimized window is shown, in milliseconds. Its process waits this long for each call to `show`, so that it doesn't
-        // draw more often.
-        BETWEEN_MINIMIZED: word static => 1000w
+        /// Whether the window's small picture will be made after a wait.
+        is_picture_waiting: bool public
 
         // What the calls to `show` wait for while the window is minimized, or null if there aren't any.
         _shown: Future?
@@ -93,26 +92,12 @@ namespace Displays is
             return false
         si
 
-        /// Waits until a minimized window is shown again, or for `BETWEEN_MINIMIZED`.
+        /// Waits until a minimized window's small picture is made again, or the window is restored.
         wait_minimized() -> Future is
-            if let shown = _shown then
-                await shown
-                return
-            fi
-
-            let shown = Future()
+            let shown = _shown ?? Future()
 
             _shown = shown
-            Concurrency.detach(_end_later(shown))
             await shown
-        si
-
-        _end_later(shown: Future) -> Future is
-            await Concurrency.sleep(int(BETWEEN_MINIMIZED))
-
-            if _shown == shown then
-                end_wait()
-            fi
         si
 
         /// Ends the calls to `wait_minimized`.
@@ -499,6 +484,34 @@ namespace Displays is
             update()
         si
 
+        // Makes a view's small picture again, now or when enough time has passed.
+        _change_picture(view: SHOWN) is
+            if view.is_picture_waiting then
+                return
+            fi
+
+            let time = view.window.picture.wait(SystemCalls.milliseconds())
+
+            if time == 0w then
+                _windows.make_picture(view.window, SystemCalls.milliseconds())
+            else
+                view.is_picture_waiting = true
+                Concurrency.detach(_make_picture_later(view, int(time)))
+            fi
+        si
+
+        _make_picture_later(view: SHOWN, milliseconds: int) -> Future is
+            await Concurrency.sleep(milliseconds)
+            view.is_picture_waiting = false
+
+            // It can have closed.
+            if _views.contains(view) then
+                _windows.make_picture(view.window, SystemCalls.milliseconds())
+                view.end_wait()
+                update()
+            fi
+        si
+
         /// Shows part of a view, for the "show" operation.
         show(client: CLIENT, what: Show) -> Future[Ghul.Result[int, Error]] is
             let view = _of(client)
@@ -523,15 +536,14 @@ namespace Displays is
                 fi
             si)
 
-            if is_new \/ is_visible then
-                update()
-            fi
+            _change_picture(view)
+            update()
 
             // If none of it is visible, the process also waits, so that it doesn't draw as fast as it can.
             if is_visible then
                 await drawn
             elif window.is_minimized then
-                await view.wait_minimized()
+                if view.is_picture_waiting then await view.wait_minimized() fi
             else
                 await Concurrency.sleep(int(BETWEEN))
             fi

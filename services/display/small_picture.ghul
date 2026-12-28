@@ -1,0 +1,90 @@
+// The small picture of a window in the dock. This doesn't use the kernel.
+namespace Displays is
+    use default
+    use Ghul.Interop.read
+
+    /// A window's small picture, and when to make it again. This is the only place that decides what the picture is and how often it
+    /// changes.
+    ///
+    /// - max_size: the size of the place for it
+    class SMALL_PICTURE(max_size: Size) is
+        /// The minimum time between making it twice, in milliseconds.
+        BETWEEN: word static => 1000w
+
+        // How many pixels of the surface are averaged for each of its pixels, in each direction.
+        SAMPLES: int static => 4
+
+        /// Its size, which is empty until it is made for the first time. It has the same shape as the surface.
+        size: Size
+
+        /// Its pixels, in the screen's format, with the top line first.
+        pixels: uint[]
+
+        // When it was last made, or 0.
+        _made_at: word
+
+        init(..) is
+            size = Size(0, 0)
+            pixels = []
+        si
+
+        /// Returns how many milliseconds to wait until it can be made again.
+        wait(now: word) -> word is
+            let next = _made_at + BETWEEN
+
+            return if _made_at == 0w \/ now >= next then 0w else next - now fi
+        si
+
+        /// Makes it from a surface.
+        ///
+        /// - address: the address of the surface, which has 4 bytes for each pixel and no space between lines
+        /// - surface: the size of the surface
+        /// - now: the time in milliseconds
+        make(address: word, surface: Size, now: word) is
+            _made_at = now
+            size = _fit(surface)
+
+            let columns = _samples(surface.width, size.width), rows = _samples(surface.height, size.height)
+            let line = word(surface.width) * 4w
+
+            pixels = [_average(address, line, columns, rows, x, y) for y in 0..size.height for x in 0..size.width]
+        si
+
+        // Returns the maximum size that has the surface's shape and fits. It isn't larger than the surface.
+        _fit(surface: Size) -> Size is
+            let is_wide = long(surface.width) * long(max_size.height) > long(surface.height) * long(max_size.width)
+            let width = if is_wide then max_size.width else surface.width * max_size.height / surface.height fi
+            let height = if is_wide then surface.height * max_size.width / surface.width else max_size.height fi
+
+            return Size(max(1, min(width, surface.width)), max(1, min(height, surface.height)))
+        si
+
+        // Returns which columns of the surface to use for each column of the picture, or which rows for each row. There are `SAMPLES` for each.
+        _samples(from: int, to: int) -> int[] is
+            let start = (i: int) => i * from / to
+
+            return [start(i) + (start(i + 1) - start(i)) * n / SAMPLES for i in 0..to for n in 0..SAMPLES]
+        si
+
+        // Returns the average color of the pixels of the surface for one pixel of the picture. The first and the third color are added
+        // together in one number, because neither sum has more than 12 bits.
+        _average(address: word, line: word, columns: int[], rows: int[], x: int, y: int) -> uint is
+            let outer mut = 0u, middle mut = 0u
+
+            for j in y * SAMPLES..(y + 1) * SAMPLES do
+                let row = address + word(rows[j]) * line
+
+                for i in x * SAMPLES..(x + 1) * SAMPLES do
+                    let pixel = read[uint](row, columns[i] * 4)
+
+                    outer = outer + (pixel & 0xFF00FFu)
+                    middle = middle + ((pixel >> 8) & 0xFFu)
+                od
+            od
+
+            let count = uint(SAMPLES * SAMPLES)
+
+            return (((outer >> 16) / count) << 16) | ((middle / count) << 8) | ((outer & 0xFFFFu) / count)
+        si
+    si
+si

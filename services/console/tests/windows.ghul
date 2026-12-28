@@ -218,6 +218,7 @@ namespace WindowTests is
         maximized(check)
         minimized(check)
         docked(check)
+        shrunk(check)
         large(check)
         framed(check)
         styled(check)
@@ -453,6 +454,46 @@ namespace WindowTests is
         let dock = desk.dock
 
         check("dock: names", ["Clock", "notes/a.txt", "/saved/b.txt", "folder/", ""] |> map(n => dock.name_of(n)) |> join("|"), "Clock|a.txt|b.txt|folder/|")
+    si
+
+    // The small pictures in the dock.
+    shrunk(check: (string, string, string) -> void) is
+        // Returns the picture of a surface that has a color for each place.
+        made(width: int, height: int, color: (int, int) -> uint) -> Displays.SMALL_PICTURE is
+            let length = word(width * height * 4)
+            let address = SystemCalls.map_memory(length)
+            let picture = Displays.SMALL_PICTURE(Size(64, 40))
+
+            for y in 0..height do
+                for x in 0..width do Ghul.Interop.write(address, (y * width + x) * 4, color(x, y)) od
+            od
+
+            picture.make(address, Size(width, height), 5000w)
+            SystemCalls.unmap_memory(address, length)
+            return picture
+        si
+
+        for (width, height, wanted) in [
+            (640, 400, "64 40"), (1920, 1080, "64 36"), (100, 1000, "4 40"), (1000, 10, "64 1"), (3, 2, "3 2"), (1, 900, "1 40"), (65, 41, "63 40")
+        ] do
+            let size = made(width, height, (_, _) => 0u).size
+
+            check("small picture: the size for {width} by {height}", "{size.width} {size.height}", wanted)
+        od
+
+        let plain = made(333, 211, (_, _) => 0xFF1280FEu)
+
+        check("small picture: one color", "{plain.pixels |> all(p => p == 0x1280FEu)}", "true")
+
+        let halves = made(640, 400, (x, y) => if x < 320 then 0xFF0000u elif y < 200 then 0x00FF00u else 0x0000FFu fi)
+
+        check("small picture: each part is in its place", "{halves.pixels[0]:X6} {halves.pixels[31]:X6} {halves.pixels[32]:X6} {halves.pixels[64 * 40 - 1]:X6}", "FF0000 FF0000 00FF00 0000FF")
+
+        let lines = made(640, 400, (x, _) => if x % 2 == 0 then 0xFFFFFFu else 0u fi)
+
+        check("small picture: lines become gray", "{lines.pixels[0]:X6}", "7F7F7F")
+        check("small picture: when it can be made again", "{lines.wait(5000w)} {lines.wait(5999w)} {lines.wait(6000w)} {Displays.SMALL_PICTURE(Size(1, 1)).wait(3w)}", "1000 1 0 0")
+        check("dock: where a picture is", "{DESK(Size(1280, 800), 1, true).area(Displays.DOCK(Size(1280, 800), 1).picture(1, Size(4, 40)))}", "194 752 4 40")
     si
 
     // A frame only has the colors of the style, except at the edges of characters.
