@@ -1,0 +1,64 @@
+// Shows the mouse's pointer with the graphics card that `Intel` can set the size of the screen on. The card puts a small
+// picture in front of the screen's pixels as it sends them to the monitor, so nothing has to be drawn again when the
+// pointer moves. The registers are those that Intel's manual for the card has for the cursor of its first pipe.
+namespace Machine.X86_64.Intel is
+    // What the picture is like, where it is in the card's memory, and where it is on the screen. A change to the first
+    // is only used once the second is written. The card says which picture it shows in the last one.
+    POINTER_KIND: int => 0x70080
+    POINTER_ADDRESS: int => 0x70084
+    POINTER_PLACE: int => 0x70088
+    POINTER_SHOWN: int => 0x700AC
+
+    // 64 by 64 pixels of four bytes: blue, green, red, and how opaque the pixel is.
+    POINTER_IS_ON: word => 0x27w
+
+    /// The card's own pointer.
+    ///
+    /// - address: the card's own address of the picture, which is a multiple of 64 KB
+    class CARD_POINTER(card: Card, address: word) is
+        _is_shown: bool
+
+        /// Shows the picture, which should be transparent now, and hides it again. Returns whether the card showed it.
+        try_it() -> bool is
+            move(0, 0)
+
+            let result = _is_used()
+
+            hide()
+            result
+        si
+
+        // Waits until the card uses the picture, which it starts to do between two frames. Returns whether it did in time.
+        _is_used() -> bool is
+            for i in 0..1000 do
+                if card.get(POINTER_SHOWN) & 0xFFFF_F000w == address then
+                    return card.get(POINTER_KIND) == POINTER_IS_ON
+                fi
+
+                card.wait(100)
+            od
+
+            false
+        si
+
+        /// Shows the pointer with the first pixel of its picture at a place on the screen.
+        move(x: int, y: int) is
+            card.`set(POINTER_PLACE, (word(y) << 16) | word(x))
+
+            if !_is_shown then
+                _is_shown = true
+                card.`set(POINTER_KIND, POINTER_IS_ON)
+                card.`set(POINTER_ADDRESS, address)
+            fi
+        si
+
+        /// Hides the pointer.
+        hide() is
+            if _is_shown then
+                _is_shown = false
+                card.`set(POINTER_KIND, 0w)
+                card.`set(POINTER_ADDRESS, address)
+            fi
+        si
+    si
+si

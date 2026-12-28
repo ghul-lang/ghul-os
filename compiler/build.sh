@@ -25,7 +25,9 @@ fi
 
 # What is compiled into it from here.
 own=("$root"/library/*.{ghul,s} "$here"/server.{ghul,s} "$root"/services/{files/files,console/terminal}.ghul "$root/shell/questions.ghul")
-sum="$({ echo "$RUNTIME_VERSION"; cat "$here/build.sh" "${own[@]}"; } | sha256sum)"
+# These are in every program. The rest of what build_program adds rarely changes.
+shared=("$root"/{common,program}/*.ghul)
+sum="$({ echo "$RUNTIME_VERSION"; cat "$here/build.sh" "${own[@]}" "${shared[@]}"; } | sha256sum)"
 
 if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/null)" != "$from" || "$(cat "$out/compiler/from-files" 2> /dev/null)" != "$sum" ]]; then
     [[ -n "${GHUL_SOURCE:-}" ]] || GHUL_SOURCE="$(fetched ghul "$from")"

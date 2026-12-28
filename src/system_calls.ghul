@@ -41,6 +41,10 @@ namespace SystemCalls is
     MAP_SHARED: word => 0x221w
     DATE: word => 0x222w
     TOTALS: word => 0x223w
+    START_RESERVING: word => 0x224w
+    KEEP_MEMORY: word => 0x225w
+    DRAW_POINTER: word => 0x226w
+    MOVE_POINTER: word => 0x227w
 
     // The length in bytes of the buffer that LOAD writes an error message to.
     WHY: word => 0x100w
@@ -225,14 +229,28 @@ namespace SystemCalls is
 
             return if let device = _device(process, a) then device.take_memory(process, b, c) else 0w fi
         elif number == MEMORY_ALLOWED then
-            // Returns how many more bytes of memory the process is allowed to have.
-            return process.limits.memory - process.used
-        elif number == START then
-            // Starts a process. `Children.start` describes the ten words at `a`. Returns a handle for the new
+            // Returns how many more bytes of memory the process is allowed to have. If `a` is 1, this is by its own limit
+            // only, and not by those of the processes above it. If `a` is 2, this is how many bytes there are for another
+            // process that it starts, without what the process keeps for itself.
+            return
+                if a == 1w then process.limits.memory - process.used
+                elif a == 2w then process.room_for_child
+                else process.left
+                fi
+        elif number == KEEP_MEMORY then
+            // Keeps `a` bytes of the process's limit for the process itself, so that the ones that it starts can't use
+            // them. Returns 1, or 0 if its limit is less than that.
+            if a >= 0w /\ a <= process.limits.memory then
+                process.kept = a
+                return 1w
+            fi
+        elif number == START \/ number == START_RESERVING then
+            // Starts a process. `Children.start` describes the ten words at `a`. For START_RESERVING, the word after them
+            // is how much memory to reserve for it. START reserves as much as its limit. Returns a handle for the new
             // process. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
             // bytes, and returns the length of the text as a negative number.
             if
-                !_allows(a, 80w, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
+                !_allows(a, if number == START then 80w else 88w fi, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
                 !_allows(read[word](a, 16), read[word](a, 24), false, place) \/ !_allows(read[word](a, 48), read[word](a, 56), false, place)
             then
                 return 0w
@@ -249,7 +267,7 @@ namespace SystemCalls is
                 return 0w
             fi
 
-            let (handle, why) = Children.start(process, a)
+            let (handle, why) = Children.start(process, a, read[word](a, if number == START then 32 else 80 fi))
 
             return if handle != 0w then handle else -Children.explain(why, b, c) fi
         elif number == EXIT_STATUS then
@@ -324,6 +342,26 @@ namespace SystemCalls is
                 write(b, 24, if Firmware.screen_has_red_first then 1w else 0w fi)
 
                 return device.map(process)
+            fi
+        elif number == DRAW_POINTER then
+            // Gives the pointer that the graphics card shows the picture at `b`, which has Machine.POINTER_LENGTH bytes. `a`
+            // is a handle for the screen. Returns 1, or 0 if the kernel can't make the card show a pointer.
+            if !_allows(b, Machine.POINTER_LENGTH, false, place) then
+                return 0w
+            fi
+
+            if let device: Screen.DEVICE = process.handles.find(a) /\ device.is_usable /\ Machine.draw_pointer(b) then
+                return 1w
+            fi
+        elif number == MOVE_POINTER then
+            // Shows that pointer `b` pixels from the left of the screen and `c` from the top, or hides it if that isn't on the
+            // screen. `a` is a handle for the screen.
+            if let device: Screen.DEVICE = process.handles.find(a) /\ device.is_usable then
+                if b < word(Firmware.screen_width) /\ c < word(Firmware.screen_height) then
+                    Machine.move_pointer(int(b), int(c))
+                else
+                    Machine.hide_pointer()
+                fi
             fi
         elif number == MAKE_SHARED then
             // Makes a region of `a` bytes of zeroed memory, rounded up to whole pages, that the process can share.

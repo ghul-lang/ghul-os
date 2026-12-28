@@ -96,7 +96,8 @@ namespace Shell is
         // Why it can't answer, until `take_problem` returns it.
         _problem: string?
 
-        // Whether the compiler couldn't be started, or exited unexpectedly, since the last question began.
+        // Whether the compiler couldn't be started, or exited unexpectedly, since the last question began. This stays false if
+        // it exited because other programs were using the memory.
         _has_failed: bool
 
         // Whether `stop` ended the compiler. If so, the next question starts it again.
@@ -116,6 +117,7 @@ namespace Shell is
                 USES(directory, false, MEMORY, 0w, _feed.service), [])
 
             if let failed: Result.ERROR[Running, Processes.Refusal] = result then
+                _has_failed = true
                 _give_up(failed.error.why)
                 return
             fi
@@ -127,7 +129,6 @@ namespace Shell is
         si
 
         _give_up(why: string) is
-            _has_failed = true
             _problem = "completion and types aren't available: the compiler for them {why}"
         si
 
@@ -147,7 +148,12 @@ namespace Shell is
             _feed.clear()
 
             if !_is_stopping then
+                let is_short = if let e: Processes.ExitStatus.EXITED = exit_status then e.status == Memory.SHORT else false fi
+
+                _has_failed = !is_short
+
                 _give_up(case exit_status
+                    when e: Processes.ExitStatus.EXITED /\ is_short then "ran out of memory, because other programs are using it"
                     when e: Processes.ExitStatus.EXITED then "exited with status {e.status}, after it said: {_said}"
                     when s: Processes.ExitStatus.TERMINATED then "was terminated"
                     esac)
@@ -208,7 +214,8 @@ namespace Shell is
         can_run: bool => _process? \/ OWN_STARTER.left >= MEMORY
 
         /// Asks a question, as `Analyser` says. If the compiler stopped by itself, `files.has_failed` is true, and the next question
-        /// about other files starts it again.
+        /// about other files starts it again. If other programs were using the memory that it needed, the next question about the
+        /// same files can start it again too.
         ask(files: QUESTION_FILES, request: string?, kind: string) -> Future[string?] is
             await _turn.acquire()
 

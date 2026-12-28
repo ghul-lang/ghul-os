@@ -2,7 +2,7 @@
 # Starts ghul-os in QEMU, from the files beside this script. Type at the prompt, and `exit()` to shut the system down. To
 # stop the machine instead, press Ctrl-A and then x.
 #
-#   MEMORY=<number>   how many megabytes of memory the machine has (default: 3072). With less than 2304, there might not
+#   MEMORY=<number>   how many megabytes of memory the machine has (default: 3072). With less than 1792, there might not
 #                     be enough for the text editor to check ghūl source while other programs are running
 #   SCREEN=<display>  gtk shows the system's screen in a window, and none doesn't. By default, there is a window if you are in a
 #                     desktop session and QEMU can open one, which needs the package qemu-system-gui. Without a window, the

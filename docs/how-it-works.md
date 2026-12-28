@@ -26,8 +26,24 @@ parent decides:
 - which devices are assigned to it
 - its limits for memory and CPU time
 
-This is capability-based access control: a process can use only the resources that it has a handle for. The child's memory and CPU time are
-taken from the parent's quota until the child exits, so a process can't get more by starting others.
+This is capability-based access control: a process can use only the resources that it has a handle for. The child's CPU time is taken from
+the parent's quota until the child exits, and the memory that the child uses counts towards the parent's limit too. So a process can't get
+more by starting others.
+
+### memory limits
+
+When a process allocates memory, the kernel adds the size to what the process uses, then to what its parent uses, and so on up to the first
+process (`src/processes.ghul`). If that would put any of them over its limit, the allocation fails. The kernel only grants an allocation if
+there is physical memory for all of it, and subtracts it again when the process frees it.
+
+A process's limit is the most that it can use, but the kernel doesn't guarantee that much. The limits of a process's children can add up to more than its own
+limit, so an allocation can also fail because other processes are using the memory. To guarantee a child some of its memory, the parent
+reserves it when it starts the child (`LIMITS` in `program/processes.ghul`). The reservation counts towards the parent's limit from the start,
+even while the child uses less. If the parent doesn't have that much left, the child doesn't start. A process can also keep part of its limit
+for itself with `SystemCalls.keep_memory`, and then its children can't use that part.
+
+If a program can't allocate memory, the garbage collector runs and tries again. If that fails too, the program shows `out of memory` and exits.
+Its exit status is 2 if it reached its own limit, and 3 if other programs were using the memory.
 
 The kernel tells the parent the exit status of each child. A process can terminate its children, and the kernel terminates any that are
 still running when their parent exits.
@@ -167,7 +183,7 @@ init process:
 1. starts the display, the console, the disk driver and the file system from the image, and assigns them their devices. It doesn't start the
    display if there isn't a framebuffer
 2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces
-3. starts that program with the services `console`, `files` and `display`, and the memory that is left
+3. starts that program with the services `console`, `files` and `display`, and reserves all the memory that is left for it
 4. commits the file system and exits when that process exits. The machine then halts
 
 Most tests don't boot the system like this. In those, the kernel starts the processes itself, so that it can check what happens to them, and
@@ -223,6 +239,12 @@ You can also use these keys:
 pixels that you can see.
 
 The display draws the mouse's pointer in front of the windows. The pointer appears when you move the mouse, and disappears when you press a key.
+On a PC with Intel HD Graphics 6000, if the kernel set the size of the screen itself, the graphics card shows the pointer instead
+(`machine/x86-64/intel_pointer.ghul`). The display then doesn't draw anything when only the pointer moves. When it starts, the kernel checks
+that the card can show a pointer. If it can't, the display draws the pointer as on other machines.
+
+If you move a USB mouse faster, the pointer moves further for the same distance (`services/display/acceleration.ghul`). It also moves further on a screen
+that is wider than 1920 pixels.
 
 The display translates scan codes into keys, with the US keyboard layout
 (`services/display/keyboard.ghul`).
@@ -354,7 +376,7 @@ its limits are 32 MB of memory and a minute of CPU time.
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
 `shell/editors.ghul`). The shell doesn't wait for it, so you can edit several files at once. To close the editor, press Ctrl-Q or close its
 window, and it asks whether to save your changes. The shell doesn't end while an editor is open. The editor can change files, but can only
-use the directory of the file that you name. Its memory limit is 64 MB, and its CPU time isn't limited. On a machine without a screen, the
+use the directory of the file that you name. Its memory limit is 64 MB, and all of it is reserved. Its CPU time isn't limited. On a machine without a screen, the
 editor uses the whole console, and the shell waits for it.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
@@ -366,7 +388,9 @@ open the file again to check it with the change.
 
 The files can be longer than a message, so the editor sends them to the shell in parts, and the shell sends them to the compiler in the same way
 (`shell/questions.ghul`). All the files together can have about 2 MB. If the compiler stops while it checks a file, the editor shows
-`the compiler stopped while it checked this file`. When you change the text, the shell starts the compiler again.
+`the compiler stopped while it checked this file`. When you change the text, the shell starts the compiler again. If the compiler stopped
+because other programs were using the memory, the editor shows `there isn't enough memory to check this file`, or that the compiler is restarting.
+It then asks again by itself, even if you don't change the text.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
 program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell does this even while it is
@@ -404,6 +428,9 @@ Each program that `start` starts can use at least 64 MB of memory. A window's pi
 size of four pictures of the whole screen to 48 MB, and uses the result as the limit if it is more than 64 MB. For 3840 by 2160 pixels, the limit is
 about 170 MB. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such pictures to 24 MB
 (`shell/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
+
+The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
+It reserves half of the limit for the terminal window of such a program, and all of it for an editor's window. The shell keeps 64 MB for itself.
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
 has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
@@ -470,9 +497,9 @@ The first shell also handles `start`, `started`, `stop`, `edit`, `explore` and `
 belong to all the shells (`shell/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the first
 shell returns.
 
-The memory limits of another shell add up to 224 MB: 64 MB for the shell, 128 MB for its session, and 32 MB for the window, or more on a large
-screen. If there isn't room for that, `shell()` shows a message. The three processes use about 50 MB when the shell opens. All the shells use the same
-two compilers, so those don't need more memory.
+The first shell reserves about 128 MB of memory for another shell: 64 MB for the shell, 32 MB for its session, and 32 MB for the window, or more on
+a large screen. The session can use up to 128 MB if there is enough. If there isn't enough to reserve, `shell()` shows a message. The three
+processes use about 50 MB when the shell opens. All the shells use the same two compilers, so those don't need more memory.
 
 If you resize a window while you are typing in it, the lines wrap in other places. The shell works out where the text that you are typing starts, so
 that the editor draws it in the right place (`shell/drawn.ghul`).

@@ -1,5 +1,5 @@
-// Starts other processes. A process that this one starts gets part of the memory and time that this one can have, and
-// only the handles that it is given. If this process exits first, the ones that it started are terminated too.
+// Starts other processes. A process that this one starts uses part of the memory and time that this one can have, and
+// gets only the handles that it is given. If this process exits first, the ones that it started are terminated too.
 namespace Processes is
     use Collections.Iterable
     use Collections.LIST
@@ -20,14 +20,26 @@ namespace Processes is
     /// - why: the reason, as text
     struct Refusal(why: string public): Ghul.Error;
 
-    /// The limits on what a process can use. Until it exits, its memory counts as part of this process's.
+    /// The limits on what a process can use, and how much memory is reserved for it. Until it exits, the memory that it
+    /// uses counts as part of this process's.
     struct LIMITS(
-        /// How many bytes of memory it can have.
+        /// The most memory that it can have, in bytes. The limits of several processes can add up to more than there
+        /// is. A process can then run out of memory before it reaches its limit, unless enough is reserved for it.
         memory: word,
         /// How many milliseconds it can run for, or 0 for no limit. If this process has a limit, each process that it
         /// starts has to have one too, and their time counts as part of this process's.
-        time: word
-    );
+        time: word,
+        /// How much of that memory is reserved for it, in bytes. It always gets this much, and it counts as part of this
+        /// process's memory from the start. The process can't be started if there isn't that much left.
+        reserved: word
+    ) is
+        /// Reserves all of the memory that the process can have.
+        init(memory: word, time: word) is
+            self.memory = memory
+            self.time = time
+            self.reserved = memory
+        si
+    si
 
     /// An executable. It is either in memory of its own, until you close it, or in the kernel's image. You can start
     /// it many times.
@@ -152,9 +164,9 @@ namespace Processes is
         si
     si
 
-    // The layout of the page that `start` uses. It has the ten words that describe the process to the kernel, then
+    // The layout of the page that `start` uses. It has the eleven words that describe the process to the kernel, then
     // the handles, the names, and a buffer for the reason that the process couldn't be started.
-    HANDLES: word => 80w
+    HANDLES: word => 88w
     NAMES: word => 256w
     WHY: word => 0x800w
 
@@ -248,12 +260,12 @@ namespace Processes is
 
         for (i, value) in [
             file.address, word(file.length), held, word(texts.count), limits.memory, limits.time,
-            page + NAMES, word(names.count), page + HANDLES, word(count)
+            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved
         ] |> Ghul.Pipes.index() do
             write(page, i * 8, value)
         od
 
-        let handle = SystemCalls.start(page, page + WHY, Memory.PAGE - WHY)
+        let handle = SystemCalls.start_reserving(page, page + WHY, Memory.PAGE - WHY)
 
         if held != 0w then
             SystemCalls.give_back_memory(held, word(texts.count))

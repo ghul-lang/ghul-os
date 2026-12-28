@@ -50,7 +50,8 @@ The system's screen is in a window, and you can type there or in the terminal. I
 `qemu-system-gui`. The system then doesn't have a screen, so it can't show pictures.
 
 The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
-2304, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second shell, use at least 2560.
+1792, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second
+shell, use at least 1920.
 
 ## building it
 
@@ -215,7 +216,7 @@ window.
 The pictures that a program shows are in its terminal window too. If a picture is too large for the window, the window grows, unless you have
 resized it yourself.
 
-`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use 64 MB of memory. The
+`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use at most 64 MB of memory. The
 limit is higher if your screen is larger than about 1280 by 800 pixels. If a program needs more, use
 `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
@@ -237,8 +238,8 @@ of the one that you opened it from. If you change those in one shell, the other 
 To close a shell, type `exit()` in it or close its window. That stops the line or the program that it is running. Programs that you started
 with `start`, and editors, stay open. `exit()` in the first shell closes the others and shuts the system down.
 
-Another shell uses about 50 MB of memory at first. Your lines can make it use more, so `shell()` only opens one if there is room for 224 MB, or more on a
-large screen. With the usual 3 GB, you can have two extra shells open and still complete names with Tab.
+Another shell uses about 50 MB of memory at first. Your lines can make it use more, so `shell()` only opens one if there is room for 128 MB, or more on a
+large screen.
 
 ### exploring the files
 

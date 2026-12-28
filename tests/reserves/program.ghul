@@ -1,0 +1,327 @@
+// Tests how the memory of processes is charged to the ones that started them, and how much of it can be reserved. The
+// kernel starts "1" and "2" from its image. The others are started from the disk, and do what "1" asks them to.
+use default
+use Concurrency.Future
+use Ghul.Interop.read
+use Ghul.Interop.write
+use Ghul.Result
+use Messages.PORT
+use Messages.SERVICE
+use Processes.LIMITS
+
+MB: word => 0x10_0000w
+
+// What a process can be asked to do. The number after it says how many megabytes, if it is for memory.
+TAKE: ubyte => 1ub
+GIVE_BACK: ubyte => 2ub
+SHARE: ubyte => 3ub
+CLOSE: ubyte => 4ub
+// These write to all of the memory from the last TAKE, after a checkpoint. The answer says whether there was enough memory.
+COMMIT: ubyte => 5ub
+ROLL_BACK: ubyte => 6ub
+// The answer is the number of pages that the process is using, in 4 bytes.
+USED: ubyte => 7ub
+// Starts another process, which receives calls at the port "below". The number is what is reserved for it.
+START: ubyte => 8ub
+STOP: ubyte => 9ub
+FILL: ubyte => 10ub
+
+/// How many more bytes this process can have.
+allowed() -> word => SystemCalls.any(0x214w, 0w, 0w, 0w)
+
+/// The same, by its own limit only.
+allowed_by_own_limit() -> word => SystemCalls.any(0x214w, 1w, 0w, 0w)
+
+console() -> (name: string, service: SERVICE) => (name = "console", service = Program.service("console"))
+files() -> (name: string, service: SERVICE) => (name = "files", service = Program.service("files"))
+
+load() -> Future[Processes.FILE] is
+    let files = (await FileSystems.connect(Program.service("files")))!
+
+    return (await FileSystems.load(files, "program"))!
+si
+
+/// A process that this one started.
+class CHILD(process: Processes.PROCESS public, service: SERVICE) is
+    /// Asks it to do something, and returns whether it worked.
+    ask(what: ubyte, number: int) -> Future[bool] is
+        return (await service.call([what, ubyte(number)]))!.bytes[0] == 1ub
+    si
+
+    ask(what: ubyte) -> Future[bool] => ask(what, 0)
+
+    /// Asks it to use memory until there isn't any more. It never answers, so this returns false.
+    ask_to_fill() -> Future[bool] is
+        return (await service.call([FILL, 0ub]))?
+    si
+
+    /// How many bytes it is using, by its own count.
+    used() -> Future[word] is
+        let bytes = (await service.call([USED, 0ub]))!.bytes
+
+        return ((0..4) |> map(i => word(bytes[i]) << (i * 8)) |> sum()) * Memory.PAGE
+    si
+
+    stop() -> Future is
+        process.terminate()
+        await process.wait()
+    si
+si
+
+/// Starts a process with this limit and reservation, in megabytes. If there is a second port, the process can pass it on.
+start(file: Processes.FILE, limit: int, reserved: int, below: PORT?) -> Result[CHILD, Processes.Refusal] is
+    let port = PORT.open()
+    let service = port.service(1w)
+    let given = [(name = "port", port = port)] |> LIST()
+
+    if below? then
+        given.add((name = "below", port = below))
+    fi
+
+    let limits = LIMITS(word(limit) * MB, 0w, word(reserved) * MB)
+
+    Processes.start(file, ["child", "{limit}"], limits, [console(), files()], given) &|> child_of(service)
+si
+
+child_of(process: Processes.PROCESS, service: SERVICE) -> CHILD => CHILD(process, service)
+
+why(result: Result[CHILD, Processes.Refusal]) -> string =>
+    case result
+    when ok: Result.OK[CHILD, Processes.Refusal] then "started"
+    when failed: Result.ERROR[CHILD, Processes.Refusal] then failed.error.why
+    esac
+
+first() -> Future is
+    let file = await load()
+
+    write_line("refused: {why(start(file, 8, 60, null))}, {why(start(file, 8, 9, null))}, {why(start(file, 8, -1, null))}")
+    await charged(file)
+    await given_back(file)
+    await generations(file)
+    await full(file)
+si
+
+/// A child without a reservation is charged for what it uses, and one with a reservation for at least that.
+charged(file: Processes.FILE) -> Future is
+    let before = allowed()
+    let a = start(file, 32, 0, null)!
+    let a_used = await a.used()
+
+    write_line("charged for what it uses: {before - allowed() == a_used}, {a_used < 32w * MB}")
+
+    let took = await a.ask(TAKE, 4)
+
+    write_line("and for more: {took}, {before - allowed() == a_used + 4w * MB}")
+    await a.stop()
+    write_line("nothing after the first ended: {before == allowed()}")
+
+    let b = start(file, 32, 8, null)!
+
+    write_line("charged for the reservation: {before - allowed() == 8w * MB}, {await b.used() < 4w * MB}")
+    await b.ask(TAKE, 2)
+    write_line("still: {before - allowed() == 8w * MB}")
+    await b.ask(TAKE, 8)
+
+    let b_used = await b.used()
+
+    write_line("charged for more than the reservation: {before - allowed() == b_used}, {b_used > 8w * MB}")
+    await b.ask(GIVE_BACK)
+    write_line("back to the reservation: {before - allowed() == 8w * MB}")
+    await b.stop()
+    write_line("nothing after the second ended: {before == allowed()}")
+si
+
+/// Each way of giving memory back stops the parent being charged for it.
+given_back(file: Processes.FILE) -> Future is
+    let before = allowed()
+    let a = start(file, 32, 0, null)!
+
+    await a.ask(TAKE, 2)
+    // The first checkpoint needs memory that the process keeps.
+    await a.ask(COMMIT)
+
+    let usual = allowed()
+    let results = LIST[bool]()
+
+    for i in 0..3 do
+        results.add(await a.ask(TAKE, 3))
+        results.add(usual - allowed() == 3w * MB)
+        results.add(await a.ask(GIVE_BACK))
+        results.add(usual == allowed())
+        results.add(await a.ask(SHARE, 5))
+        results.add(usual - allowed() == 5w * MB)
+        results.add(await a.ask(CLOSE))
+        results.add(usual == allowed())
+        results.add(await a.ask(COMMIT))
+        results.add(usual == allowed())
+        results.add(await a.ask(ROLL_BACK))
+        results.add(usual == allowed())
+    od
+
+    write_line("given back: {results |> all(r => r)}")
+
+    // Its memory and what it shares go back when it ends.
+    await a.ask(SHARE, 5)
+    await a.stop()
+    write_line("nothing after the third ended: {before == allowed()}")
+si
+
+/// A process that a child starts is charged to the child, and to this one for what the child hasn't reserved.
+generations(file: Processes.FILE) -> Future is
+    let before = allowed()
+    let port = PORT.open()
+    let service = port.service(1w)
+    let b = start(file, 48, 24, port)!
+
+    write_line("the child started one: {await b.ask(START, 0)}")
+
+    let c = CHILD(b.process, service)
+    let b_used = await b.used()
+
+    await c.ask(TAKE, 3)
+    write_line("charged to the child: {await b.used() - b_used == 3w * MB}, but not to this one: {before - allowed() == 24w * MB}")
+    await c.ask(TAKE, 8)
+
+    let used = await b.used()
+
+    write_line("charged to both: {used - b_used == 11w * MB}, {before - allowed() == used}")
+    write_line("over its own limit: {await c.ask(TAKE, 16)}")
+    await c.ask(GIVE_BACK)
+    write_line("given back by the last one: {await b.used() - b_used == 3w * MB}, {before - allowed() == 24w * MB}")
+    write_line("the child stopped it: {await b.ask(STOP)}, {await b.used() < b_used}, {before - allowed() == 24w * MB}")
+    await b.stop()
+
+    // The child ends first here.
+    let other = PORT.open()
+    let other_service = other.service(1w)
+    let d = start(file, 32, 0, other)!
+
+    await d.ask(START, 4)
+    await CHILD(d.process, other_service).ask(TAKE, 8)
+    write_line("charged for three: {before - allowed() == await d.used()}, {before - allowed() > 8w * MB}")
+    await d.stop()
+    // The kernel ends the other one before it runs this process again.
+    write_line("nothing after two ended: {before == allowed()}")
+si
+
+/// Fills the memory. What is reserved, and what this process keeps for itself, can still be used.
+full(file: Processes.FILE) -> Future is
+    let before = allowed()
+
+    write_line("kept: {SystemCalls.keep_memory(1000w * MB)}, {SystemCalls.keep_memory(-1w)}, {SystemCalls.keep_memory(24w * MB)}")
+
+    let b = start(file, 48, 16, null)!
+    let a = start(file, 48, 0, null)!
+
+    // This leaves less than 4 MB, which is less than the copies of 8 MB need.
+    while await a.ask(TAKE, 4) do od
+    await a.ask(GIVE_BACK)
+    await a.ask(GIVE_BACK)
+    await a.ask(TAKE, 8)
+
+    write_line("full before its limit: {await a.used() < 40w * MB}, {await a.ask(TAKE, 4)}")
+    write_line("no memory for a copy: {await a.ask(COMMIT)}")
+    write_line("the reservation: {await b.ask(TAKE, 4)}, and no more: {await b.ask(TAKE, 16)}")
+
+    let own = SystemCalls.take_memory(4w * MB)
+
+    write_line("what this process keeps: {own != 0w}, {why(start(file, 8, 1, null))}")
+    SystemCalls.give_back_memory(own, 4w * MB)
+
+    // It ends, and the report says why.
+    write_line("it filled the memory: {!(await a.ask_to_fill())}, {await a.process.wait()}")
+    write_line("then there is enough: {await b.ask(TAKE, 16)}")
+    await b.stop()
+    write_line("nothing after they ended: {before == allowed()}")
+si
+
+/// Writes to each page of some memory after making a checkpoint. Then commits that or rolls back. Returns whether there
+/// was enough memory for the copies, and the memory then has what it should.
+change(address: word, length: word, is_undone: bool) -> bool is
+    let before = read[int](address, 0)
+
+    case Checkpoints.create(0w)
+    when created: Checkpoints.Return.CREATED then
+        for i in 0..int(length / Memory.PAGE) do
+            write(address + word(i) * Memory.PAGE, 0, before + 1)
+        od
+
+        if is_undone then
+            Checkpoints.roll_back(0)
+        fi
+
+        Checkpoints.commit()
+        read[int](address, 0) == before + 1
+    when asked: Checkpoints.Return.ASKED then
+        read[int](address, 0) == before
+    else
+        false
+    esac
+si
+
+/// Does what it is asked to.
+child() -> Future is
+    let port = Program.port("port")
+    let taken = LIST[(address: word, length: word)]()
+    let region: Shared.REGION? mut = null
+    let started: Processes.PROCESS? mut = null
+
+    while let call = await port.receive() do
+        let what = call.message.bytes[0]
+        let number = int(call.message.bytes[1])
+        let length = word(number) * MB
+        let worked mut = true
+
+        if what == TAKE then
+            let address = SystemCalls.take_memory(length)
+
+            worked = address != 0w
+
+            if worked then
+                taken.add((address, length))
+            fi
+        elif what == GIVE_BACK then
+            let last = taken[taken.count - 1]
+
+            worked = SystemCalls.give_back_memory(last.address, last.length)
+            taken.remove_at(taken.count - 1)
+        elif what == SHARE then
+            region = Shared.make(length)
+            worked = region?
+        elif what == CLOSE then
+            region!.close()
+        elif what == COMMIT \/ what == ROLL_BACK then
+            let last = taken[taken.count - 1]
+
+            worked = change(last.address, last.length, what == ROLL_BACK)
+        elif what == USED then
+            let pages = (word(int.parse(Program.arguments[1])) * MB - allowed_by_own_limit()) / Memory.PAGE
+
+            call.reply([ubyte(int((pages >> (i * 8)) & 255w)) for i in 0..4])
+            continue
+        elif what == START then
+            let limits = LIMITS(24w * MB, 0w, length)
+
+            started = Processes.start(await load(), ["child", "24"], limits, [console(), files()], [(name = "port", port = Program.port("below"))])!
+        elif what == STOP then
+            started!.terminate()
+            await started!.wait()
+        elif what == FILL then
+            let all = LIST[int[]]()
+
+            do
+                all.add(repeat(1, 10000) |> ARRAY())
+            od
+        fi
+
+        call.reply([if worked then 1ub else 0ub fi])
+    od
+si
+
+entry() -> Future is
+    case Program.arguments[0]
+    when "1" then await first()
+    when "child" then await child()
+    else
+    esac
+si

@@ -22,6 +22,7 @@
 # - fonts: the fonts for the screen, on Linux
 # - files: the disk and file services. The machine starts twice with the same disk, which is then checked on Linux
 # - starts: programs start others from a file
+# - reserves: the memory of programs is charged to the ones that started them, and can be reserved
 # - intel-screen: how the kernel changes the size of the screen, with a pretend graphics card. This runs on Linux
 # - shares: programs share memory, and what happens to it when each one ends
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
@@ -234,6 +235,9 @@ check() {
         starts)  file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/tests/starts"
                  mapfile -t expected < "$here/tests/starts/expected" ;;
+        reserves) file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
+                 run="$here/tests/reserves"
+                 mapfile -t expected < "$here/tests/reserves/expected" ;;
         assigns) file="$here/tests/kernels/assigns"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/assigns/typed"
                  run="$here/tests/assigns"
                  mapfile -t expected < "$here/tests/assigns/expected" ;;
@@ -320,7 +324,7 @@ check() {
 
     if [[ -n "$disk" ]]; then
         "$here/files/image.sh" "$disk" make 4096 || return 1
-        if [[ "$name" == starts ]]; then
+        if [[ "$name" == starts || "$name" == reserves ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == system ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
@@ -454,7 +458,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts shares slices assigns image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
