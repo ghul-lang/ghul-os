@@ -22,62 +22,27 @@ namespace Shell is
     /// Runs the lines of a session.
     ///
     /// - files: the shell's own files
-    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS): Ghul.Repl.CommandHost is
-        // The directory with the compiler and the libraries. The compiler can't use anything outside it.
-        SYSTEM: string static => "system"
-
-        // The directory in SYSTEM that has the cells, and the name of the first cell. That cell is the program that
-        // the session runs in.
-        CELLS: string static => "cells"
-        START: string static => "start"
-
-        // The files with the compiler's arguments. The first has those for the libraries, and the second those for a
-        // cell.
-        LIBRARIES: string static => "library-arguments"
-        ARGUMENTS: string static => "cell-arguments"
-
+    /// - builds: compiles the lines
+    /// - analyser: answers questions about text that isn't run
+    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: Analyser): Ghul.Repl.CommandHost is
         // The limits for a compiler that is started only for one line. That happens if the compiler that stays
         // running can't compile the line.
         BUILD_MEMORY: word static => 0x4800_0000w
         BUILD_MILLISECONDS: word static => 120_000w
 
-        /// The path of the program that loads and runs what `compile_program` made, and of the directory with that.
-        first_cell: string static => "{SYSTEM}/{CELLS}/{START}"
-        cells_directory: string static => "{SYSTEM}/{CELLS}"
-
-        _first_source: string static => "{CELLS}/{START}.ghul"
-
-        // The name in a compiled program for the function that it starts with.
-        ENTRY: string static => "$ghul_entry"
-
-        // The most bytes of a compiled program.
-        MOST_CODE: int static => 0x100_0000
-
         // How many names to list, at most, that still use an earlier version of a type.
         MOST_USERS: int static => 5
-
-        // The address for the code of the first line, and the distance from each line to the next. The session's
-        // program is below these addresses, and its heap is above them.
-        FIRST: word static => 0x80_1000_0000w
-        APART: word static => 0x100_0000w
 
         _session: Ghul.Repl.SESSION
         _process: SESSION_PROCESS
         _output: OUTPUT
-
-        // The compiler takes a while before it can compile the first line, so it starts at once.
-        _compiler: COMPILER
 
         // The cells that the session's program has loaded. The compiler needs these for each later line.
         _cells: LIST[string]
 
         // The lines that have been given an address, including those that failed.
         _placed: LIST[CELL_REQUEST]
-        _libraries: string?
         _is_interrupted: bool
-
-        /// Answers questions about text that isn't run.
-        analyser: ANALYSER
 
         // The source of each cell that the text can use: the first cell, and those in `_cells`.
         _sources: MAP[string, string]
@@ -94,18 +59,13 @@ namespace Shell is
         init(..) is
             _session = _new_session()
             _notebook = NOTEBOOK()
-            analyser = ANALYSER(tools, SYSTEM)
             _sources = MAP[string, string]()
             commands = Ghul.Repl.CELL_COMMANDS(self)
-            _process = SESSION_PROCESS(tools, "{SYSTEM}/{CELLS}/{START}")
+            _process = SESSION_PROCESS(tools, CELL_BUILDS.FIRST_CELL)
             _output = OUTPUT()
-            _compiler = COMPILER(tools, SYSTEM)
             _cells = LIST[string]()
             _placed = LIST[CELL_REQUEST]()
-            Concurrency.detach(_compiler.start())
         si
-
-        _path(name: string) -> string => "{SYSTEM}/{CELLS}/{name}"
 
         _new_session() -> Ghul.Repl.SESSION is
             let session = Ghul.Repl.SESSION()
@@ -126,13 +86,6 @@ namespace Shell is
 
             if analyser.is_asked then
                 analyser.stop()
-            fi
-        si
-
-        /// Stops the analyser if there otherwise isn't enough memory for a program that needs this much.
-        make_room(memory: word) -> Future is
-            if Memory.allowed() - TOOLS.OWN_MEMORY < memory then
-                await analyser.close()
             fi
         si
 
@@ -204,17 +157,17 @@ namespace Shell is
 
         // Asks the analyser about some text. The text can use everything that the session has.
         _ask(request: CELL_REQUEST, question: string, kind: string) -> Future[string?] is
-            if !_sources.contains_key(START) then
-                case await _read("{_path(START)}.ghul")
-                when ok: Result.OK[string, string] then _sources[START] = ok.value
+            if !_sources.contains_key(CELL_BUILDS.START) then
+                case await builds.read("{CELL_BUILDS.FIRST_CELL}.ghul")
+                when ok: Result.OK[string, string] then _sources[CELL_BUILDS.START] = ok.value
                 when failed: Result.ERROR[string, string] then return null
                 esac
             fi
 
-            let texts = LIST[(path: string, source: string)]([(path = "{CELLS}/{START}.ghul", source = _sources[START])])
+            let texts = LIST[(path: string, source: string)]([(path = CELL_BUILDS.FIRST_SOURCE, source = _sources[CELL_BUILDS.START])])
 
             for name in _cells do
-                texts.add((path = "{CELLS}/{name}.ghul", source = _sources[name]))
+                texts.add((path = builds.source_of(name), source = _sources[name]))
             od
 
             texts.add((path = ANALYSER.PATH, source = request.source))
@@ -228,16 +181,9 @@ namespace Shell is
             return reply
         si
 
-        read_file(path: string) -> Future[Result[string, string]] => _read(path_of(path))
+        read_file(path: string) -> Future[Result[string, string]] => builds.read(path_of(path))
 
-        write_file(path: string, text: string) -> Future[string?] => _write(path_of(path), text)
-
-        _read(path: string) -> Future[Result[string, string]] is
-            return case await FileSystems.read_all(files, path, 0x10_0000)
-            when ok: Result.OK[LIST[ubyte], Error] then Result.OK(Encoding.utf8.get_string(ok.value |> ARRAY()))
-            when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("{failed.error}")
-            esac
-        si
+        write_file(path: string, text: string) -> Future[string?] => builds.write(path_of(path), text)
 
         // Runs source as the cell with that number. Shows its value, or what went wrong.
         _run_as(number: int, source: string) -> Future[CellOutcome] is
@@ -292,7 +238,7 @@ namespace Shell is
                 return (status = CellStatus.INTERRUPTED, problem = null)
             fi
 
-            let ran = await _process.run(Steps.Step(_path(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory))
+            let ran = await _process.run(Steps.Step(builds.path_of(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory))
             let undone = if _is_interrupted then CellStatus.INTERRUPTED else CellStatus.THREW fi
 
             case ran
@@ -336,16 +282,16 @@ namespace Shell is
         // Shows the function that threw an exception, and the functions that called it, up to the line.
         _show_places(all: LIST[long]) -> Future is
             // Leave out the functions that called the line, because those are part of the session's program.
-            let count = (0..all.count |> Ghul.Pipes.filter(i => all[i] >= long(FIRST)) |> Ghul.Pipes.max() ?? -1) + 1
+            let count = (0..all.count |> Ghul.Pipes.filter(i => all[i] >= long(CELL_BUILDS.FIRST)) |> Ghul.Pipes.max() ?? -1) + 1
             let places = all |> Ghul.Pipes.take(count) |> LIST()
             let shown = LIST[string?](places |> Ghul.Pipes.map(p => cast string?(null)))
-            let lines = places |> Ghul.Pipes.map(p => if p < long(FIRST) then -1 else int((p - long(FIRST)) / long(APART)) fi) |> LIST()
+            let lines = places |> Ghul.Pipes.map(p => if p < long(CELL_BUILDS.FIRST) then -1 else int((p - long(CELL_BUILDS.FIRST)) / long(CELL_BUILDS.APART)) fi) |> LIST()
 
             for line in Collections.SET[int](lines) do
                 let here = 0..count |> Ghul.Pipes.filter(i => lines[i] == line) |> LIST()
                 let cell = if line < 0 then "" else _placed[line].name fi
                 let label = if line < 0 then "" else Ghul.Repl.cell_label_for(_session.label_of(_placed[line].index)) fi
-                let names = await functions_at(files, _path(if line < 0 then START else cell fi), here |> Ghul.Pipes.map(i => places[i]) |> LIST())
+                let names = await functions_at(files, if line < 0 then CELL_BUILDS.FIRST_CELL else builds.path_of(cell) fi, here |> Ghul.Pipes.map(i => places[i]) |> LIST())
 
                 for i in 0..here.count do
                     if let name = names[i] then
@@ -387,22 +333,23 @@ namespace Shell is
         _compile(request: CELL_REQUEST) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC], problem: string?)] is
             let none = LIST[Ghul.Repl.CELL_DIAGNOSTIC]()
 
-            let address = FIRST + word(_placed.count) * APART
+            let address = CELL_BUILDS.FIRST + word(_placed.count) * CELL_BUILDS.APART
 
             _placed.add(request)
 
-            let names = LIST[string]([START])
+            let sources = LIST[string]([CELL_BUILDS.FIRST_SOURCE])
 
-            names.add_range(_cells)
-            names.add(request.name)
+            sources.add_range(_cells |> Ghul.Pipes.map(name => builds.source_of(name)))
+            sources.add(builds.source_of(request.name))
 
-            let sources = names |> Ghul.Pipes.map(name => "{CELLS}/{name}.ghul")
-
-            if let why = await _write("{_path(request.name)}.ghul", request.source) ?? await _write_arguments(address, _cells.count + 1, request.name, false, sources) then
+            if let why =
+                await builds.write("{builds.path_of(request.name)}.ghul", request.source) ??
+                await builds.write_arguments(address, _cells.count + 1, request.name, false, sources)
+            then
                 return (is_made = false, diagnostics = none, problem = why)
             fi
 
-            let made = await _compiler.compile(ARGUMENTS)
+            let made = await builds.compile()
 
             if made? then
                 return (is_made = made.is_made, diagnostics = diagnostics_in(made.report), problem = null)
@@ -410,9 +357,9 @@ namespace Shell is
 
             _output.clear()
 
-            let has_room = TOOLS.has_room(BUILD_MEMORY)
+            let has_room = await tools.starter.has_room(BUILD_MEMORY)
             let problem = await tools.start(
-                "{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, _output.service))
+                "{CELL_BUILDS.SYSTEM}/compiler", ["@{builds.arguments}"], USES(CELL_BUILDS.SYSTEM, true, BUILD_MEMORY, BUILD_MILLISECONDS, _output.service))
             let diagnostics = diagnostics_in(await _output.take())
 
             let why = if has_room then "the compiler {problem}" else "there isn't enough memory to compile this. Stop a program or close an editor first" fi
@@ -420,83 +367,11 @@ namespace Shell is
             return (is_made = !problem?, diagnostics = diagnostics, problem = if problem? /\ diagnostics.count == 0 then why else null fi)
         si
 
-        // Writes the compiler's arguments for a cell. Returns the reason if it can't, or null.
-        //
-        // - earlier: how many of the sources belong to earlier cells
-        // - is_one: whether all the other sources are one cell, which gets `name` as its namespace
-        _write_arguments(address: word, earlier: int, name: string, is_one: bool, sources: Collections.Iterable[string]) -> Future[string?] is
-            if !_libraries? then
-                case await _read("{SYSTEM}/{LIBRARIES}")
-                when failed: Result.ERROR[string, string] then return failed.error
-                when ok: Result.OK[string, string] then _libraries = ok.value
-                esac
-            fi
-
-            let all = sources |> Ghul.Pipes.join("\n")
-            let options = if is_one then "--cell-name\n{name}\n" else "" fi
-
-            return await _write(
-                "{SYSTEM}/{ARGUMENTS}", "--cell-link\n{earlier}\n{options}--x86-base\n0x{long(address):x}\n{_libraries}-o\n{CELLS}/{name}\n{all}\n")
-        si
-
-        // Whether the compiler would also report an error if the program weren't a cell. The rules for a cell are stricter.
-        // For example, a later cell could extend its classes, so the compiler knows less about what a call changes. This
-        // is only true for errors in the syntax, and for names that don't exist.
-        _is_certain(d: Ghul.Repl.CELL_DIAGNOSTIC) -> bool static =>
-            if let code = d.code then
-                d.location? /\ (code =~ "symbol-not-found" \/ code =~ "literal-unterminated" \/ code.starts_with("expected-"))
-            else
-                false
-            fi
-
-        /// Compiles a program that the first cell can load and run. This is much faster than compiling the libraries
-        /// with the program. The result is null if you have to do that instead, because this way doesn't work or the
-        /// program would behave differently.
-        ///
-        /// - name: the name for the compiled program, in the directory of the cells
-        /// - sources: the paths of the source files, from the directory SYSTEM
-        compile_program(
-            name: string, sources: Collections.Iterable[string]
-        ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
-            if (await _write_arguments(FIRST, 1, name, true, [_first_source] |> Ghul.Pipes.cat(sources)))? then
-                return null
-            fi
-
-            let made = await _compiler.compile(ARGUMENTS)
-
-            if !made? then
-                return null
-            fi
-
-            let diagnostics = diagnostics_in(made.report)
-
-            if !made.is_made then
-                let is_certain = diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
-
-                return if is_certain then (is_made = false, diagnostics = diagnostics) else null fi
-            fi
-
-            // A warning can also be only about cells.
-            if diagnostics.count > 0 then
-                return null
-            fi
-
-            // The compiler accepts a cell without an entry point, but not a program. A cell also evaluates the value of
-            // its last line, to show it.
-            let report = await _read("{_path(name)}.cells.json")
-            let code = await FileSystems.read_all(files, _path(name), MOST_CODE)
-            let is_usable = report? /\ !CELL_REPORT.has_value(report!) /\ code? /\ Encoding.utf8.get_string(code! |> ARRAY()).contains(ENTRY)
-
-            return if is_usable then (is_made = true, diagnostics = diagnostics) else null fi
-        si
-
         _report(name: string) -> Future[Result[CELL_REPORT, string]] is
-            return case await FileSystems.read_all(files, "{_path(name)}.cells.json", 0x10_0000)
+            return case await FileSystems.read_all(files, "{builds.path_of(name)}.cells.json", 0x10_0000)
             when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("what the compiler says of it can't be read: {failed.error}")
             when ok: Result.OK[LIST[ubyte], Error] then Result.OK(CELL_REPORT.read(Encoding.utf8.get_string(ok.value |> ARRAY()), name))
             esac
         si
-
-        _write(path: string, text: string) -> Future[string?] => write_all(files, path, Encoding.utf8.get_bytes(text) |> LIST())
     si
 si

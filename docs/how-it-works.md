@@ -369,9 +369,9 @@ The files can be longer than a message, so the editor sends them to the shell in
 `the compiler stopped while it checked this file`. When you change the text, the shell starts the compiler again.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
-program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell compiles one program at a
-time. If it is busy with a line or another program, it refuses the request, and the explorer shows `the shell is busy`. On a machine without a
-screen, `explore()` only shows a message.
+program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell does this even while it is
+running a line. The compiler compiles one program at a time, so a second request waits for the first. On a machine without a screen, `explore()`
+only shows a message.
 
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
 the second argument. To list the names in the current directory, leave out both arguments.
@@ -383,10 +383,10 @@ directory, unless it is the top one. Paths that you type start from it, both in 
 line, and the process sends it back afterwards. A tool also starts in the current directory. The path is in the bytes that hold the tool's arguments
 (`common/arguments.ghul`). A program from `run` or `start` still starts in the directory of its source, because it can't use any other.
 
-`run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul`). The arguments after the file's name go to the program. If you
+`run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul` and `shell/runs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
 type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
-CPU time isn't limited. Press Ctrl-C to terminate it, or the compiler. If the exit status isn't 0, the shell shows it.
+CPU time isn't limited. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
 
 If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
 `/saved` and then `/examples` at first, so `run("clock")` finds `/examples/clock` from anywhere. Tab uses them too. `search_path()` lists them, and
@@ -396,7 +396,7 @@ the shell only looks in that place.
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
 
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
-(`shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
+(`shell/starts.ghul` and `shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
 serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
 
@@ -430,7 +430,7 @@ it after each line. Rolling back takes about 50 ms.
 
 One process runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
 variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line
-uses from the earlier ones (`shell/session_lines.ghul`). `ghul` fetches the library and the editor from the
+uses from the earlier ones (`shell/session_lines.ghul`), and `shell/cell_builds.ghul` writes the compiler's arguments. `ghul` fetches the library and the editor from the
 [ghul-cli repository](https://github.com/ghul-lang/ghul-cli) when you build the shell.
 
 If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
@@ -449,8 +449,33 @@ starts a second compiler process (`shell/analyser.ghul`), which takes about 4 se
 questions about text without compiling it to a program. Its memory limit is 512 MB. If there isn't enough memory for it, the shell says so
 and goes on without it. If `run` needs that memory, the shell terminates the second compiler, and restarts it when you next need it.
 
-The prompt and the text editors share that compiler, and take turns to ask it. It keeps the files of the last one that asked. When another one
+The shells and the text editors share that compiler, which handles one request at a time. It keeps the files of the last one that asked. When another one
 asks, the shell first gives the compiler the files for that question, and replaces the text of the old ones with an empty text.
+
+### more than one shell
+
+`shell()` starts the program `shell` again, in a terminal window (`shell/other_shells.ghul`). It is a process of its own, and starts a session
+process of its own for its lines. The shells don't share variables, a current directory or a search path.
+
+The first shell has all the memory that is left, so it starts the processes for the others. It gives each of them the service `first-shell`
+(`shell/first_shell.ghul`), with operations that start, stop and roll back a process, and compile a program. In another shell,
+`shell/remote.ghul` calls those operations. The rest of the code is the same in every shell, because it uses the traits `Starter`, `Compiler`,
+`Analyser` and `SharedCalls`, and each of them has a class for the first shell and one for the others. When a shell exits, its connection closes, and the
+first shell terminates the processes that it started for that one.
+
+All the shells use the same compiler process for lines and programs, and the same second compiler for Tab. The first shell keeps a queue of
+requests for each. The compiler can only use files in `system`, so each shell writes its lines there in a directory of its own, such as `system/started/2`.
+
+The first shell also handles `start`, `started`, `stop`, `edit`, `explore` and `shell` for the others, because the programs that they open
+belong to all the shells (`shell/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the first
+shell returns.
+
+The memory limits of another shell add up to 224 MB: 64 MB for the shell, 128 MB for its session, and 32 MB for the window, or more on a large
+screen. If there isn't room for that, `shell()` shows a message. The three processes use about 50 MB when the shell opens. All the shells use the same
+two compilers, so those don't need more memory.
+
+If you resize a window while you are typing in it, the lines wrap in other places. The shell works out where the text that you are typing starts, so
+that the editor draws it in the right place (`shell/drawn.ghul`).
 
 ## exceptions and faults
 

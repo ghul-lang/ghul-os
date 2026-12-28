@@ -1,13 +1,20 @@
 // The shell. It reads one line or cell at a time from the console, and runs it.
+//
+// The system starts the first shell. `shell()` starts another one in a window. That one has the services "first-shell" and
+// "analyser" too, and these arguments:
+// - the directory for its files, from `system`, with a / at the end
+// - its current directory
+// - the directories of its search path
 use default
 use Concurrency.Future
 use Ghul.Result
 
 // Ends whatever is running each time that control-C is typed.
-watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, session: Shell.SESSION_LINES) -> Future is
+watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, session: Shell.SESSION_LINES, calls: Shell.SharedCalls) -> Future is
     while (await terminal.interrupted())? do
         tools.interrupt()
         session.interrupt()
+        calls.interrupt()
     od
 si
 
@@ -33,43 +40,107 @@ largest_picture(display: Messages.SERVICE?) -> Future[word] is
     esac
 si
 
-entry() -> Future is
+/// What a shell needs besides its console and the files.
+///
+/// - own: where the shell keeps its files in the directory `system`, as `Shell.CELL_BUILDS` takes it
+/// - calls: the calls that all the shells share, such as `start`
+/// - for_editors: more services for an editor that uses the shell's own console
+/// - is_any_beside: whether programs are running that might write to `beside`
+/// - can_end: whether the shell can end now. If not, this writes why
+/// - end: ends what the shell started
+class PARTS(
+    starter: Shell.Starter, compiler: Shell.Compiler, analyser: Shell.Analyser, own: string, calls: Shell.SharedCalls,
+    for_editors: (name: string, service: Messages.SERVICE)[], is_any_beside: () -> bool, can_end: () -> bool, end: () -> Future
+) is si
+
+/// Makes the parts of the first shell, which starts everything itself.
+first_shell(
+    files: FileSystems.Directory, console: Messages.SERVICE, others: (name: string, service: Messages.SERVICE)[], display: Messages.SERVICE?,
+    search_path: Shell.SEARCH_PATH, beside: Shell.BESIDE_OUTPUT
+) -> Future[PARTS] is
+    let starter = Shell.OWN_STARTER(files)
+    let compiler = Shell.COMPILER(starter, Shell.CELL_BUILDS.SYSTEM)
+
+    // The compiler takes a while before it can compile the first line, so it starts at once.
+    Concurrency.detach(compiler.start())
+
+    let analyser = Shell.ANALYSER(starter, Shell.CELL_BUILDS.SYSTEM)
+
+    starter.on_short = () => analyser.close()
+
+    let answers = Shell.ANSWERS(analyser)
+    let tools = Shell.TOOLS(starter, files, console, others)
+    let builds = Shell.CELL_BUILDS(files, compiler, "starting/")
+
+    await builds.make_directories()
+    tools.for_editors = [(name = "analyser", service = answers.service)]
+
+    let started = Shell.STARTED_PROGRAMS(files, "system/started", beside)
+    let terminals = Shell.TERMINALS(files, display, await largest_picture(display))
+    let programs = Shell.PROGRAMS(files, tools, builds, "starting/")
+    let starts = Shell.STARTS(files, tools, programs, search_path, started, terminals)
+    let editors = Shell.EDITORS(tools, terminals, started)
+    let explorers = Shell.EXPLORERS(files, tools, starts, editors, started, beside, terminals)
+    let calls = Shell.SHARED_CALLS(starts, started, editors, explorers)
+
+    calls.shells = Shell.OTHER_SHELLS(tools, compiler, calls, terminals, started, answers.service)
+
+    return PARTS(
+        starter, compiler, analyser, "", Shell.FIRST_CALLS(calls, search_path), tools.for_editors,
+        () => started.is_any, () => editors.can_end(), () => started.stop_all())
+si
+
+/// Makes the parts of another shell, which uses the first one.
+other_shell(own: string, search_path: Shell.SEARCH_PATH) -> Future[PARTS] is
+    let connection = (await Connections.connect(Program.service("first-shell"), FirstShell.operations()))!
+    let analyser = (await Connections.connect(Program.service("analyser"), Analysis.operations()))!
+    let texts = Shell.REMOTE_TEXTS(connection)
+
+    // The first shell ends the processes that this one started.
+    return PARTS(
+        Shell.REMOTE_STARTER(connection), Shell.REMOTE_COMPILER(texts), Shell.REMOTE_ANALYSER(analyser), own,
+        Shell.REMOTE_CALLS(connection, texts, search_path), [], () => false, () => true, () => Concurrency.sleep(0))
+si
+
+entry(args: string[]) -> Future is
     let console = Program.service("console")
     let terminal = (await Terminals.connect(console))!
     let files = (await FileSystems.connect(Program.service("files")))!
 
     // This is null if the machine doesn't have a screen.
     let display = if Program.handle("display") != 0w then Program.service("display") else null fi
-    let tools = Shell.TOOLS(files, console, if display? then [(name = "display", service = display)] else [] fi)
-    let session = Shell.SESSION_LINES(files, tools)
-    let answers = Shell.ANSWERS(session.analyser)
+    let others = if display? then [(name = "display", service = display)] else [] fi
     let beside = Shell.BESIDE_OUTPUT()
-    let started = Shell.STARTED_PROGRAMS(files, "system/started", beside)
     let search_path = Shell.SEARCH_PATH(files)
-    let terminals = Shell.TERMINALS(files, display, await largest_picture(display))
-    let programs = Shell.PROGRAMS(files, tools, session, started, search_path, terminals)
-    let editors = Shell.EDITORS(tools, session, terminals, started)
+    let is_first = Program.handle("first-shell") == 0w
+
+    if !is_first then
+        Shell.current_directory = args[1]
+        search_path.directories = args |> skip(2) |> LIST()
+    fi
+
+    let parts = if is_first then await first_shell(files, console, others, display, search_path, beside) else await other_shell(args[0], search_path) fi
+    let tools = Shell.TOOLS(parts.starter, files, console, others)
+    let builds = Shell.CELL_BUILDS(files, parts.compiler, parts.own)
+
+    tools.for_editors = parts.for_editors
+
+    if !is_first then
+        await builds.make_directories()
+    fi
+
+    let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser)
+    let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, parts.own), search_path)
     let directories = Shell.DIRECTORIES(files)
-    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path), started, beside)
+    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path), parts.is_any_beside, beside)
 
-    tools.for_editors = [(name = "analyser", service = answers.service)]
-
-    let turn = Shell.TURN()
-    let explorers = Shell.EXPLORERS(files, tools, session, programs, editors, started, turn, beside, terminals)
-
-    Concurrency.detach(watch(terminal, tools, session))
-    await turn.take()
+    Concurrency.detach(watch(terminal, tools, session, parts.calls))
 
     do
-        // An explorer can start programs while the shell waits for a line.
-        turn.end()
-
         let source = typing.read(session.next_number, session.chosen)
 
-        await turn.take()
-
         if !source? then
-            if editors.can_end() then
+            if parts.can_end() then
                 break
             fi
 
@@ -84,7 +155,7 @@ entry() -> Future is
             let command = source.trim()
 
             if command =~ ":quit" \/ command =~ ":q" then
-                if editors.can_end() then
+                if parts.can_end() then
                     break
                 fi
 
@@ -97,7 +168,7 @@ entry() -> Future is
 
         if let call = Shell.call_from(source) then
             if call.name =~ "exit" /\ call.arguments.count == 0 then
-                if editors.can_end() then
+                if parts.can_end() then
                     break
                 fi
 
@@ -111,17 +182,11 @@ entry() -> Future is
             elif search_path.has(call) then
                 await search_path.run(call)
                 continue
-            elif programs.has(call) then
-                await programs.run(call)
+            elif runs.has(call) then
+                await runs.run(call)
                 continue
-            elif started.has(call) then
-                await started.run(call)
-                continue
-            elif editors.has(call) then
-                await editors.run(call)
-                continue
-            elif explorers.has(call) then
-                await explorers.run(call)
+            elif parts.calls.has(call) then
+                await parts.calls.run(call)
                 continue
             elif await tools.has(call.name) then
                 await tools.run(call)
@@ -132,6 +197,6 @@ entry() -> Future is
         await session.run(source)
     od
 
-    await started.stop_all()
+    await parts.end()
     IO.Std.write(beside.take())
 si

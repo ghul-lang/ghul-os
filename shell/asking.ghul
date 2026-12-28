@@ -1,0 +1,39 @@
+// Asks the shell's analyser questions, in the parts that questions.ghul describes.
+namespace Analysis is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.CONNECTION
+    use Connections.Error
+    use Ghul.Result
+    use Text.Encoding
+
+    /// Asks the analyser something, and returns its whole reply. Wait for the reply before you ask again.
+    ask(connection: CONNECTION, line: string) -> Future[Result[string, Error]] is
+        let request = Encoding.utf8.get_bytes(line)
+        let next mut = 0
+        let part mut = part_of(request, next)
+
+        while !part.is_last do
+            await connection.call[Part, Part]("ask", part)!
+            next = next + part.bytes.count
+            part = part_of(request, next)
+        od
+
+        return await whole(connection, await connection.call[Part, Part]("ask", part)!)
+    si
+
+    /// Reads the rest of a text with the operation "more", and returns all of it.
+    ///
+    /// - first: the first part
+    whole(connection: CONNECTION, first: Part) -> Future[Result[string, Error]] is
+        let bytes = LIST[ubyte](first.bytes)
+        let part mut = first
+
+        while !part.is_last do
+            part = await connection.call[int, Part]("more", 0)!
+            bytes.add_range(part.bytes)
+        od
+
+        return Result.OK(Encoding.utf8.get_string(bytes |> ARRAY()))
+    si
+si

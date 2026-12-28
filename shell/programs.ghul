@@ -4,7 +4,6 @@ namespace Shell is
     use Concurrency.Future
     use Connections.Error
     use Ghul.Result
-    use IO.Std.write_line
     use Messages.SERVICE
     use Text.Encoding
 
@@ -94,39 +93,12 @@ namespace Shell is
     /// - is_quick: whether the first cell has to load it. Otherwise it is an executable of its own
     class READY(path: string public, directory: string public, is_quick: bool public);
 
-    /// Handles calls such as `run("hello.ghul", "an argument")`. Compiles the file, or all the source files in a
-    /// directory and the directories below it, and then runs the program. The program starts in the directory of the
-    /// file, and can change the files there.
+    /// Compiles programs from the source on the disk. That is a file, or all the source files in a directory and the
+    /// directories below it.
     ///
-    /// `run` waits until the program ends. `start` doesn't. That program has a console in a window of its own. If there isn't a
-    /// screen, it can't read what is typed or show pictures.
-    ///
-    /// - session: has the compiler that stays running
-    /// - started: keeps the programs that `start` starts
-    /// - search_path: finds the programs that aren't in the current directory
-    /// - terminals: opens the windows for the programs that `start` starts
-    class PROGRAMS(
-        files: FileSystems.Directory, tools: TOOLS, session: SESSION_LINES, started: STARTED_PROGRAMS, search_path: SEARCH_PATH,
-        terminals: TERMINALS
-    ) is
-        RUN: string static => "run"
-
-        /// Does the same as `RUN`, but the first argument is a file that the program reads as its input.
-        RUN_WITH_INPUT: string static => "run_with_input"
-
-        START: string static => "start"
-
-        /// Does the same as `START`, but the first argument is the most memory that the program can use, in MB.
-        START_WITH_MEMORY: string static => "start_with_memory"
-
-        // The most memory that `START_WITH_MEMORY` takes, in MB.
-        MOST_MEGABYTES: int static => 0x1_0000
-
-        /// The most memory that a program can use after `RUN`. Its time isn't limited, because you can stop it with control-C.
-        MEMORY: word static => 0x2000_0000w
-
-        SYSTEM: string static => "system"
-
+    /// - builds: compiles a program in the quick way, and has the directory for the files that this needs
+    /// - own: the same as for `builds`
+    class PROGRAMS(files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, own: string) is
         // The files with the compiler's arguments. The first has those for the libraries, and the second those for
         // the program too.
         LIBRARIES: string static => "program-arguments"
@@ -136,17 +108,11 @@ namespace Shell is
         // code for windows in every program that has it, which takes seconds.
         OPENS_WINDOWS: string static => "os/windows/opens.ghul\n"
 
-        // The directory where the source is copied to. The compiler can only read what is in SYSTEM.
-        SOURCES: string static => "program"
-
-        // The name of the program that the first cell runs, in the directory of the cells.
+        /// The name of the program that the first cell runs, in the directory of the cells.
         LOADED: string static => Sessions.PROGRAM
 
         // The name of the program if it was compiled with the libraries.
         MADE: string static => "made"
-
-        // The directory that a program has as /tmp. It is empty when the program starts.
-        TEMPORARY: string static => "temporary"
 
         BUILD_MEMORY: word static => 0x4800_0000w
 
@@ -155,11 +121,6 @@ namespace Shell is
         MOST_BYTES: int static => 0x100_0000
 
         _output: OUTPUT
-        _input: INPUT
-
-        // The input of the programs that `start` starts, which doesn't have any lines.
-        _no_input: INPUT
-        _shows: SHOWS
 
         // Whether the program that was copied last might open a window. That needs the namespace `Gui`, so its name is in
         // one of the files. It can also be there for another reason, and then the program only takes longer to compile.
@@ -167,174 +128,22 @@ namespace Shell is
 
         init(..) is
             _output = OUTPUT()
-            _shows = SHOWS(tools, tools.console, "")
-            _input = INPUT()
-            _no_input = INPUT()
         si
 
-        /// Whether this handles a call.
-        has(call: CALL) -> bool =>
-            call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT \/ call.name =~ START \/ call.name =~ START_WITH_MEMORY
+        // The directory that the source is copied to, from the directory `system`. The compiler can only read what is in there.
+        _sources: string => "{own}program"
 
-        run(call: CALL) -> Future is
-            let is_run = call.name =~ RUN \/ call.name =~ RUN_WITH_INPUT
+        /// The path of the program that was compiled last, if it was compiled with the libraries.
+        made: string => "{builds.directory}{MADE}"
 
-            if let problem = await if is_run then _run(call) else start(call, line => write_line(line)) fi then
-                write_line("{call.name} {problem}")
-            fi
-        si
+        /// The path of the directory that has the program that was compiled last, if the first cell has to load it.
+        loaded_in: string => builds.cells_directory
 
-        _run(call: CALL) -> Future[string?] is
-            let given = LIST[string](call.arguments)
-            let more = LIST[(name: string, service: SERVICE)](tools.others)
+        /// The path of the directory that a program can have as /tmp.
+        temporary: string => "{builds.directory}temporary"
 
-            if call.name =~ RUN_WITH_INPUT then
-                if given.count < 2 then
-                    return "needs the input's file and the program's"
-                fi
-
-                case await FileSystems.read_all(files, path_of(given[0]), MOST_BYTES)
-                when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the input: {failed.error}"
-                when ok: Result.OK[LIST[ubyte], Error] then _input.use_text(Encoding.utf8.get_string(ok.value |> ARRAY()))
-                esac
-
-                more.add((name = "input", service = _input.service))
-                given.remove_at(0)
-            elif given.count == 0 then
-                return "needs the program's file or directory"
-            fi
-
-            let ready = await _prepare(given[0], line => write_line(line))
-
-            if let failed: Result.ERROR[READY, string] = ready then
-                return failed.error
-            fi
-
-            given.remove_at(0)
-
-            let temporary = "{SYSTEM}/{TEMPORARY}"
-
-            await remove_all(files, temporary)
-            _shows.directory = ready!.directory
-            more.add((name = "pictures", service = _shows.service))
-            await _add_temporary(temporary, more)
-            await session.make_room(MEMORY)
-
-            let uses = USES(ready!.directory, true, MEMORY, 0w, tools.console)
-
-            if !ready!.is_quick then
-                return await tools.run_program("{SYSTEM}/{MADE}", given, uses, more)
-            fi
-
-            let made = await files.share(SESSION_LINES.cells_directory, false)
-
-            if let failed: Result.ERROR[SERVICE, Error] = made then
-                return "can't use the compiled program: {failed.error}"
-            fi
-
-            more.add((name = Sessions.PROGRAM, service = made!))
-
-            return await tools.run_program(SESSION_LINES.first_cell, given, uses, more)
-        si
-
-        /// Starts a program, and doesn't wait for it to end. Everything that it reads later is in a directory of its own, so
-        /// the shell can compile other programs in the meantime. Returns the reason if it can't, or null.
-        ///
-        /// - say: writes a line for the user, such as one of the compiler's errors
-        start(call: CALL, say: (string) -> void) -> Future[string?] is
-            let given = LIST[string](call.arguments)
-            let memory mut = terminals.program_memory
-
-            if call.name =~ START_WITH_MEMORY then
-                let megabytes mut = 0
-
-                if given.count < 2 \/ !int.try_parse(given[0], megabytes ref) \/ megabytes < 1 \/ megabytes > MOST_MEGABYTES then
-                    return "needs the memory in MB and the program's file or directory"
-                fi
-
-                memory = word(megabytes) << 20
-                given.remove_at(0)
-            elif given.count == 0 then
-                return "needs the program's file or directory"
-            fi
-
-            let prepared = await _prepare(given[0], say)
-
-            if let failed: Result.ERROR[READY, string] = prepared then
-                return failed.error
-            fi
-
-            given.remove_at(0)
-
-            let ready = prepared!
-            let own = await started.next_directory()
-            let more = LIST[(name: string, service: SERVICE)](tools.others)
-
-            await _add_temporary("{own}/{TEMPORARY}", more)
-
-            if !terminals.has_screen then
-                more.add((name = "input", service = _no_input.service))
-            fi
-
-            if ready.is_quick then
-                if let why = await _copy_code(own) then
-                    return "can't use the compiled program: {why}"
-                fi
-
-                let made = await files.share(own, false)
-
-                if let failed: Result.ERROR[SERVICE, Error] = made then
-                    return "can't use the compiled program: {failed.error}"
-                fi
-
-                more.add((name = Sessions.PROGRAM, service = made!))
-            fi
-
-            await session.make_room(memory + (if terminals.has_screen then terminals.memory else 0w fi))
-
-            let window: TERMINAL_WINDOW? mut = null
-
-            if terminals.has_screen then
-                case await terminals.open(ready.path, "")
-                when failed: Result.ERROR[TERMINAL_WINDOW, string] then return failed.error
-                when ok: Result.OK[TERMINAL_WINDOW, string] then window = ok.value
-                esac
-            fi
-
-            let shows = if window? then SHOWS(tools, window.console, ready.directory) else null fi
-
-            if shows? then
-                more.add((name = "pictures", service = shows.service))
-            fi
-
-            let uses = USES(ready.directory, true, memory, 0w, window?.console ?? started.console_for_next())
-            let process = await tools.begin(if ready.is_quick then SESSION_LINES.first_cell else "{SYSTEM}/{MADE}" fi, given, uses, more)
-
-            // Only the program has a handle now, so the service ends when the program does.
-            if shows? then
-                shows.service.close()
-            fi
-
-            if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = process then
-                window?.close()
-                return failed.error.why
-            fi
-
-            started.add(ready.path, process!, window, false, say)
-
-            return null
-        si
-
-        // Copies the program that the first cell runs to `directory`. Returns the reason if it can't, or null.
-        _copy_code(directory: string) -> Future[string?] is
-            return case await FileSystems.read_all(files, "{SESSION_LINES.cells_directory}/{LOADED}", MOST_BYTES)
-            when failed: Result.ERROR[LIST[ubyte], Error] then "{failed.error}"
-            when ok: Result.OK[LIST[ubyte], Error] then await write_all(files, "{directory}/{LOADED}", ok.value)
-            esac
-        si
-
-        // Makes an empty directory for a program to have as /tmp, and adds the service for it to `services`.
-        _add_temporary(path: string, services: LIST[(name: string, service: SERVICE)]) -> Future is
+        /// Makes an empty directory for a program to have as /tmp, and adds the service for it to `services`.
+        add_temporary(path: string, services: LIST[(name: string, service: SERVICE)]) -> Future is
             let _ = await files.make_directory(path)
 
             if let shared: Result.OK[SERVICE, Error] = await files.share(path, true) then
@@ -342,9 +151,12 @@ namespace Shell is
             fi
         si
 
-        // Compiles a program from its file or directory. If that goes wrong, the result has the reason.
-        _prepare(given: string, say: (string) -> void) -> Future[Result[READY, string]] is
-            let path = await search_path.find(given)
+        /// Compiles a program from its file or directory. If that goes wrong, the result has the reason.
+        ///
+        /// - say: writes a line for the user, such as one of the compiler's errors
+        /// - given: what was typed
+        /// - path: the path of the file or directory that it stands for, from the top directory
+        prepare(given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] is
             let shown = given.trim_end(['/'])
             let entry = await files.about(path)
 
@@ -376,7 +188,7 @@ namespace Shell is
 
             tools.was_interrupted = false
 
-            let quick = await session.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{SOURCES}/{name}"))
+            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{_sources}/{name}"))
 
             // Control-C doesn't stop that compiler, so check for it here.
             if tools.was_interrupted then
@@ -432,7 +244,7 @@ namespace Shell is
 
         // Copies the files in `directory` to where the compiler can read them. Returns the reason if it can't, or null.
         _copy(directory: string, names: LIST[string]) -> Future[string?] is
-            let copies = "{SYSTEM}/{SOURCES}"
+            let copies = "{CELL_BUILDS.SYSTEM}/{_sources}"
 
             _might_open_windows = false
             await remove_all(files, copies)
@@ -467,7 +279,7 @@ namespace Shell is
         _show(lines: Collections.Iterable[string], say: (string) -> void) is
             for line in lines do
                 // The compiler reports the paths of the copies, so show the original ones.
-                let shown = if line.starts_with("{SOURCES}/") then line.substring(SOURCES.length + 1) else line fi
+                let shown = if line.starts_with("{_sources}/") then line.substring(_sources.length + 1) else line fi
 
                 if shown.length > 0 /\ !shown.starts_with("*** ") /\ !shown.starts_with("!!! ") then
                     say(shown)
@@ -482,25 +294,25 @@ namespace Shell is
         // Compiles the copied files with the libraries, and shows what the compiler reports. Returns the reason if
         // there isn't a program afterwards, or null.
         _build(names: LIST[string], say: (string) -> void) -> Future[string?] is
-            case await FileSystems.read_all(files, "{SYSTEM}/{LIBRARIES}", MOST_BYTES)
+            case await FileSystems.read_all(files, "{CELL_BUILDS.SYSTEM}/{LIBRARIES}", MOST_BYTES)
             when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
             when ok: Result.OK[LIST[ubyte], Error] then
-                let sources = names |> Ghul.Pipes.map(name => "{SOURCES}/{name}\n") |> string()
+                let sources = names |> Ghul.Pipes.map(name => "{_sources}/{name}\n") |> string()
                 let all = Encoding.utf8.get_string(ok.value |> ARRAY())
                 let libraries = if _might_open_windows then all else all.replace(OPENS_WINDOWS, "") fi
-                let arguments = "{libraries}-o\n{MADE}\n{sources}"
+                let arguments = "{libraries}-o\n{own}{MADE}\n{sources}"
 
-                if let why = await write_all(files, "{SYSTEM}/{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
+                if let why = await write_all(files, "{builds.directory}{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
                     return "can't write the compiler's arguments: {why}"
                 fi
             esac
 
             _output.clear()
-            await session.make_room(BUILD_MEMORY)
+            await tools.starter.make_room(BUILD_MEMORY)
 
-            let has_room = TOOLS.has_room(BUILD_MEMORY)
+            let has_room = await tools.starter.has_room(BUILD_MEMORY)
             let problem = await tools.start(
-                "{SYSTEM}/compiler", ["@{ARGUMENTS}"], USES(SYSTEM, true, BUILD_MEMORY, 0w, _output.service))
+                "{CELL_BUILDS.SYSTEM}/compiler", ["@{own}{ARGUMENTS}"], USES(CELL_BUILDS.SYSTEM, true, BUILD_MEMORY, 0w, _output.service))
 
             _show((await _output.take()).split(['\n']), say)
 

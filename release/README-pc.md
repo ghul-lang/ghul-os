@@ -34,6 +34,7 @@ start("clock")
 start("pendulums")
 explore()
 edit("examples/clock/face.ghul")
+shell()
 ```
 
 - `run` compiles a program and runs it. This one shows a picture.
@@ -43,6 +44,7 @@ edit("examples/clock/face.ghul")
   or click Edit.
 - `edit` opens a text editor, which underlines errors in ghūl source. Ctrl-Space completes a name, Ctrl-S saves the file and Ctrl-Q closes the
   editor.
+- `shell` opens another shell in a window, with its own variables. To close it, type `exit()` there.
 
 `examples/` also has `logo`, `monitor` and `order`. `cd("rosetta")` changes the current directory, and `cd()` goes back to the top one. If a
 program isn't in the current directory, `run` and `start` look for it in `saved` and `examples`.

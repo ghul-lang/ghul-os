@@ -1,0 +1,70 @@
+// Finds a cell again after the user has resized the terminal's window, which wraps the lines in it differently.
+namespace Shell is
+    use Collections.LIST
+
+    /// A cell that the editor drew, and where it left the cursor.
+    ///
+    /// - lines: how many characters each line has, with its prompt
+    /// - line: the line that the cursor is on
+    /// - offset: how many characters of that line are before the cursor
+    class DRAWN(lines: LIST[int], line: int, offset: int) is
+        /// Returns what the editor drew.
+        ///
+        /// - text: what the editor wrote. After the cell, that moves the cursor up and to the right to where it belongs
+        /// - width: the terminal's width in characters
+        of(text: string, width: int) -> DRAWN static is
+            let lines = LIST[int]([0])
+            let up mut = 0, right mut = 0, at mut = 0
+
+            while at < text.length do
+                if text[at] == '\u001b' then
+                    let end mut = at + 2
+
+                    while end < text.length /\ !text[end].is_letter do
+                        end = end + 1
+                    od
+
+                    if end < text.length then
+                        let count mut = 0
+                        let _ = int.try_parse(text.substring(at + 2, end - at - 2), count ref)
+
+                        case text[end]
+                        when 'A' then up = count
+                        when 'C' then right = count
+                        else
+                        esac
+                    fi
+
+                    at = end
+                elif text[at] == '\n' then
+                    lines.add(0)
+                elif text[at] != '\r' then
+                    lines[lines.count - 1] = lines[lines.count - 1] + 1
+                fi
+
+                at = at + 1
+            od
+
+            // Find the line that has the row with the cursor.
+            let row mut = (lines |> Ghul.Pipes.map(length => rows(length, width)) |> Ghul.Pipes.sum()) - 1 - up
+            let line mut = 0
+
+            while line < lines.count - 1 /\ row >= rows(lines[line], width) do
+                row = row - rows(lines[line], width)
+                line = line + 1
+            od
+
+            return DRAWN(lines, line, row * width + right)
+        si
+
+        /// Returns how many rows the cursor is below the start of the cell if the terminal has this width.
+        rows_above(width: int) -> int is
+            let before = lines |> Ghul.Pipes.take(line) |> Ghul.Pipes.map(length => rows(length, width)) |> Ghul.Pipes.sum()
+
+            // After a line that fills its last row, the cursor stays on that row.
+            before + Ghul.Math.min(offset / width, rows(lines[line], width) - 1)
+        si
+
+        rows(length: int, width: int) -> int static => Ghul.Math.max(1, (length + width - 1) / width)
+    si
+si

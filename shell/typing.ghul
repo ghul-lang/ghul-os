@@ -1,7 +1,6 @@
 // Reads what you type at the shell, with the editor of ghūl's REPL. It can be several lines, and you can change all
 // of them until you enter them.
 namespace Shell is
-    use Collections.LIST
     use Ghul.Cli.Repl.CELL_EDITOR
     use Ghul.Cli.Repl.EditorInput
     use Ghul.Cli.Repl.EditorTerminal
@@ -14,15 +13,16 @@ namespace Shell is
     ///
     /// - session: completes names, and says what they are
     /// - file_names: completes the paths of files
-    /// - started, beside: the programs that run beside the shell, and what they write
+    /// - is_any_beside: whether there are programs that might write to `beside`
+    /// - beside: what those programs write
     class TYPING(
-        terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES, started: STARTED_PROGRAMS, beside: BESIDE_OUTPUT
+        terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES, is_any_beside: () -> bool, beside: BESIDE_OUTPUT
     ) is
         _screen: EDITED_SCREEN
         _editor: CELL_EDITOR
 
         init(..) is
-            _screen = EDITED_SCREEN(terminal, started, beside)
+            _screen = EDITED_SCREEN(terminal, is_any_beside, beside)
 
             _editor = CELL_EDITOR(
                 (text, line, column) => _names(text, line, column),
@@ -93,7 +93,7 @@ namespace Shell is
     si
 
     // The console, as the editor uses it. The editor takes the keyboard while you type.
-    class EDITED_SCREEN(terminal: Terminals.Terminal, started: STARTED_PROGRAMS, beside: BESIDE_OUTPUT): EditorTerminal is
+    class EDITED_SCREEN(terminal: Terminals.Terminal, is_any_beside: () -> bool, beside: BESIDE_OUTPUT): EditorTerminal is
         // How often to look for text from other programs while waiting for a key.
         MILLISECONDS: int static => 100
 
@@ -105,6 +105,11 @@ namespace Shell is
         USUAL: Terminals.Size static => Terminals.Size(80, 24)
 
         _size: Terminals.Size
+
+        // The cell as the editor drew it last, and the width that the terminal had then. This is null if the editor has written
+        // something else since.
+        _drawn: DRAWN?
+        _drawn_width: int
 
         init(..) is
             _size = USUAL
@@ -126,7 +131,7 @@ namespace Shell is
         end() is LibraryKeys.release() si
 
         read() -> EditorInput? is
-            while started.is_any \/ beside.has_text do
+            while is_any_beside() \/ beside.has_text do
                 if let key = IO.Keyboard.read(MILLISECONDS) then
                     _measure()
                     return EditorInput.KEY(key)
@@ -148,15 +153,22 @@ namespace Shell is
         si
 
         write(text: string) is
-            let at = if beside.has_text then text.index_of(CLEARED) else -1 fi
+            let at = text.index_of(CLEARED)
 
             if at < 0 then
+                _drawn = null
                 IO.Std.write(text)
-            else
-                let start = at + CLEARED.length
-
-                IO.Std.write("{text.substring(0, start)}{beside.take()}{text.substring(start)}")
+                return
             fi
+
+            // The editor first moves to the start of the cell. If the width has changed, the start isn't where the editor expects.
+            let rows = if let drawn = _drawn /\ _drawn_width != width then drawn.rows_above(width) else -1 fi
+            let move = if rows < 0 then text.substring(0, at) elif rows == 0 then "" else "\u001b[{rows}A" fi
+            let cell = text.substring(at + CLEARED.length)
+
+            _drawn = if cell.ends_with("\n") then null else DRAWN.of(cell, width) fi
+            _drawn_width = width
+            IO.Std.write("{move}{CLEARED}{beside.take()}{cell}")
         si
 
         width: int => _size.columns

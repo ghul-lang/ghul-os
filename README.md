@@ -50,7 +50,7 @@ The system's screen is in a window, and you can type there or in the terminal. I
 `qemu-system-gui`. The system then doesn't have a screen, so it can't show pictures.
 
 The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
-2304, there might not be enough memory for the text editor to check your ghūl source while other programs are running.
+2304, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second shell, use at least 2560.
 
 ## building it
 
@@ -220,6 +220,25 @@ limit is higher if your screen is larger than about 1280 by 800 pixels. If a pro
 `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
+
+### opening another shell
+
+`shell()` opens a second shell in a window, so you can run a line in one while the other is busy:
+
+```ghul
+shell()
+```
+
+Each shell has its own variables, history and line numbers, starting from 1. A new shell starts in the current directory and with the search path
+of the one that you opened it from. If you change those in one shell, the other keeps its own. Ctrl-C stops only what is running in that window.
+
+`started()` shows the same list in every shell, including the other shells. You can stop a program from any of them.
+
+To close a shell, type `exit()` in it or close its window. That stops the line or the program that it is running. Programs that you started
+with `start`, and editors, stay open. `exit()` in the first shell closes the others and shuts the system down.
+
+Another shell uses about 50 MB of memory at first. Your lines can make it use more, so `shell()` only opens one if there is room for 224 MB, or more on a
+large screen. With the usual 3 GB, you can have two extra shells open and still complete names with Tab.
 
 ### exploring the files
 

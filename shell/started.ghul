@@ -7,14 +7,28 @@ namespace Shell is
     use IO.Std.write_line
     use Messages.SERVICE
 
-    /// A program that `start` started.
+    /// What runs beside the shells.
+    ///
+    /// - PROGRAM: a program that `start` started, or an explorer
+    /// - EDITOR: the text editor
+    /// - SHELL: another shell
+    enum StartedKind is
+        PROGRAM,
+        EDITOR,
+        SHELL,
+    si
+
+    /// The number and the directory for a program that is about to start. Nothing else can use the directory.
+    class PLACE(number: int, directory: string) is si
+
+    /// A program that `start` started, or anything else that runs beside the shells.
     ///
     /// - number: the number that `stop` takes
     /// - path: its file or directory, from the top directory
     /// - window: the window that has its console, or null if its text goes above the shell's prompt
-    /// - is_editor: whether it is the text editor, and `path` the file that is open in it
+    /// - kind: what it is. For the text editor, `path` is the file that is open in it
     class STARTED(
-        number: int public, path: string public, process: Processes.PROCESS public, window: TERMINAL_WINDOW? public, is_editor: bool public
+        number: int public, path: string public, process: Running public, window: TERMINAL_WINDOW? public, kind: StartedKind public
     ) is
         /// Whether `stop` ended it, so that the shell doesn't report how it ended.
         was_stopped: bool public
@@ -23,7 +37,7 @@ namespace Shell is
         is_over: Future? public
     si
 
-    /// Keeps the programs that are running beside the shell.
+    /// Keeps the programs that are running beside the shells. They are the same for every shell.
     ///
     /// - files: the shell's own files
     /// - directory: where to make a directory for each program. Nothing else can use it
@@ -35,37 +49,41 @@ namespace Shell is
         _programs: LIST[STARTED]
         _last: int
 
+        // Whether the directories are gone that were left from before the system was turned off.
+        _is_cleared: bool
+
         init(..) is _programs = LIST[STARTED]() si
 
         /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ LIST_THEM \/ call.name =~ STOP
 
-        run(call: CALL) -> Future is
+        /// - say: writes a line for the user
+        run(call: CALL, say: (string) -> void) -> Future is
             if call.name =~ STOP then
-                await _stop(call)
+                await _stop(call, say)
             elif call.arguments.count > 0 then
-                write_line("{LIST_THEM} doesn't take arguments")
+                say("{LIST_THEM} doesn't take arguments")
             elif _programs.count == 0 then
-                write_line("no programs are running")
+                say("no programs are running")
             else
                 for program in _programs do
-                    write_line("{program.number}: {program.path}")
+                    say("{program.number}: {program.path}")
                 od
             fi
         si
 
-        _stop(call: CALL) -> Future is
+        _stop(call: CALL, say: (string) -> void) -> Future is
             let number mut = 0
 
             if call.arguments.count != 1 \/ !int.try_parse(call.arguments[0], number ref) then
-                write_line("{STOP} needs a program's number")
+                say("{STOP} needs a program's number")
                 return
             fi
 
             let found = _programs |> Ghul.Pipes.find(p => p.number == number)
 
             if !found? then
-                write_line("{STOP} can't find program {number}")
+                say("{STOP} can't find program {number}")
                 return
             fi
 
@@ -88,42 +106,46 @@ namespace Shell is
             od
         si
 
-        /// Makes an empty directory for the next program, and returns its path.
-        next_directory() -> Future[string] is
-            // There can be some left from before the system was turned off.
-            if _programs.count == 0 then
-                await remove_all(files, directory)
-                let _ = await files.make_directory(directory)
-            fi
-
+        /// Makes the place for a program: a number and an empty directory. Call `add` or `give_up` with it afterwards.
+        make_place() -> Future[PLACE] is
             _last = _last + 1
 
-            let path = _directory_of(_last)
+            let result = PLACE(_last, _directory_of(_last))
 
-            let _ = await files.make_directory(path)
+            if !_is_cleared then
+                _is_cleared = true
+                await remove_all(files, directory)
+            fi
 
-            return path
+            // Ignore the error if it exists already.
+            let _ = await files.make_directory(directory)
+            let _ = await files.make_directory(result.directory)
+
+            return result
         si
+
+        /// Removes the directory of a program that couldn't be started.
+        give_up(place: PLACE) -> Future => remove_all(files, place.directory)
 
         _directory_of(number: int) -> string => "{directory}/{number}"
 
         /// The programs that are text editors.
-        editors: Collections.List[STARTED] => _programs |> Ghul.Pipes.filter(p => p.is_editor) |> LIST()
+        editors: Collections.List[STARTED] => _programs |> Ghul.Pipes.filter(p => p.kind == StartedKind.EDITOR) |> LIST()
 
         /// Whether any programs are running.
         is_any: bool => _programs.count > 0
 
-        /// Returns the console service for the program that `next_directory` was called for last.
-        console_for_next() -> SERVICE => output.service_for(_last)
+        /// Returns a console service for a program without a window.
+        console_for(place: PLACE) -> SERVICE => output.service_for(place.number)
 
-        /// Keeps a program that was started, with the directory that `next_directory` returned last.
+        /// Keeps a program that was started, with the place that `make_place` returned for it.
         ///
         /// - say: writes the line that has the program's number
-        add(path: string, process: Processes.PROCESS, window: TERMINAL_WINDOW?, is_editor: bool, say: (string) -> void) is
-            let program = STARTED(_last, path, process, window, is_editor)
+        add(place: PLACE, path: string, process: Running, window: TERMINAL_WINDOW?, kind: StartedKind, say: (string) -> void) is
+            let program = STARTED(place.number, path, process, window, kind)
 
             _programs.add(program)
-            window?.watch(process)
+            window?.watch(process, kind != StartedKind.SHELL)
             say("{program.number}: {path}")
             program.is_over = _watch(program)
         si
@@ -132,7 +154,8 @@ namespace Shell is
             let problem = TOOLS.problem_of(await program.process.wait())
 
             if let window = program.window then
-                if program.was_stopped then
+                // A shell that ends as it should doesn't leave anything to read.
+                if program.was_stopped \/ (program.kind == StartedKind.SHELL /\ !problem?) then
                     window.close()
                 elif !window.was_closed then
                     await window.finish(problem)

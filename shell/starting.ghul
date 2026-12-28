@@ -1,0 +1,109 @@
+// Starts processes for a shell. Only the first shell does that itself, because it has the memory that is left. The others ask it
+// to, so that they don't each need memory of their own for the programs that they might run.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// A process that a shell started.
+    trait Running is
+        /// Waits for the process to exit, and returns its exit status.
+        wait() -> Future[Processes.ExitStatus];
+
+        /// Terminates the process and those that it started. If it has already exited, this doesn't do anything.
+        terminate();
+
+        /// Makes the process roll back to its checkpoint. Returns false if it can't roll back.
+        roll_back() -> Future[bool];
+    si
+
+    /// Starts processes, and knows how much memory there is for them.
+    trait Starter is
+        /// Starts a program, but doesn't wait for it to end. Returns the reason if it can't start.
+        ///
+        /// - path: the program's file, from the top directory
+        /// - more: services to give to the program besides the console and the files, with their names
+        begin(
+            path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
+        ) -> Future[Result[Running, Processes.Refusal]];
+
+        /// Whether a program that starts now can have this many bytes of memory. If not, `begin` gives it what there is.
+        has_room(memory: word) -> Future[bool];
+
+        /// Stops the compiler that answers questions if there otherwise isn't enough memory for a program that needs this much.
+        make_room(memory: word) -> Future;
+    si
+
+    class OWN_PROCESS(process: Processes.PROCESS): Running is
+        wait() -> Future[Processes.ExitStatus] => process.wait()
+        terminate() is process.terminate() si
+        roll_back() -> Future[bool] => Future.from_result(process.roll_back())
+    si
+
+    /// Starts processes as children of this one. Their memory counts as part of this process's.
+    ///
+    /// - files: the shell's own files
+    class OWN_STARTER(files: FileSystems.Directory): Starter is
+        // How much memory the shell keeps for itself.
+        OWN_MEMORY: word static => 0x100_0000w
+
+        /// Stops the compiler that answers questions, and waits until its memory is free.
+        on_short: (() -> Future)? public
+
+        /// How much memory there is for new processes.
+        left: word static => Memory.allowed() - OWN_MEMORY
+
+        has_room(memory: word) -> Future[bool] => Future.from_result(left >= memory)
+
+        make_room(memory: word) -> Future is
+            if left < memory then
+                if let free = on_short then
+                    await free()
+                fi
+            fi
+        si
+
+        begin(
+            path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
+        ) -> Future[Result[Running, Processes.Refusal]] is
+            let loaded = await FileSystems.load(files, path)
+
+            if let failed: Result.ERROR[Processes.FILE, Error] = loaded then
+                return Result.ERROR(Processes.Refusal("can't be read: {failed.error}"))
+            fi
+
+            let file = loaded!
+
+            // Always close the file, so that its memory is freed.
+            try
+                let shared = await files.share(uses.directory, uses.can_write)
+
+                if let failed: Result.ERROR[SERVICE, Error] = shared then
+                    return Result.ERROR(Processes.Refusal("can't have the files: {failed.error}"))
+                fi
+
+                if left <= 0w then
+                    return Result.ERROR(Processes.Refusal("wasn't started: the shell has too little memory left"))
+                fi
+
+                let limits = Processes.LIMITS(if left < uses.memory then left else uses.memory fi, uses.milliseconds)
+                let services = LIST[(name: string, service: SERVICE)]([(name = "console", service = uses.console), (name = "files", service = shared!)])
+
+                services.add_range(more)
+
+                return case Processes.start_in(
+                    uses.starts_in, file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)](),
+                    LIST[(name: string, handle: word)]())
+                when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then
+                    Result.ERROR(Processes.Refusal("wasn't started: {failed.error.why}"))
+                when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then
+                    Result.OK(cast Running(OWN_PROCESS(ok.value)))
+                esac
+            finally
+                file.close()
+            yrt
+        si
+    si
+si
