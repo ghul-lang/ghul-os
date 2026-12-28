@@ -31,7 +31,7 @@ service hosted https://api.example.com/v1/messages
 | `service <name> <url>` | adds a service |
 | `header <name>: <value>` | adds a header to each request to the service above it |
 | `secret <name>: <file>` | does the same, but the value is in a file. The proxy refuses to start if other users can read the file |
-| `silence <seconds>` | sets the idle timeout for the service above it. The default is 900 |
+| `idle-timeout <seconds>` | sets the idle timeout for the service above it. The default is 900 |
 
 ## what it protects
 

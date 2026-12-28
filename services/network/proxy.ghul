@@ -7,10 +7,10 @@ namespace Proxies is
     use Requests.Problem
 
     /// How many requests a connection can have at once.
-    MOST_REQUESTS: int => 4
+    MAX_REQUESTS_PER_CONNECTION: int => 4
 
     /// The maximum number of bytes in one message to the service.
-    MOST_PIECE: int => 0x8000
+    MAX_CHUNK: int => 0x8000
 
     /// Why a request failed. `problem` is for a program to test, and `why` is for the user to read.
     struct Failure(problem: Problem public, why: string public): Ghul.Error is
@@ -20,7 +20,7 @@ namespace Proxies is
 
     /// Some bytes of a request. `is_last` is true if there aren't any more.
     @reflected()
-    struct Piece(request: int public, bytes: LIST[ubyte] public, is_last: bool public);
+    struct RequestChunk(request: int public, bytes: LIST[ubyte] public, is_last: bool public);
 
     /// What there is to read of a reply.
     ///
@@ -30,7 +30,7 @@ namespace Proxies is
     /// - is_end: whether the reply has ended
     /// - problem, why: why there aren't any
     @reflected()
-    struct Part(status: int public, retry_after: int? public, bytes: LIST[ubyte] public, is_end: bool public, problem: Problem public, why: string public);
+    struct ReplyChunk(status: int public, retry_after: int? public, bytes: LIST[ubyte] public, is_end: bool public, problem: Problem public, why: string public);
 
     /// A connection to the proxy service. All of its requests are cancelled when it is closed.
     class REMOTE(connection: Connections.CONNECTION) is
@@ -49,9 +49,9 @@ namespace Proxies is
             let from mut = 0
 
             do
-                let count = if body.count - from < MOST_PIECE then body.count - from else MOST_PIECE fi
+                let count = if body.count - from < MAX_CHUNK then body.count - from else MAX_CHUNK fi
                 let is_last = from + count == body.count
-                let added = await connection.call[Piece, int]("add", Piece(reply.request, body |> skip(from) |> take(count) |> LIST(), is_last))
+                let added = await connection.call[RequestChunk, int]("add", RequestChunk(reply.request, body |> skip(from) |> take(count) |> LIST(), is_last))
 
                 if let failed: Result.ERROR[int, Connections.Error] = added then
                     return Result.ERROR(_failure(failed.error))
@@ -94,7 +94,7 @@ namespace Proxies is
         begin() -> Future[Result[int, Failure]] is
             let part = await _next()
 
-            if let failed: Result.ERROR[Part, Failure] = part then
+            if let failed: Result.ERROR[ReplyChunk, Failure] = part then
                 return Result.ERROR(failed.error)
             fi
 
@@ -106,11 +106,11 @@ namespace Proxies is
             return Result.OK(status)
         si
 
-        _next() -> Future[Result[Part, Failure]] is
-            return case await connection.call[int, Part]("next", request)
-            when failed: Result.ERROR[Part, Connections.Error] then Result.ERROR[Part, Failure](_failure(failed.error))
-            when ok: Result.OK[Part, Connections.Error] then
-                if ok.value.problem != Problem.NONE then Result.ERROR[Part, Failure](Failure(ok.value.problem, ok.value.why)) else Result.OK[Part, Failure](ok.value) fi
+        _next() -> Future[Result[ReplyChunk, Failure]] is
+            return case await connection.call[int, ReplyChunk]("next", request)
+            when failed: Result.ERROR[ReplyChunk, Connections.Error] then Result.ERROR[ReplyChunk, Failure](_failure(failed.error))
+            when ok: Result.OK[ReplyChunk, Connections.Error] then
+                if ok.value.problem != Problem.NONE then Result.ERROR[ReplyChunk, Failure](Failure(ok.value.problem, ok.value.why)) else Result.OK[ReplyChunk, Failure](ok.value) fi
             esac
         si
 
@@ -133,8 +133,8 @@ namespace Proxies is
             fi
 
             return case await _next()
-            when failed: Result.ERROR[Part, Failure] then Result.ERROR[LIST[ubyte]?, Failure](failed.error)
-            when ok: Result.OK[Part, Failure] then
+            when failed: Result.ERROR[ReplyChunk, Failure] then Result.ERROR[LIST[ubyte]?, Failure](failed.error)
+            when ok: Result.OK[ReplyChunk, Failure] then
                 _has_ended = ok.value.is_end
                 Result.OK[LIST[ubyte]?, Failure](if ok.value.is_end then null else ok.value.bytes fi)
             esac
@@ -160,8 +160,8 @@ namespace Proxies is
         let operations = Connections.OPERATIONS()
 
         operations.operation[string, int]("start")
-        operations.operation[Piece, int]("add")
-        operations.operation[int, Part]("next")
+        operations.operation[RequestChunk, int]("add")
+        operations.operation[int, ReplyChunk]("next")
         operations.operation[int, int]("cancel")
 
         return case await Connections.connect(service, operations)

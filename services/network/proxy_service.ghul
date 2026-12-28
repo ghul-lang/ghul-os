@@ -9,16 +9,13 @@ namespace Proxies is
     use Requests.Problem
 
     // The maximum number of requests at once, and the maximum number of bytes of requests to keep before they are sent.
-    MOST_AT_ONCE: int => 16
-    MOST_COLLECTED: int => 0x80_0000
-
-    // The maximum number of bytes to return at once.
-    MOST_RETURNED: int => 0x8000
+    MAX_REQUESTS: int => 16
+    MAX_BUFFERED_BYTES: int => 0x80_0000
 
     /// A request from a process.
     ///
     /// - owner: the number of the connection that it is from
-    class ENTRY(owner: word, service: string) is
+    class PENDING_REQUEST(owner: word, service: string) is
         /// The bytes of the request, until all of it is here.
         body: LIST[ubyte]
         request: Requests.REQUEST? public
@@ -52,68 +49,68 @@ namespace Proxies is
     ///
     /// - address, port: where the proxy is
     class PROXY(network: Network.NETWORK, udp: Network.UDP, address: uint, port: int) is
-        _asker: Requests.ASKER
-        _entries: MAP[int, ENTRY]
+        _client: Requests.CLIENT
+        _requests: MAP[int, PENDING_REQUEST]
         _last: int
         _from: int
         _is_ticking: bool
 
         init(..) is
-            _entries = MAP[int, ENTRY]()
+            _requests = MAP[int, PENDING_REQUEST]()
 
             _from = udp.open(0, datagram is
                 if datagram.from == address /\ datagram.port == port then
-                    _asker.arrived(datagram.bytes)
+                    _client.arrived(datagram.bytes)
                 fi
             si)
 
-            _asker = Requests.ASKER(
+            _client = Requests.CLIENT(
                 Requests.random_word(),
-                // What can't be sent now is lost, and the asker retransmits it.
+                // What can't be sent now is lost, and the client retransmits it.
                 (bytes: LIST[ubyte]) is let was_sent = udp.send(_from, address, port, bytes) si,
                 () => SystemCalls.milliseconds()
             )
         si
 
-        _find(client: CLIENT, number: int) -> ENTRY? =>
-            if _entries.contains_key(number) /\ _entries[number].owner == client.number then _entries[number] else null fi
+        _find(client: CLIENT, number: int) -> PENDING_REQUEST? =>
+            if _requests.contains_key(number) /\ _requests[number].owner == client.number then _requests[number] else null fi
 
         _unknown[T](number: int) -> Result[T, Error] => Result.ERROR(Error.FAILED("there isn't a request {number}"))
 
         start(client: CLIENT, service: string) -> Future[Result[int, Error]] is
-            if _entries |> count(e => e.value.owner == client.number) >= MOST_REQUESTS \/ _entries.count >= MOST_AT_ONCE then
+            if _requests |> count(e => e.value.owner == client.number) >= MAX_REQUESTS_PER_CONNECTION \/ _requests.count >= MAX_REQUESTS then
                 return Result.ERROR(Error.FAILED("there are too many requests at once"))
             fi
 
-            if Requests.text_to_bytes(service).count > Requests.MOST_NAME then
-                return Result.ERROR(Error.FAILED("the name of a service can have {Requests.MOST_NAME} bytes"))
+            if Requests.text_to_bytes(service).count > Requests.MAX_NAME_LENGTH then
+                return Result.ERROR(Error.FAILED("the name of a service can have {Requests.MAX_NAME_LENGTH} bytes"))
             fi
 
             _last = _last + 1
-            _entries[_last] = ENTRY(client.number, service)
+            _requests[_last] = PENDING_REQUEST(client.number, service)
             client.on_closed = () is _drop_all(client) si
 
             return Result.OK(_last)
         si
 
-        add(client: CLIENT, piece: Piece) -> Future[Result[int, Error]] is
-            let entry = _find(client, piece.request)
+        add(client: CLIENT, chunk: RequestChunk) -> Future[Result[int, Error]] is
+            let pending = _find(client, chunk.request)
 
-            if !entry? \/ entry.request? then
-                return _unknown(piece.request)
+            if !pending? \/ pending.request? then
+                return _unknown(chunk.request)
             fi
 
-            if (_entries |> map(e => e.value.body.count) |> sum()) + piece.bytes.count > MOST_COLLECTED \/
-               entry.body.count + piece.bytes.count + 1 + Requests.MOST_NAME > Requests.MOST_REQUEST then
-                _drop(piece.request)
+            if (_requests |> map(e => e.value.body.count) |> sum()) + chunk.bytes.count > MAX_BUFFERED_BYTES \/
+               pending.body.count + chunk.bytes.count + 1 + Requests.MAX_NAME_LENGTH > Requests.MAX_REQUEST_LENGTH then
+                _drop(chunk.request)
                 return Result.ERROR(Error.FAILED("the request is too long"))
             fi
 
-            entry.body.add_range(piece.bytes)
+            pending.body.add_range(chunk.bytes)
 
-            if piece.is_last then
-                entry.request = _asker.start(entry.service, entry.body, () is entry.wake() si)
-                entry.body.clear()
+            if chunk.is_last then
+                pending.request = _client.start(pending.service, pending.body, () is pending.wake() si)
+                pending.body.clear()
 
                 if !_is_ticking then
                     Concurrency.detach(_tick())
@@ -123,23 +120,23 @@ namespace Proxies is
             return Result.OK(0)
         si
 
-        next(client: CLIENT, number: int) -> Future[Result[Part, Error]] is
-            let entry = _find(client, number)
+        next(client: CLIENT, number: int) -> Future[Result[ReplyChunk, Error]] is
+            let pending = _find(client, number)
 
-            if !entry? then
+            if !pending? then
                 return _unknown(number)
             fi
 
-            let request = entry.request
+            let request = pending.request
 
-            if !request? \/ entry.is_awaited then
+            if !request? \/ pending.is_awaited then
                 return Result.ERROR(Error.FAILED("the request isn't sent yet, or something else waits for its reply"))
             fi
 
             do
                 let bytes = LIST[ubyte]()
 
-                while bytes.count + Requests.Packet.MOST_BODY <= MOST_RETURNED do
+                while bytes.count + Requests.Packet.MAX_BODY <= MAX_CHUNK do
                     let part = request.take()
 
                     if part? then bytes.add_range(part) else break fi
@@ -150,22 +147,22 @@ namespace Proxies is
 
                     if bytes.count > 0 \/ !request.has_ended then
                         // The first call returns as soon as the status is there.
-                        if bytes.count > 0 \/ !entry.has_status then
-                            entry.has_status = true
-                            return Result.OK(Part(start.status, retry_after, bytes, false, Problem.NONE, ""))
+                        if bytes.count > 0 \/ !pending.has_status then
+                            pending.has_status = true
+                            return Result.OK(ReplyChunk(start.status, retry_after, bytes, false, Problem.NONE, ""))
                         fi
                     elif request.problem == Problem.NONE then
-                        _entries.remove(number)
-                        return Result.OK(Part(start.status, retry_after, bytes, true, Problem.NONE, ""))
+                        _requests.remove(number)
+                        return Result.OK(ReplyChunk(start.status, retry_after, bytes, true, Problem.NONE, ""))
                     fi
                 fi
 
                 if request.has_ended then
-                    _entries.remove(number)
-                    return Result.OK(Part(0, null, bytes, true, request.problem, request.why))
+                    _requests.remove(number)
+                    return Result.OK(ReplyChunk(0, null, bytes, true, request.problem, request.why))
                 fi
 
-                await entry.wait()
+                await pending.wait()
             od
         si
 
@@ -179,14 +176,14 @@ namespace Proxies is
 
         // Cancels a request. If something waits for its reply, that finds out why.
         _drop(number: int) is
-            let entry = _entries[number]
+            let pending = _requests[number]
 
-            _entries.remove(number)
-            entry.request?.cancel()
+            _requests.remove(number)
+            pending.request?.cancel()
         si
 
         _drop_all(client: CLIENT) is
-            for number in _entries |> filter(e => e.value.owner == client.number) |> map(e => e.key) |> LIST() do
+            for number in _requests |> filter(e => e.value.owner == client.number) |> map(e => e.key) |> LIST() do
                 _drop(number)
             od
         si
@@ -195,14 +192,14 @@ namespace Proxies is
         _tick() -> Future is
             _is_ticking = true
 
-            while _asker.next_tick? do
+            while _client.next_tick? do
                 await Concurrency.sleep(20)
 
                 if network.is_waiting then
                     network.tick()
                 fi
 
-                _asker.tick()
+                _client.tick()
             od
 
             _is_ticking = false
@@ -214,8 +211,8 @@ namespace Proxies is
         let operations = Connections.OPERATIONS()
 
         operations.operation[string, int]("start", (client, service) => proxy.start(client, service))
-        operations.operation[Piece, int]("add", (client, piece) => proxy.add(client, piece))
-        operations.operation[int, Part]("next", (client, number) => proxy.next(client, number))
+        operations.operation[RequestChunk, int]("add", (client, chunk) => proxy.add(client, chunk))
+        operations.operation[int, ReplyChunk]("next", (client, number) => proxy.next(client, number))
         operations.operation[int, int]("cancel", (client, number) => proxy.cancel(client, number))
 
         await Connections.SERVER(port, operations, (text: ubyte[]) is si).serve()

@@ -22,7 +22,7 @@ check(what: string, is_right: bool) is
 si
 
 /// A simulated service, which accepts one connection.
-class PRETEND(_listener: Tcp.Listener) is
+class SIMULATED_SERVICE(_listener: Tcp.Listener) is
     _connection: Tcp.Connection?
 
     /// The lines before the body of the request, and the body.
@@ -66,39 +66,39 @@ class PRETEND(_listener: Tcp.Listener) is
     si
 si
 
-pretend() -> Future[PRETEND] => PRETEND((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!)
+simulated_service() -> Future[SIMULATED_SERVICE] => SIMULATED_SERVICE((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!)
 
 /// The client, as on ghūl OS.
-class CLIENT(place: PLACE) is
-    _asker: Requests.ASKER
+class CLIENT(endpoint: ENDPOINT) is
+    _client: Requests.CLIENT
     _changed: Concurrency.Channel[int]
 
     init(..) is
-        let socket = SOCKET(PLACE(LOOPBACK, 0))
+        let socket = SOCKET(ENDPOINT(LOOPBACK, 0))
         let watch = Time.Stopwatch.start_new()
 
         _changed = Concurrency.Channel[int]()
-        _asker = Requests.ASKER(Requests.random_word(), bytes => socket.send(place, bytes), () => word(watch.elapsed_milliseconds))
+        _client = Requests.CLIENT(Requests.random_word(), bytes => socket.send(endpoint, bytes), () => word(watch.elapsed_milliseconds))
         Concurrency.detach(_receive(receive_all(socket)))
         Concurrency.detach(_tick())
     si
 
-    _receive(arrived: Concurrency.Channel[(from: PLACE, bytes: LIST[ubyte]?)]) -> Future is
+    _receive(arrived: Concurrency.Channel[(from: ENDPOINT, bytes: LIST[ubyte]?)]) -> Future is
         do
-            if let bytes = (await arrived.receive()).bytes then _asker.arrived(bytes) fi
+            if let bytes = (await arrived.receive()).bytes then _client.arrived(bytes) fi
         od
     si
 
     _tick() -> Future is
         do
             await Concurrency.sleep(20)
-            _asker.tick()
+            _client.tick()
         od
     si
 
-    // The body ends with a line break, for `PRETEND` to find its end.
+    // The body ends with a line break, for `SIMULATED_SERVICE` to find its end.
     start(service: string, body: string) -> REQUEST =>
-        _asker.start(service, Requests.text_to_bytes("{body}\n"), () is _changed.send(0) si)
+        _client.start(service, Requests.text_to_bytes("{body}\n"), () is _changed.send(0) si)
 
     /// Returns the next text of the reply, or null at the end.
     next(request: REQUEST) -> Future[string?] is
@@ -125,15 +125,15 @@ si
 /// Starts the proxy with these settings, and returns something to ask it with.
 start_proxy(lines: string[]) -> CLIENT is
     let settings = SETTINGS.parse(["listen 127.0.0.1:0"] ++ lines, (_: string) => KEY)
-    let socket = SOCKET(settings.place)
+    let socket = SOCKET(settings.endpoint)
 
     Concurrency.detach(run(settings, socket))
 
-    CLIENT(PLACE(LOOPBACK, socket.port))
+    CLIENT(ENDPOINT(LOOPBACK, socket.port))
 si
 
 a_reply_arrives_in_parts() -> Future is
-    let service = await pretend()
+    let service = await simulated_service()
     let client = start_proxy(["service model http://127.0.0.1:{service.port}/v1/messages", "  header version: 2023-06-01", "  secret x-key: somewhere"])
     let request = client.start("model", "the-body-of-the-request")
 
@@ -152,7 +152,7 @@ a_reply_arrives_in_parts() -> Future is
 si
 
 an_error_of_the_service_is_a_reply() -> Future is
-    let service = await pretend()
+    let service = await simulated_service()
     let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
     let request = client.start("model", "x")
 
@@ -164,7 +164,7 @@ an_error_of_the_service_is_a_reply() -> Future is
 si
 
 a_redirect_is_not_followed() -> Future is
-    let service = await pretend(), other = await pretend()
+    let service = await simulated_service(), other = await simulated_service()
     let client = start_proxy(["service model http://127.0.0.1:{service.port}/", "secret x-key: somewhere"])
     let request = client.start("model", "x")
 
@@ -179,7 +179,7 @@ a_redirect_is_not_followed() -> Future is
 si
 
 what_cannot_be_reached() -> Future is
-    let service = await pretend()
+    let service = await simulated_service()
     let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
 
     service.close()
@@ -193,7 +193,7 @@ what_cannot_be_reached() -> Future is
 si
 
 a_reply_that_stops_early() -> Future is
-    let service = await pretend()
+    let service = await simulated_service()
     let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
     let request = client.start("model", "x")
 
@@ -204,20 +204,20 @@ a_reply_that_stops_early() -> Future is
     check("a reply that stops early: {request.why}", request.problem == Problem.FAILED)
 si
 
-a_silent_service() -> Future is
-    let service = await pretend()
-    let client = start_proxy(["service model http://127.0.0.1:{service.port}/", "silence 1"])
+a_service_that_times_out() -> Future is
+    let service = await simulated_service()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/", "idle-timeout 1"])
     let request = client.start("model", "x")
 
     await service.accept()
     await service.send("HTTP/1.1 200 OK\nContent-Length: 100\n\nstart")
     await client.rest(request)
-    check("a silent service: {request.why}", request.problem == Problem.FAILED)
+    check("a service that times out: {request.why}", request.problem == Problem.FAILED)
     service.close()
 si
 
 cancelling_closes_the_connection() -> Future is
-    let service = await pretend()
+    let service = await simulated_service()
     let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
     let request = client.start("model", "x")
 
@@ -238,7 +238,7 @@ an_address_that_is_not_allowed() -> Future is
     let request = client.start("echo", "x")
 
     await client.rest(request)
-    check("an address that isn't allowed: {request.why}", request.problem == Problem.SILENT)
+    check("an address that isn't allowed: {request.why}", request.problem == Problem.TIMED_OUT)
 si
 
 /// Returns what the settings' error says.
@@ -286,7 +286,7 @@ entry(args: string[]) -> Future is
 
     let tests = [
         a_reply_arrives_in_parts(), an_error_of_the_service_is_a_reply(), a_redirect_is_not_followed(), what_cannot_be_reached(),
-        a_reply_that_stops_early(), a_silent_service(), cancelling_closes_the_connection(), an_address_that_is_not_allowed()
+        a_reply_that_stops_early(), a_service_that_times_out(), cancelling_closes_the_connection(), an_address_that_is_not_allowed()
     ]
 
     for test in tests do
