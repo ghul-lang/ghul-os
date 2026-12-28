@@ -258,7 +258,7 @@ A surface is the pixel memory that a program draws a window in. The process shar
 waits for input events: a key or button is pressed or released, the mouse moves, or you ask to close the window
 (`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11.
 
-Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen behind the
+Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
 One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus. If you
@@ -277,7 +277,15 @@ To maximize a window, click the button with the square, double-click the title b
 same event as when you drag a border, and the window changes when the process shows a surface of the new size. A maximized window doesn't
 have a border, and you can't move or resize it until you restore it.
 
-Frames consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
+The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window, in the
+order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
+You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
+
+A minimized window keeps its surface and its size, and its process keeps running. The process isn't told. Each call to `show` waits for a second, so a program
+that waits for `show` before it draws the next picture draws only one picture a second and uses less CPU time. If a window is only
+covered by others, `show` waits for 16 milliseconds.
+
+Frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
@@ -285,9 +293,10 @@ text is sharper then. The order form in `examples/order` does that.
 
 You can also use these keys:
 
-- Alt-Tab goes to the next window, or to the console after the last one
-- Ctrl-Alt with a function key goes to one of them: F1 for the console, F2 for the window that was opened first, and so on
+- Alt-Tab goes to the next window that isn't minimized, or to the console after the last one
+- Ctrl-Alt with a function key goes to one of them: F1 for the console, F2 for the window that was opened first, and so on. If the window is minimized, this restores it
 - Alt-F4 asks the program to close its window, as the button does
+- Alt-F9 minimizes the window
 - Alt-F10 maximizes the window, or restores it
 
 `services/display/windows.ghul` decides which window an event is for, and which parts of the screen to draw again. It doesn't use the kernel, so

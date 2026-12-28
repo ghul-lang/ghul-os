@@ -50,7 +50,8 @@ shell()
 program isn't in the current directory, `run` and `start` look for it in `saved` and `examples`.
 
 You can move a window by its title bar, and resize most windows by dragging the right or the bottom border. To maximize a
-window or restore it, click the square button in its title bar or press Alt-F10. Ctrl-+ and Ctrl-- make the text in the
+window or restore it, click the square button in its title bar or press Alt-F10. To minimize it, click the button with
+the line or press Alt-F9. To restore it then, click its name in the dock at the bottom of the screen. Ctrl-+ and Ctrl-- make the text in the
 console or a terminal window larger or smaller, and Ctrl-0 sets it back. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
 [The repository's README](https://github.com/ghul-lang/ghul-os#at-the-prompt) says more about each of these.
