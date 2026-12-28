@@ -87,8 +87,8 @@ namespace FileSystems is
     /// What a process can do with a handle for the service.
     class RIGHT(disk: DISK_FILES, directory: ENTRY, can_write: bool)
 
-    /// Where a path leads: a disk, a directory there, and the rest of the path from that directory.
-    struct PLACE(disk: DISK_FILES public, directory: ENTRY public, path: string public);
+    /// What a path resolves to: a disk, a directory there, and the rest of the path from that directory.
+    struct RESOLVED_PATH(disk: DISK_FILES public, directory: ENTRY public, path: string public);
 
     /// The files of all the disks, for all the processes that use them. The public functions are the service's operations.
     ///
@@ -147,20 +147,20 @@ namespace FileSystems is
         // Whether the second disk is in this directory.
         _has_saved(directory: ENTRY) -> bool => _saved? /\ directory == system.volume.root
 
-        // Returns where a path from a process leads.
-        _place(right: RIGHT, path: string) -> PLACE is
+        // Resolves a path from a process.
+        _resolve(right: RIGHT, path: string) -> RESOLVED_PATH is
             let from = path.trim_start(['/'])
 
             if let disk = _saved /\ _has_saved(right.directory) /\ (from =~ SAVED \/ from.starts_with("{SAVED}/")) then
-                return PLACE(disk, disk.volume.root, from.substring(SAVED.length).trim_start(['/']))
+                return RESOLVED_PATH(disk, disk.volume.root, from.substring(SAVED.length).trim_start(['/']))
             fi
 
-            PLACE(right.disk, right.directory, path)
+            RESOLVED_PATH(right.disk, right.directory, path)
         si
 
         // Returns the error to tell a process about, whose paths start above the second disk.
-        _told(error: Files.Error, place: PLACE, right: RIGHT) -> Files.Error is
-            if place.disk == right.disk then
+        _told(error: Files.Error, resolved: RESOLVED_PATH, right: RIGHT) -> Files.Error is
+            if resolved.disk == right.disk then
                 return error
             fi
 
@@ -183,7 +183,7 @@ namespace FileSystems is
         // - path: what the operation is for
         // - will_change: whether the operation changes files, which the process has to be allowed to do
         // - work: the operation. Its argument is where the path leads
-        _do[T](client: CLIENT, path: string, will_change: bool, work: (PLACE) -> Future[Result[T, Files.Error]]) -> Future[Result[T, Error]] is
+        _do[T](client: CLIENT, path: string, will_change: bool, work: (RESOLVED_PATH) -> Future[Result[T, Files.Error]]) -> Future[Result[T, Error]] is
             let found = _right(client)
 
             if !found? then
@@ -191,17 +191,17 @@ namespace FileSystems is
             fi
 
             let right: RIGHT = found
-            let place mut = _place(right, path)
+            let resolved mut = _resolve(right, path)
 
-            if place.disk != system then
-                if let why = await _why_unusable(right, place.disk) then
+            if resolved.disk != system then
+                if let why = await _why_unusable(right, resolved.disk) then
                     return Result.ERROR(Error.FAILED(why))
                 fi
 
-                place = _place(right, path)
+                resolved = _resolve(right, path)
             fi
 
-            await place.disk.begin()
+            await resolved.disk.begin()
 
             try
                 if !_is_there(right) then
@@ -212,12 +212,12 @@ namespace FileSystems is
                     return Result.ERROR(Error.FAILED(Files.words(Files.Error.READ_ONLY("the process was only given files to read"))))
                 fi
 
-                return case await work(place)
+                return case await work(resolved)
                 when ok: Result.OK[T, Files.Error] then Result.OK[T, Error](ok.value)
-                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED(Files.words(_told(failed.error, place, right))))
+                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED(Files.words(_told(failed.error, resolved, right))))
                 esac
             finally
-                place.disk.end()
+                resolved.disk.end()
             yrt
         si
 
@@ -260,12 +260,12 @@ namespace FileSystems is
             Entry(if let disk = _saved /\ entry == disk.volume.root then SAVED else entry.name fi, entry.is_directory, entry.length)
 
         about(client: CLIENT, path: string) -> Future[Result[Entry, Error]] =>
-            _do[Entry](client, path, false, (at: PLACE) -> Future[Result[Entry, Files.Error]] is
+            _do[Entry](client, path, false, (at: RESOLVED_PATH) -> Future[Result[Entry, Files.Error]] is
                 return Result.OK(_entry(VOLUME.find(at.directory, at.path)!))
             si)
 
         find(client: CLIENT, path: string) -> Future[Result[Entries, Error]] =>
-            _do[Entries](client, path, false, (at: PLACE) -> Future[Result[Entries, Files.Error]] is
+            _do[Entries](client, path, false, (at: RESOLVED_PATH) -> Future[Result[Entries, Files.Error]] is
                 return case VOLUME.find(at.directory, at.path)
                 when ok: Result.OK[ENTRY, Files.Error] then Result.OK[Entries, Files.Error](Entries([_entry(ok.value)] |> LIST()))
                 when failed: Result.ERROR[ENTRY, Files.Error] then
@@ -278,7 +278,7 @@ namespace FileSystems is
             si)
 
         list(client: CLIENT, what: Listing) -> Future[Result[Entries, Error]] =>
-            _do[Entries](client, what.path, false, (at: PLACE) -> Future[Result[Entries, Files.Error]] is
+            _do[Entries](client, what.path, false, (at: RESOLVED_PATH) -> Future[Result[Entries, Files.Error]] is
                 let directory = VOLUME.find(at.directory, at.path)!
 
                 if !directory.is_directory then
@@ -311,14 +311,14 @@ namespace FileSystems is
             si)
 
         read(client: CLIENT, range: Range) -> Future[Result[Bytes, Error]] =>
-            _do[Bytes](client, range.path, false, (at: PLACE) -> Future[Result[Bytes, Files.Error]] is
+            _do[Bytes](client, range.path, false, (at: RESOLVED_PATH) -> Future[Result[Bytes, Files.Error]] is
                 let count = if range.count > MOST_BYTES then MOST_BYTES else range.count fi
 
                 return Result.OK(Bytes(await at.disk.volume.read(VOLUME.find(at.directory, at.path)!, range.start, count)!))
             si)
 
         write(client: CLIENT, piece: Piece) -> Future[Result[int, Error]] =>
-            _do[int](client, piece.path, true, (at: PLACE) -> Future[Result[int, Files.Error]] is
+            _do[int](client, piece.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
                 let volume = at.disk.volume
                 let found = VOLUME.find(at.directory, at.path)
 
@@ -332,12 +332,12 @@ namespace FileSystems is
             si)
 
         set_length(client: CLIENT, what: Length) -> Future[Result[int, Error]] =>
-            _do[int](client, what.path, true, (at: PLACE) -> Future[Result[int, Files.Error]] is
+            _do[int](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
                 return await at.disk.volume.set_length(VOLUME.find(at.directory, at.path)!, what.length)
             si)
 
         make_directory(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
-            _do[int](client, path, true, (at: PLACE) -> Future[Result[int, Files.Error]] is
+            _do[int](client, path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
                 at.disk.volume.make(at.directory, at.path, true)!
 
                 return Result.OK(0)
@@ -346,8 +346,8 @@ namespace FileSystems is
         remove(client: CLIENT, path: string) -> Future[Result[int, Error]] => _do[int](client, path, true, at => at.disk.volume.remove(at.directory, at.path))
 
         move(client: CLIENT, what: Move) -> Future[Result[int, Error]] =>
-            _do[int](client, what.path, true, (at: PLACE) -> Future[Result[int, Files.Error]] is
-                let to = _place(_right(client)!, what.new_path)
+            _do[int](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
+                let to = _resolve(_right(client)!, what.new_path)
 
                 if to.disk != at.disk then
                     return Result.ERROR(Files.Error.OTHER_DISK)
@@ -390,7 +390,7 @@ namespace FileSystems is
         si
 
         share(client: CLIENT, what: Share) -> Future[Result[Messages.SERVICE, Error]] =>
-            _do[Messages.SERVICE](client, what.path, false, (at: PLACE) -> Future[Result[Messages.SERVICE, Files.Error]] is
+            _do[Messages.SERVICE](client, what.path, false, (at: RESOLVED_PATH) -> Future[Result[Messages.SERVICE, Files.Error]] is
                 let directory = VOLUME.find(at.directory, at.path)!
 
                 if !directory.is_directory then

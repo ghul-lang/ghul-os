@@ -10,7 +10,7 @@
 #   RUN             a ghūl program for the kernel to run: its folder, or its sources and any assembly (default: none).
 #                   It is linked as out/program/program.elf. The kernel has it under the name "program"
 #   RTTI            1 if that program uses format/ and connection/
-#   ADDITIONS       ghūl sources that RUN can load while it runs, in the order that they use each other (default:
+#   MODULES       ghūl sources that RUN can load while it runs, in the order that they use each other (default:
 #                   none). RUN then has to be a single source. The kernel has each under the name of its source
 #   SERVICES        the names of programs in services/ to include in the kernel (default: none)
 #   DISK            a disk image to put in the kernel, for a machine without a virtio disk (default: none). The system
@@ -50,9 +50,9 @@ objects=("$out/program.o")
 : > "$out/programs.inc"
 echo ".asciz \"$SYSTEM_VERSION\"" > "$out/version.inc"
 
-if [[ -n "${ADDITIONS:-}" ]]; then
-    build_additions "$out/program" "$RUN" $ADDITIONS
-    for file in $ADDITIONS; do
+if [[ -n "${MODULES:-}" ]]; then
+    build_modules "$out/program" "$RUN" $MODULES
+    for file in $MODULES; do
         name="$(basename "$file" .ghul)"
         echo "program \"$name\", \"$out/program/$name.elf\"" >> "$out/programs.inc"
     done

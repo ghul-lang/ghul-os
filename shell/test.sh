@@ -45,7 +45,7 @@ check_lines "$out/log" lines-expected
 }
 "$root/files/image.sh" "$out/disk.img" check
 
-# Without a screen, a program that runs beside the shell writes above the line that is being typed.
+# Without a screen, a program that runs background_output the shell writes above the line that is being typed.
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 NETWORK=user TYPE="$root/tests/shell/lines-typed-without-screen" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log-without-screen" 2>&1 || true
 check_lines "$out/log-without-screen" lines-expected-without-screen
 "$root/files/image.sh" "$out/disk.img" check

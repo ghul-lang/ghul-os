@@ -61,7 +61,7 @@ namespace Usb is
         _command: LIST[(memory: word, physical: word)]
         _end: LIST[(memory: word, physical: word)]
         _data: LIST[(memory: word, physical: word)]
-        _turns: TURNS
+        _work_queue: WORK_QUEUE
         _tag: uint
 
         // Why the last command was refused.
@@ -69,7 +69,7 @@ namespace Usb is
         _more: int
 
         // The file that can be written, or null.
-        _file: Fat.PLACE?
+        _file: Fat.FILE_EXTENTS?
 
         // When the transfer that is happening started, or 0.
         _started: word
@@ -83,7 +83,7 @@ namespace Usb is
                 _data.add(device.allocate_page())
             od
 
-            _turns = TURNS()
+            _work_queue = WORK_QUEUE()
         si
 
         /// Whether the stick can still be used.
@@ -95,13 +95,13 @@ namespace Usb is
                 await Concurrency.sleep(1000)
 
                 if _started != 0w /\ SystemCalls.milliseconds() - _started > LONGEST_TRANSFER then
-                    write_line("usb: {device.place.name}: {device.name} stopped answering")
+                    write_line("usb: {device.port_path.name}: {device.name} stopped answering")
                     device.give_up()
                 fi
             od
         si
 
-        _transfer(pipe: PIPE, pages: LIST[(memory: word, physical: word)], length: int) -> Future[OUTCOME] is
+        _transfer(pipe: PIPE, pages: LIST[(memory: word, physical: word)], length: int) -> Future[COMPLETION] is
             _started = SystemCalls.milliseconds()
 
             let result = await device.transfer(pipe, pages, length)
@@ -135,7 +135,7 @@ namespace Usb is
                 write(at, 15 + i, ubyte(command[i]))
             od
 
-            if (await _transfer(to, _command, COMMAND_LENGTH)).code != OUTCOME.WORKED then
+            if (await _transfer(to, _command, COMMAND_LENGTH)).code != COMPLETION.WORKED then
                 return await _reset()
             fi
 
@@ -146,25 +146,25 @@ namespace Usb is
                 let moved = await _transfer(pipe, _data, length)
 
                 // A stick can refuse the data, and then say why.
-                if moved.code == OUTCOME.STALLED then
+                if moved.code == COMPLETION.STALLED then
                     await device.clear_stall(pipe)
                 elif !moved.has_worked then
                     return await _reset()
                 fi
 
-                is_whole = moved.code == OUTCOME.WORKED
+                is_whole = moved.code == COMPLETION.WORKED
             fi
 
             let ended mut = await _transfer(from, _end, END_LENGTH)
 
-            if ended.code == OUTCOME.STALLED then
+            if ended.code == COMPLETION.STALLED then
                 await device.clear_stall(from)
                 ended = await _transfer(from, _end, END_LENGTH)
             fi
 
             let end = _end[0].memory
 
-            if ended.code != OUTCOME.WORKED \/ read[uint](end, 0) != END_MARK \/ read[uint](end, 4) != _tag then
+            if ended.code != COMPLETION.WORKED \/ read[uint](end, 0) != END_MARK \/ read[uint](end, 4) != _tag then
                 return await _reset()
             fi
 
@@ -289,12 +289,12 @@ namespace Usb is
         si
 
         /// Lets `write` change this file, and nothing else.
-        allow(file: Fat.PLACE) is _file = file si
+        allow(file: Fat.FILE_EXTENTS) is _file = file si
 
         read_sectors(start: long, count: int) -> Future[LIST[ubyte]] is
             let result = LIST[ubyte](count * Fat.SECTOR)
 
-            await _turns.take(() -> Future is
+            await _work_queue.run(() -> Future is
                 _check(start, count)
 
                 if !await _do(_bytes(READ, start, count, 10), count * Fat.SECTOR, true) then
@@ -321,7 +321,7 @@ namespace Usb is
         ///
         /// - from: the first of the bytes to write
         write_sectors(start: long, count: int, bytes: LIST[ubyte], from: int) -> Future =>
-            _turns.take(() -> Future is
+            _work_queue.run(() -> Future is
                 _check(start, count)
 
                 if !_file? \/ !_file.has(start, count) then
@@ -339,7 +339,7 @@ namespace Usb is
 
         /// Waits until the stick has kept everything that was written.
         flush() -> Future =>
-            _turns.take(() -> Future is
+            _work_queue.run(() -> Future is
                 _check(0L, 1)
 
                 // A stick that doesn't know the command doesn't have anything to keep.
@@ -350,7 +350,7 @@ namespace Usb is
     si
 
     /// The file on a stick, as a disk for the file service.
-    class STICK_DISK(stick: STICK, file: Fat.PLACE): Disks.Disk is
+    class STICK_DISK(stick: STICK, file: Fat.FILE_EXTENTS): Disks.Disk is
         blocks: long => file.blocks
         is_read_only: bool => false
         why_gone: string? => if has_said then "the stick with saved/ was unplugged" elif stick.is_gone then "the stick with saved/ stopped answering" else null fi
@@ -394,7 +394,7 @@ namespace Usb is
                 return true
             catch e: USB_EXCEPTION
                 if !has_said then
-                    write_line("usb: {stick.device.place.name}: {e.message}")
+                    write_line("usb: {stick.device.port_path.name}: {e.message}")
                 fi
 
                 has_said = has_said \/ stick.is_gone
@@ -439,19 +439,19 @@ namespace Usb is
             fi
 
             let size = "a stick with {stick.sectors / 2048L} MB"
-            let place: Fat.PLACE? mut = null
+            let found: Fat.FILE_EXTENTS? mut = null
 
             try
-                place = await Fat.find(stick, NAME)
+                found = await Fat.find(stick, NAME)
             catch e: Fat.FAT_EXCEPTION
                 return "{size}, but its {NAME} can't be used, because {e.message}"
             yrt
 
-            if !place? then
+            if !found? then
                 return "{size}, but its top folder doesn't have {NAME}, or it isn't FAT32"
             fi
 
-            let file: Fat.PLACE = place
+            let file: Fat.FILE_EXTENTS = found
 
             if !await _has_mark(stick, file) then
                 return "{size}, but its {NAME} isn't one for this system"
@@ -467,7 +467,7 @@ namespace Usb is
             return "{size}, and its {NAME} is used for saved/"
         si
 
-        _has_mark(stick: STICK, file: Fat.PLACE) -> Future[bool] is
+        _has_mark(stick: STICK, file: Fat.FILE_EXTENTS) -> Future[bool] is
             for block in 0..2 do
                 if file.blocks > long(block) then
                     let bytes = await stick.read_sectors(file.find(long(block), 1).sector, 1)
@@ -485,7 +485,7 @@ namespace Usb is
         unplug(stick: STICK) is
             if let disk = _disk /\ disk.stick == stick then
                 disk.has_said = true
-                write_line("usb: {stick.device.place.name}: the stick with saved/ was unplugged. To use saved/ again, plug it in")
+                write_line("usb: {stick.device.port_path.name}: the stick with saved/ was unplugged. To use saved/ again, plug it in")
             fi
         si
 

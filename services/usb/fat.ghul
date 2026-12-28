@@ -29,44 +29,44 @@ namespace Fat is
     ///
     /// - block: the first of them, counted from the start of the file
     /// - sector: the first sector that they are in
-    struct RUN(block: long public, sector: long public, count: long public);
+    struct EXTENT(block: long public, sector: long public, count: long public);
 
     /// Where a file's blocks are on the disk.
     ///
-    /// - runs: in the order of the blocks
+    /// - extents: in the order of the blocks
     /// - blocks: how many whole blocks the file has
-    class PLACE(runs: LIST[RUN] public, blocks: long public) is
-        // Returns the run that has a block.
-        _run(block: long) -> RUN is
+    class FILE_EXTENTS(extents: LIST[EXTENT] public, blocks: long public) is
+        // Returns the extent that has a block.
+        _extent(block: long) -> EXTENT is
             let from mut = 0
-            let to mut = runs.count
+            let to mut = extents.count
 
             while to - from > 1 do
                 let middle = (from + to) / 2
 
-                if runs[middle].block <= block then
+                if extents[middle].block <= block then
                     from = middle
                 else
                     to = middle
                 fi
             od
 
-            runs[from]
+            extents[from]
         si
 
         /// Returns the first sector of a block, and how many of the `count` blocks from there are next to each other. The
         /// file has to have all of them.
         find(block: long, count: int) -> (sector: long, count: int) is
-            let run = _run(block)
-            let after = block - run.block
-            let left = run.count - after
+            let extent = _extent(block)
+            let after = block - extent.block
+            let left = extent.count - after
 
-            (sector = run.sector + after * long(IN_BLOCK), count = if left < long(count) then int(left) else count fi)
+            (sector = extent.sector + after * long(IN_BLOCK), count = if left < long(count) then int(left) else count fi)
         si
 
         /// Whether the file has all of these sectors.
         has(sector: long, count: int) -> bool =>
-            count > 0 /\ (runs |> any(r => sector >= r.sector /\ sector + long(count) <= r.sector + r.count * long(IN_BLOCK)))
+            count > 0 /\ (extents |> any(r => sector >= r.sector /\ sector + long(count) <= r.sector + r.count * long(IN_BLOCK)))
     si
 
     // Returns the number that `size` bytes make, with the lowest first.
@@ -122,7 +122,7 @@ namespace Fat is
 
         /// Returns where a file in the top directory is, or null if it isn't there. Its name has to be one that needs a
         /// long name, because this doesn't look at the short ones.
-        find(name: string) -> Future[PLACE?] is
+        find(name: string) -> Future[FILE_EXTENTS?] is
             let cluster mut = root
             let long_name = LONG_NAME()
 
@@ -140,7 +140,7 @@ namespace Fat is
                         if bytes[at] == 0ub then
                             return null
                         elif long_name.take(bytes, at, name) then
-                            return await _place(_number(bytes, at + 26, 2) | (_number(bytes, at + 20, 2) << 16), _number(bytes, at + 28, 4))
+                            return await _extents_of(_number(bytes, at + 26, 2) | (_number(bytes, at + 20, 2) << 16), _number(bytes, at + 28, 4))
                         fi
                     od
                 od
@@ -156,14 +156,14 @@ namespace Fat is
         si
 
         // Follows a file's clusters.
-        _place(start: long, length: long) -> Future[PLACE] is
+        _extents_of(start: long, length: long) -> Future[FILE_EXTENTS] is
             if size < IN_BLOCK then
                 throw FAT_EXCEPTION("its allocation units are smaller than 4 KB")
             fi
 
             let blocks = length / long(BLOCK)
             let in_cluster = long(size / IN_BLOCK)
-            let runs = LIST[RUN]()
+            let extents = LIST[EXTENT]()
             let cluster mut = start
             let block mut = 0L
 
@@ -171,12 +171,12 @@ namespace Fat is
                 let sector = _sector(cluster)
                 let count = if blocks - block < in_cluster then blocks - block else in_cluster fi
 
-                if runs.count > 0 /\ (let last = runs[runs.count - 1]; last.sector + last.count * long(IN_BLOCK) == sector) then
-                    let last = runs[runs.count - 1]
+                if extents.count > 0 /\ (let last = extents[extents.count - 1]; last.sector + last.count * long(IN_BLOCK) == sector) then
+                    let last = extents[extents.count - 1]
 
-                    runs[runs.count - 1] = RUN(last.block, last.sector, last.count + count)
+                    extents[extents.count - 1] = EXTENT(last.block, last.sector, last.count + count)
                 else
-                    runs.add(RUN(block, sector, count))
+                    extents.add(EXTENT(block, sector, count))
                 fi
 
                 block = block + count
@@ -187,7 +187,7 @@ namespace Fat is
             od
 
             // In a damaged file system, two blocks could be in the same place.
-            let sorted = runs |> LIST()
+            let sorted = extents |> LIST()
 
             sorted.sort((a, b) => a.sector <> b.sector)
 
@@ -197,7 +197,7 @@ namespace Fat is
                 fi
             od
 
-            return PLACE(runs, blocks)
+            return FILE_EXTENTS(extents, blocks)
         si
     si
 
@@ -337,11 +337,11 @@ namespace Fat is
 
     /// Returns where a file is that is in the top directory of a FAT32 file system on the disk, or null if there isn't
     /// one. Throws a FAT_EXCEPTION if the file is there but can't be used.
-    find(disk: Sectors, name: string) -> Future[PLACE?] is
+    find(disk: Sectors, name: string) -> Future[FILE_EXTENTS?] is
         for start in await _starts(disk) do
             if let files = await _open(disk, start) then
-                if let place = await files.find(name) then
-                    return place
+                if let file = await files.find(name) then
+                    return file
                 fi
             fi
         od

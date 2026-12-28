@@ -71,9 +71,9 @@ towards the process's memory limit. `tests/time-checkpoints` measures how long m
 
 ### dynamic loading
 
-A process can load an executable into its own address space with `Additions.load` (`program/additions.ghul`), and run it. The compiler has
+A process can load an executable into its own address space with `Modules.load` (`program/modules.ghul`), and run it. The compiler has
 to build the two as cells of one session, which is how ghūl's REPL compiles the lines that you type. The program that the process started
-with is the first cell. `build_additions` in `tools.sh` does that. The code that is loaded uses the process's heap, garbage collector, types
+with is the first cell. `build_modules` in `tools.sh` does that. The code that is loaded uses the process's heap, garbage collector, types
 and variables, and those of the code that was loaded before it. An exception can pass from one to the other.
 
 The compiler links each executable at a fixed address of its own. If something is already mapped at that address, the kernel refuses to load
@@ -362,7 +362,7 @@ The shell makes the terminal's port, and gives the program one handle to it as i
 another handle to wait for Ctrl-C.
 
 On a machine without a screen, these programs share the shell's console. The shell keeps what they write until the prompt is there, and shows
-it above the line that you are typing (`shell/beside.ghul`). They can't read what you type, and Ctrl-C doesn't stop them.
+it above the line that you are typing (`shell/background.ghul`). They can't read what you type, and Ctrl-C doesn't stop them.
 
 ## the console on the screen
 

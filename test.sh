@@ -37,7 +37,7 @@
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
 # - image: a program reads the executables in the kernel's image
-# - additions: a program loads others into itself. They share its types, values and exceptions
+# - modules: a program loads others into itself. They share its types, values and exceptions
 # - screen: processes assign the screen to each other and draw on it. A picture of the screen is compared with the right one
 # - shown: the console on the screen. Pictures of the screen are compared with the checksums of ones that were right
 # - windows: a program with ghul-gui's widgets in a window
@@ -198,7 +198,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0 peer= connected= network_card=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services ]]; then
@@ -299,9 +299,9 @@ check() {
                  mapfile -t expected < "$here/tests/resizes/expected" ;;
         pictures) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/pictures"; type="$here/tests/pictures/typed"
                  mapfile -t expected < "$here/tests/pictures/expected" ;;
-        additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
-                 additions="$(printf "$here/tests/additions/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
-                 mapfile -t expected < "$here/tests/additions/expected" ;;
+        modules) file="$here/tests/kernels/modules"; run="$here/tests/modules/program.ghul"
+                 modules="$(printf "$here/tests/modules/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
+                 mapfile -t expected < "$here/tests/modules/expected" ;;
         system)  file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
                  run="$here/tests/system"
                  mapfile -t expected < "$here/tests/system/expected" ;;
@@ -353,7 +353,7 @@ check() {
         return 1
     fi
 
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" SERIAL_PORT="$port_is_used" SCREEN_SIZE="$size" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" MODULES="$modules" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" SERIAL_PORT="$port_is_used" SCREEN_SIZE="$size" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
@@ -508,7 +508,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

@@ -3,7 +3,7 @@ namespace Usb is
     use default
     use Concurrency.Future
 
-    /// Where a device is.
+    /// Where a device is: the ports that lead to it.
     ///
     /// - root: the controller's port that leads to it
     /// - route: the ports of the hubs on the way, with four bits for each. The first hub has the lowest bits
@@ -11,8 +11,8 @@ namespace Usb is
     /// - hub: the slot of the fast hub that translates for the device, because the device is slower than that hub, or
     ///   0 if none does
     /// - hub_port: the port of that hub
-    /// - name: what to call the place in messages
-    struct PLACE(root: int public, route: int public, depth: int public, hub: int public, hub_port: int public, name: string public);
+    /// - name: what to call it in messages
+    struct PORT_PATH(root: int public, route: int public, depth: int public, hub: int public, hub_port: int public, name: string public);
 
     /// Ports that devices can be plugged in to. The first is number 1.
     trait Ports is
@@ -32,7 +32,7 @@ namespace Usb is
         /// Returns where a device at a port is.
         ///
         /// - speed: the device's, from `turn_on`
-        place(port: int, speed: int) -> PLACE;
+        port_path(port: int, speed: int) -> PORT_PATH;
 
         /// Ends what is being done with the ports, because they were unplugged.
         give_up();
@@ -45,17 +45,17 @@ namespace Usb is
         turn_on(port: int) -> Future[int] => controller.turn_on(port)
         clear_changes(port: int) -> Future[bool] => Future.from_result(controller.clear_changes(port))
         give_up() is si
-        place(port: int, speed: int) -> PLACE => PLACE(port, 0, 0, 0, 0, "port {port}")
+        port_path(port: int, speed: int) -> PORT_PATH => PORT_PATH(port, 0, 0, 0, 0, "port {port}")
     si
 
-    /// Lets one piece of work happen at a time.
-    class TURNS is
+    /// Runs one piece of work at a time.
+    class WORK_QUEUE is
         _last: Future[bool]
 
         init() is _last = Future.from_result(true) si
 
-        /// Does `work` after everything that was given to this before.
-        take(work: () -> Future) -> Future is
+        /// Runs `work` after everything that was given to this before.
+        run(work: () -> Future) -> Future is
             let before = _last
             let done = Future[bool]()
 
@@ -97,19 +97,19 @@ namespace Usb is
         IS_LOW_SPEED: int static => 0x200
         IS_HIGH_SPEED: int static => 0x400
 
-        // A place has four bits for a port.
+        // A route has four bits for a port.
         MOST_PORTS: int static => 15
 
         // The hub can only do one thing at a time.
-        _turns: TURNS
+        _work_queue: WORK_QUEUE
 
-        init(..) is _turns = TURNS() si
+        init(..) is _work_queue = WORK_QUEUE() si
 
         // Returns a port's state, with what changed in the high 16 bits.
         _state(port: int) -> Future[int] is
             let result mut = 0
 
-            await _turns.take(() -> Future is
+            await _work_queue.run(() -> Future is
                 await device.ask(FROM_PORT, GET_STATE, 0, port, 4)
                 result = device.pair(0) | (device.pair(2) << 16)
             si)
@@ -117,7 +117,7 @@ namespace Usb is
             return result
         si
 
-        _set(port: int, what: int, feature: int) -> Future => _turns.take(() => device.ask(TO_PORT, what, feature, port, 0))
+        _set(port: int, what: int, feature: int) -> Future => _work_queue.run(() => device.ask(TO_PORT, what, feature, port, 0))
 
         /// Gives the ports power.
         ///
@@ -175,8 +175,8 @@ namespace Usb is
 
         give_up() is device.give_up() si
 
-        place(port: int, speed: int) -> PLACE is
-            let own = device.place
+        port_path(port: int, speed: int) -> PORT_PATH is
+            let own = device.port_path
 
             // A fast hub translates for the slower devices under it, including those under a slower hub.
             let (hub, hub_port) =
@@ -185,7 +185,7 @@ namespace Usb is
                 else (own.hub, own.hub_port)
                 fi
 
-            PLACE(own.root, own.route | (port << (own.depth * 4)), own.depth + 1, hub, hub_port, "{own.name}.{port}")
+            PORT_PATH(own.root, own.route | (port << (own.depth * 4)), own.depth + 1, hub, hub_port, "{own.name}.{port}")
         si
     si
 si

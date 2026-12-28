@@ -200,12 +200,12 @@ si
 /// Returns bytes that are different in each block.
 pattern(count: int) -> LIST[ubyte] => 0..count |> map(i => ubyte((i * 7 + (i >> 12) * 13) & 0xFF)) |> LIST()
 
-read(image: IMAGE, place: Fat.PLACE) -> LIST[ubyte] is
+read(image: IMAGE, file: Fat.FILE_EXTENTS) -> LIST[ubyte] is
     let result = LIST[ubyte]()
     let block mut = 0L
 
-    while block < place.blocks do
-        let (sector, count) = place.find(block, 1000)
+    while block < file.blocks do
+        let (sector, count) = file.find(block, 1000)
 
         result.add_range(image.bytes.get_range(int(sector) * Fat.SECTOR, count * Fat.BLOCK))
         block = block + long(count)
@@ -220,17 +220,17 @@ finds(what: string, maker: MAKER, pieces: int) -> Future is
     maker.add("some other file with a long name.txt", pattern(100), 1)
     maker.add(NAME, bytes, pieces)
 
-    if let place = await Fat.find(maker.image, NAME) then
-        let had = read(maker.image, place)
+    if let file = await Fat.find(maker.image, NAME) then
+        let had = read(maker.image, file)
 
         check("{what}: the right bytes", had.count == bytes.count /\ (0..had.count |> all(i => had[i] == bytes[i])))
-        check("{what}: {place.runs.count} runs", place.runs.count == pieces)
+        check("{what}: {file.extents.count} extents", file.extents.count == pieces)
 
-        for run in place.runs do
-            let end = run.sector + run.count * 8L
+        for extent in file.extents do
+            let end = extent.sector + extent.count * 8L
 
-            check("{what}: has its own sectors", place.has(run.sector, 8) /\ place.has(end - 8L, 8))
-            check("{what}: has others", !place.has(run.sector - 1L, 8) /\ !place.has(end - 7L, 8) /\ !place.has(run.sector, 0))
+            check("{what}: has its own sectors", file.has(extent.sector, 8) /\ file.has(end - 8L, 8))
+            check("{what}: has others", !file.has(extent.sector - 1L, 8) /\ !file.has(end - 7L, 8) /\ !file.has(extent.sector, 0))
         od
     else
         check("{what}: found", false)
@@ -239,9 +239,9 @@ si
 
 fails(what: string, image: IMAGE, expected: string) -> Future is
     try
-        let place = await Fat.find(image, NAME)
+        let file = await Fat.find(image, NAME)
 
-        check("{what}: {if place? then "found it" else "nothing" fi}", expected =~ "" /\ !place?)
+        check("{what}: {if file? then "found it" else "nothing" fi}", expected =~ "" /\ !file?)
     catch e: Fat.FAT_EXCEPTION
         check("{what}: {e.message}", e.message =~ expected)
     yrt
@@ -291,7 +291,7 @@ tests() -> Future is
     await fails("a long name without its file", left_over.image, "")
 si
 
-image_place(image: IMAGE) -> Future[Fat.PLACE] is
+image_file(image: IMAGE) -> Future[Fat.FILE_EXTENTS] is
     return (await Fat.find(image, NAME))!
 si
 
@@ -308,15 +308,15 @@ run(args: string[]) -> Future is
     fi
 
     let image = IMAGE(LIST[ubyte](IO.File.read_all_bytes(args[1])))
-    let place = await image_place(image)
+    let file = await image_file(image)
 
     if args[0] =~ "get" then
-        IO.File.write_all_bytes(args[2], read(image, place).to_array())
+        IO.File.write_all_bytes(args[2], read(image, file).to_array())
     elif args[0] =~ "put" then
         let bytes = IO.File.read_all_bytes(args[2])
 
         for i in 0..bytes.count do
-            let (sector, _) = place.find(long(i / Fat.BLOCK), 1)
+            let (sector, _) = file.find(long(i / Fat.BLOCK), 1)
 
             image.bytes[int(sector) * Fat.SECTOR + i % Fat.BLOCK] = bytes[i]
         od
