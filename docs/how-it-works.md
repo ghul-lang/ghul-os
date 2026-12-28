@@ -177,19 +177,43 @@ checksum, so if the disk returns corrupt data, the process gets an error. [files
 ## the network
 
 The network service (`services/network`) is the driver for a network card. It can use a virtio card, which QEMU and other virtual machines
-provide, or an Intel 82576 or I211. It has only been tested in QEMU, which doesn't have an I211. It isn't part of the system yet: only the tests
-start it. The kernel assigns the card to it, and gives it the computer's address as an argument.
+provide, or an Intel 82576 or I211. It has only been tested in QEMU, which doesn't have an I211. If the machine has one of those cards, and the
+kernel's image has the service, the first process starts it.
+
+The file `network` on the disk has the computer's address, the router's, and the proxy's, such as `10.0.2.15/24 10.0.2.2 10.0.2.2:4680`. The first
+process also uses those addresses if the file isn't there, because they are the ones for QEMU's own network.
 
 A process that has a handle for the service can open UDP ports, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its ports.
 
 The service keeps datagrams until they are received: up to 64 for each port, and 4 MB for all the ports together. It drops any others that arrive. When the ports
 have 4 MB, each of them can still keep one datagram, so a process that doesn't receive its datagrams can't stop the others. When it keeps 4 MB, the service uses about
-15 MB of memory. Start it with a limit of 32 MB, and reserve all of it.
+15 MB of memory. Its limit is 64 MB, and the first process reserves all of it.
 
 `network/` has the protocols: ARP, IPv4 and UDP. This code doesn't use the kernel, so `network/tests` can test it on Linux. It uses the card
 through the trait `Card`, which each driver implements. The service ignores packets that are too short, have a wrong checksum, or are split
 into fragments.
+
+### requests through a proxy
+
+The network service has a second port, `proxy`. A process with a handle for it can send requests to services through
+[the proxy](../proxy/README.md), but can't use the network for anything else (`services/network/proxy.ghul`). The first process gives the handle to the
+shell. The shell gives it to the process that runs the lines you type, and to the text editor.
+
+A request has the name of a service and up to 4 MB, and the reply arrives in parts. UDP can lose datagrams, repeat them, or deliver them in another order, so
+`requests/` has a small protocol on top of it:
+
+- **ghul-os asks, and the proxy only answers.** Each request has one question on its way at a time. If the answer doesn't arrive, ghul-os asks again after 100
+  ms, and then less often, up to once a second. If the proxy is silent for 10 seconds, the request fails.
+- **Every part has a number,** for the request and for the reply. An answer has the number of its question, so ghul-os can ignore an answer that is late.
+- **The proxy passes a request on at most once,** because a request can cost money. The proxy chooses a random number when it starts, and every packet
+  has it. If the proxy was restarted after it received a whole request, the request fails, and the process decides whether to send it again.
+- **A process that reads slowly only delays its own reply.** The network service keeps 32 parts for it, and the proxy keeps up to 1 MB more before it stops reading from the
+  service.
+- **If a process cancels a request or exits,** the proxy closes its connection to the service. The proxy also does that if it doesn't get a question about
+  the request for 30 seconds.
+
+This code doesn't use the kernel either. `requests/tests` runs both sides on Linux, with a pretend network that loses, repeats and delays packets.
 
 ## booting
 

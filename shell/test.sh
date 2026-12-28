@@ -13,9 +13,10 @@ mkdir -p "$out"
 # Start the proxy on this computer. The disk has a file that says where it is.
 proxy="$("$root/proxy/start.sh" "$out")" || { tail -5 "$out/proxy.log"; exit 1; }
 trap 'kill "$proxy"' EXIT
-cp "$out/network.txt" "$out/network"
+mkdir -p "$out/for-disk"
+cp "$out/network.txt" "$out/for-disk/network"
 
-"$here/system.sh" "$out/disk.img" "$out/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
+"$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
 
 OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files network" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
