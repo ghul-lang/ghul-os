@@ -1,0 +1,46 @@
+// Which analyser to stop, or to give to another project. This doesn't use processes or files, so its tests run on Linux.
+namespace Analysers is
+    use Collections.LIST
+
+    /// What is known about an analyser when one has to be chosen.
+    ///
+    /// - number: analysers that started later have higher numbers
+    /// - used: when a client last used it, in milliseconds, or null if it doesn't have a project
+    /// - is_pinned: whether its project is open in an editor
+    /// - is_busy: whether it has a request
+    struct USE(number: int public, used: long? public, is_pinned: bool public, is_busy: bool public);
+
+    /// Returns the analyser to give to another project, or null if none can be taken now.
+    ///
+    /// - now: the time in milliseconds
+    /// - quiet: how long ago a client has to have used an analyser before another project can take it
+    /// - may_take_pinned: whether a pinned one can be taken
+    to_take(uses: Collections.Iterable[USE], now: long, quiet: long, may_take_pinned: bool) -> USE? =>
+        _first(uses |> Ghul.Pipes.filter(u => !u.is_busy /\ (may_take_pinned \/ !u.is_pinned) /\ _unused_for(u, now) >= quiet))
+
+    /// Returns the analyser to stop when a program needs its memory, or null if there aren't any.
+    to_stop(uses: Collections.Iterable[USE]) -> USE? =>
+        _first(uses |> Ghul.Pipes.filter(u => !u.is_busy)) ?? _first(uses)
+
+    // Returns how long ago a client used an analyser. One without a project was never used.
+    _unused_for(use_: USE, now: long) -> long => if let used = use_.used then now - used else long.max_value fi
+
+    // Returns the first to go: not pinned before pinned, never used before used, the longest unused, and then the oldest.
+    _first(uses: Collections.Iterable[USE]) -> USE? is
+        let result: USE? mut = null
+
+        for u in uses do
+            if !result? \/ _goes_before(u, result) then
+                result = u
+            fi
+        od
+
+        result
+    si
+
+    _goes_before(left: USE, right: USE) -> bool =>
+        if left.is_pinned != right.is_pinned then right.is_pinned
+        elif (left.used ?? -1L) != (right.used ?? -1L) then (left.used ?? -1L) < (right.used ?? -1L)
+        else left.number < right.number
+        fi
+si

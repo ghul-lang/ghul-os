@@ -1,3 +1,4 @@
+// The compiler processes that answer questions about source without running it.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
@@ -5,65 +6,16 @@ namespace Shell is
     use Ghul.Result
     use Text.Encoding
 
-    /// The files that a question is about. Make a new one when the text of a file changes.
-    class QUESTION_FILES(files: Collections.List[(path: string, source: string)] public) is
-        /// Whether the compiler stopped while it worked on these. It isn't asked about them again.
-        has_failed: bool public
-
-        /// Whether other files have the same paths and texts.
-        is_same(other: QUESTION_FILES) -> bool =>
-            files.count == other.files.count /\
-            files |> Ghul.Pipes.all(f => other.files |> Ghul.Pipes.any(o => o.path =~ f.path /\ o.source =~ f.source))
-
-        /// Returns the files, and an empty text for each other file that the compiler has.
-        ///
-        /// - given: the files that the compiler has, or null
-        in_place_of(given: QUESTION_FILES?) -> LIST[(path: string, source: string)] is
-            let result = LIST[(path: string, source: string)](files)
-
-            if given? then
-                for old in given.files do
-                    if !(files |> Ghul.Pipes.any(f => f.path =~ old.path)) then
-                        result.add((path = old.path, source = ""))
-                    fi
-                od
-            fi
-
-            result
-        si
-    si
-
-    /// Answers questions about text without running it.
-    trait Analyser is
-        /// Whether the shell is waiting for an answer.
-        is_asked: bool;
-
-        /// Gives up the question that the shell is waiting for. Its answer is null.
-        stop();
-
-        /// Returns why it couldn't answer the last question. Later calls return null, so that this is only shown once.
-        take_problem() -> string?;
-
-        /// Asks a question about some files. Returns the reply, or null if there isn't one. It has the kind "error" if the
-        /// compiler couldn't answer.
-        ///
-        /// - files: what the question is about. The compiler doesn't have any other files, except the libraries
-        /// - request: a request in the compiler's format, or null to only check the files
-        /// - kind: the kind of reply to wait for
-        ask(files: QUESTION_FILES, request: string?, kind: string) -> Future[string?];
-    si
-
-    /// A second compiler, which stays running and answers questions about text without running it. For instance, it
-    /// lists the names that you can type at a place, or says what a name is. It starts at the first question.
-    ///
-    /// Each shell and each text editor has different files, and take turns to ask.
+    /// A compiler that stays running and answers questions about source without running it. For instance, it lists the names that you can
+    /// type at a place, or says what a name is.
     ///
     /// - directory: the directory with the compiler and the libraries. The compiler can't use anything outside it
-    class ANALYSER(starter: Starter, directory: string): Analyser is
+    /// - is_for_cells: whether each file is a cell of a session. Otherwise the files are those of one program
+    class ANALYSER_PROCESS(starter: Starter, directory: string, is_for_cells: bool): Analysers.Worker is
         // The argument that names the file with the compiler's arguments for the libraries.
         ARGUMENTS: string static => "@library-arguments"
 
-        // The path that the compiler uses for the text. It is different from the path of any cell.
+        // The path that the compiler uses for the text at a prompt. It is different from the path of any cell.
         NAME: string static => "input"
         PATH: string static => "input.ghul"
 
@@ -71,9 +23,6 @@ namespace Shell is
 
         _feed: FEED
         _process: Running?
-
-        // Completes when everything about a compiler that has ended is cleared.
-        _ending: Future?
 
         // What has arrived so far of the line that the compiler is writing.
         _bytes: LIST[ubyte]
@@ -87,96 +36,73 @@ namespace Shell is
         _answer: Future[string?]?
         _kind: string
 
-        // Held by the question that the compiler is working on.
-        _turn: Concurrency.Mutex
-
-        // The files that the compiler has now.
-        _given: QUESTION_FILES?
-
-        // Why it can't answer, until `take_problem` returns it.
-        _problem: string?
-
-        // Whether the compiler couldn't be started, or exited unexpectedly, since the last question began. This stays false if
-        // it exited because other programs were using the memory.
-        _has_failed: bool
-
-        // Whether `stop` ended the compiler. If so, the next question starts it again.
+        // Completes when the process has ended.
+        _ending: Future?
         _is_stopping: bool
+
+        stopped: Analysers.STOPPED?
 
         init(..) is
             _feed = FEED((text: ubyte[]) is _wrote(text) si)
             _bytes = LIST[ubyte]()
             _kind = ""
             _said = ""
-            _turn = Concurrency.Mutex()
         si
 
-        _start() -> Future is
+        is_running: bool => _process?
+
+        start() -> Future[string?] is
+            let arguments = LIST[string](["--analyse", ARGUMENTS, "--analysis-idle-timeout", "0"])
+
+            arguments.add_range(if is_for_cells then ["--cell-link", "0"] else ["--submission", NAME] fi)
+
             let result = await starter.begin(
-                "{directory}/compiler", ["--analyse", ARGUMENTS, "--submission", NAME, "--analysis-idle-timeout", "0"],
+                "{directory}/compiler", arguments,
                 USES(directory, false, MEMORY, 0w, _feed.service), [])
 
             if let failed: Result.ERROR[Running, Processes.Refusal] = result then
-                _has_failed = true
-                _give_up(failed.error.why)
-                return
+                return "the compiler {failed.error.why}"
             fi
 
-            _is_stopping = false
-            _said = ""
             _process = result!
             _ending = _watch(result!)
-        si
 
-        _give_up(why: string) is
-            _problem = "completion and types aren't available: the compiler for them {why}"
-        si
+            if _is_stopping then
+                await stop()
+                return "the compiler was stopped"
+            fi
 
-        take_problem() -> string? is
-            let result = _problem
-
-            _problem = null
-            result
+            return null
         si
 
         _watch(process: Running) -> Future is
             let exit_status = await process.wait()
 
             _process = null
-            _given = null
-            _bytes.clear()
             _feed.clear()
 
             if !_is_stopping then
                 let is_short = if let e: Processes.ExitStatus.EXITED = exit_status then e.status == Memory.SHORT else false fi
 
-                _has_failed = !is_short
-
-                _give_up(case exit_status
+                stopped = Analysers.STOPPED(
+                    case exit_status
                     when e: Processes.ExitStatus.EXITED /\ is_short then "ran out of memory, because other programs are using it"
                     when e: Processes.ExitStatus.EXITED then "exited with status {e.status}, after it said: {_said}"
                     when s: Processes.ExitStatus.TERMINATED then "was terminated"
-                    esac)
+                    esac, is_short)
             fi
 
             _finish(null)
         si
 
-        /// Stops the compiler. The next question starts it again.
-        stop() is
+        stop() -> Future is
             _is_stopping = true
-            _process?.terminate()
-        si
 
-        /// Stops the compiler, and waits until its memory is free.
-        close() -> Future is
             if let ending = _ending /\ _process? then
-                stop()
+                _process.terminate()
                 await ending
             fi
         si
-
-        is_asked: bool => _answer?
 
         _finish(reply: string?) is
             if let answer = _answer then
@@ -210,47 +136,7 @@ namespace Shell is
             od
         si
 
-        /// Whether the compiler is running, or there is enough memory to start it.
-        can_run: bool => _process? \/ OWN_STARTER.left >= MEMORY
-
-        /// Asks a question, as `Analyser` says. If the compiler stopped by itself, `files.has_failed` is true, and the next question
-        /// about other files starts it again. If other programs were using the memory that it needed, the next question about the
-        /// same files can start it again too.
-        ask(files: QUESTION_FILES, request: string?, kind: string) -> Future[string?] is
-            await _turn.acquire()
-
-            try
-                if files.has_failed then
-                    return null
-                fi
-
-                _has_failed = false
-                _problem = null
-
-                if _given != files then
-                    let checked = await _ask(ANALYSIS_REQUESTS.edit(files.in_place_of(_given)), "diagnostics")
-
-                    if checked? then
-                        _given = files
-                    fi
-
-                    if !checked? \/ !request? then
-                        return checked
-                    fi
-                fi
-
-                return if request? then await _ask(request, kind) else null fi
-            finally
-                files.has_failed = files.has_failed \/ _has_failed
-                _turn.release()
-            yrt
-        si
-
-        _ask(request: string, kind: string) -> Future[string?] is
-            if !_process? then
-                await _start()
-            fi
-
+        ask(request: string, kind: string) -> Future[string?] is
             if !_process? then
                 return null
             fi

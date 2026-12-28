@@ -50,6 +50,10 @@ namespace Shell is
         /// More services for the tools that change a file, with their names.
         for_editors: (name: string, service: SERVICE)[] public
 
+        /// Makes the service "analyser" for a tool that changes a file, or is null if there isn't one. Its argument is the directory that
+        /// the tool can use.
+        analyser_for: ((string) -> SERVICE)? public
+
         /// More services for the lines that you type, with their names. The programs that you start don't get these.
         for_lines: (name: string, service: SERVICE)[] public
 
@@ -78,12 +82,23 @@ namespace Shell is
 
         _is_editor(call: CALL) -> bool => EDITORS |> Ghul.Pipes.any(name => name =~ call.name)
 
-        /// The services for a tool that changes a file, besides the console and the files.
-        editor_services: LIST[(name: string, service: SERVICE)] is
-            let result = LIST[(name: string, service: SERVICE)](others)
+        /// Starts a tool that changes a file.
+        begin_editor(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[Result[Running, Processes.Refusal]] is
+            let services = LIST[(name: string, service: SERVICE)](others)
+            let analyser = if let make = analyser_for then make(uses.directory) else null fi
 
-            result.add_range(for_editors)
-            result
+            services.add_range(for_editors)
+
+            if analyser? then
+                services.add((name = "analyser", service = analyser))
+            fi
+
+            let result = await starter.begin(path, arguments, uses, services)
+
+            // Only the tool has this now, so its files are closed when it ends.
+            analyser?.close()
+
+            return result
         si
 
         /// Returns the arguments for a tool, and what it can use. A tool that changes a file can only use the
@@ -114,9 +129,10 @@ namespace Shell is
         run(call: CALL) -> Future is
             let (arguments, uses) = given(call)
 
-            let more: Collections.Iterable[(name: string, service: SERVICE)] = if _is_editor(call) then editor_services else others fi
+            let path = path_of_tool(call.name)
+            let begun = if _is_editor(call) then await begin_editor(path, arguments, uses) else await starter.begin(path, arguments, uses, others) fi
 
-            if let problem = await run_program(path_of_tool(call.name), arguments, uses, more) then
+            if let problem = await _finish(begun) then
                 IO.Std.write_line("{call.name} {problem}")
             fi
         si
@@ -136,10 +152,14 @@ namespace Shell is
         run_program(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[string?] is
-            return case await starter.begin(path, arguments, uses, more)
+            return await _finish(await starter.begin(path, arguments, uses, more))
+        si
+
+        // Waits for a program that was started to end. Returns what went wrong, or null.
+        _finish(begun: Result[Running, Processes.Refusal]) -> Future[string?] is
+            return case begun
             when failed: Result.ERROR[Running, Processes.Refusal] then failed.error.why
-            when ok: Result.OK[Running, Processes.Refusal] then
-                await _wait(ok.value)
+            when ok: Result.OK[Running, Processes.Refusal] then await _wait(ok.value)
             esac
         si
 

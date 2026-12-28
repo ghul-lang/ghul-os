@@ -1,0 +1,432 @@
+// Which analyser each project gets, and what the clients of a project are told, on Linux. The analysers and the disk are simulated.
+use default
+use Analysers
+use Concurrency.Future
+use Ghul.Repl.ANALYSIS_MESSAGES
+use Ghul.Result
+
+let failed mut = 0
+
+check(name: string, is_right: bool) is
+    if !is_right then
+        write_line("failed: {name}")
+        failed = failed + 1
+    fi
+si
+
+/// The time, which only passes when a test says so, or when something sleeps.
+class CLOCK is
+    now: long public
+    init() is si
+si
+
+/// An analyser that finds an error in each file for every `undefined_...` name that no file it has declares with `declares ...`.
+class FAKE: Worker is
+    files: MAP[string, string]
+    requests: LIST[string]
+    is_for_cells: bool public
+    is_running: bool public
+    stopped: STOPPED? public
+
+    /// If this isn't null, the next request makes it stop with this reason.
+    stops: STOPPED? public
+
+    /// If this isn't null, requests wait for it.
+    gate: Future[int]? public
+
+    init() is
+        files = MAP[string, string]()
+        requests = LIST[string]()
+    si
+
+    start() -> Future[string?] is
+        is_running = true
+        return null
+    si
+
+    stop() -> Future is
+        is_running = false
+
+        if let waits = gate then
+            gate = null
+            waits.set_result(0)
+        fi
+    si
+
+    ask(request: string, kind: string) -> Future[string?] is
+        requests.add(request)
+
+        if let waits = gate then
+            await waits
+        fi
+
+        if stops? then
+            stopped = stops
+            is_running = false
+        fi
+
+        if !is_running then
+            return null
+        elif kind !~ "diagnostics" then
+            return "{{\"kind\":\"{kind}\"}}"
+        fi
+
+        let value = ANALYSIS_MESSAGES.parse(request)!
+        let edited = ANALYSIS_MESSAGES.items(value, "files")
+
+        for f in edited do
+            files[ANALYSIS_MESSAGES.text(f, "path")!] = ANALYSIS_MESSAGES.text(f, "source")!
+        od
+
+        let is_compile = ANALYSIS_MESSAGES.kind_of(request)! =~ "compile"
+        let checked = if is_compile then files.keys |> LIST() else edited |> map(f => ANALYSIS_MESSAGES.text(f, "path")!) |> LIST() fi
+        let declared = files.values |> flat_map(_after("declares ", *)) |> SET[string]()
+
+        let problems = [
+            "{{\"path\":\"{path}\",\"start_line\":1,\"start_column\":1,\"end_line\":1,\"end_column\":2,\"severity\":1,\"message\":\"{name}\"}}"
+            for path in checked for name in _after("uses ", files[path]) ++ _clashes(path) if !declared.contains(name)
+        ]
+
+        return "{{\"kind\":\"diagnostics\",\"diagnostics\":[{problems |> join(",")}],\"checked_paths\":[{checked |> map(p => "\"{p}\"") |> join(",")}],\"compile_needed\":{!is_compile}}}"
+    si
+
+    // A file that is only the word `clashes` causes an error in the others.
+    _clashes(path: string) -> string{} => files |> filter(f => f.key !~ path /\ f.value =~ "clashes") |> map(f => f.key)
+
+    _after(word: string, text: string) -> string{} static => text.split(['\n']) |> filter(l => l.starts_with(word)) |> map(l => l.substring(word.length))
+
+    /// The files that aren't empty.
+    has: string => files |> filter(f => f.value.length > 0) |> map(f => f.key) |> sort() |> join(" ")
+si
+
+class DISK: Sources is
+    files: MAP[string, string]
+    init() is files = MAP[string, string]() si
+
+    read(path: string, max_length: int) -> Future[string?] is
+        return if files.contains_key(path) then files[path] else null fi
+    si
+
+    exists(path: string) -> Future[bool] => Future.from_result(files.contains_key(path))
+
+    list(path: string) -> Future[Collections.List[(name: string, is_directory: bool)]] is
+        let start = if path.length == 0 then "" else "{path}/" fi
+        let names = files.keys |> filter(k => k.starts_with(start)) |> map(k => k.substring(start.length)) |> LIST()
+        let result = LIST[(name: string, is_directory: bool)]()
+
+        for name in names do
+            let end = name.index_of('/')
+            let entry = if end < 0 then (name = name, is_directory = false) else (name = name.substring(0, end), is_directory = true) fi
+
+            if !(result |> any(r => r.name =~ entry.name)) then
+                result.add(entry)
+            fi
+        od
+
+        return result
+    si
+si
+
+/// A pool with simulated analysers, and its projects.
+class SYSTEM(max_count: int, keeps_spare: bool) is
+    clock: CLOCK
+    disk: DISK
+    workers: LIST[FAKE]
+    pool: POOL
+    projects: PROJECTS
+    has_room: bool public
+
+    init(..) is
+        clock = CLOCK()
+        disk = DISK()
+        workers = LIST[FAKE]()
+        has_room = true
+        clock.now = 100_000L
+
+        pool = POOL((is_for_cells: bool) -> Worker is
+            let made = FAKE()
+
+            made.is_for_cells = is_for_cells
+            workers.add(made)
+
+            return made
+        si, max_count, () => has_room, () is
+            // Each look at the clock takes a while, so that waiting ends.
+            clock.now = clock.now + 100L
+            return clock.now
+        si, keeps_spare)
+
+        projects = PROJECTS(disk, pool)
+    si
+
+    editor(number: word, directory: string) is projects.add(CLIENT(number, directory, true)) si
+    agent(number: word, directory: string) is projects.add(CLIENT(number, directory, false)) si
+    session(number: word) is projects.add(CLIENT(number, null, true)) si
+
+    ask(number: word, request: string) -> string => projects.answer(number, request).result
+    edit(number: word, path: string, text: string) -> string => ask(number, ANALYSIS_MESSAGES.edit([(path = path, source = text)]))
+    hover(number: word, path: string) -> string => ask(number, ANALYSIS_MESSAGES.hover(path, 1, 1))
+    pass(milliseconds: long) is clock.now = clock.now + milliseconds si
+si
+
+kind(reply: string) -> string => ANALYSIS_MESSAGES.kind_of(reply) ?? "none"
+why(reply: string) -> string => ANALYSIS_MESSAGES.text(ANALYSIS_MESSAGES.parse(reply)!, "message") ?? ""
+errors(reply: string) -> string => ANALYSIS_MESSAGES.check(reply).problems |> map(p => "{p.path}:{p.message}") |> sort() |> join(" ")
+at(kind: string, path: string) -> string => Json.write(ANALYSIS_MESSAGES.position(kind, path, 0, 0))
+
+// The choice.
+chosen(uses: USE[], may_take_pinned: bool) -> int => to_take(uses, 100_000L, 2_000L, may_take_pinned)?.number ?? 0
+
+check("the one that was used longest ago is taken", chosen([USE(1, 50_000L, false, false), USE(2, 40_000L, false, false)], true) == 2)
+check("one that was never used is taken first", chosen([USE(1, 1L, false, false), USE(2, null, false, false)], true) == 2)
+check("of two that were used at the same time, the older one is taken", chosen([USE(2, 5L, false, false), USE(1, 5L, false, false)], true) == 1)
+check("a pinned one is taken last", chosen([USE(1, 1L, true, false), USE(2, 90_000L, false, false)], true) == 2)
+check("the pinned one that was used longest ago is taken", chosen([USE(1, 20L, true, false), USE(2, 10L, true, false)], true) == 2)
+check("a pinned one isn't taken for the agent", chosen([USE(1, 1L, true, false)], false) == 0)
+check("one that is in use isn't taken", chosen([USE(1, 99_000L, false, false), USE(2, 1L, false, true)], true) == 0)
+check("a busy one is only stopped last", to_stop([USE(1, 1L, false, true), USE(2, 90_000L, true, false)])!.number == 2)
+check("a busy one is stopped if it is the only one", to_stop([USE(1, 1L, false, true)])!.number == 1)
+
+two_projects() is
+    let s = SYSTEM(2, false)
+
+    s.editor(1w, "a")
+    s.editor(2w, "b")
+    s.disk.files["a/other.ghul"] = "declares x"
+    check("the pool reads the other files", errors(s.edit(1w, "/one.ghul", "uses x")) =~ "")
+    check("another project doesn't have them", errors(s.edit(2w, "/two.ghul", "uses x")) =~ "/two.ghul:x")
+    check("each project has an analyser", s.workers.count == 2 /\ s.workers[0].has =~ "a/one.ghul a/other.ghul" /\ s.workers[1].has =~ "b/two.ghul")
+
+    let count = s.workers[0].requests.count
+
+    s.edit(1w, "/one.ghul", "uses y")
+    check("only the file that changed is sent", s.workers[0].requests.count == count + 1 /\ !s.workers[0].requests[count].contains("other.ghul"))
+    check("a question has the compiler's path", kind(s.hover(1w, "/one.ghul")) =~ "hover" /\ s.workers[0].requests[count + 1].contains("\"a/one.ghul\""))
+    check("a path can't lead out of the directory", kind(s.hover(1w, "/../b/two.ghul")) =~ "error" /\ kind(s.edit(1w, "../b/two.ghul", "")) =~ "error")
+si
+
+taking() is
+    let s = SYSTEM(1, false)
+
+    s.editor(1w, "a")
+    s.editor(2w, "b")
+    s.edit(1w, "/one.ghul", "one")
+    s.pass(3_000L)
+    check("a second project gets the only analyser", kind(s.edit(2w, "/two.ghul", "two")) =~ "diagnostics" /\ s.workers.count == 1)
+    check("it doesn't have the files of the first any more", s.workers[0].has =~ "b/two.ghul")
+    s.pass(3_000L)
+    check("the first gets it back with its text", kind(s.hover(1w, "/one.ghul")) =~ "hover" /\ s.workers[0].has =~ "a/one.ghul")
+
+    // An editor that asks again by itself waits longer than a user's action.
+    let t = SYSTEM(1, false)
+
+    t.editor(1w, "a")
+    t.editor(2w, "b")
+    t.edit(1w, "/one.ghul", "one")
+    t.workers[0].gate = Future[int]()
+
+    let slow = t.projects.answer(1w, ANALYSIS_MESSAGES.hover("/one.ghul", 1, 1))
+    let refused = t.edit(2w, "/two.ghul", "two")
+
+    check("an analyser that is working isn't taken", kind(refused) =~ "unavailable" /\ why(refused) =~ "other projects are using the memory")
+
+    let gate = t.workers[0].gate!
+
+    t.workers[0].gate = null
+    gate.set_result(0)
+    check("its request ends", kind(slow.result) =~ "hover")
+    t.hover(1w, "/one.ghul")
+    t.pass(5_000L)
+    check("asking again by itself doesn't take it soon", kind(t.edit(2w, "/two.ghul", "two")) =~ "unavailable")
+    check("a change does", kind(t.edit(2w, "/two.ghul", "two!")) =~ "diagnostics")
+    t.hover(2w, "/two.ghul")
+    t.pass(25_000L)
+
+    t.agent(3w, "c")
+    check("the agent doesn't take the analyser of an open editor", kind(t.ask(3w, at("changed", "/x.ghul"))) =~ "unavailable")
+    t.projects.remove(2w).wait()
+    check("it takes it when the editor has gone", kind(t.ask(3w, at("changed", "/x.ghul"))) =~ "diagnostics")
+si
+
+memory() is
+    let s = SYSTEM(4, false)
+
+    s.has_room = false
+    s.editor(1w, "a")
+    check("without memory, it says so", why(s.edit(1w, "/one.ghul", "one")) =~ "there isn't enough memory to check this file")
+    s.has_room = true
+    check("asking again starts one when there is memory", kind(s.edit(1w, "/one.ghul", "one")) =~ "diagnostics")
+    s.editor(2w, "b")
+    s.edit(2w, "/two.ghul", "two")
+    check("there are two", s.pool.count == 2)
+    check("the one that was used longest ago is stopped", s.pool.free_one().result /\ !s.workers[0].is_running /\ s.workers[1].is_running)
+    check("it comes back at the next request", kind(s.hover(1w, "/one.ghul")) =~ "hover" /\ s.workers.count == 3 /\ s.workers[2].has =~ "a/one.ghul")
+    check("all can be stopped", s.pool.free_one().result /\ s.pool.free_one().result /\ !s.pool.free_one().result)
+
+    s.edit(1w, "/one.ghul", "bad")
+    s.workers[3].stops = STOPPED("exited with status 9", false)
+    check("the reason is given when one stops by itself", why(s.edit(1w, "/one.ghul", "worse")) =~ "the compiler exited with status 9")
+    check("the same text isn't checked again", why(s.edit(1w, "/one.ghul", "worse")) =~ "the compiler stopped while it checked this file" /\ s.workers.count == 4)
+    check("other text is", kind(s.edit(1w, "/one.ghul", "better")) =~ "diagnostics" /\ s.workers.count == 5)
+    s.workers[4].stops = STOPPED("ran out of memory", true)
+    s.edit(1w, "/one.ghul", "big")
+    check("the same text is checked again if others used the memory", kind(s.edit(1w, "/one.ghul", "big")) =~ "diagnostics")
+
+    let spare = SYSTEM(2, true)
+
+    spare.pool.prepare().wait()
+    check("one of each kind is ready before the first request", spare.workers.count == 2 /\ spare.workers[0].is_for_cells /\ !spare.workers[1].is_for_cells)
+    spare.session(1w)
+    spare.edit(1w, "input", "x")
+    check("no more than the maximum are started", spare.workers.count == 2 /\ spare.workers[0].has =~ "input")
+
+    let more = SYSTEM(4, true)
+
+    more.pool.prepare().wait()
+    more.editor(1w, "a")
+    more.edit(1w, "/one.ghul", "one")
+    check("another one of that kind is then started", more.workers.count == 3 /\ more.workers[1].has =~ "a/one.ghul" /\ !more.workers[2].is_for_cells)
+si
+
+// A shell and an editor need different kinds of analyser.
+kinds() is
+    let s = SYSTEM(1, false)
+
+    s.editor(1w, "a")
+    s.session(2w)
+    s.edit(1w, "/one.ghul", "one")
+    s.pass(3_000L)
+    check("a shell gets a new analyser in place of an editor's", kind(s.edit(2w, "input", "x")) =~ "diagnostics" /\ s.workers.count == 2)
+    check("the editor's has stopped", !s.workers[0].is_running /\ s.workers[1].is_for_cells /\ s.workers[1].has =~ "input" /\ s.pool.count == 1)
+    s.pass(3_000L)
+    check("the editor gets one again", kind(s.edit(1w, "/one.ghul", "two")) =~ "diagnostics" /\ s.workers.count == 3 /\ !s.workers[2].is_for_cells)
+
+    let two = SYSTEM(2, false)
+
+    two.agent(1w, "a")
+    two.session(2w)
+    two.session(3w)
+    two.edit(2w, "input", "x")
+    two.pass(3_000L)
+    two.edit(1w, "/one.ghul", "one")
+    two.pass(30_000L)
+    two.edit(3w, "input", "y")
+    check("a shell takes another shell's analyser first", two.workers.count == 2 /\ two.workers[0].files["input"] =~ "y")
+si
+
+open_files() is
+    let s = SYSTEM(2, false)
+
+    s.disk.files["p/ghul-project.json"] = "{{}}"
+    s.disk.files["p/one.ghul"] = "old"
+    s.disk.files["p/sub/two.ghul"] = "uses x"
+    s.disk.files["p/.hidden/three.ghul"] = "three"
+    s.disk.files["p/apart/ghul-project.json"] = "{{}}"
+    s.disk.files["p/apart/four.ghul"] = "four"
+    s.editor(1w, "p")
+    s.edit(1w, "/one.ghul", "uses z")
+    check("a project has the files below its manifest", s.workers[0].has =~ "p/one.ghul p/sub/two.ghul")
+
+    s.editor(2w, "p/sub")
+    s.edit(2w, "/two.ghul", "uses x\nuses y")
+    check("a file below has the same project", s.workers.count == 1)
+    check("an editor's report names files outside its directory", errors(s.ask(2w, ANALYSIS_MESSAGES.compile())) =~ "../one.ghul:z /two.ghul:x /two.ghul:y")
+    check("the other editor gets that report", errors(s.ask(1w, "{{\"kind\":\"news\"}}")) =~ "/one.ghul:z /sub/two.ghul:x /sub/two.ghul:y")
+
+    let waiting = s.projects.answer(1w, "{{\"kind\":\"news\"}}")
+
+    check("it then waits for more", !waiting.is_completed)
+
+    s.agent(3w, "p")
+    check("the text of an open file is the editor's", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_unsaved\":true}}")
+    s.disk.files["p/one.ghul"] = "uses z"
+    check("a file that is saved says so", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_unsaved\":false}}")
+    check("there can be no file", s.ask(3w, at("source", "/none.ghul")) =~ "{{\"kind\":\"source\",\"is_unsaved\":false}}")
+    s.disk.files["p/new.ghul"] = "declares x"
+    s.ask(3w, at("changed", "/new.ghul"))
+    check("the editor gets the report about a change on the disk", kind(waiting.result) =~ "diagnostics")
+    check("the change counts", errors(s.ask(3w, ANALYSIS_MESSAGES.compile())) =~ "/one.ghul:z /sub/two.ghul:y")
+
+    s.editor(4w, "p")
+    check("a file can be open in only one editor", why(s.edit(4w, "/one.ghul", "mine")) =~ "the file is open in another editor")
+    s.projects.remove(1w).wait()
+    s.disk.files["p/one.ghul"] = "saved"
+    check("then the next one can have it", kind(s.edit(4w, "/one.ghul", "mine")) =~ "diagnostics")
+    s.projects.remove(4w).wait()
+    s.ask(3w, ANALYSIS_MESSAGES.compile())
+    check("the text on the disk counts when it is closed", s.workers[0].files["p/one.ghul"] =~ "saved")
+    s.disk.files.remove("p/new.ghul")
+    s.ask(3w, at("changed", "/new.ghul"))
+    check("a file can be removed", errors(s.ask(3w, ANALYSIS_MESSAGES.compile())) =~ "/sub/two.ghul:x /sub/two.ghul:y")
+si
+
+guesses() is
+    let s = SYSTEM(2, false)
+
+    s.disk.files["saved/other.ghul"] = "other"
+    s.disk.files["saved/part.ghul"] = "declares x"
+    s.editor(1w, "saved")
+    check("files in a directory belong together", errors(s.edit(1w, "/one.ghul", "uses x")) =~ "" /\ s.workers[0].has =~ "saved/one.ghul saved/other.ghul saved/part.ghul")
+    s.projects.remove(1w).wait()
+
+    s.editor(2w, "saved")
+    s.edit(2w, "/one.ghul", "uses q")
+    check("they still do if the errors are the same", s.workers[0].has =~ "saved/one.ghul saved/other.ghul saved/part.ghul")
+    s.projects.remove(2w).wait()
+
+    s.disk.files["saved/other.ghul"] = "clashes"
+    s.editor(3w, "saved")
+    check("a file with fewer errors by itself is a program of its own", errors(s.edit(3w, "/one.ghul", "uses q")) =~ "/one.ghul:q")
+    check("only that file is checked then", s.workers.count == 1 /\ s.workers[0].has =~ "saved/one.ghul")
+
+    s.disk.files["saved/ghul-project.json"] = "{{}}"
+    s.editor(4w, "saved")
+    s.edit(4w, "/part.ghul", "part")
+    check("with a manifest, they always belong together", s.workers[1].has =~ "saved/other.ghul saved/part.ghul")
+si
+
+sessions() is
+    let s = SYSTEM(2, false)
+
+    s.session(1w)
+    s.session(2w)
+    s.edit(1w, "one", "1")
+    s.edit(2w, "one", "2")
+    check("each shell has its own files", s.workers[0].files["one"] =~ "1" /\ s.workers[1].files["one"] =~ "2")
+    s.edit(1w, "two", "2")
+    check("a changed cell is sent with the others", s.workers[0].requests[s.workers[0].requests.count - 1].contains("\"one\""))
+    s.ask(1w, ANALYSIS_MESSAGES.edit([(path = "one", source = "1"), (path = "three", source = "3"), (path = "two", source = "2")]))
+
+    let sent = s.workers[0].requests[s.workers[0].requests.count - 1]
+
+    check("a session's files are sent in its order", sent.index_of("\"three\"") < sent.index_of("\"two\"") /\ sent.index_of("\"one\"") < sent.index_of("\"three\""))
+    s.edit(1w, "three", "")
+    s.edit(1w, "two", "")
+    s.edit(1w, "one", "")
+    s.edit(1w, "input", "x")
+    check("an empty text removes a file", s.workers[0].has =~ "input")
+    s.workers[0].gate = Future[int]()
+
+    let slow = s.projects.answer(1w, ANALYSIS_MESSAGES.hover("input", 1, 1))
+
+    s.projects.stop(1w).wait()
+    check("a shell can stop its request", kind(slow.result) =~ "unavailable" /\ !s.workers[0].is_running)
+    check("the next one starts an analyser", kind(s.hover(1w, "input")) =~ "hover" /\ s.workers.count == 3)
+    s.projects.remove(1w).wait()
+    s.session(3w)
+    s.edit(3w, "one", "3")
+    check("a new shell gets the analyser of one that ended", s.workers.count == 3 /\ s.workers[2].has =~ "one")
+    check("a request that doesn't make sense is an error", kind(s.ask(3w, "x")) =~ "error" /\ kind(s.ask(9w, "{{\"kind\":\"compile\"}}")) =~ "error")
+si
+
+two_projects()
+taking()
+memory()
+open_files()
+guesses()
+kinds()
+sessions()
+
+if failed > 0 then
+    throw Ghul.Exception("{failed} failed")
+fi

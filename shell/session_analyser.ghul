@@ -1,0 +1,143 @@
+// How a shell asks about the lines of its session.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.CONNECTION
+    use Connections.Error
+    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Ghul.Result
+
+    /// The files that a question is about. Make a new one when the text of a file changes.
+    class QUESTION_FILES(files: Collections.List[(path: string, source: string)] public) is
+        /// Returns the files that aren't the same in `given`, and an empty text for each file that is only there. If there is a new file,
+        /// or they are in another order, it returns all of them, because a line can only use those before it.
+        ///
+        /// - given: the files that the analyser has, or null
+        changes_from(given: QUESTION_FILES?) -> LIST[(path: string, source: string)] is
+            let old = if given? then given.files else LIST[(path: string, source: string)]() fi
+
+            let kept = old |> Ghul.Pipes.filter(o => files |> Ghul.Pipes.any(f => f.path =~ o.path)) |> LIST()
+            let is_same_order = kept.count == files.count /\ (0..files.count |> Ghul.Pipes.all(i => kept[i].path =~ files[i].path))
+            let result = files |> Ghul.Pipes.filter(f => !is_same_order \/ !(old |> Ghul.Pipes.any(o => o.path =~ f.path /\ o.source =~ f.source))) |> LIST()
+
+            for o in old do
+                if !(files |> Ghul.Pipes.any(f => f.path =~ o.path)) then
+                    result.add((path = o.path, source = ""))
+                fi
+            od
+
+            result
+        si
+    si
+
+    /// Asks an analyser about the files of a shell's session.
+    ///
+    /// - connection: the service `analyser`
+    class SESSION_ANALYSER(connection: CONNECTION) is
+        // Held by the question that the first shell is working on.
+        _turn: Concurrency.Mutex
+
+        // The answer that the shell is waiting for.
+        _answer: Future[string?]?
+
+        // The files that the first shell has.
+        _given: QUESTION_FILES?
+        _problem: string?
+
+        init(..) is
+            _turn = Concurrency.Mutex()
+        si
+
+        /// Whether the shell is waiting for an answer.
+        is_asked: bool => _answer?
+
+        /// Gives up the question that the shell is waiting for. Its answer is null.
+        stop() is
+            _finish(null)
+            Concurrency.detach(_stop())
+        si
+
+        _stop() -> Future is
+            let _ = await connection.call[int, int]("stop", 0)
+        si
+
+        _finish(reply: string?) is
+            if let answer = _answer then
+                _answer = null
+                answer.set_result(reply)
+            fi
+        si
+
+        /// Returns why the last question couldn't be answered. Later calls return null, so that this is only shown once.
+        take_problem() -> string? is
+            let result = _problem
+
+            _problem = null
+            result
+        si
+
+        /// Asks a question about some files. Returns the reply, or null if there isn't one. It has the kind "error" if the compiler
+        /// couldn't answer.
+        ///
+        /// - files: what the question is about. The analyser doesn't have any other files, except the libraries
+        /// - request: a request in the compiler's format
+        ask(files: QUESTION_FILES, request: string) -> Future[string?] is
+            let answer = Future[string?]()
+
+            _answer = answer
+            Concurrency.detach(_ask(files, request, answer))
+
+            return await answer
+        si
+
+        _ask(files: QUESTION_FILES, request: string, answer: Future[string?]) -> Future is
+            await _turn.acquire()
+
+            try
+                let reply = await _reply(files, request)
+
+                if _answer == answer then
+                    _finish(reply)
+                fi
+            finally
+                _turn.release()
+            yrt
+        si
+
+        _reply(files: QUESTION_FILES, request: string) -> Future[string?] is
+            let changes = files.changes_from(_given)
+
+            _problem = null
+
+            if changes.count > 0 then
+                if !(await _send(ANALYSIS_MESSAGES.edit(changes)))? then
+                    return null
+                fi
+
+                _given = files
+            fi
+
+            return await _send(request)
+        si
+
+        // Returns the reply, or null if there isn't an answer now.
+        _send(request: string) -> Future[string?] is
+            let reply = await Analysis.ask(connection, request)
+
+            if let failed: Result.ERROR[string, Error] = reply then
+                _problem = "completion and types aren't available: {Connections.why(failed.error)}"
+                return null
+            fi
+
+            if (ANALYSIS_MESSAGES.kind_of(reply!) ?? "") =~ "unavailable" then
+                let message = ANALYSIS_MESSAGES.parse(reply!)
+                let why = if message? then ANALYSIS_MESSAGES.text(message, "message") ?? "" else "" fi
+
+                _problem = "completion and types aren't available: {why.replace(" to check this file", "")}"
+                return null
+            fi
+
+            return reply!
+        si
+    si
+si

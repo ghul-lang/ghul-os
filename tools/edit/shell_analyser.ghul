@@ -3,35 +3,44 @@ use Connections.CONNECTION
 use Connections.Error
 use Ghul.Result
 
-/// The compiler that the shell uses to complete names, which also checks the file in the editor.
+/// Checks the file in the editor and completes names with the shell's service "analyser".
 ///
-/// - service: the shell's service for it
-/// - path: the full path of the file
-class SHELL_ANALYSER(service: Messages.SERVICE, path: string): Editing.Analyzer is
+/// - service: the service
+class SHELL_ANALYSER(service: Messages.SERVICE): Editing.Analyzer is
     _connection: CONNECTION?
     _replies: LIST[string]
+
+    // Held by the request whose parts are being sent.
+    _turn: Concurrency.Mutex
 
     is_ready: bool => _connection?
     failure: string?
 
-    others: (path: string, source: string)[]
-
-    // The directory doesn't say which of its files belong to the same program.
-    is_guess: bool => true
+    // The service reads the other files itself.
+    others: (path: string, source: string)[] => []
 
     init(..) is
         _replies = LIST[string]()
-        others = []
-        Concurrency.detach(_start(service, path))
+        _turn = Concurrency.Mutex()
+        Concurrency.detach(_start(service))
+        Concurrency.detach(_wait_for_news(service))
     si
 
-    _start(service: Messages.SERVICE, path: string) -> Concurrency.Future is
+    _start(service: Messages.SERVICE) -> Concurrency.Future is
         case await Connections.connect(service, Analysis.operations())
-        when ok: Result.OK[CONNECTION, Error] then
-            others = Editing.FOLDER.beside(path)
-            _connection = ok.value
+        when ok: Result.OK[CONNECTION, Error] then _connection = ok.value
         when failed: Result.ERROR[CONNECTION, Error] then _fail(failed.error)
         esac
+    si
+
+    // Reads the reports about changes that others make in the project. A request for those only returns when there is one, so it has a
+    // connection of its own.
+    _wait_for_news(service: Messages.SERVICE) -> Concurrency.Future is
+        if let ok: Result.OK[CONNECTION, Error] = await Connections.connect(service, Analysis.operations()) then
+            while let news: Result.OK[string, Error] = await Analysis.ask(ok.value, "{{\"kind\":\"news\"}}") do
+                _replies.add(news.value)
+            od
+        fi
     si
 
     _fail(error: Error) is
@@ -60,9 +69,13 @@ class SHELL_ANALYSER(service: Messages.SERVICE, path: string): Editing.Analyzer 
     si
 
     _send(connection: CONNECTION, request: string) -> Concurrency.Future is
+        await _turn.acquire()
+
         case await Analysis.ask(connection, request)
         when ok: Result.OK[string, Error] then _replies.add(ok.value)
         when failed: Result.ERROR[string, Error] then _fail(failed.error)
         esac
+
+        _turn.release()
     si
 si

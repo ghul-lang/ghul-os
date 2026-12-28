@@ -1,0 +1,641 @@
+// The projects that shells, editors and other programs have open, and the requests about them.
+namespace Analysers is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Ghul.Result
+    use Json.Value
+
+    /// The files that projects are read from. A path starts from the top directory, without a / before it. That directory is "".
+    trait Sources is
+        /// Returns the text of a file, or null if there isn't one that can be read.
+        ///
+        /// - max_length: the maximum number of bytes
+        read(path: string, max_length: int) -> Future[string?];
+
+        /// Whether there is a file at a path.
+        exists(path: string) -> Future[bool];
+
+        /// Returns what is in a directory. It is empty if the directory can't be read.
+        list(path: string) -> Future[Collections.List[(name: string, is_directory: bool)]];
+    si
+
+    /// A program that asks about source.
+    ///
+    /// - number: the number of its service handle
+    /// - directory: the directory that its paths start from, or null for a shell, which sends all the files of its session
+    /// - may_take_pinned: whether it can take the analyser of a project that is open in an editor
+    class CLIENT(number: word public, directory: string? public, may_take_pinned: bool public) is
+        /// Its project, or null before its first request.
+        project: PROJECT? public
+
+        /// The files that it has open, whose text it sends.
+        open: Collections.SET[string]
+
+        /// The reports that it hasn't read, about changes that other clients made.
+        news: LIST[string]
+
+        /// Whether it is known if its file is a program of its own.
+        is_settled: bool public
+
+        /// Completes when there is news. This is null if the client isn't waiting.
+        wants: Future[int]? public
+
+        init(..) is
+            open = Collections.SET[string]()
+            news = LIST[string]()
+        si
+
+        is_session: bool => !directory?
+    si
+
+    /// Answers the requests of clients. A request is a line of JSON. Besides the compiler's own `complete`, `hover`, `signature` and
+    /// `compile`, it can be one of these:
+    ///
+    /// - edit: gives the text of some files, as the compiler's `edit` does. The files are then open: their text counts, and not what is
+    ///   on the disk, until the client has gone
+    /// - changed: says that the file at `path` has changed on the disk
+    /// - source: asks for the text of the file at `path` that counts. The reply has it as `text`, unless there isn't a file. `is_unsaved`
+    ///   is whether an editor has it open with changes that aren't saved
+    /// - news: waits until another client changes something in the project, and returns the compiler's report about that. Send this on a
+    ///   connection of its own
+    ///
+    /// The reply has the kind "unavailable" if there isn't an analyser now, or the compiler stopped while it checked these files. Its
+    /// `message` says why. The client can ask again later.
+    class PROJECTS(sources: Sources, pool: POOL) is
+        // A directory with this file is a project.
+        MANIFEST: string static => "ghul-project.json"
+
+        SOURCE: string static => ".ghul"
+
+        // If there is more than this in a directory and those below it, it isn't one program.
+        MAX_FILES: int static => 50
+        MAX_LENGTH: int static => 400_000
+        MAX_DIRECTORIES: int static => 100
+
+        // How many reports to keep for a client that doesn't read them.
+        MAX_NEWS: int static => 8
+
+        // The reply to a request that doesn't make sense.
+        ERROR: string static => "{{\"kind\":\"error\"}}"
+
+        _clients: MAP[word, CLIENT]
+        _projects: MAP[string, PROJECT]
+
+        init(..) is
+            _clients = MAP[word, CLIENT]()
+            _projects = MAP[string, PROJECT]()
+        si
+
+        /// Adds a client.
+        add(client: CLIENT) is _clients[client.number] = client si
+
+        /// Closes the files of a client that has gone.
+        remove(number: word) -> Future is
+            if !_clients.contains_key(number) then
+                return
+            fi
+
+            let client = _clients[number]
+
+            _clients.remove(number)
+
+            if let project = client.project then
+                await _leave(client, project)
+            fi
+        si
+
+        _leave(client: CLIENT, project: PROJECT) -> Future is
+            client.project = null
+
+            let is_used = _is_used(project)
+
+            project.is_pinned = _is_pinned(project)
+
+            if !is_used /\ (client.is_session \/ !project.analyser?) then
+                _projects.remove(project.key)
+                pool.release(project)
+                return
+            fi
+
+            // The text on the disk counts again.
+            await project.turn.acquire()
+
+            try
+                for path in client.open do
+                    project.set_text(path, await sources.read(path, MAX_LENGTH))
+                od
+            finally
+                project.turn.release()
+            yrt
+        si
+
+        _users(project: PROJECT) -> Collections.Iterable[CLIENT] => _clients.values |> Ghul.Pipes.filter(c => c.project == project)
+        _is_used(project: PROJECT) -> bool => _clients.values |> Ghul.Pipes.any(c => c.project == project)
+        _is_pinned(project: PROJECT) -> bool => _users(project) |> Ghul.Pipes.any(c => c.open.count > 0)
+
+        /// Stops the analyser that is working on a session's request. The reply is then "unavailable".
+        stop(number: word) -> Future is
+            if _clients.contains_key(number) then
+                let client = _clients[number]
+
+                if client.is_session /\ client.project? then
+                    await pool.interrupt(client.project)
+                fi
+            fi
+        si
+
+        /// Answers a request.
+        ///
+        /// - number: the client
+        answer(number: word, request: string) -> Future[string] is
+            let value = ANALYSIS_MESSAGES.parse(request)
+            let kind = ANALYSIS_MESSAGES.kind_of(request) ?? ""
+
+            if !value? \/ !_clients.contains_key(number) then
+                return ERROR
+            fi
+
+            let client = _clients[number]
+            let path = if let given = ANALYSIS_MESSAGES.text(value, "path") then path_in(client, given) else null fi
+
+            return case kind
+            when "edit" then await _edit(client, value)
+            when "compile" then await _ask(client, null, Json.write(value), "diagnostics")
+            when "complete" then await _ask_at(client, path, value, "completion")
+            when "hover", "signature" then await _ask_at(client, path, value, kind)
+            when "changed" then if path? then await _changed(client, path) else ERROR fi
+            when "source" then if path? then await _source(client, path) else ERROR fi
+            when "news" then await _news(client)
+            else ERROR
+            esac
+        si
+
+        /// Returns the path from the top directory of what a client calls `path`, or null if that isn't in the client's directory.
+        path_in(client: CLIENT, path: string) -> string? static is
+            if client.is_session then
+                return path
+            elif path.split(['/']) |> Ghul.Pipes.any(name => name =~ ".." \/ name =~ ".") then
+                return null
+            fi
+
+            return _joined(client.directory!, path.trim_start(['/']))
+        si
+
+        /// Returns what a client calls a file. A file that isn't in the client's directory has a path that starts with `..`.
+        name_for(client: CLIENT, path: string) -> string static is
+            let directory = client.directory
+
+            if !directory? then
+                return path
+            elif _is_in(directory, path) then
+                return "/{if directory.length == 0 then path else path.substring(directory.length + 1) fi}"
+            fi
+
+            let up mut = "../"
+            let above mut = _parent(directory)
+
+            while !_is_in(above, path) do
+                up = "{up}../"
+                above = _parent(above)
+            od
+
+            return "{up}{if above.length == 0 then path else path.substring(above.length + 1) fi}"
+        si
+
+        _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi
+        _is_in(directory: string, path: string) -> bool static => directory.length == 0 \/ path.starts_with("{directory}/")
+
+        _parent(path: string) -> string static is
+            let end = path.last_index_of('/')
+
+            if end > 0 then path.substring(0, end) else "" fi
+        si
+
+        // The reply if there isn't an answer now, but there can be one later.
+        _unavailable(why: string) -> string static is
+            let result = Json.object()
+
+            Json.set(result, "kind", Json.of("unavailable"))
+            Json.set(result, "message", Json.of(why))
+
+            Json.write(result)
+        si
+
+        // Returns the client's project. Finds it at the first request.
+        //
+        // - path: the file that the client opens, or null for a client that works on its whole directory
+        _project(client: CLIENT, path: string?) -> Future[PROJECT] is
+            if let project = client.project then
+                return project
+            fi
+
+            let directory = client.directory
+
+            if !directory? then
+                let session = _enter(client, _opened("session {client.number}"))
+
+                session.is_session = true
+                return session
+            fi
+
+            let above = await _directory_of(directory, path)
+            let project = _enter(client, _opened("/{above.path}"))
+
+            await project.turn.acquire()
+
+            try
+                await _read_files(project, above.path)
+            finally
+                project.turn.release()
+            yrt
+
+            return project
+        si
+
+        _opened(key: string) -> PROJECT is
+            if !_projects.contains_key(key) then
+                _projects[key] = PROJECT(key)
+            fi
+
+            _projects[key]
+        si
+
+        _enter(client: CLIENT, project: PROJECT) -> PROJECT is
+            client.project = project
+
+            project
+        si
+
+        // Finds the directory of the project that a client works on: the nearest one with a manifest, or else the innermost open project
+        // that has it, or else the client's own.
+        _directory_of(directory: string, path: string?) -> Future[(path: string, has_manifest: bool)] is
+            let start = if path? then _parent(path) else directory fi
+            let at mut = start
+
+            do
+                if await sources.exists(_joined(at, MANIFEST)) then
+                    return (path = at, has_manifest = true)
+                elif at.length == 0 then
+                    break
+                fi
+
+                at = _parent(at)
+            od
+
+            at = start
+
+            do
+                if _projects.contains_key("/{at}") /\ _is_used(_projects["/{at}"]) then
+                    return (path = at, has_manifest = false)
+                elif at.length == 0 then
+                    break
+                fi
+
+                at = _parent(at)
+            od
+
+            return (path = start, has_manifest = false)
+        si
+
+        // Reads the files of a project. Those that are open keep their text. The caller has the project's turn.
+        _read_files(project: PROJECT, directory: string) -> Future is
+            let found = await _files_in(directory)
+            let open = _users(project) |> Ghul.Pipes.flat_map(c => c.open) |> Collections.SET[string]()
+
+            for old in project.texts.keys |> LIST() do
+                if !open.contains(old) /\ !found.contains_key(old) then
+                    project.set_text(old, null)
+                fi
+            od
+
+            for file in found do
+                if !open.contains(file.key) then
+                    project.set_text(file.key, file.value)
+                fi
+            od
+        si
+
+        // Reads the source files in a directory and those below it. It leaves out hidden directories, and those with a manifest of their
+        // own. There aren't any if there are too many for one program.
+        _files_in(directory: string) -> Future[MAP[string, string]] is
+            let result = MAP[string, string]()
+            let directories = LIST[string]([directory])
+            let next mut = 0
+            let length mut = 0
+
+            while next < directories.count do
+                let at = directories[next]
+
+                next = next + 1
+
+                let entries = await sources.list(at)
+
+                if next > 1 /\ (entries |> Ghul.Pipes.any(e => !e.is_directory /\ e.name =~ MANIFEST)) then
+                    continue
+                fi
+
+                for entry in entries do
+                    let path = _joined(at, entry.name)
+
+                    if entry.is_directory then
+                        if !entry.name.starts_with('.') then
+                            directories.add(path)
+                        fi
+                    elif entry.name.ends_with(SOURCE) then
+                        if let text = await sources.read(path, MAX_LENGTH) then
+                            length = length + text.length
+
+                            if result.count == MAX_FILES \/ length > MAX_LENGTH then
+                                return MAP[string, string]()
+                            fi
+
+                            result[path] = text
+                        fi
+                    fi
+                od
+
+                if directories.count > MAX_DIRECTORIES then
+                    return MAP[string, string]()
+                fi
+            od
+
+            return result
+        si
+
+        _edit(client: CLIENT, value: Value) -> Future[string] is
+            let edited = LIST[(path: string, source: string)]()
+
+            for f in ANALYSIS_MESSAGES.items(value, "files") do
+                let path = path_in(client, ANALYSIS_MESSAGES.text(f, "path") ?? "")
+
+                if !path? then
+                    return ERROR
+                fi
+
+                edited.add((path = path, source = ANALYSIS_MESSAGES.text(f, "source") ?? ""))
+            od
+
+            if edited.count == 0 then
+                return ERROR
+            fi
+
+            let first = edited[0].path
+            let project mut = await _project(client, first)
+
+            // The text of a file that is open in two editors is that of the first.
+            if edited |> Ghul.Pipes.any(e => _has_opened(project, client, e.path)) then
+                return _unavailable("the file is open in another editor")
+            fi
+
+            await project.turn.acquire()
+
+            try
+                if client.is_session then
+                    project.set_order([file.path for file in edited if file.source.length > 0] |> LIST())
+                fi
+
+                for file in edited do
+                    if client.is_session then
+                        // A session sends an empty text for a line that doesn't count any more.
+                        project.set_text(file.path, if file.source.length > 0 then file.source else null fi)
+                    else
+                        client.open.add(file.path)
+                        project.set_text(file.path, file.source)
+                    fi
+                od
+            finally
+                project.turn.release()
+            yrt
+
+            project.is_pinned = _is_pinned(project)
+
+            if !client.is_session /\ !client.is_settled then
+                if let is_separate = await _is_separate(client, project, first) then
+                    client.is_settled = true
+
+                    if is_separate then
+                        project = await _separate(client, project, first)
+                    fi
+                fi
+            fi
+
+            return await _ask(client, first, null, "diagnostics")
+        si
+
+        _has_opened(project: PROJECT, client: CLIENT, path: string) -> bool =>
+            _users(project) |> Ghul.Pipes.any(c => c != client /\ c.open.contains(path))
+
+        // Whether a file seems to be a program of its own, because it has fewer errors without the other files in its directory. If the
+        // directory has a manifest, or if another client has it open, they belong together. Returns null if it can't be checked now.
+        _is_separate(client: CLIENT, project: PROJECT, path: string) -> Future[bool?] is
+            if project.texts.count == 1 \/ (_users(project) |> Ghul.Pipes.count()) > 1 \/ await sources.exists(_joined(project.key.substring(1), MANIFEST)) then
+                return false
+            fi
+
+            let together = await _errors(client, project, path)
+
+            if !together? then
+                return null
+            elif together == 0 then
+                return false
+            fi
+
+            let alone = PROJECT("file {path}")
+
+            alone.set_text(path, project.texts[path])
+            alone.analyser = project.analyser
+
+            if let analyser = project.analyser then
+                analyser.project = alone
+                project.analyser = null
+            fi
+
+            let errors = await _errors(client, alone, path)
+
+            // The analyser goes back, and has the other files again at the next request.
+            if let analyser = alone.analyser then
+                analyser.project = project
+                project.analyser = analyser
+            fi
+
+            return if errors? then errors < together else null fi
+        si
+
+        // Returns how many errors a file has, or null if it can't be checked now.
+        _errors(client: CLIENT, project: PROJECT, path: string) -> Future[int?] is
+            await project.turn.acquire()
+
+            try
+                let reply = await pool.ask(project, path, null, "diagnostics", URGENCY(!project.was_refused, client.may_take_pinned))
+
+                return if let ok: Result.OK[string, string] = reply then
+                    ANALYSIS_MESSAGES.check(ok.value).problems |> Ghul.Pipes.count(p => p.severity == 1 /\ p.path =~ path)
+                else
+                    null
+                fi
+            finally
+                project.turn.release()
+            yrt
+        si
+
+        // Makes a project of only one file, and gives it the analyser of the project that the file was in.
+        _separate(client: CLIENT, project: PROJECT, path: string) -> Future[PROJECT] is
+            let result = _enter(client, _opened("file {path}"))
+
+            result.set_text(path, project.texts[path])
+            result.is_pinned = true
+
+            if !result.analyser? then
+                if let analyser = project.analyser then
+                    analyser.project = result
+                    result.analyser = analyser
+                    project.analyser = null
+                fi
+            fi
+
+            if !_is_used(project) then
+                pool.release(project)
+                _projects.remove(project.key)
+            fi
+
+            return result
+        si
+
+        _ask_at(client: CLIENT, path: string?, value: Value, kind: string) -> Future[string] is
+            if !path? then
+                return ERROR
+            fi
+
+            Json.set(value, "path", Json.of(path))
+
+            return await _ask(client, path, Json.write(value), kind)
+        si
+
+        // Asks about the client's project.
+        //
+        // - path: the file that the request is about, or null
+        // - request: the request, or null to only check the file
+        _ask(client: CLIENT, path: string?, request: string?, kind: string) -> Future[string] is
+            let project = await _project(client, path)
+
+            await project.turn.acquire()
+
+            try
+                // The editor asks again by itself while there isn't an analyser. That isn't an action of the user's. A shell only asks
+                // when the user presses a key.
+                let is_action = client.is_session \/ (request? /\ kind !~ "diagnostics") \/ (!request? /\ !project.was_refused)
+                let reply = await pool.ask(project, if request? then null else path fi, request, kind, URGENCY(is_action, client.may_take_pinned))
+
+                return case reply
+                when failed: Result.ERROR[string, string] then _unavailable(failed.error)
+                when ok: Result.OK[string, string] then
+                    if kind =~ "diagnostics" then _report(client, project, ok.value) else ok.value fi
+                esac
+            finally
+                project.turn.release()
+            yrt
+        si
+
+        // Returns the compiler's report for a client, and keeps it for the project's other clients.
+        _report(client: CLIENT, project: PROJECT, reply: string) -> string is
+            for other in _users(project) |> Ghul.Pipes.filter(c => c != client /\ !c.is_session) do
+                // A complete report takes the place of those before it.
+                if ANALYSIS_MESSAGES.check(reply).is_complete then
+                    other.news.clear()
+                elif other.news.count == MAX_NEWS then
+                    other.news.remove_at(0)
+                fi
+
+                other.news.add(_named_for(other, reply))
+
+                if let wants = other.wants then
+                    other.wants = null
+                    wants.set_result(0)
+                fi
+            od
+
+            _named_for(client, reply)
+        si
+
+        // Returns a report with the paths that a client uses.
+        _named_for(client: CLIENT, reply: string) -> string static is
+            let value = ANALYSIS_MESSAGES.parse(reply)
+
+            if client.is_session \/ !value? then
+                return reply
+            fi
+
+            for item in ANALYSIS_MESSAGES.items(value, "diagnostics") do
+                Json.set(item, "path", Json.of(name_for(client, ANALYSIS_MESSAGES.text(item, "path") ?? "")))
+            od
+
+            let paths = ANALYSIS_MESSAGES.texts(value, "checked_paths")
+
+            Json.set(value, "checked_paths", Json.array(paths |> Ghul.Pipes.map(p => Json.of(name_for(client, p)))))
+
+            return Json.write(value)
+        si
+
+        _news(client: CLIENT) -> Future[string] is
+            if client.is_session \/ client.wants? then
+                return ERROR
+            fi
+
+            if client.news.count == 0 then
+                let wants = Future[int]()
+
+                client.wants = wants
+                await wants
+            fi
+
+            let result = client.news[0]
+
+            client.news.remove_at(0)
+
+            return result
+        si
+
+        _changed(client: CLIENT, path: string) -> Future[string] is
+            if client.is_session then
+                return ERROR
+            fi
+
+            let project = await _project(client, null)
+
+            if !path.ends_with(SOURCE) then
+                return ERROR
+            fi
+
+            // If the file is open, its text there counts.
+            if !(_users(project) |> Ghul.Pipes.any(c => c.open.contains(path))) then
+                let text = await sources.read(path, MAX_LENGTH)
+
+                await project.turn.acquire()
+                project.set_text(path, text)
+                project.turn.release()
+            fi
+
+            return await _ask(client, path, null, "diagnostics")
+        si
+
+        _source(client: CLIENT, path: string) -> Future[string] is
+            let on_disk = await sources.read(path, MAX_LENGTH)
+            let opener = _clients.values |> Ghul.Pipes.find(c => c.open.contains(path))
+            let open = if opener? then opener.project?.texts else null fi
+            let text = if open? /\ open.contains_key(path) then open[path] else on_disk fi
+            let result = Json.object()
+
+            Json.set(result, "kind", Json.of("source"))
+
+            if text? then
+                Json.set(result, "text", Json.of(text))
+            fi
+
+            Json.set(result, "is_unsaved", Json.of(opener? /\ (text ?? "") !~ (on_disk ?? "")))
+
+            return Json.write(result)
+        si
+    si
+si

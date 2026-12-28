@@ -41,7 +41,7 @@
 #   the settings and with wrong ones
 # - proxy-services: the proxy forwards requests to a simulated HTTP service, on Linux
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
-# - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
+# - shell-source: how the shell reads what you type and finds it again in a window of another size, and which analyser each project gets, on Linux
 # - image: a program reads the executables in the kernel's image
 # - modules: a program loads others into itself. They share its types, values and exceptions
 # - screen: processes assign the screen to each other and draw on it. A screenshot is compared with the right one
@@ -186,7 +186,8 @@ take_apart() (
     build_linux "$1/calls" "$here/tests/shell/calls"
     build_linux "$1/statements" "$here/tests/shell/statements"
     build_linux "$1/drawn" "$here/tests/shell/drawn"
-    "$1/calls" && "$1/statements" && "$1/drawn"
+    build_linux "$1/pool" "$here/tests/shell/pool"
+    "$1/calls" && "$1/statements" && "$1/drawn" && "$1/pool"
 )
 export -f take_apart
 

@@ -24,7 +24,7 @@ namespace Shell is
     /// - files: the shell's own files
     /// - builds: compiles the lines
     /// - analyser: answers questions about text that isn't run
-    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: Analyser): Ghul.Repl.CommandHost is
+    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER): Ghul.Repl.CommandHost is
         // The limits for a compiler that is started only for one line. That happens if the compiler that stays
         // running can't compile the line.
         BUILD_MILLISECONDS: word static => 120_000w
@@ -134,14 +134,14 @@ namespace Shell is
 
         complete(text: string, line: int, column: int) -> Future[Collections.List[ANALYSIS_COMPLETION]?] is
             let request = _session.prepare(text)
-            let reply = await _ask(request, ANALYSIS_REQUESTS.complete(ANALYSER.PATH, request, line, column), "completion")
+            let reply = await _ask(request, ANALYSIS_REQUESTS.complete(ANALYSER_PROCESS.PATH, request, line, column))
 
             return if reply? then ANALYSIS_REQUESTS.completions(reply, text, line, column) else null fi
         si
 
         hover(text: string, line: int, column: int) -> Future[string?] is
             let request = _session.prepare(text)
-            let reply = await _ask(request, ANALYSIS_REQUESTS.hover(ANALYSER.PATH, request, line, column), "hover")
+            let reply = await _ask(request, ANALYSIS_REQUESTS.hover(ANALYSER_PROCESS.PATH, request, line, column))
 
             return if reply? then ANALYSIS_REQUESTS.signature(reply) else null fi
         si
@@ -149,13 +149,13 @@ namespace Shell is
         /// Finds the call that a position is in the arguments of, or gives null if there isn't one.
         call(text: string, line: int, column: int) -> Future[Ghul.Repl.ANALYSIS_CALL?] is
             let request = _session.prepare(text)
-            let reply = await _ask(request, ANALYSIS_REQUESTS.call(ANALYSER.PATH, request, line, column), "signature")
+            let reply = await _ask(request, ANALYSIS_REQUESTS.call(ANALYSER_PROCESS.PATH, request, line, column))
 
             return if reply? then Ghul.Repl.ANALYSIS_MESSAGES.called(reply) else null fi
         si
 
         // Asks the analyser about some text. The text can use everything that the session has.
-        _ask(request: CELL_REQUEST, question: string, kind: string) -> Future[string?] is
+        _ask(request: CELL_REQUEST, question: string) -> Future[string?] is
             if !_sources.contains_key(CELL_BUILDS.START) then
                 case await builds.read("{CELL_BUILDS.FIRST_CELL}.ghul")
                 when ok: Result.OK[string, string] then _sources[CELL_BUILDS.START] = ok.value
@@ -169,9 +169,9 @@ namespace Shell is
                 texts.add((path = builds.source_of(name), source = _sources[name]))
             od
 
-            texts.add((path = ANALYSER.PATH, source = request.source))
+            texts.add((path = ANALYSER_PROCESS.PATH, source = request.source))
 
-            let reply = await analyser.ask(QUESTION_FILES(texts), question, kind)
+            let reply = await analyser.ask(QUESTION_FILES(texts), question)
 
             if let problem = analyser.take_problem() then
                 write_line(problem)
@@ -211,9 +211,15 @@ namespace Shell is
             let request mut = _session.prepare(source, number)
             let compiled mut = await _compile(request)
 
-            if !compiled.is_made /\ _session.drop_failed_imports(request, compiled.diagnostics).count > 0 then
+            if !compiled.is_made /\ !_is_interrupted /\ _session.drop_failed_imports(request, compiled.diagnostics).count > 0 then
                 request = _session.prepare(source, number)
                 compiled = await _compile(request)
+            fi
+
+            if _is_interrupted then
+                _show(source, request, CELL_REPLY(LIST[Ghul.Repl.CELL_DIAGNOSTIC](), null))
+                write_line("the line was interrupted")
+                return (status = CellStatus.INTERRUPTED, problem = null)
             fi
 
             if !compiled.is_made then
@@ -228,13 +234,6 @@ namespace Shell is
 
             if let failed: Result.ERROR[CELL_REPORT, string] = report then
                 return (status = CellStatus.FAILED, problem = cast string?(failed.error))
-            fi
-
-            // Control-C doesn't stop the compiler, so check for it here.
-            if _is_interrupted then
-                _show(source, request, CELL_REPLY(LIST[Ghul.Repl.CELL_DIAGNOSTIC](), null))
-                write_line("the line was interrupted")
-                return (status = CellStatus.INTERRUPTED, problem = null)
             fi
 
             let ran = await _process.run(Steps.Step(builds.path_of(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory))
@@ -348,10 +347,18 @@ namespace Shell is
                 return (is_made = false, diagnostics = none, problem = why)
             fi
 
+            if _is_interrupted then
+                return (is_made = false, diagnostics = none, problem = null)
+            fi
+
             let made = await builds.compile()
 
             if made? then
                 return (is_made = made.is_made, diagnostics = diagnostics_in(made.report), problem = null)
+            fi
+
+            if _is_interrupted then
+                return (is_made = false, diagnostics = none, problem = null)
             fi
 
             _output.clear()

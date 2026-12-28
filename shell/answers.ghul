@@ -1,23 +1,51 @@
-// Lets the text editor ask the shell's analyser about the file that it has open.
+// The service "analyser", through which shells, editors and other programs ask about source.
 namespace Shell is
     use Analysis.Part
     use Collections.LIST
     use Collections.MAP
     use Concurrency.Future
-    use Connections.CLIENT
     use Connections.Error
-    use Ghul.Repl.ANALYSIS_MESSAGES
     use Ghul.Result
     use Text.Encoding
 
-    // What one editor has sent, and the reply that it is reading.
+    /// The files that the analysers' projects are read from.
+    class SOURCES(files: FileSystems.Directory): Analysers.Sources is
+        read(path: string, max_length: int) -> Future[string?] is
+            let bytes = await FileSystems.read_all(files, path, max_length + 1)
+
+            return if let ok: Result.OK[LIST[ubyte], Error] = bytes /\ ok.value.count <= max_length then
+                Encoding.utf8.get_string(ok.value |> ARRAY())
+            else
+                null
+            fi
+        si
+
+        exists(path: string) -> Future[bool] is
+            return if let ok: Result.OK[LIST[FileSystems.Entry], Error] = await files.find(path) then
+                ok.value |> Ghul.Pipes.any(e => !e.is_directory)
+            else
+                false
+            fi
+        si
+
+        list(path: string) -> Future[Collections.List[(name: string, is_directory: bool)]] is
+            let result = LIST[(name: string, is_directory: bool)]()
+            let last mut = ""
+
+            while let part: Result.OK[LIST[FileSystems.Entry], Error] = await files.list(path, last) /\ part.value.count > 0 do
+                result.add_range(part.value |> Ghul.Pipes.map(e => (name = e.name, is_directory = e.is_directory)))
+                last = part.value[part.value.count - 1].name
+            od
+
+            return result
+        si
+    si
+
+    // What has arrived of a request on a connection, and the reply that is being read.
     class CLIENT_STATE is
         request: LIST[ubyte]
         reply: ubyte[] public
         next: int public
-
-        /// The files that the editor has sent, or null before the first.
-        files: QUESTION_FILES? public
 
         init() is
             request = LIST[ubyte]()
@@ -25,31 +53,48 @@ namespace Shell is
         si
     si
 
-    /// A service for editors. Several can use it at once.
-    class ANSWERS(analyser: ANALYSER) is
+    /// Gives programs the service "analyser". Each has a service handle of its own, so that it can only use its own files.
+    class ANSWERS(projects: Analysers.PROJECTS) is
         // The maximum length of a request, in bytes. The shell has little memory.
         MAX_BYTES: int static => 0x20_0000
 
-        // The reply to a request that doesn't make sense.
-        ERROR: string static => "{{\"kind\":\"error\"}}"
-
+        _port: Messages.PORT
         _clients: MAP[word, CLIENT_STATE]
 
-        /// The service to give to an editor, with the name "analyser".
-        service: Messages.SERVICE
+        // The number of the newest handle.
+        _last: word
 
         init(..) is
-            let port = Messages.PORT.open()
             let operations = Connections.OPERATIONS()
 
+            _port = Messages.PORT.open()
             _clients = MAP[word, CLIENT_STATE]()
-            operations.operation[Part, Part]("ask", (client, part) => _take(_state_of(client), part))
+            operations.operation[Part, Part]("ask", (client, part) => _take(client, part))
             operations.operation[int, Part]("more", (client, _) => _more(_state_of(client)))
-            service = port.service(1w)
-            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+            operations.operation[int, int]("stop", (client, _) => _stop(client))
+
+            let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = (number: word) is Concurrency.detach(projects.remove(number)) si
+            Concurrency.detach(server.serve())
         si
 
-        _state_of(client: CLIENT) -> CLIENT_STATE is
+        /// Makes the service for a shell's session.
+        session() -> Messages.SERVICE => _service(null, true)
+
+        /// Makes the service for an editor.
+        ///
+        /// - directory: the directory that the editor can use. Its paths start there
+        editor(directory: string) -> Messages.SERVICE => _service(directory, true)
+
+        _service(directory: string?, may_take_pinned: bool) -> Messages.SERVICE is
+            _last = _last + 1w
+            projects.add(Analysers.CLIENT(_last, directory, may_take_pinned))
+
+            _port.service(_last)
+        si
+
+        _state_of(client: Connections.CLIENT) -> CLIENT_STATE is
             if !_clients.contains_key(client.number) then
                 _clients[client.number] = CLIENT_STATE()
                 client.on_closed = () is _clients.remove(client.number) si
@@ -58,7 +103,9 @@ namespace Shell is
             _clients[client.number]
         si
 
-        _take(state: CLIENT_STATE, part: Part) -> Future[Result[Part, Error]] is
+        _take(client: Connections.CLIENT, part: Part) -> Future[Result[Part, Error]] is
+            let state = _state_of(client)
+
             if state.request.count + part.bytes.count > MAX_BYTES then
                 state.request.clear()
                 return Result.ERROR(Error.FAILED("the file is too long to check"))
@@ -73,26 +120,10 @@ namespace Shell is
             let request = Encoding.utf8.get_string(state.request |> ARRAY())
 
             state.request.clear()
-
-            let reply = await _answer(state, request)
-
-            state.reply = Encoding.utf8.get_bytes(reply ?? _not_now(state.files?.has_failed ?? false))
+            state.reply = Encoding.utf8.get_bytes(await projects.answer(client.opener, request))
             state.next = 0
 
             return await _more(state)
-        si
-
-        // The reply if there isn't an answer now, but there can be one later. The editor shows why, and asks again.
-        //
-        // - has_failed: whether the compiler stopped while it checked this text. It isn't asked again until the text changes
-        _not_now(has_failed: bool) -> string is
-            let why =
-                if has_failed then "the compiler stopped while it checked this file"
-                elif analyser.can_run then "the compiler is restarting"
-                else "there isn't enough memory to check this file"
-                fi
-
-            "{{\"kind\":\"unavailable\",\"message\":\"{why}\"}}"
         si
 
         _more(state: CLIENT_STATE) -> Future[Result[Part, Error]] is
@@ -103,50 +134,10 @@ namespace Shell is
             return Result.OK(part)
         si
 
-        // Returns the old files, with the new text of those that an edit has. The compiler keeps the text of the others too.
-        _changed(old: QUESTION_FILES?, edited: (path: string, source: string)[]) -> QUESTION_FILES is
-            let result = LIST[(path: string, source: string)](edited)
+        _stop(client: Connections.CLIENT) -> Future[Result[int, Error]] is
+            await projects.stop(client.opener)
 
-            if old? then
-                result.add_range(old.files |> Ghul.Pipes.filter(f => !(edited |> Ghul.Pipes.any(e => e.path =~ f.path))))
-            fi
-
-            QUESTION_FILES(result)
-        si
-
-        // Returns the compiler's reply, or null if there isn't one.
-        _answer(state: CLIENT_STATE, request: string) -> Future[string?] is
-            let value = ANALYSIS_MESSAGES.parse(request)
-            let kind = ANALYSIS_MESSAGES.kind_of(request) ?? ""
-
-            if kind =~ "edit" then
-                let old = state.files
-                let changed = _changed(old, [
-                    (path = ANALYSIS_MESSAGES.text(f, "path") ?? "", source = ANALYSIS_MESSAGES.text(f, "source") ?? "")
-                    for f in ANALYSIS_MESSAGES.items(value, "files")
-                ])
-
-                // If these are the files that the compiler stopped at, keep the old ones, which say so.
-                state.files = if old? /\ old.is_same(changed) then old else changed fi
-            fi
-
-            let files = state.files
-
-            if !files? then
-                return ERROR
-            fi
-
-            // Don't start the compiler while another program needs the memory.
-            if !analyser.can_run then
-                return null
-            fi
-
-            return case kind
-            when "edit" then await analyser.ask(files, null, "diagnostics")
-            when "complete" then await analyser.ask(files, request, "completion")
-            when "hover", "signature" then await analyser.ask(files, request, kind)
-            else ERROR
-            esac
+            return Result.OK(0)
         si
     si
 si

@@ -5,8 +5,6 @@ namespace Shell is
     use Connections.CONNECTION
     use Connections.Error
     use FirstShell.Ended
-    use Ghul.Repl.ANALYSIS_MESSAGES
-    use Ghul.Repl.ANALYSIS_REQUESTS
     use Ghul.Result
     use Messages.SERVICE
 
@@ -87,7 +85,7 @@ namespace Shell is
     si
 
     /// The first shell's compiler.
-    class REMOTE_COMPILER(texts: REMOTE_TEXTS): Compiler is
+    class REMOTE_COMPILER(connection: CONNECTION, texts: REMOTE_TEXTS): Compiler is
         compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
             let result = await texts.text_of("compile", arguments)
 
@@ -96,6 +94,12 @@ namespace Shell is
             fi
 
             return (is_made = result![0] == FirstShell.MADE, report = result!.substring(1))
+        si
+
+        cancel(arguments: string) is Concurrency.detach(_cancel(arguments)) si
+
+        _cancel(arguments: string) -> Future is
+            let _ = await connection.call[string, int]("cancel", arguments)
         si
     si
 
@@ -123,104 +127,6 @@ namespace Shell is
 
         _interrupt() -> Future is
             let _ = await connection.call[int, int]("interrupt", 0)
-        si
-    si
-
-    /// The compiler that answers questions, which the shells and the editors share.
-    class REMOTE_ANALYSER(connection: CONNECTION): Analyser is
-        // Held by the question that the first shell is working on. This can be one that the shell doesn't wait for any more.
-        _turn: Concurrency.Mutex
-
-        // The answer that the shell is waiting for.
-        _answer: Future[string?]?
-
-        // The files that the first shell has.
-        _given: QUESTION_FILES?
-        _problem: string?
-
-        init(..) is
-            _turn = Concurrency.Mutex()
-        si
-
-        is_asked: bool => _answer?
-
-        // The question isn't stopped, because the compiler can be working for somebody else.
-        stop() is _finish(null) si
-
-        _finish(reply: string?) is
-            if let answer = _answer then
-                _answer = null
-                answer.set_result(reply)
-            fi
-        si
-
-        take_problem() -> string? is
-            let result = _problem
-
-            _problem = null
-            result
-        si
-
-        ask(files: QUESTION_FILES, request: string?, kind: string) -> Future[string?] is
-            let answer = Future[string?]()
-
-            _answer = answer
-            Concurrency.detach(_ask(files, request, answer))
-
-            return await answer
-        si
-
-        _ask(files: QUESTION_FILES, request: string?, answer: Future[string?]) -> Future is
-            await _turn.acquire()
-
-            try
-                let reply = await _reply(files, request)
-
-                if _answer == answer then
-                    _finish(reply)
-                fi
-            finally
-                _turn.release()
-            yrt
-        si
-
-        _reply(files: QUESTION_FILES, request: string?) -> Future[string?] is
-            let edit = ANALYSIS_REQUESTS.edit(files.in_place_of(_given))
-            let checked mut = await _send(edit)
-
-            // The compiler can have been started again instead.
-            if !checked? then
-                checked = await _send(edit)
-            fi
-
-            if !checked? then
-                return null
-            fi
-
-            _given = files
-            _problem = null
-
-            return if request? then await _send(request) else checked fi
-        si
-
-        // Returns the reply, or null if there isn't an answer now.
-        _send(request: string) -> Future[string?] is
-            let reply = await Analysis.ask(connection, request)
-
-            if let failed: Result.ERROR[string, Error] = reply then
-                _problem = "completion and types aren't available: {Connections.why(failed.error)}"
-                return null
-            fi
-
-            if (ANALYSIS_MESSAGES.kind_of(reply!) ?? "") =~ "unavailable" then
-                let message = ANALYSIS_MESSAGES.parse(reply!)
-                let why = if message? then ANALYSIS_MESSAGES.text(message, "message") ?? "" else "" fi
-
-                _problem = "completion and types aren't available: {why.replace(" to check this file", "")}"
-                return null
-            fi
-
-            return reply!
         si
     si
 si
