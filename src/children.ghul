@@ -1,5 +1,5 @@
-// Processes that are started by other processes. The memory and time that a new process can use are taken from the
-// process that starts it, so a process can't get more by starting others. The new process runs until it exits, until
+// Processes that are started by other processes. The memory that a new process uses is charged to the process that starts
+// it, and the time that it can use is taken from that process, so a process can't get more by starting others. The new process runs until it exits, until
 // the process that started it exits, or until that process closes its handle.
 namespace Children is
     use Ghul.Interop.read
@@ -44,15 +44,13 @@ namespace Children is
             Processes.terminate_soon(process)
         si
 
-        /// Called once, when the process has exited and the kernel has freed its memory. It gives the memory, and any
-        /// time that the process didn't use, back to the owner. It then sends the owner an ENDED event, unless the
-        /// owner has closed its handle. If the owner has exited too, this doesn't do anything.
+        /// Called once, when the process has exited and the kernel has freed its memory. It gives any time that the
+        /// process didn't use back to the owner. It then sends the owner an ENDED event, unless the owner has closed its
+        /// handle. If the owner has exited too, this doesn't do anything.
         ended() is
             if owner.exit_status? then
                 return
             fi
-
-            owner.used = owner.used - process.limits.memory
 
             // What it didn't use of its time.
             if owner.limits.time != 0w then
@@ -78,7 +76,9 @@ namespace Children is
     ///   - words 4 and 5: the most memory it can use, in bytes, and the most time, in milliseconds, or 0 for no limit
     ///   - words 6 and 7: the address and length of the names of its handles, with a zero byte after each name
     ///   - words 8 and 9: the address of the handles, and how many there are
-    start(owner: PROCESS, what: word) -> (handle: word, why: string) is
+    /// - reserved: how much of the owner's memory to keep for the new process, in bytes. The owner is charged for this
+    ///   from the start, and for what the new process uses above it
+    start(owner: PROCESS, what: word, reserved: word) -> (handle: word, why: string) is
         let limits = Processes.LIMITS(read[word](what, 32), read[word](what, 40))
         let names = _names(read[word](what, 48), read[word](what, 56))
         let handles = read[word](what, 64)
@@ -93,7 +93,7 @@ namespace Children is
             return (0w, "it was given a handle that can't be passed to it")
         fi
 
-        if limits.memory <= 0w \/ limits.memory > owner.limits.memory - owner.used then
+        if limits.memory <= 0w \/ reserved < 0w \/ reserved > limits.memory \/ reserved > owner.room_for_child then
             return (0w, "there isn't enough memory")
         fi
 
@@ -110,7 +110,7 @@ namespace Children is
         fi
 
         try
-            let process = Processes.load(Processes.FILE(read[word](what, 0), read[word](what, 8)), read[word](what, 16), read[word](what, 24), limits)
+            let process = Processes.load(Processes.FILE(read[word](what, 0), read[word](what, 8)), read[word](what, 16), read[word](what, 24), limits, owner, reserved)
             let child = CHILD(process, owner)
 
             for i in 0..count do
@@ -122,8 +122,6 @@ namespace Children is
 
                 process.give(names[i], thing)
             od
-
-            owner.used = owner.used + limits.memory
 
             if owner.limits.time != 0w then
                 owner.time = owner.time + limits.time * 1000w

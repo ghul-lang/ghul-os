@@ -84,8 +84,21 @@ namespace Processes is
         /// freed.
         next: word public
 
-        /// How many bytes of memory it has.
-        used: word public
+        /// How many bytes of memory it is using: its own, and what it is charged for the processes that it started.
+        /// Change this only with `charge` and `uncharge`.
+        used: word
+
+        /// The process that started this one, or null if the kernel did.
+        parent: PROCESS?
+
+        /// How many bytes of its parent's memory are kept for it, whether it uses them or not.
+        reserved: word
+
+        /// How many bytes of its own limit the processes that it starts can't use.
+        kept: word public
+
+        // The part of `used` that is for the processes that it started.
+        _for_children: word
 
         /// What the process that started this one uses to find out when it exits, or null if the kernel started it.
         child: Children.CHILD? public
@@ -156,6 +169,101 @@ namespace Processes is
             events = Collections.QUEUE[Messages.EVENT]()
             given = Collections.LIST[(name: string, handle: word)]()
             since = Checkpoints.SINCE()
+        si
+
+        /// How many bytes its parent is charged for it: what it is using, or what is reserved for it if that is more.
+        charged: word => if used > reserved then used else reserved fi
+
+        /// How many more bytes it can have. Its own limit isn't the only one that counts. What it uses above its
+        /// reservation is charged to its parent, so its parent's limit counts too, and so on.
+        left: word is
+            let result mut = limits.memory - used
+            // How much has been reserved below `process` and isn't being used. Using it doesn't charge `process` any more.
+            let paid mut = _unused_reservation
+            let process mut = parent
+
+            while process? /\ !process.exit_status? do
+                let most = paid + process._room_for_children
+
+                if most < result then
+                    result = most
+                fi
+
+                paid = paid + process._unused_reservation
+                process = process.parent
+            od
+
+            result
+        si
+
+        /// How many bytes it can be charged for another process that it starts.
+        room_for_child: word => if left < _room_for_children then left else _room_for_children fi
+
+        _unused_reservation: word => charged - used
+
+        // How much more it can be charged for the processes that it started, by its own limit and what it keeps.
+        _room_for_children: word is
+            let own = limits.memory - used
+            let others = limits.memory - kept - _for_children
+            let room = if own < others then own else others fi
+
+            if room < 0w then 0w else room fi
+        si
+
+        /// Adds `size` bytes to what it is using, and to what the processes above it are charged. Returns false, and
+        /// changes nothing, if that would put any of them over its limit. The fault handler calls this, so it must
+        /// not allocate.
+        charge(size: word) -> bool is
+            if size > left then
+                return false
+            fi
+
+            _change_used(size)
+            true
+        si
+
+        /// Takes away `size` bytes from what it is using, and from what the processes above it are charged.
+        uncharge(size: word) is _change_used(-size) si
+
+        // Adds `size` bytes to what it is using, or takes them away if `size` is negative. The change goes up from each
+        // process to its parent, and stops at one that the process has reserved enough for.
+        _change_used(size: word) is
+            let process: PROCESS? mut = self
+            let change mut = size
+
+            while process? /\ change != 0w do
+                let before = process.charged
+
+                process.used = process.used + change
+                change = process.charged - before
+                process = process.parent
+
+                // If the parent has exited, nothing is charged for it any more.
+                if !process? \/ process.exit_status? then
+                    return
+                fi
+
+                process._for_children = process._for_children + change
+            od
+        si
+
+        /// Makes this a child of `parent`, and charges `parent` for what is reserved. That mustn't be more than
+        /// `parent.room_for_child`. Call this before it has any memory.
+        join(parent: PROCESS, reserved: word) is
+            self.parent = parent
+            self.reserved = reserved
+            parent._for_children = parent._for_children + reserved
+            parent._change_used(reserved)
+        si
+
+        // Stops charging its parent for it.
+        _leave() is
+            if parent? /\ !parent.exit_status? then
+                parent._for_children = parent._for_children - charged
+                parent._change_used(-charged)
+            fi
+
+            parent = null
         si
 
         /// Gives it a handle for something. Call this before it first runs.
@@ -254,12 +362,12 @@ namespace Processes is
             fi
         si
 
-        /// Whether it can have `length` more bytes. That depends on its limit, on how much memory is free, and on the
-        /// addresses that it has left.
+        /// Whether it can have `length` more bytes. That depends on its limit and those of the processes above it, on how
+        /// much memory is free, and on the addresses that it has left.
         has_room_for(length: word) -> bool is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
-            length > 0w /\ size >= length /\ size <= limits.memory - used /\ Memory.free >= RESERVE /\ size <= Memory.free - RESERVE /\
+            length > 0w /\ size >= length /\ size <= left /\ Memory.free >= RESERVE /\ size <= Memory.free - RESERVE /\
                 size <= STACK_START - 0x1_0000w - next
         si
 
@@ -281,7 +389,7 @@ namespace Processes is
 
             region.use_it()
             views.add(Shared.VIEW(address, region))
-            used = used + region.length
+            charge(region.length)
 
             address
         si
@@ -289,12 +397,12 @@ namespace Processes is
         /// Stops counting a region as part of the memory that it uses. Call this once the process can't use the
         /// region any more.
         drop_view(view: Shared.VIEW) is
-            used = used - view.region.length
+            uncharge(view.region.length)
             view.region.leave_it()
         si
 
         /// Adds zeroed memory to the process at `address`. Returns the physical address of that memory, which the
-        /// kernel can use to fill it, or 0 if the process would go over its limit or there isn't enough free memory.
+        /// kernel can use to fill it, or 0 if a limit doesn't allow it or there isn't enough free memory.
         ///
         /// - address: where the process will find it, which has to be a multiple of `Memory.PAGE`
         /// - length: how many bytes. This is rounded up to whole pages
@@ -302,14 +410,14 @@ namespace Processes is
         add(address: word, length: word, access: Machine.Access) -> word is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
-            if size < length \/ size > limits.memory - used \/ Memory.free < RESERVE \/ size > Memory.free - RESERVE then
+            if size < length \/ size > left \/ Memory.free < RESERVE \/ size > Memory.free - RESERVE then
                 return 0w
             fi
 
             let physical = Memory.take_run(size)
 
             if physical != 0w then
-                used = used + size
+                charge(size)
                 pieces.add(PIECE(address, physical, size))
                 tables.map(address, physical, size, access)
             fi
@@ -326,7 +434,7 @@ namespace Processes is
                 unmap(piece.address, piece.length)
                 pieces.remove_at(pieces.count - 1)
                 Memory.give_back_run(piece.physical, piece.length)
-                used = used - piece.length
+                uncharge(piece.length)
             od
         si
 
@@ -376,7 +484,7 @@ namespace Processes is
 
                     if !(checkpoint? /\ checkpoint.holds(piece)) then
                         Memory.give_back_run(piece.physical, piece.length)
-                        used = used - piece.length
+                        uncharge(piece.length)
                     fi
 
                     return true
@@ -426,6 +534,7 @@ namespace Processes is
             fi
 
             tables.release()
+            _leave()
 
             if let watched = child then
                 watched.ended()
@@ -496,7 +605,7 @@ namespace Processes is
 
             Arguments.put(bytes, held)
 
-            let process = load(file, held, word(bytes.count), limits)
+            let process = load(file, held, word(bytes.count), limits, null, 0w)
 
             for (name, thing) in handles do
                 process.give(name, thing)
@@ -529,8 +638,15 @@ namespace Processes is
     /// - arguments: the address of the process's encoded arguments. The process gets a copy
     /// - length: their length in bytes
     /// - limits: what it can use
-    load(file: FILE, arguments: word, length: word, limits: LIMITS) -> PROCESS is
+    /// - parent: the process that starts it, or null if the kernel does
+    /// - reserved: how many bytes of the parent's memory to keep for it. `PROCESS.join` says how many that can be
+    load(file: FILE, arguments: word, length: word, limits: LIMITS, parent: PROCESS?, reserved: word) -> PROCESS is
         let process = PROCESS(kernel_tables.for_process(), limits)
+
+        if parent? then
+            process.join(parent, reserved)
+        fi
+
         let is_loaded mut = false
 
         try
