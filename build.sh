@@ -23,8 +23,6 @@
 #   SCREEN_SIZE     how many pixels the kernel asks the firmware to give the screen, such as 3840x2160 (default: the
 #                   firmware's choice, if that isn't too small or too large). If the kernel can change the size of the
 #                   screen itself, it doesn't make it wider than this (default: as wide as the monitor says)
-#   SCREEN_COPY     how the display service copies windows to the screen, as in services/display/copy.s: 0, 1 or 2
-#                   (default: 0)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   SYSTEM_VERSION  the version that the system shows when it starts (default: what the file VERSION says)
