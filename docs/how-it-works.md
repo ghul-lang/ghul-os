@@ -261,17 +261,23 @@ waits for input events: a key or button is pressed or released, the mouse moves,
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
-One window at a time has the keyboard focus, and its title bar is blue. A new window opens in front of the others and gets the focus. If you
+One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus. If you
 click a window, it comes to the front and gets the focus. If you click the console, you can type there, and the windows stay in front of it.
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
 
-You can resize some windows, which have a wider border. Drag the right or the bottom border, or the corner between them. An outline shows the
+You can resize some windows, which have a button to maximize them. Drag the right or the bottom border, or the corner between them. An outline shows the
 new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a surface
 of the new size and draws in it. The window keeps its old size and surface until the process calls `show`. If there isn't enough memory for
-the new surface, the window keeps its size, and its title bar says so until you click the window.
+the new surface, the window keeps its size, and its title bar is amber and says so until you click the window.
 A process can also call `resize` when the user hasn't resized the window. If the window grows past the right or the bottom of the screen, the
 display moves it so that it fits.
+
+To maximize a window, click the button with the square, double-click the title bar or press Alt-F10. Do the same again to restore it. The process gets the
+same event as when you drag a border, and the window changes when the process shows a surface of the new size. A maximized window doesn't
+have a border, and you can't move or resize it until you restore it.
+
+Frames consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
@@ -282,6 +288,7 @@ You can also use these keys:
 - Alt-Tab goes to the next window, or to the console after the last one
 - Ctrl-Alt with a function key goes to one of them: F1 for the console, F2 for the window that was opened first, and so on
 - Alt-F4 asks the program to close its window, as the button does
+- Alt-F10 maximizes the window, or restores it
 
 `services/display/windows.ghul` decides which window an event is for, and which parts of the screen to draw again. It doesn't use the kernel, so
 `services/console/tests` can test it on Linux. The display draws the parts that changed, at most once every 16 milliseconds, and copies only the
