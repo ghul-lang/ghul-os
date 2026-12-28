@@ -2,8 +2,8 @@
 # Builds the ghūl compiler as a program for the system, as <directory>/compiler/program.elf. Beside it, this makes
 # server.elf, for a compiler that stays running. It is the same, except for how its heap grows.
 #
-# This takes minutes and about 5 GB of memory. If the compiler is already there, and from the same source, this doesn't
-# build it again.
+# This takes minutes and about 5 GB of memory. If the compiler is already there, and from the same version and files, this
+# doesn't build it again.
 #
 #   compiler/build.sh <directory>
 #
@@ -23,15 +23,19 @@ else
     [[ -n "$from" ]] || { echo "$GHUL_COMPILER isn't a release, so set GHUL_SOURCE to the source that it was built from" >&2; exit 1; }
 fi
 
-if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/null)" != "$from" ]]; then
+# What is compiled into it from here.
+own=("$root"/library/*.{ghul,s} "$here"/server.{ghul,s} "$root"/services/{files/files,console/terminal}.ghul "$root/shell/questions.ghul")
+from_all="$from $(cat "${own[@]}" | sha256sum | cut -d ' ' -f 1)"
+
+if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/null)" != "$from_all" ]]; then
     [[ -n "${GHUL_SOURCE:-}" ]] || GHUL_SOURCE="$(fetched ghul "$from")"
     "$GHUL_SOURCE/build/llvm-self-sources.sh" "$out/lists" "$GHUL_RUNTIME"
 
     echo "building the compiler"
     # This compiler ends soon, so collecting before it has used most of its memory would waste time.
-    HEAP_PERCENT=66 RTTI=1 OPTIMISE=1 build_program "$out/compiler" "$root"/library/*.{ghul,s} "$here"/server.{ghul,s} "$root"/services/{files/files,console/terminal}.ghul \
+    HEAP_PERCENT=66 RTTI=1 OPTIMISE=1 build_program "$out/compiler" "${own[@]}" \
         --underscore-access legacy "@$out/lists/sources.rsp"
-    echo "$from" > "$out/compiler/from"
+    echo "$from_all" > "$out/compiler/from"
 fi
 
 # This compiler rolls back to a checkpoint after each program that it compiles. Between the checkpoint and the rollback,

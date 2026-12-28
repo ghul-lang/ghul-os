@@ -5,9 +5,13 @@
 // new process. When compiling ends, the compiler rolls back to the checkpoint, and fork returns again, as it does in
 // the old process.
 //
-// The compiler reads its commands as lines from the console service that it was started with. The process that starts
-// it provides that service.
+// The compiler reads its commands as lines from the service that it was started with as its console. The process that
+// starts it provides that service. A line can be longer than a message, so it arrives in parts.
 namespace CompilerServer is
+    use Analysis.Part
+    use Collections.LIST
+    use Connections.CONNECTION
+    use Connections.Error
     use Ghul.Result
     use Ghul.Interop.write
     use Checkpoints.Return
@@ -47,14 +51,14 @@ namespace CompilerServer is
         process
     si
 
-    _terminal: Terminals.Terminal?
+    _lines: CONNECTION?
 
-    // Reads a line. Returns the address of a string, or 0 if there aren't any more lines. The prompt is how much
-    // memory the process can still have, which a test uses.
+    // Reads a line. Returns the address of a string, or 0 if there aren't any more lines. Each call says how
+    // much memory the process can still have.
     @export("host_read_line")
     _read_line() -> word is
-        if !_terminal? then
-            _terminal = Terminals.connect(Program.service("console")).result!
+        if !_lines? then
+            _lines = Connections.connect(Program.service("console"), Analysis.line_operations()).result!
 
             // Collect now, once the libraries are compiled. Compiling each program starts from the memory as it is
             // here. If a collection ran then, it would write to nearly all of the memory, and each page would have to
@@ -62,9 +66,20 @@ namespace CompilerServer is
             Ghul.GC.get_total_memory(true)
         fi
 
-        let line = _terminal.read_line("{Memory.allowed()}").result
+        let bytes = LIST[ubyte]()
 
-        if line? then Memory.address_of(line!) else 0w fi
+        do
+            case _lines.call[string, Part]("read_part", "{Memory.allowed()}").result
+            when failed: Result.ERROR[Part, Error] then
+                return 0w
+            when ok: Result.OK[Part, Error] then
+                bytes.add_range(ok.value.bytes)
+
+                if ok.value.is_last then
+                    return Memory.address_of(Text.Encoding.utf8.get_string(bytes |> ARRAY()))
+                fi
+            esac
+        od
     si
 
     // With --analyse, the compiler calls the next two functions before it reads a line, and 0 means no. The next line

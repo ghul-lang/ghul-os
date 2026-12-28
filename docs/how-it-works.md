@@ -203,7 +203,8 @@ focus. The mouse wheel scrolls the window under the pointer, even if another one
 
 You can resize some windows, which have a wider border. Drag the right or the bottom border, or the corner between them. An outline shows the
 new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a buffer
-of the new size and draws in it. The window keeps its old size and picture until the process calls `show`.
+of the new size and draws in it. The window keeps its old size and picture until the process calls `show`. If there isn't enough memory for
+the new buffer, the window keeps its size, and its title bar says so until you click the window.
 A process can also call `resize` when the user hasn't resized the window. If the window grows past the right or the bottom of the screen, the
 display moves it so that it fits.
 
@@ -362,6 +363,10 @@ the prompt (`shell/answers.ghul` and `tools/edit/shell_analyser.ghul`). The firs
 compiler also gets the other `.ghul` files in the directory and in those below it, as with `run("examples/clock")`. If the open file has
 fewer errors when it's checked without those other files, the editor leaves them out. It reads them when it starts, so if you change one of them,
 open the file again to check it with the change.
+
+The files can be longer than a message, so the editor sends them to the shell in parts, and the shell sends them to the compiler in the same way
+(`shell/questions.ghul`). All the files together can have about 2 MB. If the compiler stops while it checks a file, the editor shows
+`the compiler stopped while it checked this file`. When you change the text, the shell starts the compiler again.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
 program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell compiles one program at a

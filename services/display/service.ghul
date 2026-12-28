@@ -60,15 +60,15 @@ namespace Displays is
         ///
         /// - used: the number of the picture that the client uses now
         prepare(next: Shared.REGION, size: Size, used: int) -> int is
-            _keep(used)
+            keep(used)
             _last_number = _last_number + 1
             _others.add(PICTURE(_last_number, next, size))
 
             return _last_number
         si
 
-        // Releases the pictures that the client hasn't shown, except the one with this number.
-        _keep(number: int) is
+        /// Releases the pictures that the client hasn't shown, except the one with this number.
+        keep(number: int) is
             for other in _others |> filter(p => p.number != number) |> LIST() do
                 other.region.close()
                 _others.remove(other)
@@ -79,7 +79,7 @@ namespace Displays is
         use_picture(number: int, windows: WINDOWS) -> bool is
             if let other = _others |> find(p => p.number == number) then
                 _others.remove(other)
-                _keep(number)
+                keep(number)
                 windows.resize(window, other.size, other.region.address)
                 region.close()
                 region = other.region
@@ -93,7 +93,7 @@ namespace Displays is
         /// Releases the memory.
         close() is
             region.close()
-            _keep(-1)
+            keep(-1)
         si
 
         /// Adds something that the user did.
@@ -140,6 +140,9 @@ namespace Displays is
 
     /// The screen, and the views on it.
     class SHARED_DISPLAY(screen: Machine.Screen) is
+        // What a window's title bar says when there isn't enough memory to make it another size.
+        NO_ROOM: string static => "not enough memory to resize"
+
         // The least time between drawing twice, in milliseconds.
         BETWEEN: word static => 16w
 
@@ -347,12 +350,27 @@ namespace Displays is
             let region = Shared.make(word(size.height) * word(size.width * 4))
 
             if !region? then
+                await keep_size(client, wanted.used)
                 return await fail[Opened]("there isn't enough memory for the picture")
             fi
 
             let number = view.prepare(region, Size(size.width * zoom, size.height * zoom), wanted.used)
 
             return Ghul.Result.OK(Opened(size.width, size.height, size.width * 4, screen.has_red_first, window.scale, Messages.SERVICE(region.handle), number))
+        si
+
+        /// Tells the user that a window keeps its size, for the "keep_size" operation. A process calls this if it can't have
+        /// the memory for the picture that `resize` made.
+        ///
+        /// - used: the number of the picture that the process uses now
+        keep_size(client: CLIENT, used: int) -> Future[Ghul.Result[int, Error]] is
+            if let view = _of(client) then
+                view.keep(used)
+                _windows.say(view.window, NO_ROOM)
+                update()
+            fi
+
+            return Ghul.Result.OK(0)
         si
 
         // Removes a view whose connection has ended.
@@ -484,6 +502,7 @@ namespace Displays is
         operations.operation[Wanted, Opened]("open", (client, wanted) => display.open(client, wanted))
         operations.operation[int, Room]("room", (client, _) => display.room())
         operations.operation[Resize, Opened]("resize", (client, wanted) => display.resize(client, wanted))
+        operations.operation[int, int]("keep_size", (client, used) => display.keep_size(client, used))
         operations.operation[Show, int]("show", (client, what) => display.show(client, what))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
 

@@ -28,7 +28,7 @@ namespace Shell is
     /// A service for editors. Several can use it at once.
     class ANSWERS(analyser: ANALYSER) is
         // The longest request, in bytes. The shell has little memory.
-        MOST_BYTES: int static => 0x10_0000
+        MOST_BYTES: int static => 0x20_0000
 
         // The reply to a request that doesn't make sense.
         ERROR: string static => "{{\"kind\":\"error\"}}"
@@ -60,6 +60,7 @@ namespace Shell is
 
         _take(asker: ASKER, part: Part) -> Future[Result[Part, Error]] is
             if asker.request.count + part.bytes.count > MOST_BYTES then
+                asker.request.clear()
                 return Result.ERROR(Error.FAILED("the file is too long to check"))
             fi
 
@@ -75,19 +76,21 @@ namespace Shell is
 
             let reply = await _answer(asker, request)
 
-            if !reply? /\ !analyser.is_available then
-                return Result.ERROR(Error.FAILED("the compiler that checks files has stopped"))
-            fi
-
-            asker.reply = Encoding.utf8.get_bytes(reply ?? _not_now())
+            asker.reply = Encoding.utf8.get_bytes(reply ?? _not_now(asker.files?.has_failed ?? false))
             asker.next = 0
 
             return await _more(asker)
         si
 
         // The reply if there isn't an answer now, but there can be one later. The editor shows why, and asks again.
-        _not_now() -> string is
-            let why = if analyser.can_run then "the compiler is restarting" else "there isn't enough memory to check this file" fi
+        //
+        // - has_failed: whether the compiler stopped while it checked this text. It isn't asked again until the text changes
+        _not_now(has_failed: bool) -> string is
+            let why =
+                if has_failed then "the compiler stopped while it checked this file"
+                elif analyser.can_run then "the compiler is restarting"
+                else "there isn't enough memory to check this file"
+                fi
 
             "{{\"kind\":\"unavailable\",\"message\":\"{why}\"}}"
         si
@@ -117,10 +120,14 @@ namespace Shell is
             let kind = ANALYSIS_MESSAGES.kind_of(request) ?? ""
 
             if kind =~ "edit" then
-                asker.files = _changed(asker.files, [
+                let old = asker.files
+                let changed = _changed(old, [
                     (path = ANALYSIS_MESSAGES.text(f, "path") ?? "", source = ANALYSIS_MESSAGES.text(f, "source") ?? "")
                     for f in ANALYSIS_MESSAGES.items(value, "files")
                 ])
+
+                // If these are the files that the compiler stopped at, keep the old ones, which say so.
+                asker.files = if old? /\ old.is_same(changed) then old else changed fi
             fi
 
             let files = asker.files
