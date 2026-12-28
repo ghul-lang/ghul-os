@@ -10,9 +10,14 @@ source "$here/../tools.sh"
 out="${OUT:-$root/out/shell}"
 mkdir -p "$out"
 
-"$here/system.sh" "$out/disk.img" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
+# Start the proxy on this computer. The disk has a file that says where it is.
+proxy="$("$root/proxy/start.sh" "$out")" || { tail -5 "$out/proxy.log"; exit 1; }
+trap 'kill "$proxy"' EXIT
+cp "$out/network.txt" "$out/network"
 
-OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files" \
+"$here/system.sh" "$out/disk.img" "$out/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
+
+OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files network" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
 # run.sh writes the whole output to `serial`. Compare only the lines that are left on the terminal, not each step of
@@ -36,8 +41,9 @@ check_lines "$out/log" lines-expected
 }
 "$root/files/image.sh" "$out/disk.img" check
 
-# Without a screen, a program that runs beside the shell writes above the line that is being typed.
-OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 TYPE="$root/tests/shell/lines-typed-without-screen" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log-without-screen" 2>&1 || true
+# Without a screen, a program that runs beside the shell writes above the line that is being typed. This
+# machine also has a network card.
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 NETWORK=user TYPE="$root/tests/shell/lines-typed-without-screen" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log-without-screen" 2>&1 || true
 check_lines "$out/log-without-screen" lines-expected-without-screen
 "$root/files/image.sh" "$out/disk.img" check
 echo "passed: shell/test.sh"

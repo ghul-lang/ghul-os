@@ -1,66 +1,18 @@
 // The proxy for ghul-os. It runs on another computer, receives requests over UDP, and passes each one on to a service. This
 // computer has the keys for the services, so they are never on the one that runs ghul-os.
 //
-//   ghul-os-proxy [<address>:<port>]    the address and port to listen on (default: 127.0.0.1:4680). With port 0, Linux chooses
-//                                       one. The first line that this prints has the port
+//   ghul-os-proxy [<settings>]    a file with the settings. README.md has what can be in it. Without a file, this listens on
+//                                 127.0.0.1:4680, and only has the service `echo`
+//
+// The first line that this prints has the port. It writes a line for each request, without what is in it.
 use default
 use Concurrency.Future
-use Requests.Problem
-
-PLACE_BY_DEFAULT: string => "127.0.0.1:4680"
-
-parse_place(text: string) -> PLACE is
-    let parts = text.split([':'])
-    let numbers = parts[0].split(['.']) |> map(n => uint.parse(n)) |> LIST()
-
-    if parts.count != 2 \/ numbers.count != 4 \/ numbers |> any(n => n > 255u) then
-        throw Ghul.ArgumentException("{text} isn't an address and a port, such as {PLACE_BY_DEFAULT}")
-    fi
-
-    PLACE(numbers |> reduce(0u, (sum, n) => (sum << 8) | n), int.parse(parts[1]))
-si
-
-/// Starts to work on a request.
-handle(service: string, body: LIST[ubyte], reply: Requests.REPLY) is
-    write_line("{service}: {body.count} bytes")
-    IO.Std.out.flush()
-
-    if service =~ "echo" then
-        Concurrency.detach(echo(body, reply))
-    else
-        reply.fail(Problem.NO_SERVICE, "the proxy doesn't have a service called {service}")
-    fi
-si
-
-tick(answerer: Requests.ANSWERER) -> Future is
-    do
-        await Concurrency.sleep(1000)
-        answerer.tick()
-    od
-si
 
 entry(args: string[]) -> Future is
-    let socket = SOCKET(parse_place(if args.count > 0 then args[0] else PLACE_BY_DEFAULT fi))
-    let watch = Time.Stopwatch.start_new()
-    let answerer = Requests.ANSWERER(Requests.random_word(), handle, () => word(watch.elapsed_milliseconds))
-    let arrived = Concurrency.Channel[(from: PLACE, bytes: LIST[ubyte]?)]()
+    let settings = SETTINGS.parse(if args.count > 0 then IO.File.read_all_lines(args[0]) else [] fi, read_secret)
+    let socket = SOCKET(settings.place)
 
     write_line("port {socket.port}")
     IO.Std.out.flush()
-
-    Concurrency.start(() is
-        do
-            arrived.send(socket.receive())
-        od
-    si)
-
-    Concurrency.detach(tick(answerer))
-
-    do
-        let (from, bytes) = await arrived.receive()
-
-        if bytes? then
-            answerer.arrived(bytes, answer => socket.send(from, answer))
-        fi
-    od
+    await run(settings, socket)
 si
