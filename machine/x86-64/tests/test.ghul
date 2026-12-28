@@ -38,7 +38,7 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
     _next_pointer: (kind: word, address: word)?
 
     /// Whether the card shows a pointer.
-    has_pointer: bool => get(POINTER_SHOWN) != 0w /\ _shown_kind != 0w
+    has_pointer: bool => get(CURSOR_LIVE_BASE) != 0w /\ _shown_kind != 0w
     _shown_kind: word
 
     // Which byte of the monitor's is next, how many are left, and whether the monitor hasn't answered.
@@ -53,24 +53,24 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
 
         // What the firmware of the PC sets, for 1600 by 1200 pixels.
         for (at, value) in [
-            (at = PLL, value = 0xB012_040Fw), (at = OUTPUT_CLOCK, value = 0x8000_0000w), (at = PIPE_CLOCK, value = 0x6000_0000w),
+            (at = WRPLL_CONTROL, value = 0xB012_040Fw), (at = PORT_CLOCK_SELECT, value = 0x8000_0000w), (at = TRANSCODER_CLOCK_SELECT, value = 0x6000_0000w),
             (at = 0x60000, value = 0x086F_063Fw), (at = 0x60004, value = 0x086F_063Fw), (at = 0x60008, value = 0x073F_067Fw),
             (at = 0x6000C, value = 0x04E1_04AFw), (at = 0x60010, value = 0x04E1_04AFw), (at = 0x60014, value = 0x04B3_04B0w),
-            (at = 0x6001C, value = 0x063F_04AFw), (at = FUNCTION, value = 0xA103_0000w), (at = MESSAGES, value = 0x1000w), (at = CONTROL_MESSAGE, value = 1w),
-            (at = PICTURE_MESSAGE, value = 0xD_0282w), (at = PICTURE_MESSAGE + 4, value = 0x3_006Cw),
-            (at = PIPE, value = 0xC000_0000w), (at = 0x70030, value = 0x10w), (at = PLANE, value = 0x9800_0000w), (at = PLANE_LINE, value = 0x1900w),
+            (at = 0x6001C, value = 0x063F_04AFw), (at = DDI_FUNCTION_CONTROL, value = 0xA103_0000w), (at = INFOFRAME_CONTROL, value = 0x1000w), (at = GENERAL_CONTROL_PACKET, value = 1w),
+            (at = AVI_INFOFRAME, value = 0xD_0282w), (at = AVI_INFOFRAME + 4, value = 0x3_006Cw),
+            (at = PIPE_CONFIGURATION, value = 0xC000_0000w), (at = 0x70030, value = 0x10w), (at = PRIMARY_PLANE_CONTROL, value = 0x9800_0000w), (at = PRIMARY_STRIDE, value = 0x1900w),
             (at = 0x71008, value = 0x4000_0000w), (at = 0x72008, value = 0x4000_0000w),
-            (at = FITTER_SIZE, value = 0x0640_04B0w), (at = FITTER, value = 0x8080_0000w), (at = OUTPUT, value = ON),
+            (at = PANEL_FITTER_SIZE, value = 0x0640_04B0w), (at = PANEL_FITTER_CONTROL, value = 0x8080_0000w), (at = DDI_BUFFER_CONTROL, value = ENABLE),
             (at = 0x45100, value = 0x78_7838w)] do
             values[at] = value
         od
     si
 
     get(at: int) -> word =>
-        if at == FRAMES then _frames
-        elif at == PROGRESS then
-            if _is_refused then NO_ANSWER elif _left > 0 then HAS_ARRIVED elif get(TRANSFER) & WAITS != 0w then IS_WAITING else 0w fi
-        elif at == ARRIVED then _take()
+        if at == PIPE_FRAME_COUNT then _frames
+        elif at == GMBUS_STATUS then
+            if _is_refused then NO_ACKNOWLEDGE elif _left > 0 then HARDWARE_READY elif get(GMBUS_COMMAND) & CYCLE_WAIT != 0w then HARDWARE_WAIT_PHASE else 0w fi
+        elif at == GMBUS_DATA then _take()
         elif values.contains_key(at) then values[at]
         else 0w
         fi
@@ -92,7 +92,7 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
         result
     si
 
-    _is_on(at: int) -> bool => get(at) & ON != 0w
+    _is_on(at: int) -> bool => get(at) & ENABLE != 0w
 
     _needs(is_right: bool, at: int, what: string) is
         if !is_right then
@@ -101,66 +101,66 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
     si
 
     `set(at: int, value: word) is
-        let turns_on = value & ON != 0w
+        let turns_on = value & ENABLE != 0w
 
-        if at == PLL then
-            _needs(get(OUTPUT_CLOCK) == 0xE000_0000w /\ get(PIPE_CLOCK) == 0w, at, "the clock is in use")
-            _needs(!turns_on \/ !_is_on(PLL), at, "the clock is on")
-        elif at == OUTPUT_CLOCK then
-            _needs(!_is_on(OUTPUT), at, "the output is on")
-            _needs(value == 0xE000_0000w \/ _is_on(PLL), at, "the clock is off")
-        elif at == PIPE_CLOCK then
-            _needs(!_is_on(FUNCTION), at, "the pipe has an output")
-        elif at == FUNCTION then
-            _needs(get(PIPE) & IS_RUNNING == 0w \/ pipe_sticks, at, "the pipe is running")
-            _needs(!turns_on \/ get(PIPE_CLOCK) != 0w, at, "the pipe doesn't have a clock")
-        elif at == PIPE then
-            _needs(turns_on == false \/ _is_on(FUNCTION), at, "the pipe doesn't have an output")
-            _needs(turns_on \/ !_is_on(PLANE), at, "the plane is on")
-        elif at == OUTPUT then
-            _needs(turns_on == false \/ get(PIPE) & IS_RUNNING != 0w, at, "the pipe isn't running")
-        elif at == PLANE then
-            _needs(!turns_on \/ _is_on(OUTPUT), at, "the output is off")
-        elif at == TRANSFER then
-            if value & READS != 0w then
-                _needs(get(WIRES) == 4w /\ value & 0xFEw == 0xA0w, at, "another output or address")
+        if at == WRPLL_CONTROL then
+            _needs(get(PORT_CLOCK_SELECT) == 0xE000_0000w /\ get(TRANSCODER_CLOCK_SELECT) == 0w, at, "the clock is in use")
+            _needs(!turns_on \/ !_is_on(WRPLL_CONTROL), at, "the clock is on")
+        elif at == PORT_CLOCK_SELECT then
+            _needs(!_is_on(DDI_BUFFER_CONTROL), at, "the output is on")
+            _needs(value == 0xE000_0000w \/ _is_on(WRPLL_CONTROL), at, "the clock is off")
+        elif at == TRANSCODER_CLOCK_SELECT then
+            _needs(!_is_on(DDI_FUNCTION_CONTROL), at, "the pipe has an output")
+        elif at == DDI_FUNCTION_CONTROL then
+            _needs(get(PIPE_CONFIGURATION) & PIPE_ENABLED == 0w \/ pipe_sticks, at, "the pipe is running")
+            _needs(!turns_on \/ get(TRANSCODER_CLOCK_SELECT) != 0w, at, "the pipe doesn't have a clock")
+        elif at == PIPE_CONFIGURATION then
+            _needs(turns_on == false \/ _is_on(DDI_FUNCTION_CONTROL), at, "the pipe doesn't have an output")
+            _needs(turns_on \/ !_is_on(PRIMARY_PLANE_CONTROL), at, "the plane is on")
+        elif at == DDI_BUFFER_CONTROL then
+            _needs(turns_on == false \/ get(PIPE_CONFIGURATION) & PIPE_ENABLED != 0w, at, "the pipe isn't running")
+        elif at == PRIMARY_PLANE_CONTROL then
+            _needs(!turns_on \/ _is_on(DDI_BUFFER_CONTROL), at, "the output is off")
+        elif at == GMBUS_COMMAND then
+            if value & TARGET_READ != 0w then
+                _needs(get(GMBUS_SELECT) == 4w /\ value & 0xFEw == 0xA0w, at, "another output or address")
                 _next = int((value >> 8) & 0xFFw)
                 _left = if monitor? then int((value >> 16) & 0x1FFw) else 0 fi
                 _is_refused = !monitor?
-            elif value & CLEARS_ERROR != 0w then
+            elif value & CLEAR_INTERRUPT != 0w then
                 _is_refused = false
                 _left = 0
             fi
-        elif TIMINGS |> any(t => t == at) \/ (at >= MESSAGES /\ at < 0x60300) then
-            _needs(!_is_on(FUNCTION), at, "the pipe has an output")
+        elif TIMINGS |> any(t => t == at) \/ (at >= INFOFRAME_CONTROL /\ at < 0x60300) then
+            _needs(!_is_on(DDI_FUNCTION_CONTROL), at, "the pipe has an output")
         fi
 
         values[at] = value
 
-        if at == POINTER_ADDRESS then
-            _next_pointer = (kind = get(POINTER_KIND), address = value)
+        if at == CURSOR_BASE then
+            _next_pointer = (kind = get(CURSOR_CONTROL), address = value)
         fi
 
-        if at == PIPE then
-            values[at] = value & \IS_RUNNING | (if turns_on \/ pipe_sticks then IS_RUNNING else 0w fi)
-        elif at == OUTPUT then
-            values[at] = value & \HAS_STOPPED | (if turns_on \/ output_sticks then 0w else HAS_STOPPED fi)
+        if at == PIPE_CONFIGURATION then
+            values[at] = value & \PIPE_ENABLED | (if turns_on \/ pipe_sticks then PIPE_ENABLED else 0w fi)
+        elif at == DDI_BUFFER_CONTROL then
+            values[at] = value & \DDI_BUFFER_IDLE | (if turns_on \/ output_sticks then 0w else DDI_BUFFER_IDLE fi)
         fi
     si
 
     wait(microseconds: int) is
         waited = waited + microseconds
 
-        if _is_on(PIPE) /\ _is_on(PLL) /\ _is_on(OUTPUT) /\ get(PLL) != dead_clock then
+        if _is_on(PIPE_CONFIGURATION) /\ _is_on(WRPLL_CONTROL) /\ _is_on(DDI_BUFFER_CONTROL) /\ get(WRPLL_CONTROL) != dead_clock then
             _frames = _frames + 1w
 
             if !is_stuck then
-                values[PLANE_SHOWN] = get(PLANE_ADDRESS)
+                values[PRIMARY_LIVE_SURFACE_ADDRESS] = get(PRIMARY_SURFACE_ADDRESS)
             fi
 
             if !has_no_pointer /\ _next_pointer? then
                 _shown_kind = _next_pointer.kind
-                values[POINTER_SHOWN] = _next_pointer.address
+                values[CURSOR_LIVE_BASE] = _next_pointer.address
                 _next_pointer = null
             fi
         fi
@@ -171,7 +171,7 @@ si
 
 // Returns the registers that differ from what a size has, apart from the address of the picture.
 differences(card: PRETEND, mode: MODE) -> string =>
-    card.values |> filter(v => v.key != PLANE_ADDRESS /\ v.key != PLANE_SHOWN /\ v.key < 0x71000 /\ v.value & \IS_RUNNING != mode.get(v.key) & \IS_RUNNING) |> map(v => "{v.key:X}") |> join(" ")
+    card.values |> filter(v => v.key != PRIMARY_SURFACE_ADDRESS /\ v.key != PRIMARY_LIVE_SURFACE_ADDRESS /\ v.key < 0x71000 /\ v.value & \PIPE_ENABLED != mode.get(v.key) & \PIPE_ENABLED) |> map(v => "{v.key:X}") |> join(" ")
 
 changes() is
     let card = PRETEND(false, false, 0w)
@@ -184,7 +184,7 @@ changes() is
     for mode in [LARGE, MEDIUM, first] do
         check(output.change(mode, 0x200_0000w), "{mode.width} doesn't work")
         check(differences(card, mode) =~ "", "{mode.width} differs at {differences(card, mode)}")
-        check(card.get(PLANE_ADDRESS) == 0x200_0000w, "{mode.width} has another picture")
+        check(card.get(PRIMARY_SURFACE_ADDRESS) == 0x200_0000w, "{mode.width} has another picture")
         check(output.problem() == null, "{mode.width} can't be changed again")
     od
 
@@ -196,7 +196,7 @@ sizes() is
     for (mode, rate) in [(LARGE, 30.0), (MEDIUM, 60.0)] do
         let across = mode.get(0x60000)
         let down = mode.get(0x6000C)
-        let clock = mode.get(PLL)
+        let clock = mode.get(WRPLL_CONTROL)
 
         // Twice 2700 MHz, times one number, and divided by two others. The output uses a tenth of that.
         let hertz = 2.7e9 * 2.0 * double((clock >> 16) & 0xFFw) / 10.0 / double((clock >> 8) & 0x3Fw) / double(clock & 0xFFw)
@@ -222,7 +222,7 @@ stuck() is
 si
 
 refusals() is
-    for (at, value) in [(PLL, 0w), (OUTPUT_CLOCK, 0xA000_0000w), (PIPE_CLOCK, 0x4000_0000w), (FUNCTION, 0x9103_0000w), (PIPE, 0w), (OUTPUT, 0w), (PLANE, 0w), (0x71008, ON)] do
+    for (at, value) in [(WRPLL_CONTROL, 0w), (PORT_CLOCK_SELECT, 0xA000_0000w), (TRANSCODER_CLOCK_SELECT, 0x4000_0000w), (DDI_FUNCTION_CONTROL, 0x9103_0000w), (PIPE_CONFIGURATION, 0w), (DDI_BUFFER_CONTROL, 0w), (PRIMARY_PLANE_CONTROL, 0w), (0x71008, ENABLE)] do
         let card = PRETEND(false, false, 0w)
 
         card.values[at] = value
@@ -275,7 +275,7 @@ monitors() is
             check(false, "{data} can't be read")
         fi
 
-        check(card.broken.count == 0 /\ card.get(WIRES) == 0w, "reading {data}: {card.broken |> join("; ")}")
+        check(card.broken.count == 0 /\ card.get(GMBUS_SELECT) == 0w, "reading {data}: {card.broken |> join("; ")}")
     od
 
     // It asks again after a mistake, but not forever, and gives up if nothing answers.
@@ -286,20 +286,20 @@ monitors() is
         card.monitor = if is_there then monitor([0x41, 95]) else null fi
         check(read_monitor(card)? == is_read, "a monitor with {mistakes} mistakes")
         check(card.waited < 500_000, "it waited for {card.waited} microseconds for the monitor")
-        check(card.get(WIRES) == 0w, "the wires are still in use")
+        check(card.get(GMBUS_SELECT) == 0w, "the wires are still in use")
     od
 si
 
 // If a size doesn't work, the next one is used, and then the firmware's can be set again.
 choices() is
     let modes = [LARGE, MEDIUM] |> LIST()
-    let card = PRETEND(false, false, LARGE.get(PLL))
+    let card = PRETEND(false, false, LARGE.get(WRPLL_CONTROL))
     let output = OUTPUT_C(card)
 
     check((output.change_to_first(modes, 0x200_0000w)?.width ?? 0) == 1920, "the second size isn't used")
     check(differences(card, MEDIUM) =~ "", "the second size differs at {differences(card, MEDIUM)}")
 
-    let other = PRETEND(false, false, LARGE.get(PLL))
+    let other = PRETEND(false, false, LARGE.get(WRPLL_CONTROL))
     let first = OUTPUT_C(other).read()
 
     check(OUTPUT_C(other).change_to_first([LARGE] |> LIST(), 0x200_0000w) == null, "a size that doesn't work is used")
@@ -318,11 +318,11 @@ pointers() is
 
     pointer.move(3839, 2159)
     card.wait(100)
-    check(card.has_pointer /\ card.get(POINTER_PLACE) == 0x086F_0EFFw, "the pointer is at {card.get(POINTER_PLACE):X}")
+    check(card.has_pointer /\ card.get(CURSOR_POSITION) == 0x086F_0EFFw, "the pointer is at {card.get(CURSOR_POSITION):X}")
 
-    card.values[POINTER_ADDRESS] = 0w
+    card.values[CURSOR_BASE] = 0w
     pointer.move(5, 7)
-    check(card.get(POINTER_PLACE) == 0x7_0005w /\ card.get(POINTER_ADDRESS) == 0w, "moving the pointer writes more than its place")
+    check(card.get(CURSOR_POSITION) == 0x7_0005w /\ card.get(CURSOR_BASE) == 0w, "moving the pointer writes more than its place")
 
     pointer.hide()
     card.wait(100)
@@ -332,7 +332,7 @@ pointers() is
 
     other.has_no_pointer = true
     check(!CARD_POINTER(other, 0x500_0000w).try_it(), "a pointer that isn't shown is used")
-    check(other.waited < 200_000 /\ other.get(POINTER_KIND) == 0w, "it waited for {other.waited} microseconds, or left the pointer on")
+    check(other.waited < 200_000 /\ other.get(CURSOR_CONTROL) == 0w, "it waited for {other.waited} microseconds, or left the pointer on")
 si
 
 // Both pictures are tried before they are used. A change is only complete when the next frame starts.
@@ -358,7 +358,7 @@ pictures() is
     other.is_stuck = true
     other.waited = 0
     check(!CARD_PICTURES(other, 0x200_0000w, 0x520_0000w, 0w).try_them(), "pictures that aren't shown are used")
-    check(other.waited < 500_000 /\ other.get(PLANE_ADDRESS) == 0x200_0000w, "it waited for {other.waited} microseconds, or left the second picture on")
+    check(other.waited < 500_000 /\ other.get(PRIMARY_SURFACE_ADDRESS) == 0x200_0000w, "it waited for {other.waited} microseconds, or left the second picture on")
     check(card.broken.count == 0, card.broken |> join("; "))
 si
 
