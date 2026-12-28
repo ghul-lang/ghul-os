@@ -3,28 +3,29 @@
 namespace Machine.X86_64.Intel is
     use Collections.LIST
 
-    // The registers: which output's wires to use, what to do, how far it is, and the bytes that arrive, four at a time.
-    WIRES: int => 0xC5100
-    TRANSFER: int => 0xC5104
-    PROGRESS: int => 0xC5108
-    ARRIVED: int => 0xC510C
+    // The registers of the card's I2C controller (GMBUS): which output's wires to use, what to do, how far it is, and the bytes
+    // that arrive, four at a time.
+    GMBUS_SELECT: int => 0xC5100                        // GMBUS0
+    GMBUS_COMMAND: int => 0xC5104                       // GMBUS1
+    GMBUS_STATUS: int => 0xC5108                        // GMBUS2
+    GMBUS_DATA: int => 0xC510C                          // GMBUS3
 
     // The third output, at 100 kHz.
-    THIRD_OUTPUT: word => 4w
+    PIN_PAIR_C: word => 4w                              // GMBUS_PIN_DPC
 
-    // Bits of TRANSFER: clear an error, start, stop at the end, send where to start reading, wait at the end, and read.
-    CLEARS_ERROR: word => 0x8000_0000w
-    STARTS: word => 0x4000_0000w
-    STOPS: word => 0x0800_0000w
-    SENDS_PLACE: word => 0x0400_0000w
-    WAITS: word => 0x0200_0000w
-    READS: word => 1w
+    // Bits of GMBUS_COMMAND: clear an error, start, stop at the end, send where to start reading, wait at the end, and read.
+    CLEAR_INTERRUPT: word => 0x8000_0000w               // GMBUS_SW_CLR_INT
+    SOFTWARE_READY: word => 0x4000_0000w                // GMBUS_SW_RDY
+    CYCLE_STOP: word => 0x0800_0000w                    // GMBUS_CYCLE_STOP
+    CYCLE_INDEX: word => 0x0400_0000w                   // GMBUS_CYCLE_INDEX
+    CYCLE_WAIT: word => 0x0200_0000w                    // GMBUS_CYCLE_WAIT
+    TARGET_READ: word => 1w                             // GMBUS_SLAVE_READ
 
-    // Bits of PROGRESS: it waits at the end, bytes have arrived, nothing answered, and the wires are in use.
-    IS_WAITING: word => 0x4000w
-    HAS_ARRIVED: word => 0x800w
-    NO_ANSWER: word => 0x400w
-    IS_BUSY: word => 0x200w
+    // Bits of GMBUS_STATUS: it waits at the end, bytes have arrived, nothing answered, and the wires are in use.
+    HARDWARE_WAIT_PHASE: word => 0x4000w                // GMBUS_HW_WAIT_PHASE
+    HARDWARE_READY: word => 0x800w                      // GMBUS_HW_RDY
+    NO_ACKNOWLEDGE: word => 0x400w                      // GMBUS_SATOER
+    GMBUS_ACTIVE: word => 0x200w                        // GMBUS_ACTIVE
 
     // The monitor's address on the wires, and how much is read at a time.
     MONITOR: word => 0x50w
@@ -118,26 +119,26 @@ namespace Machine.X86_64.Intel is
     _read_part(card: Card, start: int, bytes: LIST[ubyte]) -> bool is
         let count = bytes.count
 
-        card.`set(WIRES, THIRD_OUTPUT)
-        card.`set(TRANSFER, STARTS | SENDS_PLACE | WAITS | (word(PART) << 16) | (word(start) << 8) | (MONITOR << 1) | READS)
+        card.`set(GMBUS_SELECT, PIN_PAIR_C)
+        card.`set(GMBUS_COMMAND, SOFTWARE_READY | CYCLE_INDEX | CYCLE_WAIT | (word(PART) << 16) | (word(start) << 8) | (MONITOR << 1) | TARGET_READ)
 
-        while bytes.count < count + PART /\ _until(card, HAS_ARRIVED) do
-            let four = card.get(ARRIVED)
+        while bytes.count < count + PART /\ _until(card, HARDWARE_READY) do
+            let four = card.get(GMBUS_DATA)
 
             for i in 0..4 do
                 bytes.add(ubyte((four >> (i * 8)) & 0xFFw))
             od
         od
 
-        let is_whole = bytes.count == count + PART /\ _until(card, IS_WAITING)
+        let is_whole = bytes.count == count + PART /\ _until(card, HARDWARE_WAIT_PHASE)
 
         if is_whole then
-            card.`set(TRANSFER, STOPS | STARTS)
+            card.`set(GMBUS_COMMAND, CYCLE_STOP | SOFTWARE_READY)
         fi
 
         // An error can only be cleared when the wires aren't in use.
         for i in 0..100 do
-            if card.get(PROGRESS) & IS_BUSY == 0w then
+            if card.get(GMBUS_STATUS) & GMBUS_ACTIVE == 0w then
                 break
             fi
 
@@ -145,11 +146,11 @@ namespace Machine.X86_64.Intel is
         od
 
         if !is_whole then
-            card.`set(TRANSFER, CLEARS_ERROR)
-            card.`set(TRANSFER, 0w)
+            card.`set(GMBUS_COMMAND, CLEAR_INTERRUPT)
+            card.`set(GMBUS_COMMAND, 0w)
         fi
 
-        card.`set(WIRES, 0w)
+        card.`set(GMBUS_SELECT, 0w)
 
         // The bytes of a part add up to a multiple of 256, and the first part starts with these.
         let sum mut = 0
@@ -164,9 +165,9 @@ namespace Machine.X86_64.Intel is
     // Waits for a bit of PROGRESS, and returns whether it was set in time and without an error.
     _until(card: Card, bit: word) -> bool is
         for i in 0..500 do
-            let progress = card.get(PROGRESS)
+            let progress = card.get(GMBUS_STATUS)
 
-            if progress & NO_ANSWER != 0w then
+            if progress & NO_ACKNOWLEDGE != 0w then
                 return false
             elif progress & bit != 0w then
                 return true

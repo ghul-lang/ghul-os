@@ -14,12 +14,12 @@ use Terminals
 PROGRAM: word => 1w
 
 // The size of the window in characters, if the screen is large enough.
-MOST_COLUMNS: int => 100
-MOST_ROWS: int => 30
+MAX_COLUMNS: int => 100
+MAX_ROWS: int => 30
 
-// The width of a character in pixels if the screen doesn't make things larger, and the fewest columns there should be before a smaller font is used.
+// The width of a character in pixels if the screen doesn't make things larger, and the minimum number of columns there should be before a smaller font is used.
 CHARACTER: int => 10
-FEWEST_COLUMNS: int => 80
+PREFERRED_MIN_COLUMNS: int => 80
 
 ENDED_TEXT: string => "[the program has ended: press a key to close this window]"
 
@@ -29,11 +29,11 @@ ENDED_TEXT: string => "[the program has ended: press a key to close this window]
 /// - ending_keys: the keys to give to the program when the user asks to close the window, or ""
 /// - started_at: when the program started
 /// - size: the size of the window's picture
-/// - smallest: the smallest that the user can make it
-/// - largest: the largest that it can become for a picture that the program shows
+/// - min_size: the minimum size that the user can make it
+/// - max_size: the maximum size that it can become for a picture that the program shows
 class TERMINAL_WINDOW(
-    display: Messages.SERVICE, title: string, ending_keys: string, started_at: word, screen: SCREEN_OUTPUT, size: Displays.Size, smallest: Displays.Size,
-    largest: Displays.Size
+    display: Messages.SERVICE, title: string, ending_keys: string, started_at: word, screen: SCREEN_OUTPUT, size: Displays.Size, min_size: Displays.Size,
+    max_size: Displays.Size
 ) is
     terminal: SHARED_TERMINAL
 
@@ -69,7 +69,7 @@ class TERMINAL_WINDOW(
         let character = screen.character
         let grown = (from: int, needed: int, most: int, step: int) => max(from, min((needed + step - 1) / step, most / step) * step)
         let next = Displays.Size(
-            grown(size.width, needed.width, largest.width, character.width), grown(size.height, needed.height, largest.height, character.height))
+            grown(size.width, needed.width, max_size.width, character.width), grown(size.height, needed.height, max_size.height, character.height))
 
         if next.width == size.width /\ next.height == size.height then
             return
@@ -89,7 +89,7 @@ class TERMINAL_WINDOW(
     _open() -> Future is
         let first = size
 
-        case await Displays.open_full_size(display, title, first, smallest, started_at)
+        case await Displays.open_full_size(display, title, first, min_size, started_at)
         when failed: Ghul.Result.ERROR[Displays.View, Connections.Error] then
             _finish(1)
         when ok: Ghul.Result.OK[Displays.View, Connections.Error] then
@@ -164,12 +164,12 @@ entry(args: string[]) -> Future[int] is
         return 1
     fi
 
-    let largest = room!.largest
-    let (font, address) = choose_font(min(CHARACTER * room!.scale, largest.width / FEWEST_COLUMNS))
-    let columns = min(MOST_COLUMNS, largest.width / font.width), rows = min(MOST_ROWS, largest.height / font.height)
+    let max_size = room!.max_size
+    let (font, address) = choose_font(min(CHARACTER * room!.scale, max_size.width / PREFERRED_MIN_COLUMNS))
+    let columns = min(MAX_COLUMNS, max_size.width / font.width), rows = min(MAX_ROWS, max_size.height / font.height)
     let screen = SCREEN_OUTPUT(font, address, columns, rows)
-    let size = Displays.Size(columns * font.width, rows * font.height), smallest = Displays.Size(LEAST_COLUMNS * font.width, LEAST_ROWS * font.height)
-    let window = TERMINAL_WINDOW(display, args[0], args[1], word(long.parse(args[2])), screen, size, smallest, room!.largest_resizable)
+    let size = Displays.Size(columns * font.width, rows * font.height), min_size = Displays.Size(MIN_COLUMNS * font.width, MIN_ROWS * font.height)
+    let window = TERMINAL_WINDOW(display, args[0], args[1], word(long.parse(args[2])), screen, size, min_size, room!.max_resizable_size)
     let server = Connections.SERVER(port, operations_for(window.terminal), (text: ubyte[]) is si)
 
     server.on_text_from = (text: ubyte[], opener: word) is window.terminal.write(text, opener) si

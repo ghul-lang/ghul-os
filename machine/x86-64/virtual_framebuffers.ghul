@@ -1,0 +1,86 @@
+// Page flipping with the graphics card that QEMU has for a virtual machine if you don't ask for another one. Its memory has room
+// for more than one framebuffer, and a register says which row of it is at the top of the screen. The card doesn't have a vertical
+// blank, so a flip takes effect immediately.
+namespace Machine.X86_64.Virtual is
+    // The kind of card.
+    KIND: word => 0x1111_1234w
+
+    // The ports, and the card's registers: writing a register's number to the first port chooses what the second one is for.
+    INDEX_PORT: int => 0x1CE
+    DATA_PORT: int => 0x1CF
+    X_RESOLUTION: int => 1                              // VBE_DISPI_INDEX_XRES
+    Y_RESOLUTION: int => 2                              // VBE_DISPI_INDEX_YRES
+    VIRTUAL_WIDTH: int => 6                             // VBE_DISPI_INDEX_VIRT_WIDTH
+    Y_OFFSET: int => 9                                  // VBE_DISPI_INDEX_Y_OFFSET
+    VIDEO_MEMORY: int => 10                             // VBE_DISPI_INDEX_VIDEO_MEMORY_64K
+
+    // The register for the memory counts units of this many bytes.
+    VIDEO_MEMORY_UNIT: word => 0x1_0000w
+
+    /// Reads two bytes from an input port.
+    @extern("", "port_in_word")
+    _in(port: int) -> int
+
+    /// Writes two bytes to an output port.
+    @extern("", "port_out_word")
+    _out(port: int, value: int)
+
+    _get(register: int) -> int is
+        _out(INDEX_PORT, register)
+        _in(DATA_PORT)
+    si
+
+    /// The card's two framebuffers. The second is right after the first.
+    ///
+    /// - height: how many rows a framebuffer has
+    /// - second: the physical address of the second framebuffer
+    class FRAMEBUFFERS(height: int, second: word public) is
+        /// Which framebuffer is the front buffer: 0 or 1.
+        front_buffer: int
+
+        /// Flips to a framebuffer. This is also called after a fault, so it doesn't allocate.
+        ///
+        /// - number: 0 for the first framebuffer, or 1 for the second
+        flip_to(number: int) is
+            _out(INDEX_PORT, Y_OFFSET)
+            _out(DATA_PORT, number * height)
+            front_buffer = number
+        si
+    si
+
+    // The card's framebuffers, if it has room for two.
+    _framebuffers: FRAMEBUFFERS?
+
+    /// Returns the card's framebuffers, or null if it can't use two.
+    framebuffers() -> FRAMEBUFFERS? => _framebuffers
+
+    /// Lets a process use two framebuffers, if the machine has this card, and the card has enough memory and uses the framebuffer
+    /// that the firmware chose.
+    find_framebuffers() is
+        let length = word(Firmware.screen_line) * word(Firmware.screen_height)
+
+        if Firmware.screen == 0w \/ length % Memory.PAGE != 0w \/ !_has_card() then
+            return
+        fi
+
+        if
+            _get(X_RESOLUTION) == Firmware.screen_width /\ _get(Y_RESOLUTION) == Firmware.screen_height /\
+            _get(VIRTUAL_WIDTH) * 4 == Firmware.screen_line /\ _get(Y_OFFSET) == 0 /\ word(_get(VIDEO_MEMORY)) * VIDEO_MEMORY_UNIT >= length * 2w
+        then
+            _framebuffers = FRAMEBUFFERS(Firmware.screen_height, Firmware.screen + length)
+        fi
+    si
+
+    // Whether the first bus has the card, with the firmware's framebuffer at the start of its memory.
+    _has_card() -> bool is
+        for number in 0..32 do
+            let place = 0x8000_0000w | (word(number) << 11)
+
+            if kind_at(place) == KIND then
+                return config_at(place, 0x10) & 0xFFFF_FFF0w == Firmware.screen
+            fi
+        od
+
+        false
+    si
+si

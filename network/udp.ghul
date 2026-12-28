@@ -13,12 +13,12 @@ namespace Network is
         PROTOCOL: int static => 17
         HEADER: int static => 8
 
-        /// The most bytes that a datagram can have.
-        MOST_BYTES: int static => NETWORK.MOST_BODY - HEADER
+        /// The maximum number of bytes that a datagram can have.
+        MAX_PAYLOAD: int static => NETWORK.MAX_PAYLOAD - HEADER
 
-        // The ports that `open` chooses from.
-        FIRST_FREE: int static => 49152
-        LAST_FREE: int static => 65535
+        // The ephemeral ports, which `open` chooses from.
+        FIRST_EPHEMERAL_PORT: int static => 49152
+        LAST_EPHEMERAL_PORT: int static => 65535
 
         // What to call with the datagrams for each open port.
         _ports: MAP[int, (DATAGRAM) -> void]
@@ -28,7 +28,7 @@ namespace Network is
 
         init(..) is
             _ports = MAP[int, (DATAGRAM) -> void]()
-            _last = LAST_FREE
+            _last = LAST_EPHEMERAL_PORT
             network.add_protocol(PROTOCOL, packet => _arrived(packet))
         si
 
@@ -49,8 +49,8 @@ namespace Network is
 
         // Returns a port that isn't open, or 0 if all of them are.
         _choose() -> int is
-            for i in FIRST_FREE::LAST_FREE do
-                _last = if _last == LAST_FREE then FIRST_FREE else _last + 1 fi
+            for i in FIRST_EPHEMERAL_PORT::LAST_EPHEMERAL_PORT do
+                _last = if _last == LAST_EPHEMERAL_PORT then FIRST_EPHEMERAL_PORT else _last + 1 fi
 
                 if !_ports.contains_key(_last) then
                     return _last
@@ -67,48 +67,48 @@ namespace Network is
         /// - from: the port on this computer that answers go to
         /// - to, port: the address and port to send it to
         send(from: int, to: uint, port: int, bytes: LIST[ubyte]) -> bool is
-            if bytes.count > MOST_BYTES \/ port <= 0 \/ port > 65535 then
+            if bytes.count > MAX_PAYLOAD \/ port <= 0 \/ port > 65535 then
                 return false
             fi
 
             let length = HEADER + bytes.count
-            let body = LIST[ubyte](length)
+            let payload = LIST[ubyte](length)
 
-            put_short(body, from)
-            put_short(body, port)
-            put_short(body, length)
-            put_short(body, 0)
-            body.add_range(bytes)
+            put_16(payload, from)
+            put_16(payload, port)
+            put_16(payload, length)
+            put_16(payload, 0)
+            payload.add_range(bytes)
 
-            let sum = checksum(add_up(whole(body), NETWORK.sum_for(network.settings.address, to, PROTOCOL, length)))
+            let sum = checksum(add_to_sum(slice_of(payload), NETWORK.pseudo_header_sum(network.settings.address, to, PROTOCOL, length)))
 
             // A checksum of 0 means that there isn't one, so this has the other form of the same value.
-            set_short(body, 6, if sum == 0 then 0xFFFF else sum fi)
+            set_16(payload, 6, if sum == 0 then 0xFFFF else sum fi)
 
-            return network.send(to, PROTOCOL, body)
+            return network.send(to, PROTOCOL, payload)
         si
 
         _arrived(packet: PACKET) is
-            let body = packet.body
+            let payload = packet.payload
 
-            if body.count < HEADER then
+            if payload.count < HEADER then
                 return
             fi
 
-            let length = body.short(4)
+            let length = payload.get_16(4)
 
-            if length < HEADER \/ length > body.count then
+            if length < HEADER \/ length > payload.count then
                 return
             fi
 
-            if body.short(6) != 0 /\ checksum(add_up(body.part(0, length), NETWORK.sum_for(packet.from, packet.to, PROTOCOL, length))) != 0 then
+            if payload.get_16(6) != 0 /\ checksum(add_to_sum(payload.slice(0, length), NETWORK.pseudo_header_sum(packet.from, packet.to, PROTOCOL, length))) != 0 then
                 return
             fi
 
-            let port = body.short(2)
+            let port = payload.get_16(2)
 
             if _ports.contains_key(port) then
-                _ports[port](DATAGRAM(packet.from, body.short(0), body.part(HEADER, length - HEADER).to_list()))
+                _ports[port](DATAGRAM(packet.from, payload.get_16(0), payload.slice(HEADER, length - HEADER).to_list()))
             fi
         si
     si

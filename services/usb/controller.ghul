@@ -13,24 +13,24 @@ namespace Usb is
         super(message)
     si
 
-    /// How a command or a transfer ended.
+    /// The result of a command or a transfer, from its completion event.
     ///
-    /// - code: the standard's number for the result, or NO_ANSWER. WORKED and WAS_SHORT are the good ones
+    /// - code: the standard's number for the result, or NO_ANSWER. SUCCESS and SHORT_PACKET are the good ones
     /// - left: for a transfer, how many of the bytes that were asked for didn't come
     /// - slot: for a command, the slot that it was for
     /// - entry: the controller's address of the entry in the ring, or 0
-    struct OUTCOME(code: int public, left: int public, slot: int public, entry: word public) is
+    struct COMPLETION(code: int public, left: int public, slot: int public, entry: word public) is
         NO_ANSWER: int static => 0
-        HAS_STOPPED: int static => 24
-        CANCELLED: int static => 25
-        WORKED: int static => 1
-        STALLED: int static => 6
-        WAS_SHORT: int static => 13
+        COMMAND_RING_STOPPED: int static => 24
+        COMMAND_ABORTED: int static => 25
+        SUCCESS: int static => 1
+        STALL_ERROR: int static => 6
+        SHORT_PACKET: int static => 13
 
-        has_worked: bool => code == WORKED \/ code == WAS_SHORT
+        has_worked: bool => code == SUCCESS \/ code == SHORT_PACKET
     si
 
-    /// The kinds of entry in a ring that this uses.
+    /// The kinds of entry in a ring that this uses. The standard calls an entry a transfer request block, or TRB.
     namespace Kinds is
         NORMAL: int => 1
         SETUP: int => 2
@@ -40,14 +40,14 @@ namespace Usb is
         ENABLE_SLOT: int => 9
         DISABLE_SLOT: int => 10
         ADDRESS_DEVICE: int => 11
-        CONFIGURE_ENDPOINTS: int => 12
+        CONFIGURE_ENDPOINT: int => 12
         EVALUATE_CONTEXT: int => 13
         RESET_ENDPOINT: int => 14
         STOP_ENDPOINT: int => 15
-        MOVE_ENDPOINT: int => 16
+        SET_DEQUEUE_POINTER: int => 16
         TRANSFER_EVENT: int => 32
-        COMMAND_EVENT: int => 33
-        PORT_EVENT: int => 34
+        COMMAND_COMPLETION_EVENT: int => 33
+        PORT_STATUS_CHANGE_EVENT: int => 34
     si
 
     /// A ring that the process adds entries to and the controller takes them from. It fills one page.
@@ -57,12 +57,12 @@ namespace Usb is
     class RING(memory: word, physical: word) is
         ENTRIES: int static => 255
 
-        /// The bit of an entry's control that says that the next entry is for the same transfer.
-        IS_PART: uint static => 0x10u
+        /// The chain bit of an entry's control, which says that the next entry is for the same transfer.
+        CHAIN: uint static => 0x10u
 
         _next: int
 
-        // The value of the bit that says that an entry is new. It changes each time that the ring starts again.
+        // The value of the cycle bit, which says that an entry is new. It changes each time that the ring starts again.
         _cycle: uint
 
         init(..) is _cycle = 1u si
@@ -89,7 +89,7 @@ namespace Usb is
             // The last entry tells the controller to go back to the first, and to change the value of the bit. If the
             // transfer goes on after this entry, the last one has to say that too.
             if _next == ENTRIES then
-                _put(physical, 0u, uint(Kinds.LINK << 10) | 2u | (control & IS_PART))
+                _put(physical, 0u, uint(Kinds.LINK << 10) | 2u | (control & CHAIN))
                 _next = 0
                 _cycle = _cycle ^ 1u
             fi
@@ -114,60 +114,60 @@ namespace Usb is
     /// - device: the process's handle for the controller
     /// - changed: called with the number of a port when something was plugged in or unplugged there
     class CONTROLLER(device: word, changed: (int) -> void) is
-        // Offsets in the first group of registers, which says what the controller has.
-        LENGTH: int static => 0
-        LIMITS: int static => 4
-        MORE_LIMITS: int static => 8
-        ABILITIES: int static => 0x10
-        BELLS: int static => 0x14
-        RUNNING: int static => 0x18
+        // Offsets in the capability registers, which say what the controller has.
+        CAPABILITY_LENGTH: int static => 0              // CAPLENGTH
+        STRUCTURAL_PARAMETERS_1: int static => 4        // HCSPARAMS1
+        STRUCTURAL_PARAMETERS_2: int static => 8        // HCSPARAMS2
+        CAPABILITY_PARAMETERS: int static => 0x10       // HCCPARAMS1
+        DOORBELL_OFFSET: int static => 0x14             // DBOFF
+        RUNTIME_OFFSET: int static => 0x18              // RTSOFF
 
-        // Offsets in the second group, which controls it.
-        COMMAND: int static => 0
-        STATUS: int static => 4
-        COMMAND_RING: int static => 0x18
-        CONTEXTS: int static => 0x30
-        SETTINGS: int static => 0x38
-        PORTS: int static => 0x400
+        // Offsets in the operational registers, which control it.
+        USB_COMMAND: int static => 0                    // USBCMD
+        USB_STATUS: int static => 4                     // USBSTS
+        COMMAND_RING_CONTROL: int static => 0x18        // CRCR
+        CONTEXT_BASE_ADDRESS_ARRAY: int static => 0x30  // DCBAAP
+        CONFIGURE: int static => 0x38                   // CONFIG
+        PORT_STATUS: int static => 0x400                // PORTSC
 
-        // Offsets in the third group, of the first interrupter.
-        INTERRUPTS: int static => 0x20
-        INTERRUPT_RATE: int static => 0x24
-        SEGMENT_COUNT: int static => 0x28
-        SEGMENTS: int static => 0x30
-        EVENTS_AT: int static => 0x38
+        // Offsets in the runtime registers, of the first interrupter.
+        INTERRUPTER_MANAGEMENT: int static => 0x20      // IMAN
+        INTERRUPTER_MODERATION: int static => 0x24      // IMOD
+        SEGMENT_TABLE_SIZE: int static => 0x28          // ERSTSZ
+        SEGMENT_TABLE_BASE: int static => 0x30          // ERSTBA
+        EVENT_RING_DEQUEUE_POINTER: int static => 0x38  // ERDP
 
-        // Bits of COMMAND, and of STATUS.
-        RUN: word static => 1w
-        RESET: word static => 2w
-        CAN_INTERRUPT: word static => 4w
-        HAS_HALTED: word static => 1w
-        HAS_INTERRUPTED: word static => 8w
-        IS_NOT_READY: word static => 0x800w
+        // Bits of USB_COMMAND, and of USB_STATUS.
+        RUN: word static => 1w                          // R/S
+        CONTROLLER_RESET: word static => 2w             // HCRST
+        INTERRUPTER_ENABLE: word static => 4w           // INTE
+        HALTED: word static => 1w                       // HCH
+        EVENT_INTERRUPT: word static => 8w              // EINT
+        CONTROLLER_NOT_READY: word static => 0x800w     // CNR
 
-        // Bits of COMMAND_RING: stop the command that is running, and whether the controller is doing commands.
-        CANCEL: word static => 4w
-        IS_RUNNING: word static => 8w
+        // Bits of COMMAND_RING_CONTROL: stop the command that is running, and whether the controller is doing commands.
+        COMMAND_ABORT: word static => 4w                // CA
+        COMMAND_RING_RUNNING: word static => 8w         // CRR
 
         // Bits of a port: something is plugged in, the port is on, it is being reset, and it has power.
-        IS_PLUGGED_IN: word static => 1w
-        IS_ON: word static => 2w
-        IS_RESETTING: word static => 0x10w
-        HAS_POWER: word static => 0x200w
-        RESET_FULLY: word static => 0x8000_0000w
+        CONNECTED: word static => 1w                    // CCS
+        ENABLED: word static => 2w                      // PED
+        PORT_RESET: word static => 0x10w                // PR
+        PORT_POWER: word static => 0x200w               // PP
+        WARM_RESET: word static => 0x8000_0000w         // WPR
 
-        // Writing a 1 to these bits of a port says that this knows what changed. KEPT are the bits to write as they
-        // were.
-        CHANGES: word static => 0xFE_0000w
-        WAS_PLUGGED: word static => 0x2_0000w
-        KEPT: word static => 0x0E00_C3E0w
+        // Writing a 1 to these bits of a port says that this knows what changed. PRESERVED_BITS are the bits to
+        // write as they were.
+        CHANGE_BITS: word static => 0xFE_0000w
+        CONNECT_CHANGE: word static => 0x2_0000w        // CSC
+        PRESERVED_BITS: word static => 0x0E00_C3E0w
 
         // How long to wait for the controller, in milliseconds.
-        LONGEST: int static => 1000
-        LONGEST_COMMAND: int static => 5000
+        TIMEOUT: int static => 1000
+        COMMAND_TIMEOUT: int static => 5000
 
         PAGE: int static => 4096
-        MOST_MEMORY: int static => 0x10_0000
+        MEMORY_SIZE: int static => 0x10_0000
 
         /// How many ports the controller has. The first is number 1.
         ports: int
@@ -175,10 +175,10 @@ namespace Usb is
         /// How many bytes a context has.
         context_size: int
 
-        _limits: Registers
-        _registers: Registers
-        _running: Registers
-        _bells: Registers
+        _capability: Registers
+        _operational: Registers
+        _runtime: Registers
+        _doorbells: Registers
 
         // The shared memory, and how much of it is used.
         _memory: word
@@ -192,21 +192,21 @@ namespace Usb is
         _next_event: int
         _event_cycle: word
 
-        // Pages of the shared memory that were given back.
+        // Pages of the shared memory that were freed.
         _free: LIST[(memory: word, physical: word)]
 
         // What waits for each command, under the controller's address of it, and what handles the transfers of each
         // endpoint, under its slot and number.
-        _waiting: MAP[word, Future[OUTCOME]]
+        _waiting: MAP[word, Future[COMPLETION]]
 
         // How many commands were cancelled.
         _cancelled: int
 
-        _handlers: MAP[int, (OUTCOME) -> void]
+        _handlers: MAP[int, (COMPLETION) -> void]
 
         init(..) is
-            _waiting = MAP[word, Future[OUTCOME]]()
-            _handlers = MAP[int, (OUTCOME) -> void]()
+            _waiting = MAP[word, Future[COMPLETION]]()
+            _handlers = MAP[int, (COMPLETION) -> void]()
             _free = LIST[(memory: word, physical: word)]()
 
             let address = SystemCalls.map_device(device, 0w)
@@ -215,14 +215,14 @@ namespace Usb is
                 throw USB_EXCEPTION("its registers can't be used")
             fi
 
-            _limits = Registers(address)
-            _registers = Registers(address + (_limits.get(LENGTH, 4) & 0xFFw))
-            _running = Registers(address + (_limits.get(RUNNING, 4) & 0xFFFF_FFE0w))
-            _bells = Registers(address + (_limits.get(BELLS, 4) & 0xFFFF_FFFCw))
-            ports = int(_limits.get(LIMITS, 4) >> 24)
-            context_size = if _limits.get(ABILITIES, 4) & 4w != 0w then 64 else 32 fi
+            _capability = Registers(address)
+            _operational = Registers(address + (_capability.get(CAPABILITY_LENGTH, 4) & 0xFFw))
+            _runtime = Registers(address + (_capability.get(RUNTIME_OFFSET, 4) & 0xFFFF_FFE0w))
+            _doorbells = Registers(address + (_capability.get(DOORBELL_OFFSET, 4) & 0xFFFF_FFFCw))
+            ports = int(_capability.get(STRUCTURAL_PARAMETERS_1, 4) >> 24)
+            context_size = if _capability.get(CAPABILITY_PARAMETERS, 4) & 4w != 0w then 64 else 32 fi
 
-            (_memory, _physical) = SystemCalls.take_device_memory(device, word(MOST_MEMORY))
+            (_memory, _physical) = SystemCalls.map_device_memory(device, word(MEMORY_SIZE))
 
             if _memory == 0w then
                 throw USB_EXCEPTION("there isn't enough memory")
@@ -234,7 +234,7 @@ namespace Usb is
 
         // Waits until `is_done` returns true.
         _wait(what: string, is_done: () -> bool) is
-            for i in 0..LONGEST do
+            for i in 0..TIMEOUT do
                 if is_done() then
                     return
                 fi
@@ -248,27 +248,27 @@ namespace Usb is
         // Tells the firmware to stop using the controller. Some firmware uses it to make a USB keyboard look like an
         // older one.
         _take_over() is
-            let at mut = int(_limits.get(ABILITIES, 4) >> 16) * 4
+            let at mut = int(_capability.get(CAPABILITY_PARAMETERS, 4) >> 16) * 4
 
             for i in 0..64 do
                 if at == 0 then
                     return
                 fi
 
-                let ability = _limits.get(at, 4)
+                let ability = _capability.get(at, 4)
 
                 if ability & 0xFFw == 1w then
-                    _limits.`set(at, 4, ability | 0x100_0000w)
+                    _capability.`set(at, 4, ability | 0x100_0000w)
 
                     // If the firmware doesn't answer, carry on without it.
-                    for j in 0..LONGEST do
-                        if _limits.get(at, 4) & 0x1_0000w != 0w then
+                    for j in 0..TIMEOUT do
+                        if _capability.get(at, 4) & 0x1_0000w != 0w then
                             SystemCalls.sleep(1w)
                         fi
                     od
 
                     // Stop the controller from interrupting the firmware, and clear what it has already asked for.
-                    _limits.`set(at + 4, 4, (_limits.get(at + 4, 4) & 0x1F_1FEEw) | 0xE000_0000w)
+                    _capability.`set(at + 4, 4, (_capability.get(at + 4, 4) & 0x1F_1FEEw) | 0xE000_0000w)
                 fi
 
                 let next = int((ability >> 8) & 0xFFw) * 4
@@ -277,9 +277,9 @@ namespace Usb is
             od
         si
 
-        /// Takes a page of the shared memory. Returns the addresses for the process and for the controller. The
+        /// Allocates a page of the shared memory. Returns the addresses for the process and for the controller. The
         /// memory is zeroed.
-        take_page() -> (memory: word, physical: word) is
+        allocate_page() -> (memory: word, physical: word) is
             if _free.count > 0 then
                 let result = _free[_free.count - 1]
 
@@ -292,7 +292,7 @@ namespace Usb is
                 return result
             fi
 
-            if _used + PAGE > MOST_MEMORY then
+            if _used + PAGE > MEMORY_SIZE then
                 throw USB_EXCEPTION("there are too many devices")
             fi
 
@@ -302,74 +302,74 @@ namespace Usb is
             result
         si
 
-        /// Gives back a page from `take_page`. The controller must have finished with it.
-        give_back(page: (memory: word, physical: word)) is _free.add(page) si
+        /// Frees a page from `allocate_page`. The controller must have finished with it.
+        free_page(page: (memory: word, physical: word)) is _free.add(page) si
 
         _start() is
-            _registers.`set(COMMAND, 4, _registers.get(COMMAND, 4) & \RUN)
-            _wait("stop", () => _registers.get(STATUS, 4) & HAS_HALTED != 0w)
-            _registers.`set(COMMAND, 4, RESET)
+            _operational.`set(USB_COMMAND, 4, _operational.get(USB_COMMAND, 4) & \RUN)
+            _wait("stop", () => _operational.get(USB_STATUS, 4) & HALTED != 0w)
+            _operational.`set(USB_COMMAND, 4, CONTROLLER_RESET)
             SystemCalls.sleep(2w)
-            _wait("reset", () => _registers.get(COMMAND, 4) & RESET == 0w /\ _registers.get(STATUS, 4) & IS_NOT_READY == 0w)
+            _wait("reset", () => _operational.get(USB_COMMAND, 4) & CONTROLLER_RESET == 0w /\ _operational.get(USB_STATUS, 4) & CONTROLLER_NOT_READY == 0w)
 
             // Let it use as many devices as it can.
-            let slots = _limits.get(LIMITS, 4) & 0xFFw
+            let slots = _capability.get(STRUCTURAL_PARAMETERS_1, 4) & 0xFFw
 
-            _registers.`set(SETTINGS, 4, slots)
+            _operational.`set(CONFIGURE, 4, slots)
 
-            let (contexts, contexts_physical) = take_page()
+            let (contexts, contexts_physical) = allocate_page()
 
             _contexts = contexts
 
             // The controller wants some pages for itself. The first entry of the contexts has the address of a list of
             // them.
-            let more = _limits.get(MORE_LIMITS, 4)
+            let more = _capability.get(STRUCTURAL_PARAMETERS_2, 4)
             let own_pages = int((((more >> 21) & 0x1Fw) << 5) | ((more >> 27) & 0x1Fw))
 
             if own_pages > 0 then
-                let (list, list_physical) = take_page()
+                let (list, list_physical) = allocate_page()
 
                 for i in 0..own_pages do
-                    write(list, i * 8, take_page().physical)
+                    write(list, i * 8, allocate_page().physical)
                 od
 
                 write(contexts, 0, list_physical)
             fi
 
-            _registers.set_long(CONTEXTS, contexts_physical)
-            let commands = take_page()
+            _operational.set_long(CONTEXT_BASE_ADDRESS_ARRAY, contexts_physical)
+            let commands = allocate_page()
 
             _commands = RING(commands.memory, commands.physical)
-            _registers.set_long(COMMAND_RING, _commands.start)
+            _operational.set_long(COMMAND_RING_CONTROL, _commands.start)
 
             // The events have one segment, and a table that says where it is.
-            let (segments, segments_physical) = take_page()
+            let (segments, segments_physical) = allocate_page()
 
-            (_events, _events_physical) = take_page()
+            (_events, _events_physical) = allocate_page()
             _event_cycle = 1w
             write(segments, 0, _events_physical)
             write(segments, 8, uint(PAGE / 16))
-            _running.`set(SEGMENT_COUNT, 4, 1w)
-            _running.set_long(EVENTS_AT, _events_physical)
-            _running.set_long(SEGMENTS, segments_physical)
+            _runtime.`set(SEGMENT_TABLE_SIZE, 4, 1w)
+            _runtime.set_long(EVENT_RING_DEQUEUE_POINTER, _events_physical)
+            _runtime.set_long(SEGMENT_TABLE_BASE, segments_physical)
 
             // At most one interrupt in a millisecond, in steps of 250 nanoseconds.
-            _running.`set(INTERRUPT_RATE, 4, 4000w)
-            _running.`set(INTERRUPTS, 4, 3w)
+            _runtime.`set(INTERRUPTER_MODERATION, 4, 4000w)
+            _runtime.`set(INTERRUPTER_MANAGEMENT, 4, 3w)
 
             Events.on_interrupt(device, () is _take_events() si)
-            _registers.`set(COMMAND, 4, RUN | CAN_INTERRUPT)
-            _wait("start", () => _registers.get(STATUS, 4) & HAS_HALTED == 0w)
+            _operational.`set(USB_COMMAND, 4, RUN | INTERRUPTER_ENABLE)
+            _wait("start", () => _operational.get(USB_STATUS, 4) & HALTED == 0w)
 
             for port in 1::ports do
-                _set_port(port, HAS_POWER)
+                _set_port(port, PORT_POWER)
             od
         si
 
         // Handles the events that the controller has added. This runs when it interrupts.
         _take_events() is
-            _registers.`set(STATUS, 4, HAS_INTERRUPTED)
-            _running.`set(INTERRUPTS, 4, 3w)
+            _operational.`set(USB_STATUS, 4, EVENT_INTERRUPT)
+            _runtime.`set(INTERRUPTER_MANAGEMENT, 4, 3w)
 
             let ring = Registers(_events)
 
@@ -393,51 +393,51 @@ namespace Usb is
                     _event_cycle = _event_cycle ^ 1w
                 fi
 
-                if kind == Kinds.PORT_EVENT then
+                if kind == Kinds.PORT_STATUS_CHANGE_EVENT then
                     changed(int(value >> 24) & 0xFF)
-                elif kind == Kinds.COMMAND_EVENT \/ kind == Kinds.TRANSFER_EVENT then
+                elif kind == Kinds.COMMAND_COMPLETION_EVENT \/ kind == Kinds.TRANSFER_EVENT then
                     let code = int(about >> 24)
-                    let outcome = OUTCOME(if code == OUTCOME.CANCELLED then OUTCOME.NO_ANSWER else code fi, int(about & 0xFF_FFFFw), slot, value)
+                    let completion = COMPLETION(if code == COMPLETION.COMMAND_ABORTED then COMPLETION.NO_ANSWER else code fi, int(about & 0xFF_FFFFw), slot, value)
                     let endpoint = slot * 32 + int((control >> 16) & 0x1Fw)
 
                     // When the commands stop, the event has the address of the next one, which hasn't been done.
-                    if kind == Kinds.COMMAND_EVENT /\ code != OUTCOME.HAS_STOPPED /\ _waiting.contains_key(value) then
+                    if kind == Kinds.COMMAND_COMPLETION_EVENT /\ code != COMPLETION.COMMAND_RING_STOPPED /\ _waiting.contains_key(value) then
                         let waiting = _waiting[value]
 
                         _waiting.remove(value)
-                        waiting.set_result(outcome)
+                        waiting.set_result(completion)
                     elif kind == Kinds.TRANSFER_EVENT /\ _handlers.contains_key(endpoint) then
-                        _handlers[endpoint](outcome)
+                        _handlers[endpoint](completion)
                     fi
                 fi
             od
 
             // Say how far this has read, and that it has finished.
-            _running.set_long(EVENTS_AT, _events_physical + word(_next_event * 16) | 8w)
+            _runtime.set_long(EVENT_RING_DEQUEUE_POINTER, _events_physical + word(_next_event * 16) | 8w)
         si
 
         /// Tells the controller that a ring has new entries.
         ///
         /// - slot: the device's slot, or 0 for the commands
         /// - endpoint: the number of the endpoint's context, or 0 for the commands
-        ring_bell(slot: int, endpoint: int) is _bells.`set(slot * 4, 4, word(endpoint)) si
+        ring_doorbell(slot: int, endpoint: int) is _doorbells.`set(slot * 4, 4, word(endpoint)) si
 
         /// Gives the controller a command, and returns how that ended. The code is NO_ANSWER if it takes too long.
         ///
         /// - value: what the kind of command needs, such as the controller's address of the contexts
         /// - endpoint: the number of the endpoint's context, or 0 if the command isn't for one
-        command(kind: int, value: word, slot: int, endpoint: int) -> Future[OUTCOME] is
-            let done = Future[OUTCOME]()
+        command(kind: int, value: word, slot: int, endpoint: int) -> Future[COMPLETION] is
+            let done = Future[COMPLETION]()
             let entry = _commands.add(value, 0u, uint((kind << 10) | (endpoint << 16)) | (uint(slot) << 24))
 
             _waiting[entry] = done
-            ring_bell(0, 0)
+            ring_doorbell(0, 0)
             Concurrency.detach(_limit(entry, done, kind, slot))
             done
         si
 
         // Cancels a command that takes too long. The controller does one at a time, so all the later ones wait for it.
-        _limit(entry: word, waiting: Future[OUTCOME], kind: int, slot: int) -> Future is
+        _limit(entry: word, waiting: Future[COMPLETION], kind: int, slot: int) -> Future is
             // The ring could have been used up since, so another command can be waiting at the same address.
             let is_waiting = () => _waiting.contains_key(entry) /\ _waiting[entry] == waiting
             let cancelled mut = -1
@@ -445,39 +445,39 @@ namespace Usb is
             // If an earlier command was cancelled, this one has only just started.
             while is_waiting() /\ cancelled != _cancelled do
                 cancelled = _cancelled
-                await Concurrency.sleep(LONGEST_COMMAND)
+                await Concurrency.sleep(COMMAND_TIMEOUT)
             od
 
             if !is_waiting() then
                 return
             fi
 
-            write_line("usb: the controller didn't answer command {kind}. Its state is {_registers.get(STATUS, 4):X} and {_registers.get(COMMAND_RING, 4):X}")
+            write_line("usb: the controller didn't answer command {kind}. Its state is {_operational.get(USB_STATUS, 4):X} and {_operational.get(COMMAND_RING_CONTROL, 4):X}")
             _cancelled = _cancelled + 1
 
-            if _registers.get(COMMAND_RING, 4) & IS_RUNNING != 0w then
+            if _operational.get(COMMAND_RING_CONTROL, 4) & COMMAND_RING_RUNNING != 0w then
                 // The controller can take the address too, if the commands stop while this writes it.
-                _registers.set_long(COMMAND_RING, _commands.after(entry) | CANCEL)
+                _operational.set_long(COMMAND_RING_CONTROL, _commands.after(entry) | COMMAND_ABORT)
 
-                for i in 0..LONGEST / 10 do
-                    if _registers.get(COMMAND_RING, 4) & IS_RUNNING != 0w then
+                for i in 0..TIMEOUT / 10 do
+                    if _operational.get(COMMAND_RING_CONTROL, 4) & COMMAND_RING_RUNNING != 0w then
                         await Concurrency.sleep(10)
                     fi
                 od
             fi
 
             // Go on with the next command.
-            ring_bell(0, 0)
+            ring_doorbell(0, 0)
             await Concurrency.sleep(100)
 
             if is_waiting() then
                 _waiting.remove(entry)
-                waiting.set_result(OUTCOME(OUTCOME.NO_ANSWER, 0, slot, entry))
+                waiting.set_result(COMPLETION(COMPLETION.NO_ANSWER, 0, slot, entry))
             fi
         si
 
         /// Calls `handler` each time that a transfer of an endpoint ends.
-        on_transfer(slot: int, endpoint: int, handler: (OUTCOME) -> void) is _handlers[slot * 32 + endpoint] = handler si
+        on_transfer(slot: int, endpoint: int, handler: (COMPLETION) -> void) is _handlers[slot * 32 + endpoint] = handler si
 
         /// Forgets a device that was unplugged.
         forget(slot: int) is
@@ -489,19 +489,19 @@ namespace Usb is
         /// Sets the context that the controller keeps what it knows of a device in.
         set_context(slot: int, physical: word) is write(_contexts, slot * 8, physical) si
 
-        _port(number: int) -> word => _registers.get(PORTS + (number - 1) * 16, 4)
-        _set_port(number: int, bits: word) is _registers.`set(PORTS + (number - 1) * 16, 4, _port(number) & KEPT | bits) si
+        _port(number: int) -> word => _operational.get(PORT_STATUS + (number - 1) * 16, 4)
+        _set_port(number: int, bits: word) is _operational.`set(PORT_STATUS + (number - 1) * 16, 4, _port(number) & PRESERVED_BITS | bits) si
 
         /// Whether something is plugged in to a port.
-        is_plugged_in(port: int) -> bool => _port(port) & IS_PLUGGED_IN != 0w
+        is_plugged_in(port: int) -> bool => _port(port) & CONNECTED != 0w
 
         /// Says that this knows what changed at a port, so that the controller can tell it of the next change. Returns
         /// whether something was plugged in or unplugged there since the last time.
         clear_changes(port: int) -> bool is
-            let changes = _port(port) & CHANGES
+            let changes = _port(port) & CHANGE_BITS
 
             _set_port(port, changes)
-            changes & WAS_PLUGGED != 0w
+            changes & CONNECT_CHANGE != 0w
         si
 
         _reset(port: int, how: word) -> Future is
@@ -510,7 +510,7 @@ namespace Usb is
             for i in 0..50 do
                 await Concurrency.sleep(10)
 
-                if _port(port) & (IS_ON | IS_RESETTING) == IS_ON then
+                if _port(port) & (ENABLED | PORT_RESET) == ENABLED then
                     break
                 fi
             od
@@ -525,23 +525,23 @@ namespace Usb is
             await Concurrency.sleep(100)
 
             // The controller can be resetting a fast port already.
-            for i in 0..LONGEST / 10 do
-                if _port(port) & IS_RESETTING != 0w then
+            for i in 0..TIMEOUT / 10 do
+                if _port(port) & PORT_RESET != 0w then
                     await Concurrency.sleep(10)
                 fi
             od
 
             // The faster ports turn on without a reset, but a device can still be in the state that the firmware left it in.
-            await _reset(port, IS_RESETTING)
+            await _reset(port, PORT_RESET)
 
             // A fast port that doesn't turn on needs the longer reset. The other ports ignore this bit.
-            if is_plugged_in(port) /\ _port(port) & IS_ON == 0w then
-                await _reset(port, RESET_FULLY)
+            if is_plugged_in(port) /\ _port(port) & ENABLED == 0w then
+                await _reset(port, WARM_RESET)
             fi
 
             clear_changes(port)
 
-            return if _port(port) & IS_ON == 0w then 0 else int((_port(port) >> 10) & 15w) fi
+            return if _port(port) & ENABLED == 0w then 0 else int((_port(port) >> 10) & 15w) fi
         si
     si
 si

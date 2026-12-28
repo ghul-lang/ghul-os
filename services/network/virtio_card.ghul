@@ -10,28 +10,28 @@ namespace Virtio is
         KIND: word static => 0x1041_1AF4w
 
         // The feature that the card has its own MAC address, which is at the start of its settings.
-        HAS_ADDRESS: word static => 0x20w
+        MAC_FEATURE: word static => 0x20w               // VIRTIO_NET_F_MAC
 
         // The numbers of the virtqueues, and how many descriptors each has. Each descriptor has its own memory for a frame.
         RECEIVE: int static => 0
         SEND: int static => 1
-        MOST_RECEIVED: int static => 256
-        MOST_SENT: int static => 128
+        RECEIVE_DESCRIPTORS: int static => 256
+        SEND_DESCRIPTORS: int static => 128
         BUFFER: int static => 2048
 
         // The card has a header of this many bytes before each frame. This doesn't use any of what is in it.
         HEADER: int static => 12
 
         // Offsets in the DMA memory: the two virtqueues, and the memory for the frames.
-        SEND_RING: int static => 0x2000
-        RECEIVED: int static => 0x4000
-        SENT: int static => RECEIVED + MOST_RECEIVED * BUFFER
-        SIZE: int static => SENT + MOST_SENT * BUFFER
+        SEND_QUEUE_OFFSET: int static => 0x2000
+        RECEIVE_BUFFERS: int static => 0x4000
+        SEND_BUFFERS: int static => RECEIVE_BUFFERS + RECEIVE_DESCRIPTORS * BUFFER
+        SIZE: int static => SEND_BUFFERS + SEND_DESCRIPTORS * BUFFER
 
-        address: LIST[ubyte]
+        mac_address: LIST[ubyte]
 
-        _received: RING
-        _sent: RING
+        _received: VIRTQUEUE
+        _sent: VIRTQUEUE
 
         // The address of the DMA memory.
         _memory: word
@@ -47,13 +47,13 @@ namespace Virtio is
         init(..) is
             let card = DEVICE(device)
 
-            if card.agree(HAS_ADDRESS) == 0w then
-                throw Network.CARD_EXCEPTION("it doesn't have a hardware address")
+            if card.negotiate_features(MAC_FEATURE) == 0w then
+                throw Network.CARD_EXCEPTION("it doesn't have a MAC address")
             fi
 
-            address = 0..6 |> map(i => ubyte(card.settings.get(i, 1))) |> LIST()
+            mac_address = 0..6 |> map(i => ubyte(card.settings.get(i, 1))) |> LIST()
 
-            let shared = SystemCalls.take_device_memory(device, word(SIZE))
+            let shared = SystemCalls.map_device_memory(device, word(SIZE))
 
             _memory = shared.address
 
@@ -61,26 +61,26 @@ namespace Virtio is
                 throw Network.CARD_EXCEPTION("there isn't enough memory")
             fi
 
-            _received = card.open_ring(RECEIVE, MOST_RECEIVED, _memory, shared.physical)
-            _sent = card.open_ring(SEND, MOST_SENT, _memory + word(SEND_RING), shared.physical + word(SEND_RING))
-            _sent.silence()
+            _received = card.set_up_queue(RECEIVE, RECEIVE_DESCRIPTORS, _memory, shared.physical)
+            _sent = card.set_up_queue(SEND, SEND_DESCRIPTORS, _memory + word(SEND_QUEUE_OFFSET), shared.physical + word(SEND_QUEUE_OFFSET))
+            _sent.suppress_interrupts()
             _free = QUEUE[int]()
-            _is_sending = repeat(false, MOST_SENT) |> LIST()
+            _is_sending = repeat(false, SEND_DESCRIPTORS) |> LIST()
 
-            for i in 0..MOST_SENT do
-                _sent.`set(i, shared.physical + word(SENT + i * BUFFER), 0, false)
+            for i in 0..SEND_DESCRIPTORS do
+                _sent.`set(i, shared.physical + word(SEND_BUFFERS + i * BUFFER), 0, false)
                 _free.enqueue(i)
             od
 
-            for i in 0..MOST_RECEIVED do
-                _received.`set(i, shared.physical + word(RECEIVED + i * BUFFER), BUFFER, true)
-                _received.offer(i)
+            for i in 0..RECEIVE_DESCRIPTORS do
+                _received.`set(i, shared.physical + word(RECEIVE_BUFFERS + i * BUFFER), BUFFER, true)
+                _received.make_available(i)
             od
 
             _physical = shared.physical
             Events.on_interrupt(device, () is _receive() si)
             card.run()
-            _received.ring()
+            _received.notify()
         si
 
         // The address of the DMA memory, for the card.
@@ -92,11 +92,11 @@ namespace Virtio is
         si
 
         send(frame: LIST[ubyte]) -> bool is
-            if frame.count > Network.MOST_FRAME then
+            if frame.count > Network.MAX_FRAME_LENGTH then
                 return false
             fi
 
-            _take_back()
+            _reclaim_descriptors()
 
             if _free.count == 0 then
                 return false
@@ -105,19 +105,19 @@ namespace Virtio is
             let index = _free.dequeue()
 
             // The header before it stays 0.
-            Network.write_frame(_memory + word(SENT + index * BUFFER + HEADER), frame)
+            Network.write_frame(_memory + word(SEND_BUFFERS + index * BUFFER + HEADER), frame)
             _is_sending[index] = true
-            _sent.`set(index, _physical + word(SENT + index * BUFFER), HEADER + frame.count, false)
-            _sent.offer(index)
-            _sent.ring()
+            _sent.`set(index, _physical + word(SEND_BUFFERS + index * BUFFER), HEADER + frame.count, false)
+            _sent.make_available(index)
+            _sent.notify()
 
             return true
         si
 
-        // Takes back the descriptors whose frames were sent.
-        _take_back() is
+        // Reclaims the descriptors whose frames were sent.
+        _reclaim_descriptors() is
             while let entry = _sent.take() do
-                if entry.index < uint(MOST_SENT) /\ _is_sending[int(entry.index)] then
+                if entry.index < uint(SEND_DESCRIPTORS) /\ _is_sending[int(entry.index)] then
                     _is_sending[int(entry.index)] = false
                     _free.enqueue(int(entry.index))
                 fi
@@ -129,14 +129,14 @@ namespace Virtio is
         _receive() is
             if let tell = _arrived then
                 while let entry = _received.take() do
-                    if entry.index < uint(MOST_RECEIVED) then
+                    if entry.index < uint(RECEIVE_DESCRIPTORS) then
                         let index = int(entry.index)
-                        let length = if entry.length > uint(HEADER) /\ entry.length <= uint(HEADER + Network.MOST_FRAME) then int(entry.length) - HEADER else 0 fi
-                        let frame = Network.read_frame(_memory + word(RECEIVED + index * BUFFER + HEADER), length)
+                        let length = if entry.length > uint(HEADER) /\ entry.length <= uint(HEADER + Network.MAX_FRAME_LENGTH) then int(entry.length) - HEADER else 0 fi
+                        let frame = Network.read_frame(_memory + word(RECEIVE_BUFFERS + index * BUFFER + HEADER), length)
 
                         // The card can use the descriptor again, now that the frame is copied.
-                        _received.offer(index)
-                        _received.ring()
+                        _received.make_available(index)
+                        _received.notify()
 
                         if length > 0 then
                             tell(frame)

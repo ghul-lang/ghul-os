@@ -21,32 +21,33 @@ namespace Machine.X86_64.Intel is
         say(text: string);
     si
 
-    // The registers. The clock that the pixels come from, which clock the output uses, and which output's clock the pipe
-    // uses. The pipe makes the signal, from what the plane reads from memory.
-    PLL: int => 0x46040
-    OUTPUT_CLOCK: int => 0x46108
-    PIPE_CLOCK: int => 0x46140
-    OUTPUT: int => 0x64200
-    FUNCTION: int => 0x60400
-    PIPE: int => 0x70008
-    FRAMES: int => 0x70040
-    OTHER_PIPES: int[] => [0x71008, 0x72008]
-    PLANE: int => 0x70180
-    PLANE_LINE: int => 0x70188
-    PLANE_ADDRESS: int => 0x7019C
-    FITTER: int => 0x68080
-    FITTER_PLACE: int => 0x68070
-    FITTER_SIZE: int => 0x68074
+    // The registers, each with its name in Linux's driver. The clock that the pixels come from, which clock the output (the DDI
+    // port) uses, and which output's clock the pipe uses. The pipe makes the signal, from what the primary plane reads from
+    // memory. What Intel's manual calls the plane's surface is a framebuffer.
+    WRPLL_CONTROL: int => 0x46040                       // WRPLL_CTL1
+    PORT_CLOCK_SELECT: int => 0x46108                   // PORT_CLK_SEL
+    TRANSCODER_CLOCK_SELECT: int => 0x46140             // TRANS_CLK_SEL
+    DDI_BUFFER_CONTROL: int => 0x64200                  // DDI_BUF_CTL
+    DDI_FUNCTION_CONTROL: int => 0x60400                // TRANS_DDI_FUNC_CTL
+    PIPE_CONFIGURATION: int => 0x70008                  // PIPECONF
+    PIPE_FRAME_COUNT: int => 0x70040                    // PIPE_FRMCOUNT
+    OTHER_PIPE_CONFIGURATIONS: int[] => [0x71008, 0x72008]
+    PRIMARY_PLANE_CONTROL: int => 0x70180               // DSPCNTR
+    PRIMARY_STRIDE: int => 0x70188                      // DSPSTRIDE
+    PRIMARY_SURFACE_ADDRESS: int => 0x7019C             // DSPSURF
+    PANEL_FITTER_CONTROL: int => 0x68080                // PF_CTL
+    PANEL_FITTER_POSITION: int => 0x68070               // PF_WIN_POS
+    PANEL_FITTER_SIZE: int => 0x68074                   // PF_WIN_SZ
 
-    // What the monitor is told about the picture: which messages are sent, one that can tell it to show nothing, and the words
-    // of two others.
-    MESSAGES: int => 0x60200
-    CONTROL_MESSAGE: int => 0x60210
-    PICTURE_MESSAGE: int => 0x60220
-    HDMI_MESSAGE: int => 0x60260
-    MESSAGE_WORDS: int => 8
+    // What the monitor is told about the signal: which packets are sent, one that can tell it to show nothing, and the words of
+    // two others.
+    INFOFRAME_CONTROL: int => 0x60200                   // VIDEO_DIP_CTL
+    GENERAL_CONTROL_PACKET: int => 0x60210              // VIDEO_DIP_GCP
+    AVI_INFOFRAME: int => 0x60220                       // VIDEO_DIP_AVI_DATA
+    VENDOR_INFOFRAME: int => 0x60260                    // VIDEO_DIP_VS_DATA
+    INFOFRAME_WORDS: int => 8
 
-    // The timings, the size of the picture, a delay for interlaced pictures, and how often to repeat each pixel.
+    // The timings, the size of the frame, a delay for interlaced signals, and how often to repeat each pixel.
     TIMINGS: int[] => [0x60000, 0x60004, 0x60008, 0x6000C, 0x60010, 0x60014, 0x60028, 0x6002C, 0x6001C]
 
     // How the pipe rounds colors, the sums that change their range, and how much to read ahead.
@@ -55,12 +56,12 @@ namespace Machine.X86_64.Intel is
         0x45100, 0x45270]
 
     // Bits: something is on, the pipe is still running, and the output has stopped.
-    ON: word => 0x8000_0000w
-    IS_RUNNING: word => 0x4000_0000w
-    HAS_STOPPED: word => 0x80w
+    ENABLE: word => 0x8000_0000w
+    PIPE_ENABLED: word => 0x4000_0000w                  // PIPECONF_STATE_ENABLE
+    DDI_BUFFER_IDLE: word => 0x80w                      // DDI_BUF_IS_IDLE
 
     // What the two clock registers have when they don't use a clock.
-    NO_OUTPUT_CLOCK: word => 0xE000_0000w
+    PORT_CLOCK_NONE: word => 0xE000_0000w               // PORT_CLK_SEL_NONE
 
     /// A size of the screen, and what the registers have for it.
     ///
@@ -72,12 +73,13 @@ namespace Machine.X86_64.Intel is
     si
 
     // The registers that two sizes have the same values in: which output the signal is for, as DVI with 8 bits for each color
-    // and positive sync. The signal is plain, as the firmware's is: without messages, and with colors from 0 to 255.
+    // and positive sync. The signal is plain, as the firmware's is: without infoframes, and with colors from 0 to 255.
     _mode(width: int, height: int, own: (at: int, value: word)[]) -> MODE is
         let values = Collections.MAP[int, word]()
         let shared = [
-            (at = OUTPUT_CLOCK, value = 0x8000_0000w), (at = PIPE_CLOCK, value = 0x6000_0000w), (at = OUTPUT, value = ON), (at = PIPE, value = ON),
-            (at = FUNCTION, value = 0xA103_0000w), (at = PLANE, value = 0x9800_0000w), (at = PLANE_LINE, value = word(width * 4)),
+            (at = PORT_CLOCK_SELECT, value = 0x8000_0000w), (at = TRANSCODER_CLOCK_SELECT, value = 0x6000_0000w),
+            (at = DDI_BUFFER_CONTROL, value = ENABLE), (at = PIPE_CONFIGURATION, value = ENABLE),
+            (at = DDI_FUNCTION_CONTROL, value = 0xA103_0000w), (at = PRIMARY_PLANE_CONTROL, value = 0x9800_0000w), (at = PRIMARY_STRIDE, value = word(width * 4)),
             (at = 0x45100, value = 0x78_7838w)]
 
         for (at, value) in shared do
@@ -93,29 +95,29 @@ namespace Machine.X86_64.Intel is
 
     /// 3840 by 2160 pixels, 30 times a second. The card can't send that many any faster over HDMI.
     LARGE: MODE => _mode(3840, 2160, [
-        (at = PLL, value = 0xB016_0214w),
+        (at = WRPLL_CONTROL, value = 0xB016_0214w),
         (at = 0x60000, value = 0x112F_0EFFw), (at = 0x60004, value = 0x112F_0EFFw), (at = 0x60008, value = 0x1007_0FAFw),
         (at = 0x6000C, value = 0x08C9_086Fw), (at = 0x60010, value = 0x08C9_086Fw), (at = 0x60014, value = 0x0881_0877w),
         (at = 0x6001C, value = 0x0EFF_086Fw), (at = 0x45270, value = 0x0041_0077w)])
 
     /// 1920 by 1080 pixels, 60 times a second.
     MEDIUM: MODE => _mode(1920, 1080, [
-        (at = PLL, value = 0xB016_0414w),
+        (at = WRPLL_CONTROL, value = 0xB016_0414w),
         (at = 0x60000, value = 0x0897_077Fw), (at = 0x60004, value = 0x0897_077Fw), (at = 0x60008, value = 0x0803_07D7w),
         (at = 0x6000C, value = 0x0464_0437w), (at = 0x60010, value = 0x0464_0437w), (at = 0x60014, value = 0x0440_043Bw),
         (at = 0x6001C, value = 0x077F_0437w), (at = 0x45270, value = 0x0021_0077w)])
 
     /// The sizes that this can set and the monitor lists, with the largest first.
     ///
-    /// - most_width: the width that none of them is over
-    sizes_for(monitor: MONITOR_C, most_width: int) -> LIST[MODE] is
+    /// - max_width: the width that none of them is over
+    sizes_for(monitor: MONITOR_C, max_width: int) -> LIST[MODE] is
         let result = LIST[MODE]()
 
-        if most_width >= 3840 /\ monitor.lists(95, 1) then
+        if max_width >= 3840 /\ monitor.lists(95, 1) then
             result.add(LARGE)
         fi
 
-        if most_width >= 1920 /\ monitor.lists(16, 0) then
+        if max_width >= 1920 /\ monitor.lists(16, 0) then
             result.add(MEDIUM)
         fi
 
@@ -127,13 +129,13 @@ namespace Machine.X86_64.Intel is
         /// Returns why this can't change the size, or null if it can. It only can if the firmware uses the output, the pipe
         /// and the clock that the sizes above are for, and nothing else.
         problem() -> string? is
-            if card.get(OUTPUT_CLOCK) != 0x8000_0000w \/ card.get(PLL) & 0xB000_0000w != 0xB000_0000w then
+            if card.get(PORT_CLOCK_SELECT) != 0x8000_0000w \/ card.get(WRPLL_CONTROL) & 0xB000_0000w != 0xB000_0000w then
                 "the output doesn't use the first clock"
-            elif card.get(PIPE_CLOCK) != 0x6000_0000w \/ card.get(FUNCTION) & 0xF000_0000w != 0xA000_0000w then
+            elif card.get(TRANSCODER_CLOCK_SELECT) != 0x6000_0000w \/ card.get(DDI_FUNCTION_CONTROL) & 0xF000_0000w != 0xA000_0000w then
                 "the first pipe isn't for the third output"
-            elif card.get(PIPE) & (ON | IS_RUNNING) != ON | IS_RUNNING \/ card.get(OUTPUT) & ON == 0w \/ card.get(PLANE) & ON == 0w then
+            elif card.get(PIPE_CONFIGURATION) & (ENABLE | PIPE_ENABLED) != ENABLE | PIPE_ENABLED \/ card.get(DDI_BUFFER_CONTROL) & ENABLE == 0w \/ card.get(PRIMARY_PLANE_CONTROL) & ENABLE == 0w then
                 "the output is off"
-            elif OTHER_PIPES |> Ghul.Pipes.any(at => card.get(at) & ON != 0w) then
+            elif OTHER_PIPE_CONFIGURATIONS |> Ghul.Pipes.any(at => card.get(at) & ENABLE != 0w) then
                 "another output is on"
             else
                 null
@@ -145,25 +147,30 @@ namespace Machine.X86_64.Intel is
             let values = Collections.MAP[int, word]()
             let size = card.get(0x6001C)
 
-            for at in [PLL, OUTPUT_CLOCK, PIPE_CLOCK, OUTPUT, FUNCTION, PIPE, PLANE, PLANE_LINE, PLANE_ADDRESS, FITTER, FITTER_PLACE, FITTER_SIZE, MESSAGES, CONTROL_MESSAGE] do
+            let registers = [
+                WRPLL_CONTROL, PORT_CLOCK_SELECT, TRANSCODER_CLOCK_SELECT, DDI_BUFFER_CONTROL, DDI_FUNCTION_CONTROL, PIPE_CONFIGURATION,
+                PRIMARY_PLANE_CONTROL, PRIMARY_STRIDE, PRIMARY_SURFACE_ADDRESS, PANEL_FITTER_CONTROL, PANEL_FITTER_POSITION, PANEL_FITTER_SIZE,
+                INFOFRAME_CONTROL, GENERAL_CONTROL_PACKET]
+
+            for at in registers do
                 values[at] = card.get(at)
             od
 
             for at in TIMINGS do values[at] = card.get(at) od
             for at in COLORS do values[at] = card.get(at) od
 
-            for i in 0..MESSAGE_WORDS do
-                values[PICTURE_MESSAGE + i * 4] = card.get(PICTURE_MESSAGE + i * 4)
-                values[HDMI_MESSAGE + i * 4] = card.get(HDMI_MESSAGE + i * 4)
+            for i in 0..INFOFRAME_WORDS do
+                values[AVI_INFOFRAME + i * 4] = card.get(AVI_INFOFRAME + i * 4)
+                values[VENDOR_INFOFRAME + i * 4] = card.get(VENDOR_INFOFRAME + i * 4)
             od
 
-            MODE(int(size >> 16) + 1, int(size & 0xFFFFw) + 1, int(card.get(PLANE_LINE)), values)
+            MODE(int(size >> 16) + 1, int(size & 0xFFFFw) + 1, int(card.get(PRIMARY_STRIDE)), values)
         si
 
         /// Sets the first of these sizes that works, and returns it. Returns null if none of them does: the output is then off, or
         /// has a size that doesn't work.
         ///
-        /// - address: the card's own address of the picture
+        /// - address: the card's own address of the framebuffer
         change_to_first(modes: LIST[MODE], address: word) -> MODE? is
             for mode in modes do
                 if change(mode, address) then
@@ -176,20 +183,20 @@ namespace Machine.X86_64.Intel is
             null
         si
 
-        /// Sets a size, and returns whether the card then sends pictures. That doesn't mean that the monitor shows them.
+        /// Sets a size, and returns whether the card then sends frames. That doesn't mean that the monitor shows them.
         ///
-        /// - address: the card's own address of the picture
+        /// - address: the card's own address of the framebuffer
         change(mode: MODE, address: word) -> bool is
             // Turn it on again even if something didn't stop in time, because it is off by then in any case.
             let has_stopped = _turn_off()
 
             _turn_on(mode, address)
 
-            let before = card.get(FRAMES)
+            let before = card.get(PIPE_FRAME_COUNT)
 
             card.wait(100_000)
 
-            let after = card.get(FRAMES)
+            let after = card.get(PIPE_FRAME_COUNT)
 
             has_stopped /\ after != before
         si
@@ -211,64 +218,64 @@ namespace Machine.X86_64.Intel is
         si
 
         _turn_off() -> bool is
-            _set(PLANE, card.get(PLANE) & \ON)
-            _set(PLANE_ADDRESS, 0w)
-            _set(PIPE, card.get(PIPE) & \(ON | IS_RUNNING))
+            _set(PRIMARY_PLANE_CONTROL, card.get(PRIMARY_PLANE_CONTROL) & \ENABLE)
+            _set(PRIMARY_SURFACE_ADDRESS, 0w)
+            _set(PIPE_CONFIGURATION, card.get(PIPE_CONFIGURATION) & \(ENABLE | PIPE_ENABLED))
 
-            let pipe_stopped = _until("the pipe didn't stop", PIPE, IS_RUNNING, 0w, 100)
+            let pipe_stopped = _until("the pipe didn't stop", PIPE_CONFIGURATION, PIPE_ENABLED, 0w, 100)
 
-            _set(FUNCTION, card.get(FUNCTION) & 0x00FF_FFFFw)
-            _set(FITTER, 0w)
-            _set(FITTER_PLACE, 0w)
-            _set(FITTER_SIZE, 0w)
-            _set(MESSAGES, 0w)
-            _set(PIPE_CLOCK, 0w)
-            _set(OUTPUT, card.get(OUTPUT) & \ON)
+            _set(DDI_FUNCTION_CONTROL, card.get(DDI_FUNCTION_CONTROL) & 0x00FF_FFFFw)
+            _set(PANEL_FITTER_CONTROL, 0w)
+            _set(PANEL_FITTER_POSITION, 0w)
+            _set(PANEL_FITTER_SIZE, 0w)
+            _set(INFOFRAME_CONTROL, 0w)
+            _set(TRANSCODER_CLOCK_SELECT, 0w)
+            _set(DDI_BUFFER_CONTROL, card.get(DDI_BUFFER_CONTROL) & \ENABLE)
 
-            let output_stopped = _until("the output didn't stop", OUTPUT, HAS_STOPPED, HAS_STOPPED, 10)
+            let output_stopped = _until("the output didn't stop", DDI_BUFFER_CONTROL, DDI_BUFFER_IDLE, DDI_BUFFER_IDLE, 10)
 
-            _set(OUTPUT_CLOCK, NO_OUTPUT_CLOCK)
-            _set(PLL, card.get(PLL) & \ON)
+            _set(PORT_CLOCK_SELECT, PORT_CLOCK_NONE)
+            _set(WRPLL_CONTROL, card.get(WRPLL_CONTROL) & \ENABLE)
             card.wait(20)
 
             pipe_stopped /\ output_stopped
         si
 
         _turn_on(mode: MODE, address: word) is
-            _set(PLL, mode.get(PLL))
+            _set(WRPLL_CONTROL, mode.get(WRPLL_CONTROL))
             card.wait(50)
-            _set(OUTPUT_CLOCK, mode.get(OUTPUT_CLOCK))
-            _set(PIPE_CLOCK, mode.get(PIPE_CLOCK))
+            _set(PORT_CLOCK_SELECT, mode.get(PORT_CLOCK_SELECT))
+            _set(TRANSCODER_CLOCK_SELECT, mode.get(TRANSCODER_CLOCK_SELECT))
 
-            // The messages have to be ready before the pipe uses them.
-            for i in 0..MESSAGE_WORDS do
-                _set(PICTURE_MESSAGE + i * 4, mode.get(PICTURE_MESSAGE + i * 4))
-                _set(HDMI_MESSAGE + i * 4, mode.get(HDMI_MESSAGE + i * 4))
+            // The packets have to be ready before the pipe uses them.
+            for i in 0..INFOFRAME_WORDS do
+                _set(AVI_INFOFRAME + i * 4, mode.get(AVI_INFOFRAME + i * 4))
+                _set(VENDOR_INFOFRAME + i * 4, mode.get(VENDOR_INFOFRAME + i * 4))
             od
 
-            _set(CONTROL_MESSAGE, mode.get(CONTROL_MESSAGE))
-            _set(MESSAGES, mode.get(MESSAGES))
+            _set(GENERAL_CONTROL_PACKET, mode.get(GENERAL_CONTROL_PACKET))
+            _set(INFOFRAME_CONTROL, mode.get(INFOFRAME_CONTROL))
 
             for at in TIMINGS do _set(at, mode.get(at)) od
 
-            _set(PIPE, mode.get(PIPE) & \(ON | IS_RUNNING))
+            _set(PIPE_CONFIGURATION, mode.get(PIPE_CONFIGURATION) & \(ENABLE | PIPE_ENABLED))
 
             for at in COLORS do _set(at, mode.get(at)) od
 
             // Writing the size makes the card use all three.
-            _set(FITTER, mode.get(FITTER))
-            _set(FITTER_PLACE, mode.get(FITTER_PLACE))
-            _set(FITTER_SIZE, mode.get(FITTER_SIZE))
+            _set(PANEL_FITTER_CONTROL, mode.get(PANEL_FITTER_CONTROL))
+            _set(PANEL_FITTER_POSITION, mode.get(PANEL_FITTER_POSITION))
+            _set(PANEL_FITTER_SIZE, mode.get(PANEL_FITTER_SIZE))
 
-            _set(FUNCTION, mode.get(FUNCTION))
-            _set(PIPE, mode.get(PIPE) & \IS_RUNNING | ON)
-            _set(OUTPUT, mode.get(OUTPUT) & \HAS_STOPPED | ON)
+            _set(DDI_FUNCTION_CONTROL, mode.get(DDI_FUNCTION_CONTROL))
+            _set(PIPE_CONFIGURATION, mode.get(PIPE_CONFIGURATION) & \PIPE_ENABLED | ENABLE)
+            _set(DDI_BUFFER_CONTROL, mode.get(DDI_BUFFER_CONTROL) & \DDI_BUFFER_IDLE | ENABLE)
             card.wait(600)
 
             // Writing the address makes the card use all three.
-            _set(PLANE_LINE, mode.get(PLANE_LINE))
-            _set(PLANE, mode.get(PLANE))
-            _set(PLANE_ADDRESS, address)
+            _set(PRIMARY_STRIDE, mode.get(PRIMARY_STRIDE))
+            _set(PRIMARY_PLANE_CONTROL, mode.get(PRIMARY_PLANE_CONTROL))
+            _set(PRIMARY_SURFACE_ADDRESS, address)
         si
     si
 si

@@ -40,7 +40,7 @@ namespace Processes is
     ) is
         /// Allows half of the memory that is free now, and any amount of time.
         init() is
-            memory = Memory.free / 2w
+            memory = Memory.free_bytes / 2w
             time = 0w
         si
     si
@@ -50,7 +50,7 @@ namespace Processes is
     /// - address: its address in the process
     /// - physical: its physical address
     /// - length: its length in bytes
-    struct PIECE(address: word, physical: word, length: word)
+    struct MAPPING(address: word, physical: word, length: word)
 
     /// An executable in the kernel's memory, or in the running process's.
     ///
@@ -75,10 +75,10 @@ namespace Processes is
     /// - limits: what it can use
     class PROCESS(tables: Machine.PageTables, limits: LIMITS) is
         /// The memory that only this process has.
-        pieces: Collections.LIST[PIECE]
+        mappings: Collections.LIST[MAPPING]
 
         /// The shared regions that it uses. `used` includes them.
-        views: Collections.LIST[Shared.VIEW]
+        shared_mappings: Collections.LIST[Shared.MAPPING]
 
         /// The address that the next memory it asks for will have. An address isn't used again after its memory is
         /// freed.
@@ -119,6 +119,9 @@ namespace Processes is
         /// The earliest time that it can next run, as `Clock.milliseconds` measures it.
         ready_at: word public
 
+        /// When it became ready to run, in microseconds since the kernel started, or 0 if it isn't or that isn't known yet.
+        ready_since: word public
+
         /// How many microseconds it has run for.
         time: word public
 
@@ -154,21 +157,21 @@ namespace Processes is
         /// The reason that it is about to roll back to its checkpoint, or 0 if it isn't.
         rolls_back_for: word public
 
-        /// The period that it is in now. See `Checkpoints.SINCE`.
-        since: Checkpoints.SINCE public
+        /// The epoch that it is in now. See `Checkpoints.EPOCH`.
+        epoch: Checkpoints.EPOCH public
 
         /// How many bytes it has in messages that haven't been received: calls that it has made and answers that it
-        /// has been sent. `Messages.MOST_BYTES` is the limit.
+        /// has been sent. `Messages.MAX_BYTES` is the limit.
         held: word public
 
         init(..) is
-            pieces = Collections.LIST[PIECE]()
-            views = Collections.LIST[Shared.VIEW]()
+            mappings = Collections.LIST[MAPPING]()
+            shared_mappings = Collections.LIST[Shared.MAPPING]()
             next = HEAP_START
             handles = Messages.HANDLES()
             events = Collections.QUEUE[Messages.EVENT]()
             given = Collections.LIST[(name: string, handle: word)]()
-            since = Checkpoints.SINCE()
+            epoch = Checkpoints.EPOCH()
         si
 
         /// How many bytes its parent is charged for it: what it is using, or what is reserved for it if that is more.
@@ -183,10 +186,10 @@ namespace Processes is
             let process mut = parent
 
             while process? /\ !process.exit_status? do
-                let most = paid + process._room_for_children
+                let allowed = paid + process._room_for_children
 
-                if most < result then
-                    result = most
+                if allowed < result then
+                    result = allowed
                 fi
 
                 paid = paid + process._unused_reservation
@@ -278,7 +281,7 @@ namespace Processes is
             if let port: Messages.PORT = thing then
                 port.owner = self
                 port.handle = handle
-            elif let assignment: Assignments.ASSIGNMENT = thing then
+            elif let assignment: Assignments.Assignment = thing then
                 assignment.start(self, handle)
             fi
 
@@ -286,7 +289,7 @@ namespace Processes is
         si
 
         /// Queues an event for it. If it is waiting for one, it can run again.
-        tell(event: Messages.EVENT) is
+        notify(event: Messages.EVENT) is
             if event.kind == Messages.ANSWERED then
                 held = held + event.body.cost
             fi
@@ -295,6 +298,10 @@ namespace Processes is
 
             if buffer != 0w then
                 ready_at = 0w
+
+                if ready_since == 0w then
+                    ready_since = Clock.microseconds
+                fi
             fi
         si
 
@@ -315,16 +322,16 @@ namespace Processes is
         si
 
         /// Puts its events in order when it rolls back to its checkpoint. It drops the answers to calls that the
-        /// process made after the checkpoint. The process receives the events in `told` again, before the others.
+        /// process made after the checkpoint. The process receives the events in `notified` again, before the others.
         ///
-        /// - told: the events that it received after the checkpoint and has to receive again, in order
-        roll_back(told: Collections.LIST[Messages.EVENT]) is
-            since.is_undone = true
-            since = Checkpoints.SINCE()
+        /// - notified: the events that it received after the checkpoint and has to receive again, in order
+        roll_back(notified: Collections.LIST[Messages.EVENT]) is
+            epoch.is_undone = true
+            epoch = Checkpoints.EPOCH()
 
             let left = events.count
 
-            for event in told do
+            for event in notified do
                 if event.kind != Messages.UNREACHABLE then
                     events.enqueue(event)
                 elif let port = event.port /\ port.owner == self then
@@ -333,11 +340,11 @@ namespace Processes is
                 fi
             od
 
-            // Those that it hasn't been told of come after.
+            // Those that it hasn't received come after.
             for i in 0..left do
                 let event = events.dequeue()
 
-                if let call = event.call /\ event.kind != Messages.CALLED /\ call.since.is_undone then
+                if let call = event.call /\ event.kind != Messages.CALLED /\ call.epoch.is_undone then
                     if event.kind == Messages.ANSWERED then
                         held = held - event.body.cost
                     fi
@@ -367,28 +374,28 @@ namespace Processes is
         has_room_for(length: word) -> bool is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
-            length > 0w /\ size >= length /\ size <= left /\ Memory.free >= RESERVE /\ size <= Memory.free - RESERVE /\
+            length > 0w /\ size >= length /\ size <= left /\ Memory.free_bytes >= RESERVE /\ size <= Memory.free_bytes - RESERVE /\
                 size <= STACK_START - 0x1_0000w - next
         si
 
         /// Lets it use a shared region, and returns the address that it finds the region at. If it is already using
         /// the region, it gets the same address. Returns 0 if there isn't enough memory, or if every process that
         /// used the region has closed it or ended.
-        view(region: Shared.REGION) -> word is
-            for view in views do
-                if view.region == region then
-                    return view.address
+        map_shared(region: Shared.REGION) -> word is
+            for mapping in shared_mappings do
+                if mapping.region == region then
+                    return mapping.address
                 fi
             od
 
-            if region.is_gone \/ !has_room_for(region.length) then
+            if region.is_freed \/ !has_room_for(region.length) then
                 return 0w
             fi
 
             let address = map(region.physical, region.length, Machine.Access.USER_READ_WRITE)
 
-            region.use_it()
-            views.add(Shared.VIEW(address, region))
+            region.retain()
+            shared_mappings.add(Shared.MAPPING(address, region))
             charge(region.length)
 
             address
@@ -396,9 +403,9 @@ namespace Processes is
 
         /// Stops counting a region as part of the memory that it uses. Call this once the process can't use the
         /// region any more.
-        drop_view(view: Shared.VIEW) is
-            uncharge(view.region.length)
-            view.region.leave_it()
+        release_mapping(mapping: Shared.MAPPING) is
+            uncharge(mapping.region.length)
+            mapping.region.release()
         si
 
         /// Adds zeroed memory to the process at `address`. Returns the physical address of that memory, which the
@@ -410,15 +417,15 @@ namespace Processes is
         add(address: word, length: word, access: Machine.Access) -> word is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
-            if size < length \/ size > left \/ Memory.free < RESERVE \/ size > Memory.free - RESERVE then
+            if size < length \/ size > left \/ Memory.free_bytes < RESERVE \/ size > Memory.free_bytes - RESERVE then
                 return 0w
             fi
 
-            let physical = Memory.take_run(size)
+            let physical = Memory.allocate_pages(size)
 
             if physical != 0w then
                 charge(size)
-                pieces.add(PIECE(address, physical, size))
+                mappings.add(MAPPING(address, physical, size))
                 tables.map(address, physical, size, access)
             fi
 
@@ -428,13 +435,13 @@ namespace Processes is
         /// Frees all but the first `count` blocks of its memory. Loading an executable uses this to undo what it did
         /// if it fails. The process must be the running one, and mustn't have used the memory.
         drop_pieces(count: int) is
-            while pieces.count > count do
-                let piece = pieces[pieces.count - 1]
+            while mappings.count > count do
+                let mapping = mappings[mappings.count - 1]
 
-                unmap(piece.address, piece.length)
-                pieces.remove_at(pieces.count - 1)
-                Memory.give_back_run(piece.physical, piece.length)
-                uncharge(piece.length)
+                unmap(mapping.address, mapping.length)
+                mappings.remove_at(mappings.count - 1)
+                Memory.free_pages(mapping.physical, mapping.length)
+                uncharge(mapping.length)
             od
         si
 
@@ -469,38 +476,38 @@ namespace Processes is
         /// - address: the address that the memory starts at
         /// - length: the length in bytes, which has to be all of it
         remove(address: word, length: word) -> bool is
-            for i in 0..pieces.count do
-                let piece = pieces[i]
+            for i in 0..mappings.count do
+                let mapping = mappings[i]
 
-                if piece.address == address /\ length > 0w /\ length <= piece.length /\ length + Memory.PAGE > piece.length then
+                if mapping.address == address /\ length > 0w /\ length <= mapping.length /\ length + Memory.PAGE > mapping.length then
                     let at mut = 0w
 
-                    while at < piece.length do
+                    while at < mapping.length do
                         tables.unmap(address + at)
                         at = at + Memory.PAGE
                     od
 
-                    pieces.remove_at(i)
+                    mappings.remove_at(i)
 
-                    if !(checkpoint? /\ checkpoint.holds(piece)) then
-                        Memory.give_back_run(piece.physical, piece.length)
-                        uncharge(piece.length)
+                    if !(checkpoint? /\ checkpoint.holds(mapping)) then
+                        Memory.free_pages(mapping.physical, mapping.length)
+                        uncharge(mapping.length)
                     fi
 
                     return true
                 fi
             od
 
-            for i in 0..views.count do
-                let view = views[i]
-                let size = view.region.length
+            for i in 0..shared_mappings.count do
+                let mapping = shared_mappings[i]
+                let size = mapping.region.length
 
-                if view.address == address /\ length > 0w /\ length <= size /\ length + Memory.PAGE > size then
+                if mapping.address == address /\ length > 0w /\ length <= size /\ length + Memory.PAGE > size then
                     unmap(address, size)
-                    views.remove_at(i)
+                    shared_mappings.remove_at(i)
 
-                    if !(checkpoint? /\ checkpoint.holds(view)) then
-                        drop_view(view)
+                    if !(checkpoint? /\ checkpoint.holds(mapping)) then
+                        release_mapping(mapping)
                     fi
 
                     return true
@@ -521,16 +528,16 @@ namespace Processes is
 
             checkpoint?.release()
 
-            for piece in pieces do
-                Memory.give_back_run(piece.physical, piece.length)
+            for mapping in mappings do
+                Memory.free_pages(mapping.physical, mapping.length)
             od
 
-            for view in views do
-                drop_view(view)
+            for mapping in shared_mappings do
+                release_mapping(mapping)
             od
 
             if state != 0w then
-                Memory.give_back_run(state, Memory.PAGE)
+                Memory.free_pages(state, Memory.PAGE)
             fi
 
             tables.release()
@@ -564,6 +571,9 @@ namespace Processes is
     // When it last started to wait, in microseconds since the kernel started, or 0 if a process has run since.
     _idle_from: word
 
+    // Whether a process ran the last time that `_run_next` was called.
+    _has_run: bool
+
     /// How many milliseconds the machine has waited, since the kernel started, because no process could run.
     idle: word => _idle / 1000w
 
@@ -574,6 +584,7 @@ namespace Processes is
         kernel_tables = tables
         _started = Collections.LIST[PROCESS]()
         _terminating = Collections.QUEUE[PROCESS]()
+        SchedulerTimes.open()
         Machine.calls_on()
     si
 
@@ -596,7 +607,7 @@ namespace Processes is
         handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
     ) -> PROCESS is
         let bytes = Arguments.encode(arguments)
-        let held = if bytes.count == 0 then 0w else Memory.take_run(word(bytes.count)) fi
+        let held = if bytes.count == 0 then 0w else Memory.allocate_pages(word(bytes.count)) fi
 
         try
             if held == 0w /\ bytes.count > 0 then
@@ -623,13 +634,16 @@ namespace Processes is
             return process
         finally
             if held != 0w then
-                Memory.give_back_run(held, word(bytes.count))
+                Memory.free_pages(held, word(bytes.count))
             fi
         yrt
     si
 
     /// Adds a process from `load` to those that the scheduler runs.
-    begin(process: PROCESS) is _started.add(process) si
+    begin(process: PROCESS) is
+        process.ready_since = Clock.microseconds
+        _started.add(process)
+    si
 
     /// Makes a process from an executable. It doesn't run until it is passed to `begin`. Throws an
     /// `Executable.EXCEPTION` if it can't be run.
@@ -650,7 +664,7 @@ namespace Processes is
         let is_loaded mut = false
 
         try
-            if length < 0w \/ length > word(Arguments.LONGEST) then
+            if length < 0w \/ length > word(Arguments.MAX_LENGTH) then
                 throw Executable.EXCEPTION("its arguments are too long")
             fi
 
@@ -671,10 +685,10 @@ namespace Processes is
                 fi
 
                 process.next = at + (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
-                Machine.copy(arguments, held, length)
+                SchedulerTimes.copy(arguments, held, length)
             fi
 
-            process.state = Memory.take_page()
+            process.state = Memory.allocate_page()
 
             // The stack starts 8 bytes below a multiple of 16, as it does in a function that has just been called.
             Machine.new_process_state(process.state, start, STACK_END - 8w, at, length, process.thread)
@@ -741,10 +755,10 @@ namespace Processes is
     // time slice. If no process can run, it waits for an interrupt.
     _run_next() is
         _terminate_those()
-        Serial.tell()
-        Keyboard.tell()
-        Mouse.tell()
-        Devices.tell()
+        Serial.notify()
+        Keyboard.notify()
+        Mouse.notify()
+        Devices.notify()
 
         let time = Clock.microseconds
         let now = time / 1000w
@@ -755,11 +769,16 @@ namespace Processes is
             _idle_from = 0w
         fi
 
+        SchedulerTimes.count(_started, _has_run, time)
+        _has_run = false
+
         for i in 0.._started.count do
             let process = _started[i]
 
             if process.ready_at <= now then
                 _started.remove_at(i)
+                SchedulerTimes.chosen(process, time)
+                _has_run = true
                 _run(process)
 
                 if process.exit_status? then
@@ -773,7 +792,9 @@ namespace Processes is
         od
 
         _idle_from = time
+        SchedulerTimes.change(SchedulerTimes.IDLE)
         Machine.wait()
+        SchedulerTimes.change(SchedulerTimes.SWITCHING)
     si
 
     // Runs a process until its time slice is over, or until it stops for another reason.
@@ -786,11 +807,17 @@ namespace Processes is
         process.tables.activate()
 
         if process.buffer != 0w then
-            let is_told = Messages.receive(process, process.buffer)
+            SchedulerTimes.change(SchedulerTimes.MESSAGES)
+
+            let has_event = Messages.receive(process, process.buffer)
+
+            SchedulerTimes.change(SchedulerTimes.SWITCHING)
 
             process.buffer = 0w
-            Machine.set_system_call_result(process.state, if is_told then 1w else 0w fi)
+            Machine.set_system_call_result(process.state, if has_event then 1w else 0w fi)
         fi
+
+        SchedulerTimes.change(SchedulerTimes.PROGRAM)
 
         // Start the time slice while the processor doesn't accept interrupts. If interrupts used it up before the process
         // ran, `enter_user_mode` would clear the request to stop the process, and nothing would stop it later.
@@ -798,6 +825,7 @@ namespace Processes is
         _slice_left = TIME_SLICE
         Machine.enter_user_mode(process.state)
         Machine.interrupts_on()
+        SchedulerTimes.change(SchedulerTimes.SWITCHING)
         kernel_tables.activate()
         _slice_left = 0w
         Checkpoints.running = null

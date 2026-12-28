@@ -9,11 +9,11 @@ namespace Devices is
     use Ghul.Interop.write
     use Processes.PROCESS
 
-    /// The most devices that the kernel keeps. It ignores any others that it finds.
-    MOST: int => 15
+    /// The maximum number of devices that the kernel keeps. It ignores any others that it finds.
+    MAX_DEVICES: int => 15
 
     /// How many bytes of memory each device gets.
-    MOST_MEMORY: word => 0x10_0000w
+    MEMORY_SIZE: word => 0x10_0000w
 
     /// A device, and the memory that it can use. The memory stays with the device when a process that had it exits,
     /// because the device could still be writing there.
@@ -24,17 +24,17 @@ namespace Devices is
         /// The right that lets a process use the device now, or null if no process has it.
         user: ASSIGNMENT? public
 
-        /// The physical address of the device's memory, or 0 if it hasn't been given any. There are MOST_MEMORY
+        /// The physical address of the device's memory, or 0 if it hasn't been given any. There are MEMORY_SIZE
         /// bytes.
         memory: word
 
         /// Gives the device its memory if it doesn't have it yet, and returns whether it has it. Returns false if
-        /// there isn't enough free memory. The size is always MOST_MEMORY, whatever a process asks for. The device
+        /// there isn't enough free memory. The size is always MEMORY_SIZE, whatever a process asks for. The device
         /// keeps the same memory from one process to the next, so a small first request would leave too little for a
         /// later one.
-        take_memory() -> bool is
-            if memory == 0w /\ Memory.free >= Processes.RESERVE + MOST_MEMORY then
-                memory = Memory.take_run(MOST_MEMORY)
+        ensure_memory() -> bool is
+            if memory == 0w /\ Memory.free_bytes >= Processes.RESERVE + MEMORY_SIZE then
+                memory = Memory.allocate_pages(MEMORY_SIZE)
             fi
 
             memory != 0w
@@ -45,13 +45,13 @@ namespace Devices is
     ///
     /// - assigned_by: the right that this one was assigned from, or null if the kernel gave it
     /// - device: the device
-    class ASSIGNMENT(assigned_by: Assignments.ASSIGNMENT?, device: DEVICE): Assignments.ASSIGNMENT is
+    class ASSIGNMENT(assigned_by: Assignments.Assignment?, device: DEVICE): Assignments.Assignment is
         super(assigned_by)
 
         /// Whether the owner has been sent an INTERRUPT event that it hasn't received yet.
-        is_told: bool public
+        is_notified: bool public
 
-        // How many interrupts the device had made when the owner was last told of one.
+        // How many interrupts the device had made when the owner was last notified of one.
         _seen: word
 
         // Where the device's registers and memory are in the owner's address space. Entries 0 to 5 are the ranges of
@@ -65,17 +65,17 @@ namespace Devices is
 
         init(..) is _mapped = Collections.LIST[(address: word, length: word)]() si
 
-        for_new_owner() -> Assignments.ASSIGNMENT => ASSIGNMENT(self, device)
+        for_new_owner() -> Assignments.Assignment => ASSIGNMENT(self, device)
 
         begin() is
-            is_told = false
+            is_notified = false
             _is_used = false
             _seen = _count(device.index)
             _mapped = [(address = 0w, length = 0w) for i in 0..7] |> Collections.LIST()
             device.user = self
 
             if device.memory != 0w then
-                Machine.clear(device.memory, MOST_MEMORY)
+                Machine.clear(device.memory, MEMORY_SIZE)
             fi
         si
 
@@ -96,14 +96,14 @@ namespace Devices is
 
         /// Sends the owner an INTERRUPT event if the device has interrupted since the last one, unless the owner
         /// still has one to receive.
-        tell() is
-            if let process = owner /\ !is_told then
+        notify() is
+            if let process = owner /\ !is_notified then
                 let count = _count(device.index)
 
                 if count != _seen then
                     _seen = count
-                    is_told = true
-                    process.tell(Messages.EVENT(Messages.INTERRUPT, null, null, handle, Messages.BODY(0w, 0w), []))
+                    is_notified = true
+                    process.notify(Messages.EVENT(Messages.INTERRUPT, null, null, handle, Messages.BODY(0w, 0w), []))
                 fi
             fi
         si
@@ -111,18 +111,18 @@ namespace Devices is
         /// Lets the running process use the device's memory. Returns the address that the process finds it at, or 0
         /// if `length` is too large or there isn't enough memory.
         ///
-        /// - length: how many bytes the process needs. It always gets MOST_MEMORY
+        /// - length: how many bytes the process needs. It always gets MEMORY_SIZE
         /// - place: where in the process to write the memory's physical address, which the process gives to the
         ///   device
-        take_memory(process: PROCESS, length: word, place: word) -> word is
-            if length <= 0w \/ length > MOST_MEMORY \/ !device.take_memory() then
+        map_memory(process: PROCESS, length: word, place: word) -> word is
+            if length <= 0w \/ length > MEMORY_SIZE \/ !device.ensure_memory() then
                 return 0w
             fi
 
             _use()
             write(place, 0, device.memory)
 
-            _map(process, MEMORY, device.memory, MOST_MEMORY, Machine.Access.USER_READ_WRITE)
+            _map(process, MEMORY, device.memory, MEMORY_SIZE, Machine.Access.USER_READ_WRITE)
         si
 
         /// Lets the running process use one of the device's ranges of registers. Returns the address that the process
@@ -172,11 +172,11 @@ namespace Devices is
     ///
     /// - tables: the kernel's page tables, in which the devices' registers are mapped
     open(tables: Machine.PageTables) is
-        _counts = Memory.take_page()
+        _counts = Memory.allocate_page()
         _devices = Collections.LIST[DEVICE]()
 
         for hardware in Machine.find_devices(tables) do
-            if _devices.count < MOST then
+            if _devices.count < MAX_DEVICES then
                 _devices.add(DEVICE(hardware, _devices.count))
             fi
         od
@@ -212,9 +212,9 @@ namespace Devices is
     si
 
     /// Sends an event to each process whose device has interrupted.
-    tell() is
+    notify() is
         for device in _devices do
-            device.user?.tell()
+            device.user?.notify()
         od
     si
 si

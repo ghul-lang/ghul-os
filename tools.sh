@@ -311,18 +311,18 @@ build_program() {
         return
     fi
 
-    NO_ALLOCATE="Memory.take Memory.give_back Memory.allowed Console.write_text Events._milliseconds Events._date" \
+    NO_ALLOCATE="Memory.allocate Memory.free Memory.allowed Console.write_text Events._milliseconds Events._date" \
     NO_ALLOCATE_EXTERNS="system_call" LIBRARIES="$libraries" \
         compile_object "$directory" "${libraries_given[@]}" "${all[@]}" "${given[@]}" "${flags[@]}"
 
     "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
 }
 
-# build_additions <directory> <program> <line>...: builds a program as the first cell of a session, and each line as a
+# build_modules <directory> <program> <line>...: builds a program as the first cell of a session, and each line as a
 # cell that the program can load while it runs. The program is program.elf, and each line's file has the name of its
 # source. Each line can use the program and the lines before it. The 256 MB from PROGRAM_BASE are for the program
 # itself, and the lines come after that.
-build_additions() {
+build_modules() {
     local directory="$1" cells=("$2") system=() sources file line count=0; shift 2
     CELL="--cell-link 0" WITHOUT_LLVM=1 build_program "$directory" "${cells[@]}" "$root/machine/x86-64/session/session.s" || return 1
 

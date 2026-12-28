@@ -1,68 +1,69 @@
-// How long a process takes to draw the screen's two pictures, for the log.
+// How long a process takes to draw and to flip between the screen's two framebuffers, for the log.
 namespace Screen is
-    /// Measures how long it takes to draw a picture, and how long the graphics card takes to show it. Once a minute while pictures
-    /// are drawn, this writes the longest of these. It only does that if the process had to wait for the card. The card that QEMU
-    /// usually has shows the other picture immediately.
-    class TIMES is
-        // The least time between two reports, in milliseconds.
+    /// Measures how long it takes to draw in the back buffer, and how long the page flip takes after that. Once a minute while a
+    /// process draws, this writes the maximum of each. It only does that if the process had to wait for a flip. With the card that
+    /// QEMU usually has, a flip takes effect immediately.
+    class FLIP_TIMES is
+        // The minimum time between two reports, in milliseconds.
         BETWEEN: word static => 60_000w
 
-        // When the process last asked which picture is shown, which it does before it draws, and when it last completed a picture.
+        // When the process last asked which framebuffer is the front buffer, which it does before it draws, and when it last
+        // requested a flip.
         _asked_at: word
-        _complete_at: word
+        _requested_at: word
 
-        // Which picture the process last completed, and whether the card still showed the other one when the process asked.
+        // The framebuffer that the last flip was to, and whether it hadn't taken effect yet when the process asked.
         _number: int
-        _is_waiting: bool
+        _is_pending: bool
 
         _written_at: word
         _count: int
-        _longest_wait: word
-        _longest_draw: word
+        _max_flip: word
+        _max_draw: word
         _pixels: word
 
         init() is si
 
-        /// Call this when the process asks which picture is shown.
-        ask(shown: int) is
+        /// Call this when the process asks which framebuffer is the front buffer.
+        ask(front: int) is
             _asked_at = Clock.milliseconds
 
-            if _complete_at > 0w /\ shown != _number then
-                _is_waiting = true
-            elif _is_waiting then
-                _is_waiting = false
+            if _requested_at > 0w /\ front != _number then
+                _is_pending = true
+            elif _is_pending then
+                _is_pending = false
 
-                if _asked_at - _complete_at > _longest_wait then
-                    _longest_wait = _asked_at - _complete_at
+                if _asked_at - _requested_at > _max_flip then
+                    _max_flip = _asked_at - _requested_at
                 fi
             fi
         si
 
-        /// Call this when a picture is complete.
+        /// Call this when the process requests a flip.
         ///
-        /// - number: which picture
+        /// - number: which framebuffer it is to
         /// - pixels: how many pixels the process drew
-        complete(number: int, pixels: word) is
-            if _is_waiting then
-                _is_waiting = false
-                Console.write_line("screen: the graphics card didn't show the other picture in time, so only one is used")
+        flip_requested(number: int, pixels: word) is
+            if _is_pending then
+                _is_pending = false
+                Console.write_line("screen: a page flip took too long, so only one framebuffer is used")
             fi
 
-            _complete_at = Clock.milliseconds
+            _requested_at = Clock.milliseconds
             _number = number
             _count = _count + 1
 
-            if _complete_at - _asked_at >= _longest_draw then
-                _longest_draw = _complete_at - _asked_at
+            if _requested_at - _asked_at >= _max_draw then
+                _max_draw = _requested_at - _asked_at
                 _pixels = pixels
             fi
 
-            if _longest_wait > 0w /\ _complete_at - _written_at >= BETWEEN then
-                Console.write_line("screen: {_count} pictures, at most {_longest_draw} ms to draw one ({_pixels} pixels) and {_longest_wait} ms until the card showed one")
-                _written_at = _complete_at
+            if _max_flip > 0w /\ _requested_at - _written_at >= BETWEEN then
+                Console.write_line("screen: {_count} page flips, at most {_max_draw} ms to draw ({_pixels} pixels) and {_max_flip} ms to flip")
+                _written_at = _requested_at
                 _count = 0
-                _longest_wait = 0w
-                _longest_draw = 0w
+                _max_flip = 0w
+                _max_draw = 0w
             fi
         si
     si

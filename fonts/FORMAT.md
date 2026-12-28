@@ -34,7 +34,7 @@ This is version 1 of the format. A number has 4 bytes, with the lowest byte firs
 | start | `ghul font 1` and a line feed |
 | header | six numbers: a cell's width and height in pixels, how many cells there are, how many ranges, how many ligatures, and how many bytes the notice has |
 | ranges | ranges of characters, in order, with three numbers each: the first character, how many characters there are, and the cell of the first |
-| ligatures | the longest first, with seven numbers each: 1 if it is in the usual setting or 2 if it is only in all, the first cell, how many characters it has, and the four characters. If there are fewer than four, the rest are 0 |
+| ligatures | the max_ligature_length first, with seven numbers each: 1 if it is in the usual setting or 2 if it is only in all, the first cell, how many characters it has, and the four characters. If there are fewer than four, the rest are 0 |
 | notice | the copyright and the license, in UTF-8 |
 | cells | the rows of each cell from the top, with two pixels in each byte. The left pixel is in the high four bits. The value of a pixel is how much of it is covered, from 0 to 15 |
 

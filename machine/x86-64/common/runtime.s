@@ -175,11 +175,11 @@ heap_target_end:
 
 .globl mmap
 mmap:
-    jmp     host_take
+    jmp     host_allocate
 
 .globl munmap
 munmap:
-    jmp     host_give_back
+    jmp     host_free
 
 # getrlimit(resource, limit): writes how many bytes the collector can expect to have. The collector uses this to
 # decide how much to allocate before it first collects. The result is the same for each resource.

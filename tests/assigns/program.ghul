@@ -40,9 +40,9 @@ si
 
 /// Assigns the serial port to a console service, and uses it again after the service exits.
 port_assigned(process: FILE) -> Future is
-    let page = SystemCalls.take_memory(Memory.PAGE)
+    let page = SystemCalls.map_memory(Memory.PAGE)
 
-    write_line("the first writes: {SystemCalls.put_bytes(serial(), page, 0w)}")
+    write_line("the first writes: {SystemCalls.write_bytes(serial(), page, 0w)}")
 
     let (console, service) = start(await load("console"), "serial", serial())
 
@@ -51,7 +51,7 @@ port_assigned(process: FILE) -> Future is
     let terminal = (await Terminals.connect(service))!
 
     write_line("typed at the console: {(await terminal.read_line("the console? "))!}")
-    write_line("while it is assigned: {SystemCalls.put_bytes(serial(), page, 0w)}, {SystemCalls.take_bytes(serial(), page, 1w)}")
+    write_line("while it is assigned: {SystemCalls.write_bytes(serial(), page, 0w)}, {SystemCalls.read_bytes(serial(), page, 1w)}")
 
     case assign(process, "idle", "serial", serial(), [])
     when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then write_line("assigned again: {failed.error.why}")
@@ -67,12 +67,12 @@ port_assigned(process: FILE) -> Future is
 
     let (tag, arrival) = Events.expect(60_000)
 
-    Events.on_arrived = () is Events.finish(tag, Events.EVENT(Events.ARRIVED, tag, 0w, Messages.MESSAGE([], []))) si
+    Events.on_input_ready = () is Events.finish(tag, Events.EVENT(Events.INPUT_READY, tag, 0w, Messages.MESSAGE([], []))) si
     write_line("the first?")
 
     let has_arrived = (await arrival)?
 
-    write_line("typed at the first: {has_arrived}, {SystemCalls.take_bytes(serial(), page, 1w)}, {Ghul.Interop.read[ubyte](page, 0)}")
+    write_line("typed at the first: {has_arrived}, {SystemCalls.read_bytes(serial(), page, 1w)}, {Ghul.Interop.read[ubyte](page, 0)}")
 si
 
 /// Assigns the disk to a disk service. Writes a block of `value` if that isn't 0, and returns the first byte of the
@@ -96,10 +96,10 @@ si
 device_assigned(process: FILE) -> Future is
     // This process can use the disk before it assigns it and after it gets it back.
     write_line("the same registers: {SystemCalls.map_device(device(), REGISTERS) != 0w}, {SystemCalls.map_device(device(), REGISTERS) == SystemCalls.map_device(device(), REGISTERS)}")
-    write_line("the same memory: {SystemCalls.take_device_memory(device(), 4096w).address == SystemCalls.take_device_memory(device(), 4096w).address}")
+    write_line("the same memory: {SystemCalls.map_device_memory(device(), 4096w).address == SystemCalls.map_device_memory(device(), 4096w).address}")
 
     // What this writes in the device's memory must not be visible to the next process that has the device.
-    Ghul.Interop.write(SystemCalls.take_device_memory(device(), 4096w).address, 0, 1)
+    Ghul.Interop.write(SystemCalls.map_device_memory(device(), 4096w).address, 0, 1)
 
     let service = await load("disk")
 
@@ -107,7 +107,7 @@ device_assigned(process: FILE) -> Future is
     write_line("another after it: {await use_disk(service, 0ub)}, {has_device()}")
 
     // Write it again, because the service had the device after the first time.
-    Ghul.Interop.write(SystemCalls.take_device_memory(device(), 4096w).address, 0, 1)
+    Ghul.Interop.write(SystemCalls.map_device_memory(device(), 4096w).address, 0, 1)
 
     for role in ["assigns", "closes"] do
         let other = assign(process, role, "device", device(), [(name = "files", service = Program.service("files"))])!
@@ -152,7 +152,7 @@ entry(args: string[]) -> Future is
         registers.get(0, 4)
         SystemCalls.sleep(60_000w)
     when "closes" then
-        let shared = SystemCalls.take_device_memory(device(), 4096w)
+        let shared = SystemCalls.map_device_memory(device(), 4096w)
 
         if Ghul.Interop.read[int](shared.address, 0) != 0 then
             return

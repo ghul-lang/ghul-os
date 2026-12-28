@@ -1,6 +1,6 @@
 // Drives a disk that follows version 1 of the virtio standard, which virtual machines have. The process and the disk
-// share a queue in memory. The process puts requests in it. The disk does them in any order, writes in the queue
-// which are done, and interrupts.
+// share a virtqueue in memory. The process adds descriptors for each request to the available ring. The disk does the requests in
+// any order, adds them to the used ring when they are done, and interrupts.
 namespace Disks is
     use default
     use Concurrency.Future
@@ -24,57 +24,57 @@ namespace Disks is
         READ: uint static => 0u
         WRITE: uint static => 1u
         FLUSH: uint static => 4u
-        WORKED: ubyte static => 0ub
+        STATUS_OK: ubyte static => 0ub                  // VIRTIO_BLK_S_OK
 
         // The groups of registers that this uses. The disk's capabilities give the group's number and where its
         // registers are.
-        COMMON: int static => 1
-        NOTIFY: int static => 2
-        SETTINGS: int static => 4
+        COMMON_CONFIG: int static => 1                  // VIRTIO_PCI_CAP_COMMON_CFG
+        NOTIFY_CONFIG: int static => 2                  // VIRTIO_PCI_CAP_NOTIFY_CFG
+        DEVICE_CONFIG: int static => 4                  // VIRTIO_PCI_CAP_DEVICE_CFG
 
-        // Offsets in the COMMON group.
-        FEATURES_FROM: int static => 0
-        FEATURES: int static => 4
-        CHOSEN_FROM: int static => 8
-        CHOSEN: int static => 12
-        STATUS: int static => 20
-        QUEUE_NUMBER: int static => 22
-        QUEUE_SIZE: int static => 24
-        QUEUE_INTERRUPT: int static => 26
-        QUEUE_ON: int static => 28
-        QUEUE_NOTIFY: int static => 30
-        QUEUE_REQUESTS: int static => 32
-        QUEUE_ASKED: int static => 40
-        QUEUE_DONE: int static => 48
+        // Offsets in the COMMON_CONFIG group. The comments have the standard's names.
+        DEVICE_FEATURE_SELECT: int static => 0          // device_feature_select
+        DEVICE_FEATURE: int static => 4                 // device_feature
+        DRIVER_FEATURE_SELECT: int static => 8          // driver_feature_select
+        DRIVER_FEATURE: int static => 12                // driver_feature
+        DEVICE_STATUS: int static => 20                 // device_status
+        QUEUE_SELECT: int static => 22                  // queue_select
+        QUEUE_SIZE: int static => 24                    // queue_size
+        QUEUE_MSIX_VECTOR: int static => 26             // queue_msix_vector
+        QUEUE_ENABLE: int static => 28                  // queue_enable
+        QUEUE_NOTIFY_OFFSET: int static => 30           // queue_notify_off
+        QUEUE_DESCRIPTORS: int static => 32             // queue_desc
+        QUEUE_AVAILABLE: int static => 40               // queue_driver
+        QUEUE_USED: int static => 48                    // queue_device
 
-        // Bits of the STATUS register, which this sets one after another to start the disk.
-        FOUND: word static => 1w
-        HAS_DRIVER: word static => 2w
-        IS_RUNNING: word static => 4w
-        AGREED: word static => 8w
+        // Bits of the DEVICE_STATUS register, which this sets one after another to start the disk.
+        ACKNOWLEDGE: word static => 1w
+        DRIVER: word static => 2w
+        DRIVER_OK: word static => 4w
+        FEATURES_OK: word static => 8w
 
         // Features that the disk can have: it can only be read, it needs a flush to keep what was written, and it
         // follows version 1 of the standard. The last is in the second part of the features.
-        IS_READ_ONLY: word static => 0x20w
-        HAS_FLUSH: word static => 0x200w
-        IS_VERSION_1: word static => 1w
+        READ_ONLY: word static => 0x20w                 // VIRTIO_BLK_F_RO
+        FLUSH_FEATURE: word static => 0x200w            // VIRTIO_BLK_F_FLUSH
+        VERSION_1: word static => 1w                    // VIRTIO_F_VERSION_1
 
-        // A request uses three entries of the queue: its header, its data and its result. REQUESTS is how many there
-        // can be at once. Each has its own entries, and its own memory for data.
+        // A request uses three descriptors: its header, its data and its status. REQUESTS is how many there
+        // can be at once. Each has its own descriptors, and its own memory for data.
         REQUESTS: int static => 8
-        ENTRIES: int static => 32
-        DATA_SIZE: int static => MOST_BLOCKS * Files.BLOCK
+        DESCRIPTORS: int static => 32
+        DATA_SIZE: int static => MAX_BLOCKS * Files.BLOCK
 
-        // Offsets in the shared memory, which starts with the entries: the requests that the process has made, those
-        // that the disk has done, the header and result of each request, and the data.
-        ASKED: int static => 1024
-        DONE: int static => 2048
+        // Offsets in the DMA memory, which starts with the descriptors: the available ring, the used ring, the header and status of
+        // each request, and the data.
+        AVAILABLE: int static => 1024
+        USED: int static => 2048
         HEADERS: int static => 3072
         DATA: int static => 4096
 
-        // The flags of an entry: another entry follows it, and the disk writes to its memory instead of reading it.
-        HAS_NEXT: ushort static => 1us
-        IS_WRITTEN_TO: ushort static => 2us
+        // The flags of a descriptor: another one follows it, and the disk writes to its memory instead of reading it.
+        NEXT: ushort static => 1us                      // VIRTQ_DESC_F_NEXT
+        WRITE_ONLY: ushort static => 2us                // VIRTQ_DESC_F_WRITE
 
         /// How many blocks the disk has.
         blocks: long
@@ -85,18 +85,18 @@ namespace Disks is
         // Whether the disk needs a flush to keep what was written.
         _has_flush: bool
 
-        // The groups of registers. Writing to `_bell` tells the disk that there is a new request.
+        // The groups of registers. Writing to `_doorbell` tells the disk that there is a new request.
         _common: Registers
         _settings: Registers
-        _bell: Registers
+        _doorbell: Registers
 
-        // The address of the shared memory, for the process and for the disk.
+        // The address of the DMA memory, for the process and for the disk.
         _memory: word
         _physical: word
 
-        // How many requests have been made and how many are done. These roll back to 0 after 65535.
-        _asked: ushort
-        _done: ushort
+        // How many requests were added to the available ring, and how many were taken from the used ring. These roll back to 0 after 65535.
+        _available: ushort
+        _used: ushort
 
         // For each request, the tag of the event that finishes it. This is 0 if the request is free, and -1 before it
         // has a tag.
@@ -134,7 +134,7 @@ namespace Disks is
                     let part = int(capability >> 24)
                     let range = int(_config(at + 4) & 0xFFw)
 
-                    if (part == COMMON \/ part == NOTIFY \/ part == SETTINGS) /\ !found.contains_key(part) then
+                    if (part == COMMON_CONFIG \/ part == NOTIFY_CONFIG \/ part == DEVICE_CONFIG) /\ !found.contains_key(part) then
                         if !ranges.contains_key(range) then
                             ranges[range] = SystemCalls.map_device(device, word(range))
                         fi
@@ -143,7 +143,7 @@ namespace Disks is
                             found[part] = Registers(ranges[range] + _config(at + 8))
                         fi
 
-                        if part == NOTIFY then
+                        if part == NOTIFY_CONFIG then
                             factor = _config(at + 16)
                         fi
                     fi
@@ -156,77 +156,77 @@ namespace Disks is
                 throw DISK_EXCEPTION("it isn't a disk that this program knows")
             fi
 
-            _common = found[COMMON]
-            _settings = found[SETTINGS]
-            _common.`set(QUEUE_NUMBER, 2, 0w)
-            _bell = Registers(found[NOTIFY].address + _common.get(QUEUE_NOTIFY, 2) * factor)
+            _common = found[COMMON_CONFIG]
+            _settings = found[DEVICE_CONFIG]
+            _common.`set(QUEUE_SELECT, 2, 0w)
+            _doorbell = Registers(found[NOTIFY_CONFIG].address + _common.get(QUEUE_NOTIFY_OFFSET, 2) * factor)
         si
 
         // Reads 32 of the bits that say what the disk can do: the low ones if `part` is 0, or the high ones if it is
         // 1.
         _features(part: int) -> word is
-            _common.`set(FEATURES_FROM, 4, word(part))
+            _common.`set(DEVICE_FEATURE_SELECT, 4, word(part))
 
-            _common.get(FEATURES, 4)
+            _common.get(DEVICE_FEATURE, 4)
         si
 
         // Starts the disk.
         _start() is
             // Reset the disk, which stops anything that the firmware or an earlier process started.
-            _common.`set(STATUS, 1, 0w)
+            _common.`set(DEVICE_STATUS, 1, 0w)
 
-            while _common.get(STATUS, 1) != 0w do
+            while _common.get(DEVICE_STATUS, 1) != 0w do
                 SystemCalls.sleep(1w)
             od
 
-            _common.`set(STATUS, 1, FOUND | HAS_DRIVER)
+            _common.`set(DEVICE_STATUS, 1, ACKNOWLEDGE | DRIVER)
 
             let features = _features(0)
 
-            if _features(1) & IS_VERSION_1 == 0w then
+            if _features(1) & VERSION_1 == 0w then
                 throw DISK_EXCEPTION("it follows an older standard")
             fi
 
-            is_read_only = features & IS_READ_ONLY != 0w
-            _has_flush = features & HAS_FLUSH != 0w
-            _common.`set(CHOSEN_FROM, 4, 0w)
-            _common.`set(CHOSEN, 4, features & (IS_READ_ONLY | HAS_FLUSH))
-            _common.`set(CHOSEN_FROM, 4, 1w)
-            _common.`set(CHOSEN, 4, IS_VERSION_1)
-            _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED)
+            is_read_only = features & READ_ONLY != 0w
+            _has_flush = features & FLUSH_FEATURE != 0w
+            _common.`set(DRIVER_FEATURE_SELECT, 4, 0w)
+            _common.`set(DRIVER_FEATURE, 4, features & (READ_ONLY | FLUSH_FEATURE))
+            _common.`set(DRIVER_FEATURE_SELECT, 4, 1w)
+            _common.`set(DRIVER_FEATURE, 4, VERSION_1)
+            _common.`set(DEVICE_STATUS, 1, ACKNOWLEDGE | DRIVER | FEATURES_OK)
 
-            if _common.get(STATUS, 1) & AGREED == 0w then
+            if _common.get(DEVICE_STATUS, 1) & FEATURES_OK == 0w then
                 throw DISK_EXCEPTION("it needs something that this program doesn't have")
             fi
 
-            _common.`set(QUEUE_NUMBER, 2, 0w)
+            _common.`set(QUEUE_SELECT, 2, 0w)
 
-            if _common.get(QUEUE_SIZE, 2) < word(ENTRIES) then
+            if _common.get(QUEUE_SIZE, 2) < word(DESCRIPTORS) then
                 throw DISK_EXCEPTION("its queue is too small")
             fi
 
-            (_memory, _physical) = SystemCalls.take_device_memory(device, word(DATA + REQUESTS * DATA_SIZE))
+            (_memory, _physical) = SystemCalls.map_device_memory(device, word(DATA + REQUESTS * DATA_SIZE))
 
             if _memory == 0w then
                 throw DISK_EXCEPTION("there isn't enough memory")
             fi
 
-            _common.`set(QUEUE_SIZE, 2, word(ENTRIES))
-            _common.`set(QUEUE_INTERRUPT, 2, 0w)
-            _common.set_long(QUEUE_REQUESTS, _physical)
-            _common.set_long(QUEUE_ASKED, _physical + word(ASKED))
-            _common.set_long(QUEUE_DONE, _physical + word(DONE))
-            _common.`set(QUEUE_ON, 2, 1w)
+            _common.`set(QUEUE_SIZE, 2, word(DESCRIPTORS))
+            _common.`set(QUEUE_MSIX_VECTOR, 2, 0w)
+            _common.set_long(QUEUE_DESCRIPTORS, _physical)
+            _common.set_long(QUEUE_AVAILABLE, _physical + word(AVAILABLE))
+            _common.set_long(QUEUE_USED, _physical + word(USED))
+            _common.`set(QUEUE_ENABLE, 2, 1w)
             Events.on_interrupt(device, () is _finish() si)
-            _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED | IS_RUNNING)
+            _common.`set(DEVICE_STATUS, 1, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK)
             blocks = long(_settings.get(0, 4) | (_settings.get(4, 4) << 32)) / long(Files.BLOCK / SECTOR)
         si
 
-        // Fills in an entry of the queue.
+        // Fills in a descriptor.
         //
-        // - index: which entry
-        // - address: the offset of its memory in the shared memory
-        _entry(index: int, address: int, length: int, flags: ushort) is
+        // - index: which descriptor
+        // - address: the offset of its memory in the DMA memory
+        _set_descriptor(index: int, address: int, length: int, flags: ushort) is
             write(_memory, index * 16, _physical + word(address))
             write(_memory, index * 16 + 8, uint(length))
             write(_memory, index * 16 + 12, flags)
@@ -235,7 +235,7 @@ namespace Disks is
 
         // Does a request, and returns whether it worked.
         //
-        // - request: the number of the request, from `_take`. Its data is already in its memory if this is a write
+        // - request: the number of the request, from `_acquire`. Its data is already in its memory if this is a write
         // - kind: READ, WRITE or FLUSH
         // - start: the first block
         // - length: how many bytes of data there are
@@ -247,29 +247,29 @@ namespace Disks is
             write(_memory, header + 4, 0u)
             write(_memory, header + 8, start * long(Files.BLOCK / SECTOR))
             write(_memory, header + 16, 255ub)
-            _entry(first, header, 16, HAS_NEXT)
+            _set_descriptor(first, header, 16, NEXT)
 
             if length > 0 then
-                _entry(first + 1, DATA + request * DATA_SIZE, length, if kind == READ then HAS_NEXT | IS_WRITTEN_TO else HAS_NEXT fi)
+                _set_descriptor(first + 1, DATA + request * DATA_SIZE, length, if kind == READ then NEXT | WRITE_ONLY else NEXT fi)
             else
                 write(_memory, first * 16 + 14, ushort(first + 2))
             fi
 
-            _entry(first + 2, header + 16, 1, IS_WRITTEN_TO)
+            _set_descriptor(first + 2, header + 16, 1, WRITE_ONLY)
 
             let (tag, done) = Events.expect()
 
             _waiting[request] = tag
-            write(_memory, ASKED + 4 + int(_asked) % ENTRIES * 2, ushort(first))
-            _asked = _next(_asked)
+            write(_memory, AVAILABLE + 4 + int(_available) % DESCRIPTORS * 2, ushort(first))
+            _available = _next(_available)
 
             // The disk can read the queue at any time, so everything else has to be written before the count of
             // requests.
-            Machine.Registers(_memory).`set(ASKED + 2, 2, word(_asked))
-            _bell.`set(0, 2, 0w)
+            Machine.Registers(_memory).`set(AVAILABLE + 2, 2, word(_available))
+            _doorbell.`set(0, 2, 0w)
             await done
 
-            return read[ubyte](_memory, header + 16) == WORKED
+            return read[ubyte](_memory, header + 16) == STATUS_OK
         si
 
         // Returns the count after `count`.
@@ -277,10 +277,10 @@ namespace Disks is
 
         // Finishes the requests that the disk has done. This runs when the disk interrupts.
         _finish() is
-            while word(_done) != Machine.Registers(_memory).get(DONE + 2, 2) do
-                let first = int(read[uint](_memory, DONE + 4 + int(_done) % ENTRIES * 8))
+            while word(_used) != Machine.Registers(_memory).get(USED + 2, 2) do
+                let first = int(read[uint](_memory, USED + 4 + int(_used) % DESCRIPTORS * 8))
 
-                _done = _next(_done)
+                _used = _next(_used)
 
                 if first % 3 == 0 /\ first < REQUESTS * 3 /\ _waiting[first / 3] != 0w then
                     Events.finish(_waiting[first / 3], Events.EVENT(Events.INTERRUPT, 0w, 0w, Messages.MESSAGE([], [])))
@@ -289,7 +289,7 @@ namespace Disks is
         si
 
         // Waits for a free request, and returns its number.
-        _take() -> Future[int] is
+        _acquire() -> Future[int] is
             for i in 0..REQUESTS do
                 if _waiting[i] == 0w then
                     _waiting[i] = -1w
@@ -305,7 +305,7 @@ namespace Disks is
         si
 
         // Frees a request, or gives it to the next operation that is waiting for one.
-        _give_back(request: int) is
+        _release(request: int) is
             if _queue.count > 0 then
                 _waiting[request] = -1w
                 _queue.dequeue().set_result(request)
@@ -316,7 +316,7 @@ namespace Disks is
 
         /// Reads blocks. Returns null if the disk couldn't. The caller has to check them with `allows` first.
         read_blocks(start: long, count: int) -> Future[LIST[ubyte]?] is
-            let request = await _take()
+            let request = await _acquire()
             let length = count * Files.BLOCK
             let has_worked = await _do(request, READ, start, length)
             let result = LIST[ubyte](length)
@@ -329,14 +329,14 @@ namespace Disks is
                 od
             fi
 
-            _give_back(request)
+            _release(request)
 
             return if has_worked then result else null fi
         si
 
         /// Writes blocks, and returns whether that worked. The caller has to check them with `allows` first.
         write_blocks(start: long, bytes: LIST[ubyte]) -> Future[bool] is
-            let request = await _take()
+            let request = await _acquire()
             let to = _memory + word(DATA + request * DATA_SIZE)
 
             for i in 0..bytes.count do
@@ -345,7 +345,7 @@ namespace Disks is
 
             let has_worked = await _do(request, WRITE, start, bytes.count)
 
-            _give_back(request)
+            _release(request)
 
             return has_worked
         si
@@ -356,10 +356,10 @@ namespace Disks is
                 return true
             fi
 
-            let request = await _take()
+            let request = await _acquire()
             let has_worked = await _do(request, FLUSH, 0L, 0)
 
-            _give_back(request)
+            _release(request)
 
             return has_worked
         si

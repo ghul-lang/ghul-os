@@ -28,14 +28,14 @@ write_version(files: FileSystems.Directory) -> Future is
     esac
 si
 
-// Returns how many bytes the largest picture in a window has, or 0 if there isn't a screen.
-largest_picture(display: Messages.SERVICE?) -> Future[word] is
+// Returns how many bytes the largest surface of a window has, or 0 if there isn't a screen.
+max_surface_bytes(display: Messages.SERVICE?) -> Future[word] is
     if !display? then
         return 0w
     fi
 
     return case await Displays.room(display)
-    when ok: Result.OK[Displays.Room, Connections.Error] then word(ok.value.largest.width) * word(ok.value.largest.height) * 4w
+    when ok: Result.OK[Displays.Room, Connections.Error] then word(ok.value.max_size.width) * word(ok.value.max_size.height) * 4w
     when failed: Result.ERROR[Displays.Room, Connections.Error] then 0w
     esac
 si
@@ -45,18 +45,18 @@ si
 /// - own: where the shell keeps its files in the directory `system`, as `Shell.CELL_BUILDS` takes it
 /// - calls: the calls that all the shells share, such as `start`
 /// - for_editors: more services for an editor that uses the shell's own console
-/// - is_any_beside: whether programs are running that might write to `beside`
+/// - is_any_in_background: whether programs are running that might write to `background_output`
 /// - can_end: whether the shell can end now. If not, this writes why
 /// - end: ends what the shell started
 class PARTS(
     starter: Shell.Starter, compiler: Shell.Compiler, analyser: Shell.Analyser, own: string, calls: Shell.SharedCalls,
-    for_editors: (name: string, service: Messages.SERVICE)[], is_any_beside: () -> bool, can_end: () -> bool, end: () -> Future
+    for_editors: (name: string, service: Messages.SERVICE)[], is_any_in_background: () -> bool, can_end: () -> bool, end: () -> Future
 ) is si
 
 /// Makes the parts of the first shell, which starts everything itself.
 first_shell(
     files: FileSystems.Directory, console: Messages.SERVICE, others: (name: string, service: Messages.SERVICE)[], display: Messages.SERVICE?,
-    for_proxy: (name: string, service: Messages.SERVICE)[], search_path: Shell.SEARCH_PATH, beside: Shell.BESIDE_OUTPUT
+    for_proxy: (name: string, service: Messages.SERVICE)[], search_path: Shell.SEARCH_PATH, background_output: Shell.BACKGROUND_OUTPUT
 ) -> Future[PARTS] is
     let starter = Shell.OWN_STARTER(files)
     let compiler = Shell.COMPILER(starter, Shell.CELL_BUILDS.SYSTEM)
@@ -76,12 +76,12 @@ first_shell(
     tools.for_editors = [(name = "analyser", service = answers.service)] ++ for_proxy |> ARRAY()
     tools.for_lines = for_proxy
 
-    let started = Shell.STARTED_PROGRAMS(files, "system/started", beside)
-    let terminals = Shell.TERMINALS(files, display, await largest_picture(display))
+    let started = Shell.STARTED_PROGRAMS(files, "system/started", background_output)
+    let terminals = Shell.TERMINALS(files, display, await max_surface_bytes(display))
     let programs = Shell.PROGRAMS(files, tools, builds, "starting/")
     let starts = Shell.STARTS(files, tools, programs, search_path, started, terminals)
     let editors = Shell.EDITORS(tools, terminals, started)
-    let explorers = Shell.EXPLORERS(files, tools, starts, editors, started, beside, terminals)
+    let explorers = Shell.EXPLORERS(files, tools, starts, editors, started, background_output, terminals)
     let calls = Shell.SHARED_CALLS(starts, started, editors, explorers)
 
     calls.shells = Shell.OTHER_SHELLS(tools, compiler, calls, terminals, started, answers.service)
@@ -114,7 +114,7 @@ entry(args: string[]) -> Future is
 
     // This is empty if the system doesn't have a network card that it can use.
     let for_proxy = if Program.handle("proxy") != 0w then [(name = "proxy", service = Program.service("proxy"))] else [] fi
-    let beside = Shell.BESIDE_OUTPUT()
+    let background_output = Shell.BACKGROUND_OUTPUT()
     let search_path = Shell.SEARCH_PATH(files)
     let is_first = Program.handle("first-shell") == 0w
 
@@ -123,7 +123,7 @@ entry(args: string[]) -> Future is
         search_path.directories = args |> skip(2) |> LIST()
     fi
 
-    let parts = if is_first then await first_shell(files, console, others, display, for_proxy, search_path, beside) else await other_shell(args[0], search_path) fi
+    let parts = if is_first then await first_shell(files, console, others, display, for_proxy, search_path, background_output) else await other_shell(args[0], search_path) fi
     let tools = Shell.TOOLS(parts.starter, files, console, others)
     let builds = Shell.CELL_BUILDS(files, parts.compiler, parts.own)
 
@@ -137,7 +137,7 @@ entry(args: string[]) -> Future is
     let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser)
     let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, parts.own), search_path)
     let directories = Shell.DIRECTORIES(files)
-    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path), parts.is_any_beside, beside)
+    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path), parts.is_any_in_background, background_output)
 
     Concurrency.detach(watch(terminal, tools, session, parts.calls))
 
@@ -203,5 +203,5 @@ entry(args: string[]) -> Future is
     od
 
     await parts.end()
-    IO.Std.write(beside.take())
+    IO.Std.write(background_output.take())
 si

@@ -3,51 +3,54 @@
 // client has timeouts and retransmits.
 //
 //   from the client                  response
-//   HELLO                            HERE, with the run of the proxy
-//   PART n of the request            HAVE n
-//   WANT n of the reply              REPLY n, or NOTHING if it isn't there yet. REPLY n then follows once by itself
-//   CANCEL                           CANCELLED
+//   HELLO                            HELLO_ACK, with the number of this instance of the proxy
+//   PART n of the request            PART_ACK n
+//   POLL n of the reply              REPLY n, or NOT_READY if it isn't there yet. REPLY n then follows once by itself
+//   CANCEL                           CANCEL_ACK
 //
-// Any message can also get WRONG_RUN, if the proxy was restarted after its HERE, or FORGOTTEN, if it doesn't know the
-// request. WANT n also acknowledges everything before n.
+// Any message can also get WRONG_INSTANCE, if the proxy was restarted after its HELLO_ACK, or UNKNOWN_REQUEST, if it doesn't know
+// the request. POLL n also acknowledges everything before n.
 namespace Requests is
     use default
 
     /// What a packet is.
     enum Kind is
-        HELLO = 1, PART = 2, WANT = 3, CANCEL = 4,
-        HERE = 65, HAVE = 66, REPLY = 67, NOTHING = 68, CANCELLED = 69, WRONG_RUN = 70, FORGOTTEN = 71
+        HELLO = 1, PART = 2, POLL = 3, CANCEL = 4,
+        HELLO_ACK = 65, PART_ACK = 66, REPLY = 67, NOT_READY = 68, CANCEL_ACK = 69, WRONG_INSTANCE = 70, UNKNOWN_REQUEST = 71
     si
 
     KINDS: Kind[] => [
-        Kind.HELLO, Kind.PART, Kind.WANT, Kind.CANCEL,
-        Kind.HERE, Kind.HAVE, Kind.REPLY, Kind.NOTHING, Kind.CANCELLED, Kind.WRONG_RUN, Kind.FORGOTTEN
+        Kind.HELLO, Kind.PART, Kind.POLL, Kind.CANCEL,
+        Kind.HELLO_ACK, Kind.PART_ACK, Kind.REPLY, Kind.NOT_READY, Kind.CANCEL_ACK, Kind.WRONG_INSTANCE, Kind.UNKNOWN_REQUEST
     ]
 
     /// How a part continues: more parts follow, it is the last one, or the reply failed and this says why.
-    enum Then is MORE = 0, ENDS = 1, FAILS = 2 si
+    enum Continuation is MORE = 0, LAST = 1, ERROR = 2 si
 
     /// A packet.
     ///
-    /// - run: a random number that the proxy chose when it started, or 0 in a HELLO
-    /// - asker: a random number that the client chose when it started
-    /// - request: the number of the request. Each asker counts from 1
-    /// - number: the sequence number of the part that this is about, from 0
-    struct Packet(kind: Kind public, `then: Then public, run: word public, asker: word public, request: uint public, number: uint public, body: LIST[ubyte] public) is
+    /// - server_instance: a random number that the proxy chose when it started, or 0 in a HELLO
+    /// - client_id: a random number that the client chose when it started
+    /// - request_id: the number of the request. Each client counts from 1
+    /// - sequence: the sequence number of the part that this is about, from 0
+    struct Packet(
+        kind: Kind public, continuation: Continuation public, server_instance: word public, client_id: word public, request_id: uint public, sequence: uint public,
+        body: LIST[ubyte] public
+    ) is
         HEADER: int static => 26
 
-        /// The most bytes of a request or a reply in one packet. A packet with its headers then fits in Ethernet's MTU.
-        MOST_BODY: int static => 1_400
+        /// The maximum number of bytes of a request or a reply in one packet. A packet with its headers then fits in Ethernet's MTU.
+        MAX_BODY: int static => 1_400
 
         to_bytes() -> LIST[ubyte] is
             let result = LIST[ubyte](HEADER + body.count)
 
             result.add(ubyte(cast int(kind)))
-            result.add(ubyte(cast int(`then)))
-            _put(result, run, 8)
-            _put(result, asker, 8)
-            _put(result, word(request), 4)
-            _put(result, word(number), 4)
+            result.add(ubyte(cast int(continuation)))
+            _put(result, server_instance, 8)
+            _put(result, client_id, 8)
+            _put(result, word(request_id), 4)
+            _put(result, word(sequence), 4)
             result.add_range(body)
 
             result
@@ -55,7 +58,7 @@ namespace Requests is
 
         /// Returns the packet that these bytes are, or null if they aren't one.
         read(bytes: LIST[ubyte]) -> Packet? static is
-            if bytes.count < HEADER \/ bytes.count > HEADER + MOST_BODY \/ bytes[1] > 2ub then
+            if bytes.count < HEADER \/ bytes.count > HEADER + MAX_BODY \/ bytes[1] > 2ub then
                 return null
             fi
 
@@ -65,7 +68,7 @@ namespace Requests is
 
             return Packet(
                 cast Kind(int(bytes[0])),
-                cast Then(int(bytes[1])),
+                cast Continuation(int(bytes[1])),
                 _get(bytes, 2, 8),
                 _get(bytes, 10, 8),
                 uint(_get(bytes, 18, 4)),
@@ -105,15 +108,15 @@ namespace Requests is
     text_to_bytes(text: string) -> LIST[ubyte] => Text.Encoding.utf8.get_bytes(text) |> LIST()
     bytes_to_text(bytes: LIST[ubyte]) -> string => Text.Encoding.utf8.get_string(bytes |> ARRAY())
 
-    /// Returns 64 random bits, for a run or an asker.
+    /// Returns 64 random bits, for a `server_instance` or a `client_id`.
     random_word() -> word => Crypto.RandomNumberGenerator.get_bytes(8) |> reduce(0w, (sum, b) => (sum << 8) | word(b))
 
-    /// The most bytes in a request and in a reply.
-    MOST_REQUEST: int => 0x40_0000
-    MOST_REPLY: int => 0x100_0000
+    /// The maximum number of bytes in a request and in a reply.
+    MAX_REQUEST_LENGTH: int => 0x40_0000
+    MAX_REPLY_LENGTH: int => 0x100_0000
 
-    /// The most bytes in the name of a service.
-    MOST_NAME: int => 100
+    /// The maximum number of bytes in the name of a service.
+    MAX_NAME_LENGTH: int => 100
 
     /// Puts the name of the service before a request, as it is sent. The first byte is the length of the name.
     with_name(service: string, body: LIST[ubyte]) -> LIST[ubyte] is

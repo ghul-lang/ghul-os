@@ -7,9 +7,9 @@ namespace SystemCalls is
     // The number of each call. The low 8 bits say which call it is, and the rest is the version of the calls. A
     // change that would break processes that are already built needs a new version.
     EXIT: word => 0x202w
-    TAKE_MEMORY: word => 0x203w
-    GIVE_BACK_MEMORY: word => 0x204w
-    THROW_FOR_NULL: word => 0x205w
+    MAP_MEMORY: word => 0x203w
+    UNMAP_MEMORY: word => 0x204w
+    SET_NULL_REFERENCE_HANDLER: word => 0x205w
     SLEEP: word => 0x206w
     MILLISECONDS: word => 0x207w
     WAIT: word => 0x208w
@@ -19,11 +19,11 @@ namespace SystemCalls is
     MAKE_SERVICE: word => 0x20Cw
     CLOSE: word => 0x20Dw
     GIVEN: word => 0x20Ew
-    PUT_BYTES: word => 0x20Fw
-    TAKE_BYTES: word => 0x210w
+    WRITE_BYTES: word => 0x20Fw
+    READ_BYTES: word => 0x210w
     READ_DEVICE: word => 0x211w
     MAP_DEVICE: word => 0x212w
-    TAKE_DEVICE_MEMORY: word => 0x213w
+    MAP_DEVICE_MEMORY: word => 0x213w
     MEMORY_ALLOWED: word => 0x214w
     EXIT_STATUS: word => 0x216w
     TERMINATE: word => 0x217w
@@ -45,9 +45,9 @@ namespace SystemCalls is
     KEEP_MEMORY: word => 0x225w
     DRAW_POINTER: word => 0x226w
     MOVE_POINTER: word => 0x227w
-    SECOND_PICTURE: word => 0x228w
-    SHOW_PICTURE: word => 0x229w
-    SHOWN_PICTURE: word => 0x22Aw
+    MAP_SECOND_FRAMEBUFFER: word => 0x228w
+    FLIP_TO: word => 0x229w
+    FRONT_BUFFER: word => 0x22Aw
 
     // The length in bytes of the buffer that LOAD writes an error message to.
     WHY: word => 0x100w
@@ -65,12 +65,21 @@ namespace SystemCalls is
     /// - place: the address in the process that the call returns to, for reporting errors
     @export("handle_system_call")
     call(number: word, a: word, b: word, c: word, place: word) -> word is
+        SchedulerTimes.change(if number == WAIT \/ number == CALL \/ number == REPLY then SchedulerTimes.MESSAGES else SchedulerTimes.OTHER fi)
+
+        let result = _call(number, a, b, c, place)
+
+        SchedulerTimes.change(SchedulerTimes.PROGRAM)
+        result
+    si
+
+    _call(number: word, a: word, b: word, c: word, place: word) -> word is
         let process = Processes.current
 
         if number == EXIT then
             Processes.end(int(a))
-        elif number == TAKE_MEMORY then
-            // Gives the process `a` bytes of zeroed memory, rounded up to whole pages. Returns the address, or 0 if
+        elif number == MAP_MEMORY then
+            // Maps `a` bytes of zeroed memory, rounded up to whole pages. Returns the address, or 0 if
             // there isn't enough memory.
             let address = process.next
 
@@ -81,11 +90,11 @@ namespace SystemCalls is
             process.next = address + (a + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
             return address
-        elif number == GIVE_BACK_MEMORY then
-            // Frees memory from TAKE_MEMORY, MAKE_SHARED or MAP_SHARED. `a` is the address and `b` is the length,
+        elif number == UNMAP_MEMORY then
+            // Unmaps memory from MAP_MEMORY, MAKE_SHARED or MAP_SHARED. `a` is the address and `b` is the length,
             // which has to be all of it. Returns 1, or 0 if the process doesn't have memory like that.
             return if a >= Processes.HEAP_START /\ a < process.next /\ process.remove(a, b) then 1w else 0w fi
-        elif number == THROW_FOR_NULL then
+        elif number == SET_NULL_REFERENCE_HANDLER then
             // Sets the address of the code that runs when the process uses a null reference. It runs as if the code
             // that used the reference had called it.
             if !_allows(a, 1w, false, place) then
@@ -114,7 +123,7 @@ namespace SystemCalls is
             write(a, 0, Clock.milliseconds / 10w * 10w)
             write(a, 8, Processes.idle / 10w * 10w)
             write(a, 16, Memory.total / 0x10_0000w * 0x10_0000w)
-            write(a, 24, Memory.free / 0x10_0000w * 0x10_0000w)
+            write(a, 24, Memory.free_bytes / 0x10_0000w * 0x10_0000w)
         elif number == WAIT then
             // Waits for an event, for up to `b` milliseconds, or for as long as it takes if `b` is negative. Writes
             // the event to the buffer at `a`. Returns 1, or 0 if there wasn't one in time.
@@ -162,7 +171,7 @@ namespace SystemCalls is
             // Makes a service for the port that `a` is a handle for. Each call to the service arrives with the number
             // `b`. Returns a handle for the service, or 0.
             if let port: Messages.PORT = process.handles.find(a) then
-                if port.services < Messages.MOST_HANDLES then
+                if port.services < Messages.MAX_HANDLES then
                     let service = Messages.SERVICE(port, b)
                     let handle = process.handles.add(service)
 
@@ -199,38 +208,38 @@ namespace SystemCalls is
             od
 
             return 1w
-        elif number == PUT_BYTES then
+        elif number == WRITE_BYTES then
             // Writes the `c` bytes at `b` to the serial port, which `a` is a handle for. Returns how many it accepted
             // without waiting, or -1 if the process can't use the handle.
             if !_allows(b, c, false, place) then
                 return 0w
             fi
 
-            return if _serial(process, a)? then Serial.put(b, c) else -1w fi
-        elif number == TAKE_BYTES then
-            // Takes bytes that have arrived from the serial port, the keyboard or the mouse, which `a` is a handle
+            return if _serial(process, a)? then Serial.write(b, c) else -1w fi
+        elif number == READ_BYTES then
+            // Reads bytes that have arrived from the serial port, the keyboard or the mouse, which `a` is a handle
             // for. Writes at most `c` of them at `b`. Returns how many it wrote, or -1 if the process can't use the
-            // handle. If that is less than `c`, the process gets an ARRIVED event when more bytes arrive.
+            // handle. If that is less than `c`, the process gets an INPUT_READY event when more bytes arrive.
             if !_allows(b, c, true, place) then
                 return 0w
             fi
 
-            return if let assignment = _arriving(process, a) then assignment.bytes.take(assignment, b, c) else -1w fi
+            return if let assignment = _input(process, a) then assignment.buffer.read(assignment, b, c) else -1w fi
         elif number == READ_DEVICE then
             // Returns four bytes of the description that the device `a` has of itself, starting at offset `b`, or -1.
             return if let device = _device(process, a) /\ b >= 0w /\ b < 256w then device.device.hardware.config(int(b)) else -1w fi
         elif number == MAP_DEVICE then
             // Lets the process use range `b` of the registers of the device `a`. Returns the address, or 0.
             return if let device = _device(process, a) then device.map_registers(process, b) else 0w fi
-        elif number == TAKE_DEVICE_MEMORY then
-            // Gives the process `b` bytes of zeroed memory that the device `a` can use too. Returns the address in
+        elif number == MAP_DEVICE_MEMORY then
+            // Maps `b` bytes of zeroed memory that the device `a` can use too. Returns the address in
             // the process, or 0, and writes the address that the device uses at `c`. A device only gets one block of
             // memory, and keeps it.
             if !_allows(c, 8w, true, place) then
                 return 0w
             fi
 
-            return if let device = _device(process, a) then device.take_memory(process, b, c) else 0w fi
+            return if let device = _device(process, a) then device.map_memory(process, b, c) else 0w fi
         elif number == MEMORY_ALLOWED then
             // Returns how many more bytes of memory the process is allowed to have. If `a` is 1, this is by its own limit
             // only, and not by those of the processes above it. If `a` is 2, this is how many bytes there are for another
@@ -261,7 +270,7 @@ namespace SystemCalls is
 
             let count = read[word](a, 72)
 
-            if count < 0w \/ count > word(Messages.MOST_PASSED) \/ read[word](a, 56) > Children.LONGEST_NAMES then
+            if count < 0w \/ count > word(Messages.MAX_PASSED) \/ read[word](a, 56) > Children.MAX_NAMES_LENGTH then
                 Processes.terminate_for("a system call was given too many handles", place)
                 return 0w
             fi
@@ -347,7 +356,7 @@ namespace SystemCalls is
                 return device.map(process)
             fi
         elif number == DRAW_POINTER then
-            // Gives the pointer that the graphics card shows the picture at `b`, which has Machine.POINTER_LENGTH bytes. `a`
+            // Gives the pointer that the graphics card shows the image at `b`, which has Machine.POINTER_LENGTH bytes. `a`
             // is a handle for the screen. Returns 1, or 0 if the kernel can't make the card show a pointer.
             if !_allows(b, Machine.POINTER_LENGTH, false, place) then
                 return 0w
@@ -366,27 +375,27 @@ namespace SystemCalls is
                     Machine.hide_pointer()
                 fi
             fi
-        elif number == SECOND_PICTURE then
-            // Lets the process draw on the screen's second picture. `a` is a handle for the screen, which the process has to
-            // have used MAP_SCREEN with. Returns the address of the pixels, or 0 if there is only one picture.
+        elif number == MAP_SECOND_FRAMEBUFFER then
+            // Lets the process draw in the screen's second framebuffer. `a` is a handle for the screen, which the process has to
+            // have used MAP_SCREEN with. Returns the address of the pixels, or 0 if there is only one framebuffer.
             if let device: Screen.DEVICE = process.handles.find(a) /\ device.is_usable then
                 return device.map_second(process)
             fi
-        elif number == SHOW_PICTURE then
-            // Shows picture `b` from the next frame on: 0 for the first one, or 1 for the second. `a` is a handle for the screen, and
-            // `c` is how many pixels the process drew, for the log.
+        elif number == FLIP_TO then
+            // Flips to framebuffer `b` at the next vertical blank: 0 for the first one, or 1 for the second. `a` is a handle for the
+            // screen, and `c` is how many pixels the process drew, for the log.
             if let device: Screen.DEVICE = process.handles.find(a) /\ device.is_usable /\ b < 2w then
-                Machine.show_picture(int(b))
-                device.times.complete(int(b), c)
+                Machine.flip_to(int(b))
+                device.times.flip_requested(int(b), c)
             fi
-        elif number == SHOWN_PICTURE then
-            // Returns which picture the screen shows now. `a` is a handle for the screen.
+        elif number == FRONT_BUFFER then
+            // Returns which framebuffer is the front buffer: 0 or 1. `a` is a handle for the screen.
             if let device: Screen.DEVICE = process.handles.find(a) /\ device.is_usable then
-                let shown = Machine.shown_picture()
+                let front = Machine.front_buffer()
 
-                device.times.ask(shown)
+                device.times.ask(front)
 
-                return word(shown)
+                return word(front)
             fi
         elif number == MAKE_SHARED then
             // Makes a region of `a` bytes of zeroed memory, rounded up to whole pages, that the process can share.
@@ -397,7 +406,7 @@ namespace SystemCalls is
             fi
 
             if let region = Shared.make(process, a) then
-                write(b, 0, process.view(region))
+                write(b, 0, process.map_shared(region))
 
                 return process.handles.add(region)
             fi
@@ -412,7 +421,7 @@ namespace SystemCalls is
             if let region: Shared.REGION = process.handles.find(a) then
                 write(b, 0, region.length)
 
-                return process.view(region)
+                return process.map_shared(region)
             fi
         else
             Processes.terminate_for("it made a system call that this kernel doesn't have", place)
@@ -431,8 +440,8 @@ namespace SystemCalls is
         return null
     si
 
-    _arriving(process: Processes.PROCESS, handle: word) -> Arrivals.ASSIGNMENT? is
-        if let assignment: Arrivals.ASSIGNMENT = process.handles.find(handle) /\ assignment.is_usable then
+    _input(process: Processes.PROCESS, handle: word) -> Input.Assignment? is
+        if let assignment: Input.Assignment = process.handles.find(handle) /\ assignment.is_usable then
             return assignment
         fi
 
@@ -459,7 +468,7 @@ namespace SystemCalls is
 
         let count = read[word](what, 32)
 
-        if count < 0w \/ count > word(Messages.MOST_PASSED) then
+        if count < 0w \/ count > word(Messages.MAX_PASSED) then
             Processes.terminate_for("a system call was given too many handles", place)
             return false
         fi

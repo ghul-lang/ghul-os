@@ -40,7 +40,7 @@ check_lines() {
 
 check_lines "$out/log" lines-expected
 (cd "$out" && sha256sum --check --quiet "$root/tests/shell/lines-pictures") || {
-    echo "failed: shell/test.sh: a picture has changed. Look at those in $out, and if they are right, put their sums in tests/shell/lines-pictures"
+    echo "failed: shell/test.sh: a screenshot has changed. Look at those in $out, and if they are right, put their sums in tests/shell/lines-pictures"
     exit 1
 }
 "$root/files/image.sh" "$out/disk.img" check

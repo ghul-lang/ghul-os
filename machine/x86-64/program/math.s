@@ -58,11 +58,11 @@ one:                .double 1
 root_of_two:        .double 1.4142135623730951
 farthest:           .double 1100        # e to this is too large for a double
 minus_farthest:     .double -1100
-most_power:         .double 18446744073709551616
-minus_most_power:   .double -18446744073709551616
-most_exponent:      .double 1200
+max_power:          .double 18446744073709551616
+minus_max_power:    .double -18446744073709551616
+max_exponent:       .double 1200
 infinity:           .quad   0x7ff0000000000000
-most_whole:         .double 9007199254740992
+max_whole:          .double 9007199254740992
 first_32_bits:      .quad   0xffffffffffe00000
 
 # 80-bit constants. Some are in two parts. The first part ends in zero bits, so that multiplying by it is exact.
@@ -508,7 +508,7 @@ function pow
     jns     4f
     movapd  %xmm1, %xmm4
     andpd   magnitude(%rip), %xmm4
-    ucomisd most_whole(%rip), %xmm4
+    ucomisd max_whole(%rip), %xmm4
     jae     4f
     cvttsd2si %xmm1, %rcx
     cvtsi2sd %rcx, %xmm4
@@ -538,8 +538,8 @@ function pow
     movapd  %xmm2, %xmm0
     jmp     signed
 
-6:  minsd   most_power(%rip), %xmm1
-    maxsd   minus_most_power(%rip), %xmm1
+6:  minsd   max_power(%rip), %xmm1
+    maxsd   minus_max_power(%rip), %xmm1
     sub     $ROOM, %rsp
     movsd   %xmm1, Y(%rsp)
     movq    %xmm1, %rax
@@ -622,7 +622,7 @@ function pow
     fmull   Y(%rsp)                     # | nearly the exponent
     fld     %st
     fabs
-    fldl    most_exponent(%rip)
+    fldl    max_exponent(%rip)
     fcomip  %st(1), %st
     fstp    %st
     jb      9f

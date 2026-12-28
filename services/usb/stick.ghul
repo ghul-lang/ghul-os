@@ -17,73 +17,73 @@ namespace Usb is
     /// A stick.
     ///
     /// - device: the stick, after `DEVICE.start_stick`
-    /// - part: the number of the part of it that has the pipes
-    class STICK(device: DEVICE, part: int, from: PIPE, to: PIPE): Fat.Sectors is
-        // The commands.
-        IS_READY: int static => 0
-        WHY: int static => 3
-        WHAT: int static => 0x12
-        SIZE: int static => 0x25
-        READ: int static => 0x28
-        WRITE: int static => 0x2A
-        FLUSH: int static => 0x35
+    /// - interface: the number of its interface that has the pipes
+    class STICK(device: DEVICE, interface: int, from: PIPE, to: PIPE): Fat.Sectors is
+        // The SCSI commands.
+        TEST_UNIT_READY: int static => 0
+        REQUEST_SENSE: int static => 3
+        INQUIRY: int static => 0x12
+        READ_CAPACITY: int static => 0x25
+        READ_10: int static => 0x28
+        WRITE_10: int static => 0x2A
+        SYNCHRONIZE_CACHE: int static => 0x35
 
-        // Why a stick refuses a command: it isn't ready yet, it doesn't have that command, or something happened to it.
+        // The sense keys, which say why a stick refuses a command: it isn't ready yet, it doesn't have that command, or something happened to it.
         NOT_READY: int static => 2
-        NOT_KNOWN: int static => 5
-        HAS_CHANGED: int static => 6
+        ILLEGAL_REQUEST: int static => 5
+        UNIT_ATTENTION: int static => 6
 
-        // What can have happened, or be wrong: there is another card in a card reader, or none.
-        IS_ANOTHER: int static => 0x28
-        IS_MISSING: int static => 0x3A
+        // The additional sense codes, for what can have happened or be wrong: there is another card in a card reader, or none.
+        MEDIUM_CHANGED: int static => 0x28
+        MEDIUM_NOT_PRESENT: int static => 0x3A
 
         // A request that resets the stick, but not its address.
-        RESET: int static => 0xFF
+        BULK_ONLY_RESET: int static => 0xFF
 
-        // The lengths of a command and of how it ended, and what they start with.
-        COMMAND_LENGTH: int static => 31
-        END_LENGTH: int static => 13
-        COMMAND_MARK: uint static => 0x4342_5355u
-        END_MARK: uint static => 0x5342_5355u
+        // The lengths of the two wrappers, for a command (CBW) and for how it ended (CSW), and what they start with.
+        COMMAND_WRAPPER_LENGTH: int static => 31
+        STATUS_WRAPPER_LENGTH: int static => 13
+        COMMAND_SIGNATURE: uint static => 0x4342_5355u
+        STATUS_SIGNATURE: uint static => 0x5342_5355u
 
         // How often to try a command, and how long to wait for a stick that isn't ready and for one transfer, in milliseconds.
         TRIES: int static => 3
-        LONGEST_START: word static => 5000w
-        LONGEST_TRANSFER: word static => 20_000w
+        START_TIMEOUT: word static => 5000w
+        TRANSFER_TIMEOUT: word static => 20_000w
 
-        // The most sectors in one command, and the pages for their bytes.
-        MOST_SECTORS: int static => 64
+        // The maximum number of sectors in one command, and the pages for their bytes.
+        MAX_SECTORS: int static => 64
         DATA_PAGES: int static => 8
         PAGE: int static => 4096
 
         sectors: long
 
         _command: LIST[(memory: word, physical: word)]
-        _end: LIST[(memory: word, physical: word)]
+        _status: LIST[(memory: word, physical: word)]
         _data: LIST[(memory: word, physical: word)]
-        _turns: TURNS
+        _work_queue: WORK_QUEUE
         _tag: uint
 
         // Why the last command was refused.
-        _why: int
-        _more: int
+        _sense_key: int
+        _additional_sense: int
 
         // The file that can be written, or null.
-        _file: Fat.PLACE?
+        _file: Fat.FILE_EXTENTS?
 
         // When the transfer that is happening started, or 0.
         _started: word
 
         init(..) is
-            _command = [device.take_page()] |> LIST()
-            _end = [device.take_page()] |> LIST()
+            _command = [device.allocate_page()] |> LIST()
+            _status = [device.allocate_page()] |> LIST()
             _data = LIST[(memory: word, physical: word)]()
 
             for i in 0..DATA_PAGES do
-                _data.add(device.take_page())
+                _data.add(device.allocate_page())
             od
 
-            _turns = TURNS()
+            _work_queue = WORK_QUEUE()
         si
 
         /// Whether the stick can still be used.
@@ -94,14 +94,14 @@ namespace Usb is
             while !device.is_gone do
                 await Concurrency.sleep(1000)
 
-                if _started != 0w /\ SystemCalls.milliseconds() - _started > LONGEST_TRANSFER then
-                    write_line("usb: {device.place.name}: {device.name} stopped answering")
+                if _started != 0w /\ SystemCalls.milliseconds() - _started > TRANSFER_TIMEOUT then
+                    write_line("usb: {device.port_path.name}: {device.name} stopped answering")
                     device.give_up()
                 fi
             od
         si
 
-        _transfer(pipe: PIPE, pages: LIST[(memory: word, physical: word)], length: int) -> Future[OUTCOME] is
+        _transfer(pipe: PIPE, pages: LIST[(memory: word, physical: word)], length: int) -> Future[COMPLETION] is
             _started = SystemCalls.milliseconds()
 
             let result = await device.transfer(pipe, pages, length)
@@ -125,7 +125,7 @@ namespace Usb is
                 write(at, i * 8, 0w)
             od
 
-            write(at, 0, COMMAND_MARK)
+            write(at, 0, COMMAND_SIGNATURE)
             write(at, 4, _tag)
             write(at, 8, uint(length))
             write(at, 12, if is_in then 0x80`ub else 0ub fi)
@@ -135,7 +135,7 @@ namespace Usb is
                 write(at, 15 + i, ubyte(command[i]))
             od
 
-            if (await _transfer(to, _command, COMMAND_LENGTH)).code != OUTCOME.WORKED then
+            if (await _transfer(to, _command, COMMAND_WRAPPER_LENGTH)).code != COMPLETION.SUCCESS then
                 return await _reset()
             fi
 
@@ -146,25 +146,25 @@ namespace Usb is
                 let moved = await _transfer(pipe, _data, length)
 
                 // A stick can refuse the data, and then say why.
-                if moved.code == OUTCOME.STALLED then
+                if moved.code == COMPLETION.STALL_ERROR then
                     await device.clear_stall(pipe)
                 elif !moved.has_worked then
                     return await _reset()
                 fi
 
-                is_whole = moved.code == OUTCOME.WORKED
+                is_whole = moved.code == COMPLETION.SUCCESS
             fi
 
-            let ended mut = await _transfer(from, _end, END_LENGTH)
+            let ended mut = await _transfer(from, _status, STATUS_WRAPPER_LENGTH)
 
-            if ended.code == OUTCOME.STALLED then
+            if ended.code == COMPLETION.STALL_ERROR then
                 await device.clear_stall(from)
-                ended = await _transfer(from, _end, END_LENGTH)
+                ended = await _transfer(from, _status, STATUS_WRAPPER_LENGTH)
             fi
 
-            let end = _end[0].memory
+            let end = _status[0].memory
 
-            if ended.code != OUTCOME.WORKED \/ read[uint](end, 0) != END_MARK \/ read[uint](end, 4) != _tag then
+            if ended.code != COMPLETION.SUCCESS \/ read[uint](end, 0) != STATUS_SIGNATURE \/ read[uint](end, 4) != _tag then
                 return await _reset()
             fi
 
@@ -175,7 +175,7 @@ namespace Usb is
             return
                 if status == 1ub then Answer.REFUSED
                 elif status != 0ub then await _reset()
-                elif command[0] != WHAT /\ command[0] != WHY /\ (!is_whole \/ left != 0u) then Answer.BROKEN
+                elif command[0] != INQUIRY /\ command[0] != REQUEST_SENSE /\ (!is_whole \/ left != 0u) then Answer.BROKEN
                 else Answer.WORKED
                 fi
         si
@@ -186,13 +186,13 @@ namespace Usb is
                 throw USB_EXCEPTION("it was unplugged")
             fi
 
-            await device.ask(DEVICE.TO_PART, RESET, 0, part, 0)
+            await device.ask(DEVICE.TO_INTERFACE, BULK_ONLY_RESET, 0, interface, 0)
             await device.restart(from, to)
 
             return Answer.BROKEN
         si
 
-        // Sends a command until it works, or it can't. Returns whether it worked. If it didn't, `_why` says why, or is 0.
+        // Sends a command until it works, or it can't. Returns whether it worked. If it didn't, `_sense_key` says why, or is 0.
         _do(command: LIST[int], length: int, is_in: bool) -> Future[bool] is
             let start = SystemCalls.milliseconds()
             let tries mut = 0
@@ -205,19 +205,19 @@ namespace Usb is
                 fi
 
                 tries = tries + 1
-                _why = 0
-                _more = 0
+                _sense_key = 0
+                _additional_sense = 0
 
                 if answer == Answer.REFUSED then
-                    await _ask_why()
+                    await _request_sense()
 
-                    if _more == IS_ANOTHER /\ _file? \/ _more == IS_MISSING then
+                    if _additional_sense == MEDIUM_CHANGED /\ _file? \/ _additional_sense == MEDIUM_NOT_PRESENT then
                         device.give_up()
-                        throw USB_EXCEPTION(if _more == IS_MISSING then "there isn't a card in it" else "the card in it was changed" fi)
-                    elif _why == NOT_READY /\ SystemCalls.milliseconds() - start < LONGEST_START then
+                        throw USB_EXCEPTION(if _additional_sense == MEDIUM_NOT_PRESENT then "there isn't a card in it" else "the card in it was changed" fi)
+                    elif _sense_key == NOT_READY /\ SystemCalls.milliseconds() - start < START_TIMEOUT then
                         await Concurrency.sleep(100)
                         tries = 0
-                    elif _why != HAS_CHANGED /\ _why != NOT_READY then
+                    elif _sense_key != UNIT_ATTENTION /\ _sense_key != NOT_READY then
                         return false
                     fi
                 fi
@@ -228,12 +228,12 @@ namespace Usb is
 
         // Asks why the stick refused the last command. The answer goes where the data of that command is. This puts the data
         // back afterwards, because a command that writes could be sent again.
-        _ask_why() -> Future is
+        _request_sense() -> Future is
             let kept = [read[word](_data[0].memory, i * 8) for i in 0..3]
 
-            if await _send(_bytes(WHY, 0L, 18, 6), 18, true) == Answer.WORKED then
-                _why = int(read[ubyte](_data[0].memory, 2)) & 15
-                _more = int(read[ubyte](_data[0].memory, 12))
+            if await _send(_bytes(REQUEST_SENSE, 0L, 18, 6), 18, true) == Answer.WORKED then
+                _sense_key = int(read[ubyte](_data[0].memory, 2)) & 15
+                _additional_sense = int(read[ubyte](_data[0].memory, 12))
             fi
 
             for i in 0..3 do
@@ -263,7 +263,7 @@ namespace Usb is
             Concurrency.detach(_watch())
 
             // Only a disk can be used, and not a CD.
-            if !await _do(_bytes(WHAT, 0L, 36, 6), 36, true) then
+            if !await _do(_bytes(INQUIRY, 0L, 36, 6), 36, true) then
                 return "it doesn't say what it is"
             fi
 
@@ -271,11 +271,11 @@ namespace Usb is
                 return "it isn't a disk"
             fi
 
-            if !await _do(_bytes(IS_READY, 0L, 0, 6), 0, true) then
+            if !await _do(_bytes(TEST_UNIT_READY, 0L, 0, 6), 0, true) then
                 return "it isn't ready"
             fi
 
-            if !await _do(_bytes(SIZE, 0L, 0, 10), 8, true) then
+            if !await _do(_bytes(READ_CAPACITY, 0L, 0, 10), 8, true) then
                 return "it doesn't say how large it is"
             fi
 
@@ -289,15 +289,15 @@ namespace Usb is
         si
 
         /// Lets `write` change this file, and nothing else.
-        allow(file: Fat.PLACE) is _file = file si
+        allow(file: Fat.FILE_EXTENTS) is _file = file si
 
         read_sectors(start: long, count: int) -> Future[LIST[ubyte]] is
             let result = LIST[ubyte](count * Fat.SECTOR)
 
-            await _turns.take(() -> Future is
+            await _work_queue.run(() -> Future is
                 _check(start, count)
 
-                if !await _do(_bytes(READ, start, count, 10), count * Fat.SECTOR, true) then
+                if !await _do(_bytes(READ_10, start, count, 10), count * Fat.SECTOR, true) then
                     throw USB_EXCEPTION("it couldn't read {count} sectors from {start}")
                 fi
 
@@ -314,14 +314,14 @@ namespace Usb is
                 throw USB_EXCEPTION("it was unplugged")
             fi
 
-            assert start >= 0L /\ count > 0 /\ count <= MOST_SECTORS /\ start + long(count) <= sectors else "the stick doesn't have these sectors"
+            assert start >= 0L /\ count > 0 /\ count <= MAX_SECTORS /\ start + long(count) <= sectors else "the stick doesn't have these sectors"
         si
 
         /// Writes sectors of the file that `allow` was given. This is the only function that sends the command to write.
         ///
         /// - from: the first of the bytes to write
         write_sectors(start: long, count: int, bytes: LIST[ubyte], from: int) -> Future =>
-            _turns.take(() -> Future is
+            _work_queue.run(() -> Future is
                 _check(start, count)
 
                 if !_file? \/ !_file.has(start, count) then
@@ -332,25 +332,25 @@ namespace Usb is
                     write(_data[i / PAGE].memory, i % PAGE, bytes[from + i])
                 od
 
-                if !await _do(_bytes(WRITE, start, count, 10), count * Fat.SECTOR, false) then
+                if !await _do(_bytes(WRITE_10, start, count, 10), count * Fat.SECTOR, false) then
                     throw USB_EXCEPTION("it couldn't write {count} sectors from {start}")
                 fi
             si)
 
         /// Waits until the stick has kept everything that was written.
         flush() -> Future =>
-            _turns.take(() -> Future is
+            _work_queue.run(() -> Future is
                 _check(0L, 1)
 
                 // A stick that doesn't know the command doesn't have anything to keep.
-                if !await _do(_bytes(FLUSH, 0L, 0, 10), 0, false) /\ _why != NOT_KNOWN then
+                if !await _do(_bytes(SYNCHRONIZE_CACHE, 0L, 0, 10), 0, false) /\ _sense_key != ILLEGAL_REQUEST then
                     throw USB_EXCEPTION("it couldn't keep what was written")
                 fi
             si)
     si
 
     /// The file on a stick, as a disk for the file service.
-    class STICK_DISK(stick: STICK, file: Fat.PLACE): Disks.Disk is
+    class STICK_DISK(stick: STICK, file: Fat.FILE_EXTENTS): Disks.Disk is
         blocks: long => file.blocks
         is_read_only: bool => false
         why_gone: string? => if has_said then "the stick with saved/ was unplugged" elif stick.is_gone then "the stick with saved/ stopped answering" else null fi
@@ -394,7 +394,7 @@ namespace Usb is
                 return true
             catch e: USB_EXCEPTION
                 if !has_said then
-                    write_line("usb: {stick.device.place.name}: {e.message}")
+                    write_line("usb: {stick.device.port_path.name}: {e.message}")
                 fi
 
                 has_said = has_said \/ stick.is_gone
@@ -412,8 +412,8 @@ namespace Usb is
 
         // How long to wait for a stick: at least this long for the ports to notice what is plugged in, and at most this long
         // for all of it to start, in milliseconds.
-        LEAST_WAIT: word static => 1500w
-        MOST_WAIT: word static => 15_000w
+        MIN_WAIT: word static => 1500w
+        MAX_WAIT: word static => 15_000w
 
         // The last stick that had the file.
         _disk: STICK_DISK?
@@ -439,19 +439,19 @@ namespace Usb is
             fi
 
             let size = "a stick with {stick.sectors / 2048L} MB"
-            let place: Fat.PLACE? mut = null
+            let found: Fat.FILE_EXTENTS? mut = null
 
             try
-                place = await Fat.find(stick, NAME)
+                found = await Fat.find(stick, NAME)
             catch e: Fat.FAT_EXCEPTION
                 return "{size}, but its {NAME} can't be used, because {e.message}"
             yrt
 
-            if !place? then
+            if !found? then
                 return "{size}, but its top folder doesn't have {NAME}, or it isn't FAT32"
             fi
 
-            let file: Fat.PLACE = place
+            let file: Fat.FILE_EXTENTS = found
 
             if !await _has_mark(stick, file) then
                 return "{size}, but its {NAME} isn't one for this system"
@@ -467,7 +467,7 @@ namespace Usb is
             return "{size}, and its {NAME} is used for saved/"
         si
 
-        _has_mark(stick: STICK, file: Fat.PLACE) -> Future[bool] is
+        _has_mark(stick: STICK, file: Fat.FILE_EXTENTS) -> Future[bool] is
             for block in 0..2 do
                 if file.blocks > long(block) then
                     let bytes = await stick.read_sectors(file.find(long(block), 1).sector, 1)
@@ -485,7 +485,7 @@ namespace Usb is
         unplug(stick: STICK) is
             if let disk = _disk /\ disk.stick == stick then
                 disk.has_said = true
-                write_line("usb: {stick.device.place.name}: the stick with saved/ was unplugged. To use saved/ again, plug it in")
+                write_line("usb: {stick.device.port_path.name}: the stick with saved/ was unplugged. To use saved/ again, plug it in")
             fi
         si
 
@@ -508,7 +508,7 @@ namespace Usb is
 
                 let now = SystemCalls.milliseconds()
 
-                if now - asked > MOST_WAIT \/ (now - _start > LEAST_WAIT /\ !is_busy()) then
+                if now - asked > MAX_WAIT \/ (now - _start > MIN_WAIT /\ !is_busy()) then
                     return Ghul.Result.ERROR(Connections.Error.FAILED(_disk?.why_gone ?? "there isn't a stick with {NAME}"))
                 fi
 

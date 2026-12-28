@@ -1,0 +1,315 @@
+// The client side: it sends requests, retransmits, and receives the replies.
+namespace Requests is
+    use default
+
+    /// Sends requests. Pass it each packet that arrives, and call `tick` when `next_tick` says.
+    ///
+    /// - client_id: a random number, which has to be another one after a restart
+    /// - send: sends a packet to the proxy. The packet can be lost
+    /// - now: returns the time in milliseconds
+    class CLIENT(client_id: word, send: (LIST[ubyte]) -> void, now: () -> word) is
+        /// The retransmission timeout: this at first, then twice as long each time (exponential backoff), up to MAX_RETRANSMIT_TIMEOUT.
+        MIN_RETRANSMIT_TIMEOUT: word static => 100w
+        MAX_RETRANSMIT_TIMEOUT: word static => 1_000w
+
+        /// How long to wait for a response from the proxy before a request times out.
+        REQUEST_TIMEOUT: word static => 10_000w
+
+        _requests: MAP[uint, REQUEST]
+        _last: uint
+
+        /// How many requests haven't ended.
+        count: int => _requests.count
+
+        init(..) is
+            _requests = MAP[uint, REQUEST]()
+        si
+
+        /// Starts to send a request.
+        ///
+        /// - service: the name of the service, of up to MAX_NAME_LENGTH bytes
+        /// - body: what to send to it. With the name, it can have up to MAX_REQUEST_LENGTH bytes
+        /// - changed: called whenever there is something new in the result
+        start(service: string, body: LIST[ubyte], changed: () -> void) -> REQUEST is
+            _last = _last + 1u
+
+            let result = REQUEST(self, _last, with_name(service, body), changed)
+
+            _requests[_last] = result
+            result.begin()
+
+            result
+        si
+
+        remove(id: uint) is _requests.remove(id) si
+
+        arrived(bytes: LIST[ubyte]) is
+            if let packet = Packet.read(bytes) then
+                if packet.client_id == client_id /\ _requests.contains_key(packet.request_id) then
+                    _requests[packet.request_id].arrived(packet)
+                fi
+            fi
+        si
+
+        /// Retransmits each message that had no response in time.
+        tick() is
+            let time = now()
+
+            for request in _requests |> map(r => r.value) |> LIST() do
+                if request.retransmit_at <= time then
+                    request.on_timeout()
+                fi
+            od
+        si
+
+        /// The time to call `tick`, or null if nothing is awaited.
+        next_tick: word? => if _requests.count == 0 then null else _requests |> map(r => r.value.retransmit_at) |> min() ?? 0w fi
+    si
+
+    // What a request is doing. CONNECTING is before the HELLO_ACK, and CANCELLING is before the CANCEL_ACK.
+    enum _State is CONNECTING, SENDING, RECEIVING, CANCELLING, ENDED si
+
+    /// A request, and the parts of its reply that weren't read yet.
+    class REQUEST(owner: CLIENT, id: uint, _bytes: LIST[ubyte], _changed: () -> void) is
+        /// The receive buffer, in parts. When it is full, the client stops asking for more (flow control).
+        RECEIVE_BUFFER_PARTS: int static => 32
+
+        /// How often to send a keepalive while the receive buffer is full.
+        KEEPALIVE_INTERVAL: word static => 5_000w
+
+        /// The start of the reply, once it has arrived.
+        start: Start?
+
+        /// Why the request failed. The parts that are kept can still be read.
+        problem: Problem
+
+        /// What to tell the user about the problem.
+        why: string
+
+        /// When to retransmit.
+        retransmit_at: word
+
+        /// Whether nothing more will arrive.
+        has_ended: bool => _state == _State.ENDED \/ _state == _State.CANCELLING
+
+        _state: _State
+        _server_instance: word
+
+        // The part that is being sent, or the next one of the reply.
+        _part: uint
+        _receive_buffer: QUEUE[LIST[ubyte]]
+
+        // Whether the last part of the request was sent, so that the proxy can have passed the request on.
+        _is_sent: bool
+
+        // When the last response arrived, and how long to wait for the next one.
+        _last_response_at: word
+        _retransmit_timeout: word
+
+        init(..) is
+            _receive_buffer = QUEUE[LIST[ubyte]]()
+            problem = Problem.NONE
+            why = ""
+        si
+
+        begin() is
+            _state = _State.CONNECTING
+            _last_response_at = owner.now()
+            _transmit()
+        si
+
+        /// Takes the next part of the reply, or null if there isn't one now.
+        take() -> LIST[ubyte]? is
+            if _receive_buffer.count == 0 then
+                return null
+            fi
+
+            let result = _receive_buffer.dequeue()
+
+            if _state == _State.RECEIVING /\ _receive_buffer.count == RECEIVE_BUFFER_PARTS - 1 then
+                _transmit()
+            fi
+
+            return result
+        si
+
+        /// Stops the request.
+        cancel() is
+            if !has_ended then
+                problem = Problem.CANCELLED
+                why = "the request was cancelled"
+                _receive_buffer.clear()
+
+                if _state == _State.CONNECTING then
+                    _end()
+                else
+                    _state = _State.CANCELLING
+                    _last_response_at = owner.now()
+                    _transmit()
+                fi
+
+                _changed()
+            fi
+        si
+
+        // Sends the message for the present state, and starts its retransmission timer.
+        _transmit() is
+            _retransmit_timeout = CLIENT.MIN_RETRANSMIT_TIMEOUT
+
+            if _is_full then
+                retransmit_at = owner.now() + KEEPALIVE_INTERVAL
+            else
+                _retransmit()
+            fi
+        si
+
+        // Whether to wait until some parts are read.
+        _is_full: bool => _state == _State.RECEIVING /\ _receive_buffer.count >= RECEIVE_BUFFER_PARTS
+
+        _retransmit() is
+            retransmit_at = owner.now() + _retransmit_timeout
+
+            case _state
+            when _State.CONNECTING then _send(Kind.HELLO, Continuation.MORE, 0u, LIST[ubyte]())
+            when _State.SENDING then
+                let from = int(_part) * Packet.MAX_BODY
+                let left = _bytes.count - from
+                let is_last = left <= Packet.MAX_BODY
+
+                _is_sent = _is_sent \/ is_last
+                _send(Kind.PART, if is_last then Continuation.LAST else Continuation.MORE fi, _part, slice(_bytes, from, if is_last then left else Packet.MAX_BODY fi))
+            when _State.RECEIVING then
+                // If this is full, ask for the last part again. The proxy then knows that the request is still wanted.
+                _send(Kind.POLL, Continuation.MORE, if _is_full then _part - 1u else _part fi, LIST[ubyte]())
+            when _State.CANCELLING then _send(Kind.CANCEL, Continuation.MORE, 0u, LIST[ubyte]())
+            else
+            esac
+        si
+
+        _send(kind: Kind, continuation: Continuation, part: uint, body: LIST[ubyte]) is
+            owner.send(Packet(kind, continuation, _server_instance, owner.client_id, id, part, body).to_bytes())
+        si
+
+        /// The retransmission timer has run out.
+        on_timeout() is
+            if owner.now() - _last_response_at >= CLIENT.REQUEST_TIMEOUT then
+                if _state == _State.CANCELLING then _end() else _fail(Problem.TIMED_OUT, "the proxy doesn't answer") fi
+            else
+                _retransmit_timeout = if _retransmit_timeout * 2w < CLIENT.MAX_RETRANSMIT_TIMEOUT then _retransmit_timeout * 2w else CLIENT.MAX_RETRANSMIT_TIMEOUT fi
+                _retransmit()
+            fi
+        si
+
+        _end() is
+            _state = _State.ENDED
+            owner.remove(id)
+        si
+
+        _fail(problem: Problem, why: string) is
+            self.problem = problem
+            self.why = why
+            _end()
+            _changed()
+        si
+
+        arrived(packet: Packet) is
+            if packet.kind == Kind.HELLO_ACK then
+                if _state == _State.CONNECTING then
+                    _last_response_at = owner.now()
+                    _server_instance = packet.server_instance
+                    _state = _State.SENDING
+                    _part = 0u
+                    _transmit()
+                fi
+
+                return
+            fi
+
+            // A WRONG_INSTANCE is from another instance than this expects. All other responses are from the instance that was asked, unless they
+            // are to a message from before the proxy was restarted.
+            if (packet.server_instance == _server_instance) == (packet.kind == Kind.WRONG_INSTANCE) then
+                return
+            fi
+
+            _last_response_at = owner.now()
+
+            case packet.kind
+            when Kind.PART_ACK then
+                if _state == _State.SENDING /\ packet.sequence == _part then
+                    if int(_part + 1u) * Packet.MAX_BODY >= _bytes.count then
+                        _state = _State.RECEIVING
+                        _part = 0u
+                        _bytes.clear()
+                    else
+                        _part = _part + 1u
+                    fi
+
+                    _transmit()
+                fi
+            when Kind.REPLY then
+                if _state == _State.RECEIVING /\ packet.sequence == _part then
+                    _part_arrived(packet)
+                elif _is_full then
+                    _transmit()
+                fi
+            when Kind.NOT_READY then
+                // The proxy sends the part by itself. Only retransmit in case that is lost.
+                if _state == _State.RECEIVING /\ packet.sequence == _part then
+                    _retransmit_timeout = CLIENT.MAX_RETRANSMIT_TIMEOUT
+                    retransmit_at = owner.now() + _retransmit_timeout
+                fi
+            when Kind.CANCEL_ACK then
+                if _state == _State.CANCELLING then _end() fi
+            when Kind.WRONG_INSTANCE, Kind.UNKNOWN_REQUEST then
+                if _state == _State.CANCELLING then
+                    _end()
+                elif _state != _State.CONNECTING then
+                    if _is_sent then
+                        _fail(Problem.RESTARTED, "the proxy was restarted, so the reply is lost")
+                    else
+                        // The proxy that got the first parts can't have passed them on.
+                        _state = _State.CONNECTING
+                        _transmit()
+                    fi
+                fi
+            else
+            esac
+        si
+
+        _part_arrived(packet: Packet) is
+            if packet.continuation == Continuation.ERROR then
+                _send(Kind.POLL, Continuation.MORE, _part + 1u, LIST[ubyte]())
+
+                let number = if packet.body.count > 0 then int(packet.body[0]) else 0 fi
+
+                _fail(if number <= cast int(Problem.TOO_LONG) /\ number > 0 then cast Problem(number) else Problem.FAILED fi, bytes_to_text(packet.body |> skip(1) |> LIST()))
+                return
+            fi
+
+            let body mut = packet.body
+
+            if _part == 0u then
+                if body.count < Start.LENGTH then
+                    _fail(Problem.FAILED, "the proxy sent a reply that can't be read")
+                    return
+                fi
+
+                start = Start.read(body)
+                body = slice(body, Start.LENGTH, body.count - Start.LENGTH)
+            fi
+
+            if body.count > 0 then _receive_buffer.enqueue(body) fi
+            _part = _part + 1u
+
+            if packet.continuation == Continuation.LAST then
+                // The proxy can forget the request. If this is lost, it does that later.
+                _send(Kind.POLL, Continuation.MORE, _part, LIST[ubyte]())
+                _end()
+            else
+                _transmit()
+            fi
+
+            _changed()
+        si
+    si
+si

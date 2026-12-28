@@ -8,22 +8,22 @@ namespace Messages is
     use Ghul.Interop.write
     use Processes.PROCESS
 
-    /// The most bytes in a call or a reply.
-    LONGEST: word => 0x1_0000w
+    /// The maximum number of bytes in a call or a reply.
+    MAX_LENGTH: word => 0x1_0000w
 
-    /// The most calls that a process can have waiting for an answer.
-    MOST_CALLS: int => 64
+    /// The maximum number of calls that a process can have waiting for an answer.
+    MAX_CALLS: int => 64
 
-    /// The most bytes that a process can have in messages that haven't been received: the calls that it has made and
+    /// The maximum number of bytes that a process can have in messages that haven't been received: the calls that it has made and
     /// the answers that it has been sent. Each message counts as whole pages, and as at least one page. Calls that
     /// don't want an answer can only use half of this.
-    MOST_BYTES: word => 0x10_0000w
+    MAX_BYTES: word => 0x10_0000w
 
-    /// The most handles that a process can have.
-    MOST_HANDLES: int => 1024
+    /// The maximum number of handles that a process can have.
+    MAX_HANDLES: int => 1024
 
-    /// The most handles in a call or a reply.
-    MOST_PASSED: int => 16
+    /// The maximum number of handles in a call or a reply.
+    MAX_PASSED: int => 16
 
     // Why a call couldn't be made or wasn't answered. NONE means that nothing went wrong.
     NONE: word => 0w
@@ -43,18 +43,18 @@ namespace Messages is
     // - how many bytes there are
     // - how many handles there are
     //
-    // The handles start at HANDLES_AT and the bytes at BYTES. ARRIVED means that bytes have arrived from the serial
+    // The handles start at HANDLES_AT and the bytes at BYTES. INPUT_READY means that bytes have arrived from the serial
     // port, the keyboard or another source, and only has a kind. A word that an event doesn't use is 0.
     CALLED: word => 1w
     ANSWERED: word => 2w
     FAILED: word => 3w
     UNREACHABLE: word => 4w
-    ARRIVED: word => 5w
+    INPUT_READY: word => 5w
     INTERRUPT: word => 6w
     ENDED: word => 7w
     HANDLES_AT: word => 64w
     BYTES: word => 256w
-    BUFFER: word => BYTES + LONGEST
+    BUFFER: word => BYTES + MAX_LENGTH
 
     /// Something that a process can have a handle for.
     class Thing abstract is
@@ -133,7 +133,7 @@ namespace Messages is
 
             if _copies == 0 then
                 if let process = port.owner then
-                    process.tell(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
+                    process.notify(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
                 fi
             fi
         si
@@ -158,14 +158,14 @@ namespace Messages is
         /// How many bytes of memory it uses, in whole pages.
         size: word => (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
-        /// How many bytes it counts as towards MOST_BYTES. An empty message counts as one page, because the kernel
+        /// How many bytes it counts as towards MAX_BYTES. An empty message counts as one page, because the kernel
         /// uses some memory for that too.
         cost: word => if length == 0w then Memory.PAGE else size fi
 
         /// Frees the memory.
         release() is
             if length > 0w then
-                Memory.give_back_run(address, length)
+                Memory.free_pages(address, length)
             fi
         si
     si
@@ -175,22 +175,22 @@ namespace Messages is
     ///
     /// - address: the address of the bytes in the process
     /// - length: how many there are
-    assignment(address: word, length: word) -> BODY? is
+    copy_in(address: word, length: word) -> BODY? is
         if length == 0w then
             return BODY(0w, 0w)
         fi
 
-        if Memory.free < Processes.RESERVE then
+        if Memory.free_bytes < Processes.RESERVE then
             return null
         fi
 
-        let run = Memory.take_run(length)
+        let run = Memory.allocate_pages_to_fill(length)
 
         if run == 0w then
             return null
         fi
 
-        Machine.copy(address, run, length)
+        SchedulerTimes.copy(address, run, length)
 
         BODY(run, length)
     si
@@ -201,14 +201,14 @@ namespace Messages is
     /// - tag: a number that the caller chose, which comes back with the answer so that it can tell which call was
     ///   answered. It is 0 if the caller doesn't want an answer
     class CALL(caller: PROCESS, tag: word) is
-        /// The period that the caller made the call in. See `Checkpoints.SINCE`.
-        since: Checkpoints.SINCE
+        /// The epoch that the caller made the call in. See `Checkpoints.EPOCH`.
+        epoch: Checkpoints.EPOCH
 
-        init(..) is since = caller.since si
+        init(..) is epoch = caller.epoch si
 
         // Whether the caller won't receive the answer: it didn't want one, it has exited, or it rolled back to before
         // it made the call.
-        _is_forgotten: bool => tag == 0w \/ caller.exit_status? \/ since.is_undone
+        _is_forgotten: bool => tag == 0w \/ caller.exit_status? \/ epoch.is_undone
 
         /// Sends the caller the answer. If the caller already has too many bytes waiting, the call fails with
         /// TOO_MANY instead.
@@ -220,11 +220,11 @@ namespace Messages is
 
             if _is_forgotten then
                 event.drop()
-            elif caller.held + body.cost > MOST_BYTES then
+            elif caller.held + body.cost > MAX_BYTES then
                 event.drop()
                 fail(TOO_MANY)
             else
-                caller.tell(event)
+                caller.notify(event)
             fi
         si
 
@@ -233,7 +233,7 @@ namespace Messages is
         /// - why: the reason, such as CLOSED
         fail(why: word) is
             if !_is_forgotten then
-                caller.tell(EVENT(FAILED, self, null, why, BODY(0w, 0w), []))
+                caller.notify(EVENT(FAILED, self, null, why, BODY(0w, 0w), []))
             fi
         si
     si
@@ -252,13 +252,13 @@ namespace Messages is
     ) is
         /// Whether a process has to receive this event again if it rolls back to its checkpoint. It does for the result
         /// of a call that it made before the checkpoint, and for an UNREACHABLE event.
-        is_told_again(process: PROCESS) -> bool is
+        is_redelivered(process: PROCESS) -> bool is
             if !(process.checkpoint? /\ process.checkpoint.is_active) then
                 false
             elif kind == UNREACHABLE then
                 true
             elif kind == ANSWERED \/ kind == FAILED then
-                call? /\ call.since != process.since
+                call? /\ call.epoch != process.epoch
             else
                 false
             fi
@@ -333,7 +333,7 @@ namespace Messages is
             od
 
             if _free == _things.count then
-                if _free == MOST_HANDLES then
+                if _free == MAX_HANDLES then
                     return 0w
                 fi
 
@@ -365,7 +365,7 @@ namespace Messages is
         si
 
         /// Whether the process can have another handle.
-        has_room: bool => count < MOST_HANDLES
+        has_room: bool => count < MAX_HANDLES
 
         /// Returns what a handle refers to, or null if the process doesn't have the handle.
         find(handle: word) -> Thing? is
@@ -511,7 +511,7 @@ namespace Messages is
     /// - process: the running process
     /// - handle: its handle for the service
     /// - tag: a number that comes back with the answer, or 0 if the process doesn't want one. A call without an
-    ///   answer doesn't count towards MOST_CALLS
+    ///   answer doesn't count towards MAX_CALLS
     /// - address: the address of the bytes to send
     /// - length: how many there are
     /// - handles: the address of the list of handles to pass
@@ -523,7 +523,7 @@ namespace Messages is
             return BAD_HANDLE
         fi
 
-        if length > LONGEST then
+        if length > MAX_LENGTH then
             return TOO_LONG
         fi
 
@@ -543,13 +543,13 @@ namespace Messages is
 
         // A process can send a lot of text to the console without waiting for answers. Limiting it to half leaves
         // room for its other calls.
-        let most = if tag == 0w then MOST_BYTES / 2w else MOST_BYTES fi
+        let max_bytes = if tag == 0w then MAX_BYTES / 2w else MAX_BYTES fi
 
-        if tag != 0w /\ process.unanswered == MOST_CALLS \/ process.held + cost > most then
+        if tag != 0w /\ process.unanswered == MAX_CALLS \/ process.held + cost > max_bytes then
             return TOO_MANY
         fi
 
-        let body = assignment(address, length)
+        let body = copy_in(address, length)
 
         if !body? then
             return NO_MEMORY
@@ -561,7 +561,7 @@ namespace Messages is
 
         process.held = process.held + cost
         _pass(process, handles, things)
-        owner.tell(EVENT(CALLED, CALL(process, tag), service.port, service.number, body, things))
+        owner.notify(EVENT(CALLED, CALL(process, tag), service.port, service.number, body, things))
 
         NONE
     si
@@ -583,7 +583,7 @@ namespace Messages is
             return BAD_HANDLE
         fi
 
-        if length > LONGEST then
+        if length > MAX_LENGTH then
             return TOO_LONG
         fi
 
@@ -596,7 +596,7 @@ namespace Messages is
 
         process.handles.remove(handle)
 
-        if let body = assignment(address, length) then
+        if let body = copy_in(address, length) then
             _pass(process, handles, things)
             found.call.answer(body, things)
         else
@@ -615,13 +615,13 @@ namespace Messages is
         while process.events.count > 0 do
             let event = process.events.dequeue()
             let count = event.things.count
-            let has_room = process.handles.count + count < MOST_HANDLES
+            let has_room = process.handles.count + count < MAX_HANDLES
             let kind = event.kind
-            let again = if event.is_told_again(process) then event.again() else null fi
+            let again = if event.is_redelivered(process) then event.again() else null fi
             let name mut = 0w
 
             if again? then
-                process.checkpoint?.was_told(again)
+                process.checkpoint?.was_notified(again)
             fi
 
             // If the same event has to be received again, keep its bytes.
@@ -668,7 +668,7 @@ namespace Messages is
                 port.services = port.services - 1
             elif kind == INTERRUPT then
                 if let device: Devices.ASSIGNMENT = process.handles.find(event.value) then
-                    device.is_told = false
+                    device.is_notified = false
                 fi
             fi
 
@@ -685,7 +685,7 @@ namespace Messages is
             write(buffer, 24, event.value)
             write(buffer, 32, event.body.length)
             write(buffer, 40, word(count))
-            Machine.copy(event.body.address, buffer + BYTES, event.body.length)
+            SchedulerTimes.copy(event.body.address, buffer + BYTES, event.body.length)
 
             if !is_kept then
                 event.body.release()

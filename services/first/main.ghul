@@ -45,9 +45,9 @@ files_memory() -> word is
     if part < 0x400_0000w then part else 0x400_0000w fi
 si
 
-// How many pictures of the whole screen the display service has memory for. The console's is one of them, and the
+// How many surfaces of the size of the whole screen the display service has memory for. The console's is one of them, and the
 // windows share the rest.
-PICTURES: word => 5w
+MAX_FULL_SIZE_SURFACES: word => 5w
 
 // The numbers in the service handles. This process uses a different one from the processes that it starts, so that
 // they can't use each other's connections.
@@ -105,10 +105,10 @@ si
 
 /// Starts the disk service for the disk in the kernel's image, and returns the handle that this process has for it.
 start_disk_in_image(image: Processes.IMAGE, console: SERVICE, length: word) -> SERVICE is
-    let most = Memory.allowed() / 8w
+    let available = Memory.allowed() / 8w
 
     // The service needs memory for the blocks that are written.
-    let changes = if length < most then length else most fi
+    let changes = if length < available then length else available fi
 
     start_service(image, "disk", DISK_MEMORY + changes, [(name = "console", service = console)], [(name = "image", handle = Program.handle("image"))]).own
 si
@@ -152,8 +152,8 @@ si
 /// The handles of the machine's devices. The kernel numbers them from 0.
 devices() -> LIST[word] => from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w) |> LIST()
 
-// The smallest piece of memory to take.
-LEAST_HELD: word => 0x10_0000w
+// The minimum length of a block to hold.
+MIN_HELD: word => 0x10_0000w
 
 /// Takes that much memory, in as few pieces as possible. The machine's free memory might not be in one piece.
 hold(memory: word) -> LIST[(address: word, length: word)] is
@@ -161,8 +161,8 @@ hold(memory: word) -> LIST[(address: word, length: word)] is
     let left mut = memory
     let size mut = memory
 
-    while size >= LEAST_HELD do
-        let address = SystemCalls.take_memory(size)
+    while size >= MIN_HELD do
+        let address = SystemCalls.map_memory(size)
 
         if address == 0w then
             size = size / 2w
@@ -201,14 +201,14 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
     let memory = Memory.allowed() - OWN_MEMORY - word(entry!.length)
     let held = hold(memory)
 
-    if held |> map(h => h.length) |> sum() + LEAST_HELD < memory then
+    if held |> map(h => h.length) |> sum() + MIN_HELD < memory then
         return "there isn't enough memory to start {words[0]}"
     fi
 
     let file = await FileSystems.load(files, words[0])
 
     for piece in held do
-        SystemCalls.give_back_memory(piece.address, piece.length)
+        SystemCalls.unmap_memory(piece.address, piece.length)
     od
 
     if let failed: Result.ERROR[Processes.FILE, Connections.Error] = file then
@@ -235,15 +235,15 @@ entry() -> Future is
     let image = Processes.image(Program.handle("image"))!
     let for_console = LIST[(name: string, service: SERVICE)]()
     let for_others = LIST[(name: string, service: SERVICE)]()
-    let picture mut = 0w
+    let surface mut = 0w
     let shown_by: SERVICE? mut = null
 
     if let screen = Machine.screen(Program.handle("screen")) then
-        picture = word(screen.height) * word(screen.line)
+        surface = word(screen.height) * word(screen.line)
 
         let assigned = ["screen", "keyboard", "mouse"] |> map(name => (name, handle = Program.handle(name))) |> filter(l => l.handle != 0w)
         let (own_display, others_display) = start_service(
-            image, "display", DISPLAY_MEMORY + PICTURES * picture, LIST[(name: string, service: SERVICE)](), assigned
+            image, "display", DISPLAY_MEMORY + MAX_FULL_SIZE_SURFACES * surface, LIST[(name: string, service: SERVICE)](), assigned
         )
 
         shown_by = own_display
@@ -252,7 +252,7 @@ entry() -> Future is
     fi
 
     let (console, others_console) = start_service(
-        image, "console", CONSOLE_MEMORY + Terminals.MOST_PICTURES + picture, for_console, [(name = "serial", handle = Program.handle("serial"))]
+        image, "console", CONSOLE_MEMORY + Terminals.MAX_PICTURE_BYTES + surface, for_console, [(name = "serial", handle = Program.handle("serial"))]
     )
 
     for_others.add((name = "console", service = others_console))

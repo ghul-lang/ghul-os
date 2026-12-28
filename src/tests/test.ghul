@@ -42,7 +42,7 @@ let ranges = [
     RANGE(FREE, 90, 10), RANGE(FREE, 80, 10)]
 
 let ALL = 100
-let start = Machine.take_from_linux(PAGE, word(ALL) * PAGE)
+let start = Machine.allocate_from_linux(PAGE, word(ALL) * PAGE)
 let map = Machine.workspace()
 
 for i in 0..(ALL * 512) do write(start, i * 8, OLD) od
@@ -77,32 +77,32 @@ od
 let expected = is_free |> count(f => f)
 
 Memory.start(start + 93w * PAGE, 3w * PAGE)
-assert Memory.free == word(expected) * PAGE else "{Memory.free / PAGE} pages are free, not {expected}"
+assert Memory.free_bytes == word(expected) * PAGE else "{Memory.free_bytes / PAGE} pages are free, not {expected}"
 
 // The longest run is the two that touch.
-assert Memory.take_run(33w * PAGE) == 0w else "it gave a run across memory that isn't free"
-let long = Memory.take_run(32w * PAGE)
+assert Memory.allocate_pages(33w * PAGE) == 0w else "it allocated a run across memory that isn't free"
+let long = Memory.allocate_pages(32w * PAGE)
 assert long == start else "it didn't join the ranges that touch"
-Memory.give_back_run(long, 32w * PAGE)
+Memory.free_pages(long, 32w * PAGE)
 
-let taken = SET[int]()
+let allocated = SET[int]()
 
-take_all() is
+allocate_all() is
     do
-        let address = Memory.take_unset_page()
+        let address = Memory.allocate_uncleared_page()
 
         if address == 0w then return fi
 
         let page = int((address - start) / PAGE)
 
-        assert address >= start /\ page < ALL /\ is_free[page] else "it gave page {page}, which isn't free"
-        assert taken.add(page) else "it gave page {page} twice"
+        assert address >= start /\ page < ALL /\ is_free[page] else "it allocated page {page}, which isn't free"
+        assert allocated.add(page) else "it allocated page {page} twice"
         for i in 0..512 do write(address, i * 8, 0w) od
     od
 si
 
-take_all()
-assert taken.count == expected /\ Memory.free == 0w else "it gave {taken.count} pages of {expected}"
+allocate_all()
+assert allocated.count == expected /\ Memory.free_bytes == 0w else "it allocated {allocated.count} pages of {expected}"
 
 for page in (0..ALL) |> filter(p => !is_free[p]) do
     for i in 0..512 do
@@ -111,9 +111,23 @@ for page in (0..ALL) |> filter(p => !is_free[p]) do
 od
 
 // All of it can be used again.
-for page in taken do Memory.give_back_run(start + word(page) * PAGE, PAGE) od
+for page in allocated do Memory.free_pages(start + word(page) * PAGE, PAGE) od
 
-assert Memory.free == word(expected) * PAGE /\ Memory.take_run(32w * PAGE) == start else "it didn't take the pages back"
+assert Memory.free_bytes == word(expected) * PAGE /\ Memory.allocate_pages(32w * PAGE) == start else "it didn't free the pages"
+
+// Memory for a message isn't cleared where the message goes, but the rest of its last page is, so that the receiver can't read what
+// was there before.
+let filled = 4096 + 101
+
+for i in 0..(32 * 512) do write(start, i * 8, OLD) od
+
+Memory.free_pages(start, 32w * PAGE)
+
+let message = Memory.allocate_pages_to_fill(word(filled))
+
+assert (filled..2 * 4096) |> all(i => read[ubyte](message, i) == 0ub) else "the end of a message's last page has old bytes"
+assert read[word](message, 4096) == OLD else "it cleared memory that the message fills"
+Memory.free_pages(message, word(filled))
 
 // The kernel can reach what was free or only for starting, and none of the rest.
 class TABLES: Machine.PageTables is
@@ -140,4 +154,55 @@ for range in ranges do
     od
 od
 
-write_line("the kernel's memory: all passed")
+// The scheduler's times. Times here are in milliseconds, and the kernel's are in microseconds.
+use Processes.PROCESS
+
+at(time: int) is Clock.microseconds = word(time) * 1000w si
+
+schedule(others: PROCESS[], has_run: bool) is SchedulerTimes.count(others, has_run, Clock.microseconds) si
+
+let a = PROCESS(0w, 0w), b = PROCESS(0w, 0w), asleep = PROCESS(9_000_000w, 0w)
+
+KernelText.logged = Text.StringBuilder()
+at(1000)
+SchedulerTimes.open()
+
+// For a second, nothing can run. b sleeps until 1500, but the kernel only notices at 2000.
+b.ready_at = 1500w
+SchedulerTimes.change(SchedulerTimes.IDLE)
+at(2000)
+SchedulerTimes.change(SchedulerTimes.SWITCHING)
+schedule([b, asleep], false)
+SchedulerTimes.chosen(b, Clock.microseconds)
+
+// b runs for 10 seconds, and a becomes ready after 4 of them. b spends 1 second on a message, and half of that copying.
+SchedulerTimes.change(SchedulerTimes.PROGRAM)
+a.ready_since = 6_000_000w
+at(11_000)
+SchedulerTimes.change(SchedulerTimes.MESSAGES)
+at(11_200)
+SchedulerTimes.copy(0w, 0w, PAGE)
+SchedulerTimes.change(SchedulerTimes.COPYING)
+at(11_700)
+SchedulerTimes.change(SchedulerTimes.MESSAGES)
+at(12_000)
+SchedulerTimes.change(SchedulerTimes.SWITCHING)
+schedule([a, b, asleep], true)
+SchedulerTimes.chosen(a, Clock.microseconds)
+
+// a runs until the report. b has been ready since its time slice ended.
+SchedulerTimes.change(SchedulerTimes.PROGRAM)
+at(61_000)
+SchedulerTimes.change(SchedulerTimes.SWITCHING)
+schedule([b, asleep], true)
+
+let report = [
+    "scheduler: in 60000 ms, 0 processes could run for 500 ms, 1 for 4500, 2 for 55000, 3 for 0, 4 for 0, and 5 or more for 0",
+    "scheduler: ready processes waited 6500 ms in total, and at most 6000 ms at once",
+    "scheduler: processes ran for 58000 ms, and the kernel for 1000 ms: 500 for messages, 0 for switches, 500 for clearing and copying, and 0 for the rest"]
+
+for line in report do
+    assert KernelText.logged.to_string().contains("\n{line}\n") else "the scheduler didn't report: {line}"
+od
+
+write_line("the kernel's memory and the scheduler's times: all passed")

@@ -23,7 +23,7 @@ namespace Processes is
     /// The limits on what a process can use, and how much memory is reserved for it. Until it exits, the memory that it
     /// uses counts as part of this process's.
     struct LIMITS(
-        /// The most memory that it can have, in bytes. The limits of several processes can add up to more than there
+        /// The maximum memory that it can have, in bytes. The limits of several processes can add up to more than there
         /// is. A process can then run out of memory before it reaches its limit, unless enough is reserved for it.
         memory: word,
         /// How many milliseconds it can run for, or 0 for no limit. If this process has a limit, each process that it
@@ -55,7 +55,7 @@ namespace Processes is
         /// Makes a file of `length` bytes. Use `put` to fill it. If there isn't enough memory, `is_open` is false.
         init(length: long) is
             self.length = length
-            address = if length > 0L then SystemCalls.take_memory(word(length)) else 0w fi
+            address = if length > 0L then SystemCalls.map_memory(word(length)) else 0w fi
         si
 
         /// Makes a file for an executable in the kernel's image. `IMAGE.file` calls this.
@@ -81,7 +81,7 @@ namespace Processes is
         /// Frees the file's memory. Processes that were started from it aren't affected.
         close() is
             if is_open /\ !_is_in_image then
-                SystemCalls.give_back_memory(address, word(length))
+                SystemCalls.unmap_memory(address, word(length))
             fi
 
             address = 0w
@@ -206,7 +206,7 @@ namespace Processes is
             return Result.ERROR(Refusal("there is no file"))
         fi
 
-        let page = SystemCalls.take_memory(Memory.PAGE)
+        let page = SystemCalls.map_memory(Memory.PAGE)
 
         if page == 0w then
             return Result.ERROR(Refusal("there isn't enough memory"))
@@ -219,7 +219,7 @@ namespace Processes is
             names.add_range(Text.Encoding.utf8.get_bytes(name))
             names.add(0ub)
 
-            if count < Messages.MOST_HANDLES then
+            if count < Messages.MAX_HANDLES then
                 write(page + HANDLES, count * 8, handle)
             fi
 
@@ -238,17 +238,17 @@ namespace Processes is
             add(name, handle)
         od
 
-        if count > Messages.MOST_HANDLES \/ names.count > 0x400 then
-            SystemCalls.give_back_memory(page, Memory.PAGE)
+        if count > Messages.MAX_HANDLES \/ names.count > 0x400 then
+            SystemCalls.unmap_memory(page, Memory.PAGE)
             return Result.ERROR(Refusal("it was given too many handles"))
         fi
 
         let texts = Arguments.encode(directory, arguments)
 
-        let held = if texts.count == 0 then 0w else SystemCalls.take_memory(word(texts.count)) fi
+        let held = if texts.count == 0 then 0w else SystemCalls.map_memory(word(texts.count)) fi
 
         if held == 0w /\ texts.count > 0 then
-            SystemCalls.give_back_memory(page, Memory.PAGE)
+            SystemCalls.unmap_memory(page, Memory.PAGE)
             return Result.ERROR(Refusal("there isn't enough memory"))
         fi
 
@@ -268,12 +268,12 @@ namespace Processes is
         let handle = SystemCalls.start_reserving(page, page + WHY, Memory.PAGE - WHY)
 
         if held != 0w then
-            SystemCalls.give_back_memory(held, word(texts.count))
+            SystemCalls.unmap_memory(held, word(texts.count))
         fi
 
         let why = if handle < 0w then Text.Encoding.utf8.get_string([Ghul.Interop.read[ubyte](page + WHY, i) for i in 0..int(-handle)]) else "" fi
 
-        SystemCalls.give_back_memory(page, Memory.PAGE)
+        SystemCalls.unmap_memory(page, Memory.PAGE)
 
         if handle <= 0w then
             return Result.ERROR(Refusal(why))

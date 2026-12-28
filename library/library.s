@@ -20,8 +20,8 @@ same lseek, host_seek
 same ftruncate, host_set_length
 same close, host_close
 same rename, host_replace
-same malloc, host_take_block
-same free, host_give_back_block
+same malloc, host_allocate_block
+same free, host_free_block
 
 # strlen(text): returns the length of text that ends with a zero byte.
 .globl strlen

@@ -22,10 +22,10 @@ c_sendto(socket: int, from: word, length: word, flags: int, address: word, addre
 c_calloc(count: word, size: word) -> word
 
 /// An IPv4 address and a port.
-struct PLACE(address: uint public, port: int public);
+struct ENDPOINT(address: uint public, port: int public);
 
 /// A UDP socket. One thread can receive while another one sends.
-class SOCKET(place: PLACE) is
+class SOCKET(endpoint: ENDPOINT) is
     BUFFER: int static => 4096
     ADDRESS: int static => 16
 
@@ -46,55 +46,55 @@ class SOCKET(place: PLACE) is
         _sent = c_calloc(1w, word(BUFFER))
         _receiver = c_calloc(1w, word(ADDRESS))
         _socket = c_socket(2, 2, 0)
-        _put(_receiver, place)
+        _write_address(_receiver, endpoint)
         write(_length, 0, ADDRESS)
 
         if c_bind(_socket, _receiver, ADDRESS) != 0 then
-            throw Ghul.Exception("port {place.port} is in use, or the address isn't this computer's")
+            throw Ghul.Exception("port {endpoint.port} is in use, or the address isn't this computer's")
         fi
 
         c_getsockname(_socket, _sender, _length)
-        port = _get(_sender).port
+        port = _read_address(_sender).port
     si
 
     // The numbers in an address start with the highest byte.
-    _put(at: word, place: PLACE) static is
+    _write_address(at: word, endpoint: ENDPOINT) static is
         write(at, 0, 2us)
-        for i in 0..2 do write(at, 2 + i, ubyte((place.port >> (8 - i * 8)) & 0xFF)) od
-        for i in 0..4 do write(at, 4 + i, ubyte((place.address >> (24 - i * 8)) & 0xFFu)) od
+        for i in 0..2 do write(at, 2 + i, ubyte((endpoint.port >> (8 - i * 8)) & 0xFF)) od
+        for i in 0..4 do write(at, 4 + i, ubyte((endpoint.address >> (24 - i * 8)) & 0xFFu)) od
     si
 
-    _get(at: word) -> PLACE static => PLACE(
+    _read_address(at: word) -> ENDPOINT static => ENDPOINT(
         0..4 |> reduce(0u, (sum, i) => (sum << 8) | uint(read[ubyte](at, 4 + i))),
         (int(read[ubyte](at, 2)) << 8) | int(read[ubyte](at, 3))
     )
 
     /// Waits for a datagram, and returns it with the place that it is from. The bytes are null if there was an error.
-    receive() -> (from: PLACE, bytes: LIST[ubyte]?) is
+    receive() -> (from: ENDPOINT, bytes: LIST[ubyte]?) is
         write(_length, 0, ADDRESS)
 
         let length = int(c_recvfrom(_socket, _received, word(BUFFER), 0, _sender, _length))
 
         if length < 0 then
-            return (PLACE(0u, 0), null)
+            return (ENDPOINT(0u, 0), null)
         fi
 
-        return (_get(_sender), [read[ubyte](_received, i) for i in 0..length] |> LIST())
+        return (_read_address(_sender), [read[ubyte](_received, i) for i in 0..length] |> LIST())
     si
 
-    send(to: PLACE, bytes: LIST[ubyte]) is
+    send(to: ENDPOINT, bytes: LIST[ubyte]) is
         for i in 0..bytes.count do
             write(_sent, i, bytes[i])
         od
 
-        _put(_receiver, to)
+        _write_address(_receiver, to)
         c_sendto(_socket, _sent, word(bytes.count), 0, _receiver, ADDRESS)
     si
 si
 
 /// Starts a thread that receives, and returns what arrives.
-receive_all(socket: SOCKET) -> Concurrency.Channel[(from: PLACE, bytes: LIST[ubyte]?)] is
-    let result = Concurrency.Channel[(from: PLACE, bytes: LIST[ubyte]?)]()
+receive_all(socket: SOCKET) -> Concurrency.Channel[(from: ENDPOINT, bytes: LIST[ubyte]?)] is
+    let result = Concurrency.Channel[(from: ENDPOINT, bytes: LIST[ubyte]?)]()
 
     Concurrency.start(() is
         do

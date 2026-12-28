@@ -13,16 +13,16 @@ namespace Shell is
     ///
     /// - session: completes names, and says what they are
     /// - file_names: completes the paths of files
-    /// - is_any_beside: whether there are programs that might write to `beside`
-    /// - beside: what those programs write
+    /// - is_any_in_background: whether there are programs that might write to `background_output`
+    /// - background_output: what those programs write
     class TYPING(
-        terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES, is_any_beside: () -> bool, beside: BESIDE_OUTPUT
+        terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES, is_any_in_background: () -> bool, background_output: BACKGROUND_OUTPUT
     ) is
         _screen: EDITED_SCREEN
         _editor: CELL_EDITOR
 
         init(..) is
-            _screen = EDITED_SCREEN(terminal, is_any_beside, beside)
+            _screen = EDITED_SCREEN(terminal, is_any_in_background, background_output)
 
             _editor = CELL_EDITOR(
                 (text, line, column) => _names(text, line, column),
@@ -52,7 +52,7 @@ namespace Shell is
 
         // Decides whether Enter ends the cell, or starts a new line in it.
         check(text: string) -> CHECK_ANSWER static =>
-            CHECK_ANSWER(if STATEMENTS.is_open(text) then Completeness.INCOMPLETE else Completeness.COMPLETE fi, null)
+            CHECK_ANSWER(if Statements.is_open(text) then Completeness.INCOMPLETE else Completeness.COMPLETE fi, null)
 
         _names(text: string, line: int, column: int) -> COMPLETIONS? is
             if let paths = file_names.names(text.split(['\n'])[line - 1], column - 1).result then
@@ -92,8 +92,8 @@ namespace Shell is
         si
     si
 
-    // The console, as the editor uses it. The editor takes the keyboard while you type.
-    class EDITED_SCREEN(terminal: Terminals.Terminal, is_any_beside: () -> bool, beside: BESIDE_OUTPUT): EditorTerminal is
+    // The console, as the editor uses it. The editor grabs the keyboard while you type.
+    class EDITED_SCREEN(terminal: Terminals.Terminal, is_any_in_background: () -> bool, background_output: BACKGROUND_OUTPUT): EditorTerminal is
         // How often to look for text from other programs while waiting for a key.
         MILLISECONDS: int static => 100
 
@@ -115,7 +115,7 @@ namespace Shell is
             _size = USUAL
 
             // The editor doesn't read keys while it looks for names. The first time, that can take seconds, and
-            // control-C would then take the keyboard away.
+            // control-C would then release the keyboard.
             LibraryKeys.keeps_control_c = true
         si
 
@@ -131,14 +131,14 @@ namespace Shell is
         end() is LibraryKeys.release() si
 
         read() -> EditorInput? is
-            while is_any_beside() \/ beside.has_text do
+            while is_any_in_background() \/ background_output.has_text do
                 if let key = IO.Keyboard.read(MILLISECONDS) then
                     _measure()
                     return EditorInput.KEY(key)
                 elif IO.Keyboard.available then
                     // A key arrived just now, or the input has ended. The read below can tell which.
                     break
-                elif beside.has_text then
+                elif background_output.has_text then
                     // The editor doesn't use this, but it draws the cell again, and `write` adds the text there.
                     return EditorInput.OTHER
                 fi
@@ -168,7 +168,7 @@ namespace Shell is
 
             _drawn = if cell.ends_with("\n") then null else DRAWN.of(cell, width) fi
             _drawn_width = width
-            IO.Std.write("{move}{CLEARED}{beside.take()}{cell}")
+            IO.Std.write("{move}{CLEARED}{background_output.take()}{cell}")
         si
 
         width: int => _size.columns

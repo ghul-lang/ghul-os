@@ -4,31 +4,31 @@ namespace Requests is
 
     /// Answers packets. Pass it each one that arrives, and call `tick` about once a second.
     ///
-    /// - run: a random number, which has to be another one after a restart
+    /// - server_instance: a random number, which has to be another one after a restart
     /// - handle: called once for each request that has arrived, with the name of the service, the body, and where to put the reply
     /// - now: returns the time in milliseconds
-    class ANSWERER(run: word, handle: (string, LIST[ubyte], REPLY) -> void, now: () -> word) is
+    class SERVER(server_instance: word, handle: (string, LIST[ubyte], REPLY) -> void, now: () -> word) is
         /// How many requests there can be at once.
-        MOST_REQUESTS: int static => 16
+        MAX_REQUESTS: int static => 16
 
         /// How long a request can go without a message from its client before it times out.
-        LONGEST_SILENCE: word static => 30_000w
+        IDLE_TIMEOUT: word static => 30_000w
 
-        /// How long to remember an asker that doesn't have any requests.
-        LONGEST_MEMORY: word static => 3_600_000w
+        /// How long to remember a client that doesn't have any requests.
+        CLIENT_TIMEOUT: word static => 3_600_000w
 
-        /// The most askers to remember.
-        MOST_ASKERS: int static => 256
+        /// The maximum number of clients to remember.
+        MAX_CLIENTS: int static => 256
 
-        // The requests, by their asker and number.
-        _replies: MAP[(asker: word, request: uint), REPLY]
+        // The requests, by their client and number.
+        _replies: MAP[(client_id: word, request_id: uint), REPLY]
 
-        // The sides that have asked.
-        _askers: MAP[word, _Asker]
+        // What is known about each client.
+        _clients: MAP[word, CLIENT_STATE]
 
         init(..) is
-            _replies = MAP[(asker: word, request: uint), REPLY]()
-            _askers = MAP[word, _Asker]()
+            _replies = MAP[(client_id: word, request_id: uint), REPLY]()
+            _clients = MAP[word, CLIENT_STATE]()
         si
 
         /// How many requests there are.
@@ -44,11 +44,11 @@ namespace Requests is
         si
 
         _arrived(packet: Packet, send: (LIST[ubyte]) -> void) is
-            let key = (asker = packet.asker, request = packet.request)
-            let answer = (kind: Kind) is send(Packet(kind, Then.MORE, run, packet.asker, packet.request, packet.number, LIST[ubyte]()).to_bytes()) si
+            let key = (client_id = packet.client_id, request_id = packet.request_id)
+            let answer = (kind: Kind) is send(Packet(kind, Continuation.MORE, server_instance, packet.client_id, packet.request_id, packet.sequence, LIST[ubyte]()).to_bytes()) si
 
             if packet.kind == Kind.HELLO then
-                answer(Kind.HERE)
+                answer(Kind.HELLO_ACK)
                 return
             fi
 
@@ -56,8 +56,8 @@ namespace Requests is
                 return
             fi
 
-            if packet.run != run then
-                answer(Kind.WRONG_RUN)
+            if packet.server_instance != server_instance then
+                answer(Kind.WRONG_INSTANCE)
                 return
             fi
 
@@ -65,45 +65,45 @@ namespace Requests is
                 if packet.kind == Kind.CANCEL then
                     // The first part can arrive after this, and mustn't start the request.
                     if _can_start(packet) then
-                        _askers[packet.asker].start(packet.request)
+                        _clients[packet.client_id].start(packet.request_id)
                     fi
 
-                    answer(Kind.CANCELLED)
+                    answer(Kind.CANCEL_ACK)
                     return
                 fi
 
-                if packet.kind != Kind.PART \/ packet.number != 0u \/ !_can_start(packet) then
-                    answer(Kind.FORGOTTEN)
+                if packet.kind != Kind.PART \/ packet.sequence != 0u \/ !_can_start(packet) then
+                    answer(Kind.UNKNOWN_REQUEST)
                     return
                 fi
 
-                if _replies.count >= MOST_REQUESTS then
-                    // The asker tries again, and fails if there isn't any room for a while.
+                if _replies.count >= MAX_REQUESTS then
+                    // The client tries again, and fails if there isn't any room for a while.
                     return
                 fi
 
-                _askers[packet.asker].start(packet.request)
+                _clients[packet.client_id].start(packet.request_id)
                 _replies[key] = REPLY(self, key)
             fi
 
             let reply = _replies[key]
 
-            _askers[packet.asker].seen = now()
-            reply.asked(send)
+            _clients[packet.client_id].last_message_at = now()
+            reply.message_arrived(send)
 
             case packet.kind
             when Kind.PART then
-                if packet.number < reply.parts then
-                    answer(Kind.HAVE)
-                elif packet.number == reply.parts /\ !reply.is_whole then
+                if packet.sequence < reply.parts then
+                    answer(Kind.PART_ACK)
+                elif packet.sequence == reply.parts /\ !reply.is_whole then
                     // Answer first, because the reply can be there at once.
-                    answer(Kind.HAVE)
+                    answer(Kind.PART_ACK)
                     reply.add_part(packet)
                 fi
-            when Kind.WANT then
-                if reply.is_whole then reply.wanted(packet.number) fi
+            when Kind.POLL then
+                if reply.is_whole then reply.polled(packet.sequence) fi
             when Kind.CANCEL then
-                answer(Kind.CANCELLED)
+                answer(Kind.CANCEL_ACK)
                 reply.stop()
             else
             esac
@@ -111,41 +111,41 @@ namespace Requests is
 
         // Whether a request can start. A duplicate packet can arrive after the request has ended, and mustn't start it again.
         _can_start(packet: Packet) -> bool is
-            if !_askers.contains_key(packet.asker) then
-                if _askers.count >= MOST_ASKERS then
+            if !_clients.contains_key(packet.client_id) then
+                if _clients.count >= MAX_CLIENTS then
                     return false
                 fi
 
-                _askers[packet.asker] = _Asker(now())
+                _clients[packet.client_id] = CLIENT_STATE(now())
             fi
 
-            return !_askers[packet.asker].has_started(packet.request)
+            return !_clients[packet.client_id].has_started(packet.request_id)
         si
 
-        remove(key: (asker: word, request: uint)) is _replies.remove(key) si
+        remove(key: (client_id: word, request_id: uint)) is _replies.remove(key) si
 
         /// Drops what nobody asks for.
         tick() is
             let time = now()
 
             for reply in _replies |> map(r => r.value) |> LIST() do
-                if time - reply.seen >= LONGEST_SILENCE then
+                if time - reply.last_message_at >= IDLE_TIMEOUT then
                     reply.stop()
                 fi
             od
 
-            for asker in _askers |> filter(a => time - a.value.seen >= LONGEST_MEMORY) |> map(a => a.key) |> LIST() do
-                _askers.remove(asker)
+            for client_id in _clients |> filter(a => time - a.value.last_message_at >= CLIENT_TIMEOUT) |> map(a => a.key) |> LIST() do
+                _clients.remove(client_id)
             od
         si
     si
 
-    // A side that has asked, and the requests that it has started.
-    class _Asker(seen: word) is
-        // How many numbers to remember. Anything before those counts as started.
-        MOST_REMEMBERED: uint static => 1_000u
+    // What the server knows about a client: when it last sent something, and the requests that it has started.
+    class CLIENT_STATE(last_message_at: word) is
+        // How many request numbers to check for duplicates. Anything before those counts as started.
+        DUPLICATE_WINDOW: uint static => 1_000u
 
-        seen: word public
+        last_message_at: word public
         _started: SET[uint]
         _last: uint
 
@@ -153,17 +153,17 @@ namespace Requests is
             _started = SET[uint]()
         si
 
-        has_started(request: uint) -> bool => _started.contains(request) \/ request + MOST_REMEMBERED <= _last
+        has_started(request_id: uint) -> bool => _started.contains(request_id) \/ request_id + DUPLICATE_WINDOW <= _last
 
-        start(request: uint) is
-            _started.add(request)
+        start(request_id: uint) is
+            _started.add(request_id)
 
-            if request > _last then
-                _last = request
+            if request_id > _last then
+                _last = request_id
             fi
 
-            if _started.count > 2 * int(MOST_REMEMBERED) then
-                for old in _started |> filter(s => s + MOST_REMEMBERED <= _last) |> LIST() do
+            if _started.count > 2 * int(DUPLICATE_WINDOW) then
+                for old in _started |> filter(s => s + DUPLICATE_WINDOW <= _last) |> LIST() do
                     _started.remove(old)
                 od
             fi
@@ -172,16 +172,16 @@ namespace Requests is
 
     /// A request that has arrived, or is arriving, and its reply. Call `start` or `fail` first, then `add` for each part, and
     /// then `end` or `fail`.
-    class REPLY(owner: ANSWERER, key: (asker: word, request: uint)) is
+    class REPLY(owner: SERVER, key: (client_id: word, request_id: uint)) is
         /// The high-water mark of the send buffer: with this many bytes in it, `has_room` is false.
-        MOST_WAITING: int static => 0x10_0000
+        SEND_HIGH_WATER_MARK: int static => 0x10_0000
 
         /// How many parts of the request have arrived, and whether that is all.
         parts: uint
         is_whole: bool
 
-        /// When the last question arrived.
-        seen: word
+        /// When the last message from the client arrived.
+        last_message_at: word
 
         /// Whether nobody wants the reply any more. Adding to it then does nothing.
         is_stopped: bool
@@ -193,47 +193,47 @@ namespace Requests is
         on_change: () -> void public
 
         /// Whether to add more now. A reply can be longer than what fits, but whoever adds to it should wait.
-        has_room: bool => _waiting.count - _from < MOST_WAITING
+        has_room: bool => _send_buffer.count - _from < SEND_HIGH_WATER_MARK
 
         _request: LIST[ubyte]
         _send: (LIST[ubyte]) -> void
 
         // The bytes of the reply that aren't in a part yet, from _from on, and how many there were in all.
-        _waiting: LIST[ubyte]
+        _send_buffer: LIST[ubyte]
         _from: int
         _has_started: bool
-        _then: Then
+        _continuation: Continuation
 
-        // The part that was sent last, and its number plus 1. It is kept until the next one is wanted.
+        // The part that was sent last, and its number plus 1. It is kept until the client polls for the next one.
         _sent: Packet?
         _next: uint
 
         // Whether to send the next part as soon as there is one.
-        _is_wanted: bool
+        _is_polled: bool
 
         init(..) is
             _request = LIST[ubyte]()
-            _waiting = LIST[ubyte]()
+            _send_buffer = LIST[ubyte]()
             on_change = () is si
             _send = (_: LIST[ubyte]) is si
-            _then = Then.MORE
-            seen = owner.now()
+            _continuation = Continuation.MORE
+            last_message_at = owner.now()
         si
 
-        asked(send: (LIST[ubyte]) -> void) is
+        message_arrived(send: (LIST[ubyte]) -> void) is
             _send = send
-            seen = owner.now()
+            last_message_at = owner.now()
         si
 
         add_part(packet: Packet) is
             parts = parts + 1u
             _request.add_range(packet.body)
 
-            if _request.count > MOST_REQUEST then
+            if _request.count > MAX_REQUEST_LENGTH then
                 is_whole = true
                 _request.clear()
-                fail(Problem.TOO_LONG, "a request can have {MOST_REQUEST / 0x10_0000} MB")
-            elif packet.`then == Then.ENDS then
+                fail(Problem.TOO_LONG, "a request can have {MAX_REQUEST_LENGTH / 0x10_0000} MB")
+            elif packet.continuation == Continuation.LAST then
                 is_whole = true
 
                 let name = if _request.count > 0 then int(_request[0]) else 0 fi
@@ -254,30 +254,30 @@ namespace Requests is
         /// Starts the reply.
         start(start: Start) is
             _has_started = true
-            _waiting.add_range(start.to_bytes())
+            _send_buffer.add_range(start.to_bytes())
             _push()
         si
 
         add(bytes: LIST[ubyte]) is
-            if is_stopped \/ _then != Then.MORE then
+            if is_stopped \/ _continuation != Continuation.MORE then
                 return
             fi
 
             total = total + bytes.count
 
-            if total > MOST_REPLY then
-                fail(Problem.TOO_LONG, "a reply can have {MOST_REPLY / 0x10_0000} MB")
+            if total > MAX_REPLY_LENGTH then
+                fail(Problem.TOO_LONG, "a reply can have {MAX_REPLY_LENGTH / 0x10_0000} MB")
                 on_change()
                 return
             fi
 
-            _waiting.add_range(bytes)
+            _send_buffer.add_range(bytes)
             _push()
         si
 
         end() is
-            if _then == Then.MORE then
-                _then = Then.ENDS
+            if _continuation == Continuation.MORE then
+                _continuation = Continuation.LAST
                 _push()
             fi
         si
@@ -286,8 +286,8 @@ namespace Requests is
         ///
         /// - problem: one that is below 64
         fail(problem: Problem, why: string) is
-            if _then == Then.MORE then
-                _then = Then.FAILS
+            if _continuation == Continuation.MORE then
+                _continuation = Continuation.ERROR
                 _why = _failure(problem, why)
                 _push()
             fi
@@ -303,57 +303,57 @@ namespace Requests is
             result
         si
 
-        /// The part with this number is wanted, and those before it have arrived.
-        wanted(number: uint) is
-            if number + 1u == _next then
+        /// The client polls for the part with this number, and those before it have arrived.
+        polled(sequence: uint) is
+            if sequence + 1u == _next then
                 if let sent = _sent then _send(sent.to_bytes()) fi
-            elif number == _next then
-                if _sent? /\ _sent.`then != Then.MORE then
-                    // The asker has it all.
+            elif sequence == _next then
+                if _sent? /\ _sent.continuation != Continuation.MORE then
+                    // The client has it all.
                     is_stopped = true
                     owner.remove(key)
                     return
                 fi
 
-                _is_wanted = true
+                _is_polled = true
 
                 if !_push() then
-                    _send(Packet(Kind.NOTHING, Then.MORE, owner.run, key.asker, key.request, number, LIST[ubyte]()).to_bytes())
+                    _send(Packet(Kind.NOT_READY, Continuation.MORE, owner.server_instance, key.client_id, key.request_id, sequence, LIST[ubyte]()).to_bytes())
                 fi
             fi
         si
 
-        // Sends the next part, if it is wanted and there is one. Returns whether it did.
+        // Sends the next part, if the client polls for it and there is one. Returns whether it did.
         _push() -> bool is
-            let count = _waiting.count - _from
+            let count = _send_buffer.count - _from
 
-            if !_is_wanted \/ is_stopped \/ (count == 0 /\ _then == Then.MORE) then
+            if !_is_polled \/ is_stopped \/ (count == 0 /\ _continuation == Continuation.MORE) then
                 return false
             fi
 
             let had_room = has_room
 
             // A failure has a part of its own, after everything else.
-            let is_failure = count == 0 /\ _then == Then.FAILS
-            let length = if count < Packet.MOST_BODY then count else Packet.MOST_BODY fi
-            let body = if is_failure then _why! else slice(_waiting, _from, length) fi
-            let after = if is_failure then Then.FAILS elif length == count /\ _then == Then.ENDS then Then.ENDS else Then.MORE fi
-            let packet = Packet(Kind.REPLY, after, owner.run, key.asker, key.request, _next, body)
+            let is_failure = count == 0 /\ _continuation == Continuation.ERROR
+            let length = if count < Packet.MAX_BODY then count else Packet.MAX_BODY fi
+            let body = if is_failure then _why! else slice(_send_buffer, _from, length) fi
+            let after = if is_failure then Continuation.ERROR elif length == count /\ _continuation == Continuation.LAST then Continuation.LAST else Continuation.MORE fi
+            let packet = Packet(Kind.REPLY, after, owner.server_instance, key.client_id, key.request_id, _next, body)
 
             _from = _from + if is_failure then 0 else length fi
 
             // Removing bytes moves all that follow, so don't do that for each part.
-            if _from == _waiting.count then
-                _waiting.clear()
+            if _from == _send_buffer.count then
+                _send_buffer.clear()
                 _from = 0
             elif _from >= 0x4_0000 then
-                _waiting.remove_range(0, _from)
+                _send_buffer.remove_range(0, _from)
                 _from = 0
             fi
 
             _sent = packet
             _next = _next + 1u
-            _is_wanted = false
+            _is_polled = false
             _send(packet.to_bytes())
 
             if !had_room /\ has_room then
@@ -367,7 +367,7 @@ namespace Requests is
         stop() is
             if !is_stopped then
                 is_stopped = true
-                _waiting.clear()
+                _send_buffer.clear()
                 _from = 0
                 owner.remove(key)
                 on_change()

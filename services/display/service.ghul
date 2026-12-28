@@ -7,12 +7,12 @@ namespace Displays is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// How many views there can be. Each takes as much memory as its picture, so if they are large, there is only
+    /// How many views there can be. Each takes as much memory as its surface, so if they are large, there is only
     /// enough memory for fewer.
-    MOST_VIEWS: int => 8
+    MAX_VIEWS: int => 8
 
     /// How many inputs to keep for a process that doesn't ask for them. Later ones are dropped.
-    MOST_INPUTS: int => 256
+    MAX_INPUTS: int => 256
 
     /// Returns a result that is ready.
     done[T](value: T) -> Future[Ghul.Result[T, Error]] is
@@ -24,25 +24,25 @@ namespace Displays is
         return Ghul.Result.ERROR(Error.FAILED(why))
     si
 
-    /// A picture of another size for a window.
+    /// A surface of another size for a window.
     ///
-    /// - number: which of the view's pictures it is. The one that the view opened with is 0
+    /// - number: which of the view's surfaces it is. The one that the view opened with is 0
     /// - size: how large it is on the screen
-    class PICTURE(number: int, region: Shared.REGION, size: Size);
+    class SURFACE(number: int, region: Shared.REGION, size: Size);
 
     /// A view, in the service.
     ///
     /// - client: the connection that opened it
-    /// - region: the memory that its picture is in
-    /// - size: how large its picture is on the screen
-    /// - smallest: the smallest that the user can make its picture on the screen, or null if they can't resize the window
+    /// - region: the memory that its surface is in
+    /// - size: how large its surface is on the screen
+    /// - min_size: the minimum size that the user can give its surface on the screen, or null if they can't resize the window
     /// - scale: how many times larger than usual the window is
-    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, smallest: Size?, scale: int) is
+    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, min_size: Size?, scale: int) is
         window: WINDOW
 
-        // Pictures of other sizes that the client hasn't shown yet, and the number of the last one. There are
+        // Surfaces of other sizes that the client hasn't shown yet, and the number of the last one. There are
         // at most two: the one that the client uses, and a later one that it might not have been able to open.
-        _others: LIST[PICTURE]
+        _others: LIST[SURFACE]
         _last_number: int
 
         _inputs: LIST[Input]
@@ -52,22 +52,22 @@ namespace Displays is
 
         init(..) is
             _inputs = LIST[Input]()
-            _others = LIST[PICTURE]()
-            window = WINDOW(title, size, is_background, is_full_size, smallest, region.address, scale, input => add(input))
+            _others = LIST[SURFACE]()
+            window = WINDOW(title, size, is_background, is_full_size, min_size, region.address, scale, input => add(input))
         si
 
-        /// Keeps a picture of another size, until the client shows it. Returns its number.
+        /// Keeps a surface of another size, until the client shows it. Returns its number.
         ///
-        /// - used: the number of the picture that the client uses now
+        /// - used: the number of the surface that the client uses now
         prepare(next: Shared.REGION, size: Size, used: int) -> int is
             keep(used)
             _last_number = _last_number + 1
-            _others.add(PICTURE(_last_number, next, size))
+            _others.add(SURFACE(_last_number, next, size))
 
             return _last_number
         si
 
-        /// Releases the pictures that the client hasn't shown, except the one with this number.
+        /// Releases the surfaces that the client hasn't shown, except the one with this number.
         keep(number: int) is
             for other in _others |> filter(p => p.number != number) |> LIST() do
                 other.region.close()
@@ -75,8 +75,8 @@ namespace Displays is
             od
         si
 
-        /// Gives the window the picture with this number. Returns false if it has that one already.
-        use_picture(number: int, windows: WINDOWS) -> bool is
+        /// Gives the window the surface with this number. Returns false if it has that one already.
+        use_surface(number: int, windows: WINDOWS) -> bool is
             if let other = _others |> find(p => p.number == number) then
                 _others.remove(other)
                 keep(number)
@@ -105,7 +105,7 @@ namespace Displays is
             // If the pointer moves several times, only its last position matters. The same is true of the window's size.
             if is_same(i => isa Input.POINTER_MOVE(i)) \/ is_same(i => isa Input.RESIZED(i)) then
                 _inputs[_inputs.count - 1] = input
-            elif _inputs.count < MOST_INPUTS then
+            elif _inputs.count < MAX_INPUTS then
                 _inputs.add(input)
             fi
 
@@ -138,7 +138,7 @@ namespace Displays is
         si
     si
 
-    /// One of the pictures that the screen can show, and what draws on it.
+    /// One of the screen's framebuffers, and what draws in it.
     class TARGET(screen: Machine.Screen, font: Fonts.FONT) is
         frames: FRAMES
         pointer: POINTER
@@ -156,23 +156,22 @@ namespace Displays is
         // What a window's title bar says when there isn't enough memory to make it another size.
         NO_ROOM: string static => "not enough memory to resize"
 
-        // The least time between drawing twice, in milliseconds.
+        // The minimum time between drawing twice, in milliseconds.
         BETWEEN: word static => 16w
 
-        // How long to wait for the graphics card to show the other picture, in milliseconds. If it takes longer, only one picture is
-        // used from then on.
-        LONGEST_CHANGE: word static => 200w
+        // How long to wait for a page flip, in milliseconds. If it takes longer, only one framebuffer is used from then on.
+        FLIP_TIMEOUT: word static => 200w
 
         _views: LIST[SHOWN]
         _windows: WINDOWS
 
-        // The pictures that the screen can show, and the one that is being drawn on.
+        // The framebuffers, and the one that is being drawn in.
         _targets: LIST[TARGET]
         _target: TARGET
-        _turns: TURNS
+        _back_buffer: BACK_BUFFER
 
-        // When the last picture was complete, in milliseconds.
-        _complete_at: word
+        // When the last flip was requested, in milliseconds.
+        _flip_at: word
 
         // The mouse's pointer. It appears when the user moves the mouse or presses a button, and disappears when they
         // press a key.
@@ -195,7 +194,7 @@ namespace Displays is
             _windows = WINDOWS(Size(screen.width, screen.height), area => _changes.add(area))
 
             let font = title_font(scale_for(screen.width))
-            let second = SystemCalls.second_picture(handle)
+            let second = SystemCalls.map_second_framebuffer(handle)
 
             _targets = LIST[TARGET]()
             _targets.add(TARGET(screen, font))
@@ -205,7 +204,7 @@ namespace Displays is
             fi
 
             _target = _targets[0]
-            _turns = TURNS(second != 0w)
+            _back_buffer = BACK_BUFFER(second != 0w)
             _is_on_card = _target.pointer.give_to_card(handle)
             _drawn = Future()
             _changes.add(Area(0, 0, screen.width, screen.height))
@@ -239,19 +238,18 @@ namespace Displays is
             fi
         si
 
-        // Whether the screen doesn't show the picture that is drawn on next. After the last one was drawn, the graphics card shows
-        // that from its next frame on.
-        _can_draw: bool => !_turns.is_double \/ SystemCalls.shown_picture(handle) != word(_turns.next)
+        // Whether the last flip has taken effect, so that the back buffer isn't on the screen any more. That is at the vertical blank.
+        _can_draw: bool => !_back_buffer.is_double_buffered \/ SystemCalls.front_buffer(handle) != word(_back_buffer.number)
 
         _draw_later(milliseconds: int) -> Future is
             await Concurrency.sleep(milliseconds)
 
             while !_can_draw do
-                if SystemCalls.milliseconds() - _complete_at > LONGEST_CHANGE then
-                    let shown = SystemCalls.shown_picture(handle)
+                if SystemCalls.milliseconds() - _flip_at > FLIP_TIMEOUT then
+                    let front = SystemCalls.front_buffer(handle)
 
-                    SystemCalls.show_picture(handle, shown, 0w)
-                    _turns.use_one(int(shown))
+                    SystemCalls.flip_to(handle, front, 0w)
+                    _back_buffer.use_single_buffer(int(front))
                     _changes.add(Area(0, 0, screen.width, screen.height))
                 else
                     await Concurrency.sleep(1)
@@ -267,9 +265,9 @@ namespace Displays is
 
             _last = SystemCalls.milliseconds()
             _drawn = Future()
-            _target = _targets[_turns.next]
+            _target = _targets[_back_buffer.number]
 
-            let areas = _turns.take(_changes)
+            let areas = _back_buffer.take(_changes)
 
             for area in areas do
                 _windows.visible(area, (window, part) => _draw_part(window, part))
@@ -283,10 +281,10 @@ namespace Displays is
                 fi
             od
 
-            if _turns.is_double then
-                SystemCalls.show_picture(handle, word(_turns.next), word(areas |> map(a => a.width * a.height) |> sum()))
-                _turns.change()
-                _complete_at = SystemCalls.milliseconds()
+            if _back_buffer.is_double_buffered then
+                SystemCalls.flip_to(handle, word(_back_buffer.number), word(areas |> map(a => a.width * a.height) |> sum()))
+                _back_buffer.flip()
+                _flip_at = SystemCalls.milliseconds()
             fi
 
             drawn.state.complete()
@@ -306,7 +304,7 @@ namespace Displays is
             fi
         si
 
-        // Copies part of a window's picture to an area of the screen.
+        // Copies part of a window's surface to an area of the screen.
         _copy(window: WINDOW, area: Area) is
             if window.zoom == 2 then
                 _copy_doubled(window, area)
@@ -329,7 +327,7 @@ namespace Displays is
             od
         si
 
-        // Does this for a picture whose pixels are two pixels of the screen wide and high.
+        // Does this for a surface whose pixels are two pixels of the screen wide and high.
         _copy_doubled(window: WINDOW, area: Area) is
             for y in area.y..area.y + area.height do
                 let from = window.pixels + word(window.pixel_y(y) * window.line)
@@ -360,9 +358,9 @@ namespace Displays is
         room() -> Future[Ghul.Result[Room, Error]] is
             let scale = scale_for(screen.width)
 
-            let largest = (border: int) => Size(screen.width - border * scale * 2, screen.height - (TITLE + border) * scale)
+            let max_size = (border: int) => Size(screen.width - border * scale * 2, screen.height - (TITLE + border) * scale)
 
-            return Ghul.Result.OK(Room(largest(BORDER), largest(WIDE_BORDER), scale))
+            return Ghul.Result.OK(Room(max_size(BORDER), max_size(WIDE_BORDER), scale))
         si
 
         // Returns the view that a connection opened, or null.
@@ -380,19 +378,19 @@ namespace Displays is
                 return await fail[Opened]("there is a background already")
             elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
                 return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")
-            elif _views.count == MOST_VIEWS then
-                return await fail[Opened]("there are {MOST_VIEWS} views, which is the most there can be")
+            elif _views.count == MAX_VIEWS then
+                return await fail[Opened]("there are {MAX_VIEWS} views, which is the maximum")
             fi
 
             let region = Shared.make(word(size.height) * word(size.width * 4))
 
             if !region? then
-                return await fail[Opened]("there isn't enough memory for the picture")
+                return await fail[Opened]("there isn't enough memory for the surface")
             fi
 
             let view = SHOWN(
                 client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, wanted.is_full_size,
-                if wanted.is_resizable /\ !wanted.is_background then _smallest(wanted, zoom) else null fi, scale)
+                if wanted.is_resizable /\ !wanted.is_background then _min_size(wanted, zoom) else null fi, scale)
 
             client.on_closed = () is _close(view) si
             _views.add(view)
@@ -402,11 +400,11 @@ namespace Displays is
             return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, scale, Messages.SERVICE(region.handle), 0))
         si
 
-        // Returns the smallest size on the screen for a window that the user can resize. It isn't larger than the window.
-        _smallest(wanted: Wanted, zoom: int) -> Size =>
-            Size(max(1, min(wanted.smallest.width, wanted.size.width)) * zoom, max(1, min(wanted.smallest.height, wanted.size.height)) * zoom)
+        // Returns the minimum size on the screen for a window that the user can resize. It isn't larger than the window.
+        _min_size(wanted: Wanted, zoom: int) -> Size =>
+            Size(max(1, min(wanted.min_size.width, wanted.size.width)) * zoom, max(1, min(wanted.min_size.height, wanted.size.height)) * zoom)
 
-        /// Makes a picture of another size for a view, for the "resize" operation. The screen doesn't change until the
+        /// Makes a surface of another size for a view, for the "resize" operation. The screen doesn't change until the
         /// process shows it.
         resize(client: CLIENT, wanted: Resize) -> Future[Ghul.Result[Opened, Error]] is
             let view = _of(client)
@@ -417,7 +415,7 @@ namespace Displays is
 
             let window = view.window, zoom = view.window.zoom, size = wanted.size
 
-            if !window.smallest? then
+            if !window.min_size? then
                 return await fail[Opened]("the window can't be resized")
             elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
                 return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")
@@ -427,7 +425,7 @@ namespace Displays is
 
             if !region? then
                 await keep_size(client, wanted.used)
-                return await fail[Opened]("there isn't enough memory for the picture")
+                return await fail[Opened]("there isn't enough memory for the surface")
             fi
 
             let number = view.prepare(region, Size(size.width * zoom, size.height * zoom), wanted.used)
@@ -436,9 +434,9 @@ namespace Displays is
         si
 
         /// Tells the user that a window keeps its size, for the "keep_size" operation. A process calls this if it can't have
-        /// the memory for the picture that `resize` made.
+        /// the memory for the surface that `resize` made.
         ///
-        /// - used: the number of the picture that the process uses now
+        /// - used: the number of the surface that the process uses now
         keep_size(client: CLIENT, used: int) -> Future[Ghul.Result[int, Error]] is
             if let view = _of(client) then
                 view.keep(used)
@@ -468,7 +466,7 @@ namespace Displays is
             let window = view.window
             let zoom = window.zoom
             let area = what.area
-            let is_new = view.use_picture(what.picture, _windows)
+            let is_new = view.use_surface(what.surface, _windows)
             let whole = Area(0, 0, window.size.width, window.size.height)
             let part = if is_new then whole else overlap(Area(area.x * zoom, area.y * zoom, area.width * zoom, area.height * zoom), whole) fi
             let drawn = _drawn
@@ -565,14 +563,14 @@ namespace Displays is
         si)
 
         sent_mouse.byte(MOUSE.HAS_WHEEL)
-        let page = SystemCalls.take_memory(Memory.PAGE)
+        let page = SystemCalls.map_memory(Memory.PAGE)
 
         // Calls `use_it` with each byte that has arrived from a device.
         take(device: word, use_it: (ubyte) -> void) is
             let count mut = Memory.PAGE
 
             while count == Memory.PAGE do
-                count = SystemCalls.take_bytes(device, page, Memory.PAGE)
+                count = SystemCalls.read_bytes(device, page, Memory.PAGE)
 
                 for i in 0..int(count) do
                     use_it(read[ubyte](page, i))
@@ -580,7 +578,7 @@ namespace Displays is
             od
         si
 
-        Events.on_arrived = () is
+        Events.on_input_ready = () is
             take(Program.handle("keyboard"), value => keyboard.code(value))
             take(Program.handle("mouse"), value => mouse.byte(value))
             display.update()

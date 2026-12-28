@@ -23,7 +23,7 @@
 # - files: the disk and file services. The machine starts twice with the same disk, which is then checked on Linux
 # - starts: programs start others from a file
 # - reserves: the memory of programs is charged to the ones that started them, and can be reserved
-# - intel-screen: how the kernel changes the size of the screen, with a pretend graphics card. This runs on Linux
+# - intel-screen: how the kernel changes the size of the screen, with a simulated graphics card. This runs on Linux
 # - shares: programs share memory, and what happens to it when each one ends
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
@@ -37,9 +37,9 @@
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
 # - image: a program reads the executables in the kernel's image
-# - additions: a program loads others into itself. They share its types, values and exceptions
-# - screen: processes assign the screen to each other and draw on it. A picture of the screen is compared with the right one
-# - shown: the console on the screen. Pictures of the screen are compared with the checksums of ones that were right
+# - modules: a program loads others into itself. They share its types, values and exceptions
+# - screen: processes assign the screen to each other and draw on it. A screenshot is compared with the right one
+# - shown: the console on the screen. Screenshots are compared with the checksums of ones that were right
 # - windows: a program with ghul-gui's widgets in a window
 # - two-windows: moves, covers and closes the windows of a program that has two
 # - large-screen: the same on a screen of 3840 by 2160 pixels, where text, windows and the pointer are larger
@@ -184,7 +184,7 @@ take_apart() (
 )
 export -f take_apart
 
-# draw_quarters [second]: writes the first picture that tests/screen should draw, or the second one, which has the quarters in the opposite
+# draw_quarters [second]: writes what tests/screen should draw first, or the second one, which has the quarters in the opposite
 # order.
 draw_quarters() {
     local row
@@ -198,7 +198,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0 peer= connected= network_card=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services ]]; then
@@ -299,9 +299,9 @@ check() {
                  mapfile -t expected < "$here/tests/resizes/expected" ;;
         pictures) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/pictures"; type="$here/tests/pictures/typed"
                  mapfile -t expected < "$here/tests/pictures/expected" ;;
-        additions) file="$here/tests/kernels/additions"; run="$here/tests/additions/program.ghul"
-                 additions="$(printf "$here/tests/additions/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
-                 mapfile -t expected < "$here/tests/additions/expected" ;;
+        modules) file="$here/tests/kernels/modules"; run="$here/tests/modules/program.ghul"
+                 modules="$(printf "$here/tests/modules/lines/%s.ghul " defines uses throws counts counts-more counts-again)"
+                 mapfile -t expected < "$here/tests/modules/expected" ;;
         system)  file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/system/typed"
                  run="$here/tests/system"
                  mapfile -t expected < "$here/tests/system/expected" ;;
@@ -353,7 +353,7 @@ check() {
         return 1
     fi
 
-    if ! OUT="$out" PROGRAM="$file" RUN="$run" ADDITIONS="$additions" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" SERIAL_PORT="$port_is_used" SCREEN_SIZE="$size" "$here/build.sh" > "$out/build.log" 2>&1; then
+    if ! OUT="$out" PROGRAM="$file" RUN="$run" MODULES="$modules" RTTI="$rtti" SERVICES="$services" DISK="$in_kernel" RESTART_SECONDS="$restart" TIME_LIMIT="$limit" SERIAL_PORT="$port_is_used" SCREEN_SIZE="$size" "$here/build.sh" > "$out/build.log" 2>&1; then
         echo "failed: $name doesn't build:"; grep -E 'error|undefined' "$out/build.log" | sort -u | head -5
         return 1
     fi
@@ -473,7 +473,7 @@ check() {
 
     if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && draw_quarters second > "$out/opposite.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm" &&
         cmp "$out/quarters.ppm" "$out/hidden.ppm" && cmp "$out/opposite.ppm" "$out/second.ppm" && cmp "$out/quarters.ppm" "$out/first.ppm"; }; then
-        echo "failed: $name: the picture isn't what was drawn"
+        echo "failed: $name: the screenshot isn't what was drawn"
         return 1
     fi
 
@@ -488,7 +488,7 @@ check() {
     fi
 
     if [[ -e "$here/tests/$name/pictures" ]] && ! (cd "$out" && sha256sum --check --quiet "$here/tests/$name/pictures"); then
-        echo "failed: $name: a picture has changed. Look at those in $out, and if they are right, put their sums in tests/$name/pictures"
+        echo "failed: $name: a screenshot has changed. Look at those in $out, and if they are right, put their sums in tests/$name/pictures"
         return 1
     fi
 
@@ -508,7 +508,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
@@ -527,7 +527,7 @@ if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"'
 
     if [[ $# == 0 ]]; then
         echo "not run: compiler/test.sh and shell/test.sh, which need the compiler as a program for the system. shell/test.sh"
-        echo "compares pictures of the examples and the console, so run it too if you change what is on the screen"
+        echo "compares screenshots of the examples and the console, so run it too if you change what is on the screen"
     fi
 else
     echo "some tests failed" >&2

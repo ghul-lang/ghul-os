@@ -4,43 +4,43 @@
 namespace Network is
     use default
 
-    /// A computer's place in the network.
+    /// The settings of a network interface.
     ///
     /// - address: its own IPv4 address
-    /// - bits: how many bits at the start of the address are the same for every computer on the local network
+    /// - prefix_length: how many bits at the start of the address are the same for every computer on the local network
     /// - gateway: the router's address, or 0 if there isn't one
-    struct Settings(address: uint, bits: int, gateway: uint) is
-        mask: uint => if bits <= 0 then 0u else 0xFFFF_FFFFu << (32 - bits) fi
+    struct InterfaceSettings(address: uint, prefix_length: int, gateway: uint) is
+        mask: uint => if prefix_length <= 0 then 0u else 0xFFFF_FFFFu << (32 - prefix_length) fi
 
         /// Whether the address is on the local network, so that packets don't go through the router.
         is_local(other: uint) -> bool => (other & mask) == (address & mask)
 
-        /// Whether packets to this address are for every computer on the local network.
-        is_for_all(other: uint) -> bool => other == 0xFFFF_FFFFu \/ (bits < 31 /\ is_local(other) /\ (other | mask) == 0xFFFF_FFFFu)
+        /// Whether this is a broadcast address, so that packets to it are for every computer on the local network.
+        is_broadcast(other: uint) -> bool => other == 0xFFFF_FFFFu \/ (prefix_length < 31 /\ is_local(other) /\ (other | mask) == 0xFFFF_FFFFu)
     si
 
     /// An IPv4 packet that has arrived.
     ///
     /// - from: the address of the computer that sent it
-    /// - to: this computer's address, or one that is for every computer
-    /// - body: what is in it, without the header
-    class PACKET(from: uint, to: uint, body: PART)
+    /// - to: this computer's address, or a broadcast address
+    /// - payload: what is in it, without the header
+    class PACKET(from: uint, to: uint, payload: SLICE)
 
     /// An entry of the ARP cache: the MAC address for an IPv4 address, or the packets that wait until it is known.
     class NEIGHBOR is
         /// The MAC address, or null if it isn't known yet.
-        hardware: LIST[ubyte]? public
+        mac_address: LIST[ubyte]? public
 
-        /// The frames to send when it is known. Each only lacks the MAC address.
-        waiting: LIST[LIST[ubyte]]
+        /// The frames to send when it is known. Each only lacks the receiver's MAC address.
+        pending: LIST[LIST[ubyte]]
 
-        /// How many times this computer has asked for the address since it last had an answer.
-        asked: int public
+        /// How many ARP requests this computer has sent since it last had a reply.
+        tries: int public
 
-        /// When to ask again or, if the address is known, when to forget it.
-        until: word public
+        /// When to send the next ARP request or, if the address is known, when the entry expires.
+        expires_at: word public
 
-        init() is waiting = LIST[LIST[ubyte]]() si
+        init() is pending = LIST[LIST[ubyte]]() si
     si
 
     /// The protocols that run over IPv4 add themselves to this with `add_protocol`.
@@ -48,7 +48,7 @@ namespace Network is
     /// - card: the card to use
     /// - settings: this computer's address
     /// - now: returns the time in milliseconds
-    class NETWORK(card: Card, settings: Settings, now: () -> word) is
+    class NETWORK(card: Card, settings: InterfaceSettings, now: () -> word) is
         // The kinds of frame.
         IPV4: int static => 0x0800
         ARP: int static => 0x0806
@@ -58,20 +58,20 @@ namespace Network is
         HEADER: int static => 20
         ARP_LENGTH: int static => 28
 
-        /// The most bytes that a packet can have after its header.
-        MOST_BODY: int static => 1480
+        /// The maximum number of bytes that a packet can have after its header.
+        MAX_PAYLOAD: int static => 1480
 
-        // How long to wait for an answer, how often to ask, and how long to use an answer for.
-        WAIT: word static => 1_000w
-        MOST_ASKED: int static => 3
-        KEEP: word static => 300_000w
+        // How long to wait for an ARP reply, how many requests to send, and how long an entry of the ARP cache is valid.
+        ARP_TIMEOUT: word static => 1_000w
+        MAX_ARP_TRIES: int static => 3
+        ARP_LIFETIME: word static => 300_000w
 
-        // How many addresses to know, and how many packets can wait for one of them.
-        MOST_NEIGHBORS: int static => 256
-        MOST_WAITING: int static => 8
+        // How many entries the ARP cache can have, and how many packets can wait for one of them.
+        MAX_NEIGHBORS: int static => 256
+        MAX_PENDING: int static => 8
 
-        /// How many frames arrived that were damaged, or not for this computer.
-        ignored: int
+        /// How many frames were dropped, because they were damaged or not for this computer.
+        dropped: int
 
         _neighbors: MAP[uint, NEIGHBOR]
         _protocols: MAP[int, (PACKET) -> void]
@@ -95,37 +95,37 @@ namespace Network is
         ///
         /// - to: the address to send it to
         /// - protocol: the protocol's number
-        /// - body: what comes after the header, up to MOST_BODY bytes
-        send(to: uint, protocol: int, body: LIST[ubyte]) -> bool is
-            if body.count > MOST_BODY then
+        /// - payload: what comes after the header, up to MAX_PAYLOAD bytes
+        send(to: uint, protocol: int, payload: LIST[ubyte]) -> bool is
+            if payload.count > MAX_PAYLOAD then
                 return false
             fi
 
-            let frame = LIST[ubyte](FRAME_HEADER + HEADER + body.count)
+            let frame = LIST[ubyte](FRAME_HEADER + HEADER + payload.count)
 
             // The MAC address of the receiver goes here.
-            frame.add_range(FOR_ALL)
-            frame.add_range(card.address)
-            put_short(frame, IPV4)
+            frame.add_range(BROADCAST)
+            frame.add_range(card.mac_address)
+            put_16(frame, IPV4)
 
             // Version 4, with a header of five words.
-            put_short(frame, 0x4500)
-            put_short(frame, HEADER + body.count)
+            put_16(frame, 0x4500)
+            put_16(frame, HEADER + payload.count)
             _last = (_last + 1) & 0xFFFF
-            put_short(frame, _last)
+            put_16(frame, _last)
 
             // Routers must not split the packet.
-            put_short(frame, 0x4000)
+            put_16(frame, 0x4000)
 
             // It can go through 64 routers.
-            put_short(frame, (64 << 8) | protocol)
-            put_short(frame, 0)
-            put_long(frame, settings.address)
-            put_long(frame, to)
-            set_short(frame, FRAME_HEADER + 10, checksum(add_up(PART(frame, FRAME_HEADER, HEADER), 0L)))
-            frame.add_range(body)
+            put_16(frame, (64 << 8) | protocol)
+            put_16(frame, 0)
+            put_32(frame, settings.address)
+            put_32(frame, to)
+            set_16(frame, FRAME_HEADER + 10, checksum(add_to_sum(SLICE(frame, FRAME_HEADER, HEADER), 0L)))
+            frame.add_range(payload)
 
-            if settings.is_for_all(to) then
+            if settings.is_broadcast(to) then
                 return card.send(frame)
             fi
 
@@ -136,17 +136,17 @@ namespace Network is
 
         /// Returns the sum of the pseudo-header, which the checksums of UDP and TCP start with.
         ///
-        /// - length: how many bytes the packet's body has
-        sum_for(from: uint, to: uint, protocol: int, length: int) -> long static =>
+        /// - length: how many bytes the packet's payload has
+        pseudo_header_sum(from: uint, to: uint, protocol: int, length: int) -> long static =>
             long(from >> 16) + long(from & 0xFFFFu) + long(to >> 16) + long(to & 0xFFFFu) + long(protocol) + long(length)
 
-        // The MAC address that every card accepts.
-        FOR_ALL: LIST[ubyte] static => repeat(0xFF`ub, 6) |> LIST()
+        // The broadcast MAC address, which every card accepts.
+        BROADCAST: LIST[ubyte] static => repeat(0xFF`ub, 6) |> LIST()
 
         // Sends a frame to a computer on the local network, or keeps it until the MAC address is known.
         _send_to(address: uint, frame: LIST[ubyte]) -> bool is
             if !_neighbors.contains_key(address) then
-                if _neighbors.count >= MOST_NEIGHBORS /\ !_make_room() then
+                if _neighbors.count >= MAX_NEIGHBORS /\ !_evict() then
                     return false
                 fi
 
@@ -155,40 +155,40 @@ namespace Network is
 
             let neighbor = _neighbors[address]
 
-            // Ask again for an address that is too old, because the computer could have another card now.
-            if neighbor.hardware? /\ now() >= neighbor.until then
-                neighbor.hardware = null
-                neighbor.asked = 0
+            // Send a request again if the entry has expired, because the computer could have another card now.
+            if neighbor.mac_address? /\ now() >= neighbor.expires_at then
+                neighbor.mac_address = null
+                neighbor.tries = 0
             fi
 
-            if let hardware = neighbor.hardware then
-                return _send_frame(hardware, frame)
+            if let mac_address = neighbor.mac_address then
+                return _send_frame(mac_address, frame)
             fi
 
-            if neighbor.waiting.count >= MOST_WAITING then
+            if neighbor.pending.count >= MAX_PENDING then
                 return false
             fi
 
-            neighbor.waiting.add(frame)
+            neighbor.pending.add(frame)
 
-            if neighbor.asked == 0 then
-                _ask(address, neighbor)
+            if neighbor.tries == 0 then
+                _send_arp_request(address, neighbor)
             fi
 
             return true
         si
 
-        _send_frame(hardware: LIST[ubyte], frame: LIST[ubyte]) -> bool is
+        _send_frame(mac_address: LIST[ubyte], frame: LIST[ubyte]) -> bool is
             for i in 0..6 do
-                frame[i] = hardware[i]
+                frame[i] = mac_address[i]
             od
 
             card.send(frame)
         si
 
-        // Forgets an address that no packet waits for. Returns false if there isn't one.
-        _make_room() -> bool is
-            let unused = _neighbors |> find(n => n.value.waiting.count == 0)
+        // Evicts an entry of the ARP cache that no packet waits for. Returns false if there isn't one.
+        _evict() -> bool is
+            let unused = _neighbors |> find(n => n.value.pending.count == 0)
 
             if let entry = unused then
                 _neighbors.remove(entry.key)
@@ -198,38 +198,38 @@ namespace Network is
             return false
         si
 
-        // Asks every computer on the local network which MAC address belongs to an IPv4 address.
-        _ask(address: uint, neighbor: NEIGHBOR) is
-            neighbor.asked = neighbor.asked + 1
-            neighbor.until = now() + WAIT
-            _send_arp(1, FOR_ALL, repeat(0ub, 6) |> LIST(), address)
+        // Broadcasts an ARP request, which asks every computer on the local network for the MAC address of an IPv4 address.
+        _send_arp_request(address: uint, neighbor: NEIGHBOR) is
+            neighbor.tries = neighbor.tries + 1
+            neighbor.expires_at = now() + ARP_TIMEOUT
+            _send_arp(1, BROADCAST, repeat(0ub, 6) |> LIST(), address)
         si
 
         // Sends an ARP message.
         //
-        // - kind: 1 to ask, or 2 to answer
+        // - kind: 1 for a request, or 2 for a reply
         // - to: the MAC address to send it to
-        // - hardware, address: the MAC and IPv4 addresses of the computer that it is about, or 0 for a MAC address that isn't known
-        _send_arp(kind: int, to: LIST[ubyte], hardware: LIST[ubyte], address: uint) is
+        // - mac_address, address: the MAC and IPv4 addresses of the computer that it is about, or 0 for a MAC address that isn't known
+        _send_arp(kind: int, to: LIST[ubyte], mac_address: LIST[ubyte], address: uint) is
             let frame = LIST[ubyte](FRAME_HEADER + ARP_LENGTH)
 
             frame.add_range(to)
-            frame.add_range(card.address)
-            put_short(frame, ARP)
+            frame.add_range(card.mac_address)
+            put_16(frame, ARP)
 
             // For Ethernet and IPv4, whose addresses have 6 and 4 bytes.
-            put_short(frame, 1)
-            put_short(frame, IPV4)
-            put_short(frame, 0x0604)
-            put_short(frame, kind)
-            frame.add_range(card.address)
-            put_long(frame, settings.address)
-            frame.add_range(hardware)
-            put_long(frame, address)
+            put_16(frame, 1)
+            put_16(frame, IPV4)
+            put_16(frame, 0x0604)
+            put_16(frame, kind)
+            frame.add_range(card.mac_address)
+            put_32(frame, settings.address)
+            frame.add_range(mac_address)
+            put_32(frame, address)
             card.send(frame)
         si
 
-        /// Asks again for the addresses that didn't answer in time, or gives up and drops the packets for them. Returns whether
+        /// Sends the ARP requests that had no reply in time again, or gives up and drops the packets for them. Returns whether
         /// packets are still waiting. Call this about once a second while there are any.
         tick() -> bool is
             let time = now()
@@ -238,9 +238,9 @@ namespace Network is
             for entry in _neighbors do
                 let neighbor = entry.value
 
-                if neighbor.waiting.count > 0 /\ time >= neighbor.until then
-                    if neighbor.asked < MOST_ASKED then
-                        _ask(entry.key, neighbor)
+                if neighbor.pending.count > 0 /\ time >= neighbor.expires_at then
+                    if neighbor.tries < MAX_ARP_TRIES then
+                        _send_arp_request(entry.key, neighbor)
                     else
                         lost.add(entry.key)
                     fi
@@ -255,95 +255,95 @@ namespace Network is
         si
 
         /// Whether any packets are waiting for a MAC address.
-        is_waiting: bool => _neighbors |> any(n => n.value.waiting.count > 0)
+        is_waiting: bool => _neighbors |> any(n => n.value.pending.count > 0)
 
         /// Handles a frame that has arrived. The card calls this.
         arrived(frame: LIST[ubyte]) is
             let is_used =
                 if frame.count < FRAME_HEADER then false
                 else
-                    let body = PART(frame, FRAME_HEADER, frame.count - FRAME_HEADER)
+                    let payload = SLICE(frame, FRAME_HEADER, frame.count - FRAME_HEADER)
 
-                    case whole(frame).short(12)
-                    when IPV4 then _packet_arrived(body)
-                    when ARP then _arp_arrived(body)
+                    case slice_of(frame).get_16(12)
+                    when IPV4 then _packet_arrived(payload)
+                    when ARP then _arp_arrived(payload)
                     else false
                     esac
                 fi
 
             if !is_used then
-                ignored = ignored + 1
+                dropped = dropped + 1
             fi
         si
 
         // Handles an IPv4 packet. Returns false if it is damaged, or nothing here uses it.
-        _packet_arrived(packet: PART) -> bool is
+        _packet_arrived(packet: SLICE) -> bool is
             if packet.count < HEADER \/ packet.byte(0) >> 4 != 4 then
                 return false
             fi
 
             let header = (packet.byte(0) & 15) * 4
-            let length = packet.short(2)
+            let length = packet.get_16(2)
 
             // A short frame has zeros after the packet, so the frame can be longer.
-            if header < HEADER \/ length < header \/ length > packet.count \/ checksum(add_up(packet.part(0, header), 0L)) != 0 then
+            if header < HEADER \/ length < header \/ length > packet.count \/ checksum(add_to_sum(packet.slice(0, header), 0L)) != 0 then
                 return false
             fi
 
             // Ignore a fragment: one that says that more follow, or doesn't start at 0.
-            if packet.short(6) & 0x3FFF != 0 then
+            if packet.get_16(6) & 0x3FFF != 0 then
                 return false
             fi
 
-            let to = packet.long(16)
+            let to = packet.get_32(16)
             let protocol = packet.byte(9)
 
-            if (to != settings.address /\ !settings.is_for_all(to)) \/ !_protocols.contains_key(protocol) then
+            if (to != settings.address /\ !settings.is_broadcast(to)) \/ !_protocols.contains_key(protocol) then
                 return false
             fi
 
-            _protocols[protocol](PACKET(packet.long(12), to, packet.part(header, length - header)))
+            _protocols[protocol](PACKET(packet.get_32(12), to, packet.slice(header, length - header)))
 
             return true
         si
 
         // Handles an ARP message. Returns false if it is damaged or not for this computer.
-        _arp_arrived(message: PART) -> bool is
-            if message.count < ARP_LENGTH \/ message.short(0) != 1 \/ message.short(2) != IPV4 \/ message.short(4) != 0x0604 then
+        _arp_arrived(message: SLICE) -> bool is
+            if message.count < ARP_LENGTH \/ message.get_16(0) != 1 \/ message.get_16(2) != IPV4 \/ message.get_16(4) != 0x0604 then
                 return false
             fi
 
-            let kind = message.short(6)
-            let hardware = message.part(8, 6).to_list()
-            let from = message.long(14)
+            let kind = message.get_16(6)
+            let mac_address = message.slice(8, 6).to_list()
+            let from = message.get_32(14)
 
-            if message.long(24) != settings.address \/ (kind != 1 /\ kind != 2) then
+            if message.get_32(24) != settings.address \/ (kind != 1 /\ kind != 2) then
                 return false
             fi
 
-            // Only keep an address that this computer asked for. Otherwise anyone could fill the list.
-            if _neighbors.contains_key(from) /\ hardware[0] & 1ub == 0ub then
-                _know(_neighbors[from], hardware)
+            // Only keep an address that this computer sent a request for. Otherwise anyone could fill the ARP cache.
+            if _neighbors.contains_key(from) /\ mac_address[0] & 1ub == 0ub then
+                _resolve(_neighbors[from], mac_address)
             fi
 
             if kind == 1 then
-                _send_arp(2, hardware, hardware, from)
+                _send_arp(2, mac_address, mac_address, from)
             fi
 
             return true
         si
 
-        // Keeps a MAC address, and sends the packets that waited for it.
-        _know(neighbor: NEIGHBOR, hardware: LIST[ubyte]) is
-            neighbor.hardware = hardware
-            neighbor.asked = 0
-            neighbor.until = now() + KEEP
+        // Stores a MAC address in the ARP cache, and sends the packets that waited for it.
+        _resolve(neighbor: NEIGHBOR, mac_address: LIST[ubyte]) is
+            neighbor.mac_address = mac_address
+            neighbor.tries = 0
+            neighbor.expires_at = now() + ARP_LIFETIME
 
-            for frame in neighbor.waiting do
-                _send_frame(hardware, frame)
+            for frame in neighbor.pending do
+                _send_frame(mac_address, frame)
             od
 
-            neighbor.waiting.clear()
+            neighbor.pending.clear()
         si
     si
 si
