@@ -50,14 +50,14 @@ namespace Analysers is
         is_session: bool => !directory?
     si
 
-    /// Answers the requests of clients. A request is a line of JSON. Besides the compiler's own `complete`, `hover`, `signature` and
-    /// `compile`, it can be one of these:
+    /// Answers the requests of clients. A request is a line of JSON. Besides the compiler's own `complete`, `hover`, `signature`,
+    /// `references`, `symbols` and `compile`, it can be one of these:
     ///
     /// - edit: gives the text of some files, as the compiler's `edit` does. The files are then open: their text counts, and not what is
     ///   on the disk, until the client has gone
     /// - changed: says that the file at `path` has changed on the disk
-    /// - source: asks for the text of the file at `path` that counts. The reply has it as `text`, unless there isn't a file. `is_unsaved`
-    ///   is whether an editor has it open with changes that aren't saved
+    /// - source: asks for the text of the file at `path` that counts. The reply has it as `text`, unless there isn't a file. `is_open`
+    ///   is whether an editor has it open, and `is_unsaved` whether that has changes that aren't saved
     /// - news: waits until another client changes something in the project, and returns the compiler's report about that. Send this on a
     ///   connection of its own
     ///
@@ -163,8 +163,9 @@ namespace Analysers is
             return case kind
             when "edit" then await _edit(client, value)
             when "compile" then await _ask(client, null, Json.write(value), "diagnostics")
+            when "symbols" then await _symbols(client, value)
             when "complete" then await _ask_at(client, path, value, "completion")
-            when "hover", "signature" then await _ask_at(client, path, value, kind)
+            when "hover", "signature", "references" then await _ask_at(client, path, value, kind)
             when "changed" then if path? then await _changed(client, path) else ERROR fi
             when "source" then if path? then await _source(client, path) else ERROR fi
             when "news" then await _news(client)
@@ -513,6 +514,37 @@ namespace Analysers is
             return await _ask(client, path, Json.write(value), kind)
         si
 
+        // Asks for the symbols of all the files, those of the libraries too.
+        _symbols(client: CLIENT, value: Value) -> Future[string] is
+            // The compiler takes an empty path for all the files.
+            Json.set(value, "path", Json.of(""))
+
+            return await _ask(client, null, Json.write(value), "symbols")
+        si
+
+        // Returns a reply with the paths that a client uses. The compiler's name for a file of a library stays as it is.
+        //
+        // - items: the name of the list in the reply
+        // - name: the name of the path in each item
+        _renamed(client: CLIENT, reply: string, items: string, name: string) -> string is
+            let value = ANALYSIS_MESSAGES.parse(reply)
+            let project = client.project
+
+            if client.is_session \/ !value? \/ !project? then
+                return reply
+            fi
+
+            for item in ANALYSIS_MESSAGES.items(value, items) do
+                let path = ANALYSIS_MESSAGES.text(item, name) ?? ""
+
+                if project.texts.contains_key(path) then
+                    Json.set(item, name, Json.of(name_for(client, path)))
+                fi
+            od
+
+            return Json.write(value)
+        si
+
         // Asks about the client's project.
         //
         // - path: the file that the request is about, or null
@@ -531,7 +563,12 @@ namespace Analysers is
                 return case reply
                 when failed: Result.ERROR[string, string] then _unavailable(failed.error)
                 when ok: Result.OK[string, string] then
-                    if kind =~ "diagnostics" then _report(client, project, ok.value) else ok.value fi
+                    case kind
+                    when "diagnostics" then _report(client, project, ok.value)
+                    when "references" then _renamed(client, ok.value, "locations", "file")
+                    when "symbols" then _renamed(client, ok.value, "files", "path")
+                    else ok.value
+                    esac
                 esac
             finally
                 project.turn.release()
@@ -633,6 +670,7 @@ namespace Analysers is
                 Json.set(result, "text", Json.of(text))
             fi
 
+            Json.set(result, "is_open", Json.of(opener?))
             Json.set(result, "is_unsaved", Json.of(opener? /\ (text ?? "") !~ (on_disk ?? "")))
 
             return Json.write(result)

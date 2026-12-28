@@ -68,7 +68,11 @@ class FAKE: Worker is
         if !is_running then
             return null
         elif kind !~ "diagnostics" then
-            return "{{\"kind\":\"{kind}\"}}"
+            return case kind
+                when "symbols" then "{{\"kind\":\"symbols\",\"files\":[{["library.ghul"] ++ files.keys |> map(p => "{{\"path\":\"{p}\"}}") |> join(",")}]}}"
+                when "references" then "{{\"kind\":\"references\",\"locations\":[{files.keys |> map(p => "{{\"file\":\"{p}\"}}") |> join(",")}]}}"
+                else "{{\"kind\":\"{kind}\"}}"
+                esac
         fi
 
         let value = ANALYSIS_MESSAGES.parse(request)!
@@ -338,10 +342,14 @@ open_files() is
     check("it then waits for more", !waiting.is_completed)
 
     s.agent(3w, "p")
-    check("the text of an open file is the editor's", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_unsaved\":true}}")
+    check("the text of an open file is the editor's", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_open\":true,\"is_unsaved\":true}}")
     s.disk.files["p/one.ghul"] = "uses z"
-    check("a file that is saved says so", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_unsaved\":false}}")
-    check("there can be no file", s.ask(3w, at("source", "/none.ghul")) =~ "{{\"kind\":\"source\",\"is_unsaved\":false}}")
+    check("a file that is saved says so", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_open\":true,\"is_unsaved\":false}}")
+    check("symbols have the client's paths, and the library's own",
+        s.ask(3w, "{{\"kind\":\"symbols\"}}") =~ "{{\"kind\":\"symbols\",\"files\":[{{\"path\":\"library.ghul\"}},{{\"path\":\"/one.ghul\"}},{{\"path\":\"/sub/two.ghul\"}}]}}")
+    check("so do references",
+        s.ask(3w, at("references", "/one.ghul")) =~ "{{\"kind\":\"references\",\"locations\":[{{\"file\":\"/one.ghul\"}},{{\"file\":\"/sub/two.ghul\"}}]}}")
+    check("there can be no file", s.ask(3w, at("source", "/none.ghul")) =~ "{{\"kind\":\"source\",\"is_open\":false,\"is_unsaved\":false}}")
     s.disk.files["p/new.ghul"] = "declares x"
     s.ask(3w, at("changed", "/new.ghul"))
     check("the editor gets the report about a change on the disk", kind(waiting.result) =~ "diagnostics")
