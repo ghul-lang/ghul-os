@@ -255,7 +255,7 @@ You can scroll the list with the mouse wheel or the arrow keys, and resize the w
 
 ### sending requests to an HTTP service
 
-In QEMU, you can send a request from the prompt to an HTTP service, such as a language model (LLM), and the reply is streamed back. A small program
+In QEMU, you can send a request from the prompt to an HTTP service, such as a language model (LLM), and the proxy streams the reply back. A small program
 on your Linux computer, [the proxy](proxy/README.md), passes the request on to the service.
 
 1. Build the proxy with `proxy/build.sh`, and start it with `out/proxy/ghul-os-proxy`.
