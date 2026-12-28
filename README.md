@@ -197,7 +197,7 @@ run("examples/monitor")
 run("examples/logo")
 ```
 
-The monitor shows how busy each processor is, and how much memory is in use.
+The monitor shows how busy each processor is, the total for all of them, and how much memory is in use.
 
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
