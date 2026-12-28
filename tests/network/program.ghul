@@ -71,6 +71,23 @@ exchange(socket: Sockets.UDP_SOCKET, port: int, count: int) -> Future[(again: in
     return (again = again, wrong = wrong)
 si
 
+/// Sends a number, and waits for the answer. The other computer answers in order, so it has answered everything before that too.
+catch_up(socket: Sockets.UDP_SOCKET, port: int, number: int) -> Future is
+    let message = bytes("caught up {number}")
+
+    for i in 0..5 do
+        (await socket.send(PEER, port, message))!
+
+        while let answer = (await socket.receive(5_000))! do
+            if answer.bytes =~ message then
+                return
+            fi
+        od
+    od
+
+    throw Ghul.Exception("too many messages are lost")
+si
+
 /// Describes a result that should be an error.
 why[T](result: Ghul.Result[T, Connections.Error]) -> string =>
     case result
@@ -96,23 +113,32 @@ fill(network: Sockets.REMOTE, name: string, port: int) -> Future is
 
     let message = repeat(1ub, 1400) |> LIST()
 
-    // With an Intel card, QEMU's own network can take half a second to pass on the first answer to a port. The answers to
-    // everything sent before that then arrive at once, which is more than the card has room for.
-    for socket in full do
-        (await socket.send(PEER, port, message))!
-    od
+    // Send one message to each port first. With an Intel card, QEMU's own network can take half a second to pass on the first
+    // answer to a port. The answers to everything sent before that then arrive at once, which is more than the card has room for.
+    for from in [i * IN_FLIGHT for i in 0..full.count / IN_FLIGHT] do
+        for i in from..from + IN_FLIGHT do
+            (await full[i].send(PEER, port, message))!
+        od
 
-    for socket in full do
-        await socket.receive(2_000)
-    od
-
-    for i in 0..64 do
-        for socket in full do
-            (await socket.send(PEER, port, message))!
+        for i in from..from + IN_FLIGHT do
+            await full[i].receive(2_000)
         od
     od
 
     let socket = (await network.open_udp(0))!
+    let sent mut = 0
+
+    for i in 0..64 do
+        for full_socket in full do
+            (await full_socket.send(PEER, port, message))!
+            sent = sent + 1
+
+            if sent % IN_FLIGHT == 0 then
+                await catch_up(socket, port, sent)
+            fi
+        od
+    od
+
     let (again, wrong) = await exchange(socket, port, 20)
 
     write_line("{name}: while the other ports are full: {if again < 5 then "few" else "{again}" fi} lost, {wrong} wrong")
@@ -132,6 +158,10 @@ fill(network: Sockets.REMOTE, name: string, port: int) -> Future is
         other.close()
     od
 si
+
+/// How many messages to send at most before waiting for the answers. The other computer can send ten frames for each. Linux only
+/// has room for about 90 on their way to QEMU, and drops the rest if QEMU falls behind.
+IN_FLIGHT: int => 6
 
 PEER: uint => Network.parse_address("10.0.2.2")!
 
