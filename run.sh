@@ -26,6 +26,9 @@
 #   NO_LINK=1         add another NIC like it before it, which doesn't have a link. This needs NETWORK_CARD=igb and TYPE
 #   USB=<devices>     add a USB controller and these of QEMU's devices, such as "usb-kbd usb-mouse"
 #   USB_OPTIONS=<...> more options for the controller, such as p3=0 to leave out the ports for the fastest devices
+#   TABLET=1          add a USB controller with a tablet, which gives the system the place of the host's pointer. QEMU then doesn't
+#                     have to grab the mouse. This is the default with SCREEN, unless USB is set. TABLET=0 leaves it out.
+#                     The system needs the service `usb` for it, and uses the PS/2 mouse without that
 #   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
 #                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. The
@@ -35,7 +38,8 @@
 #                       !command, to give QEMU's monitor a command, such as !quit to turn the machine off at once
 #                       @ and a space, then keys to press, with their names in QEMU's sendkey command, such as
 #                       `@ a shift-b ctrl-c`. move:30:-5 there moves the mouse to the right and up. button:1 holds its
-#                       left button, button:2 the middle one, button:4 the right one, and button:0 none
+#                       left button, button:2 the right one, button:4 the middle one, and button:0 none.
+#                       With TABLET=1, place:0:32767 puts the pointer at a place. 32767 is the right or the bottom
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${OUT:-$here/out}"
@@ -59,6 +63,12 @@ screen=()
 [[ -n "${DISK2:-}" ]] && disk+=(-drive "if=none,id=disk2,format=raw,aio=$way,file=$DISK2" -device virtio-blk-pci,drive=disk2,disable-legacy=on)
 
 display=(-display "${SCREEN:-none}")
+# QEMU doesn't grab the keyboard for a click when there is a tablet, so Alt-F4 is for the window that QEMU is in. With X11, grab the
+# keyboard while the pointer is over the window. With Wayland, GNOME asks about each grab, again and again. So QEMU only ignores
+# requests to close its window there, and Ctrl-Alt-G grabs the keyboard.
+if [[ "${SCREEN:-}" == gtk ]]; then
+    [[ -n "${WAYLAND_DISPLAY:-}" && "${GDK_BACKEND:-}" != x11 ]] && display=(-display gtk,window-close=off) || display=(-display gtk,grab-on-hover=on)
+fi
 if [[ "${SCREEN:-}" == spice ]]; then
     qemu-system-x86_64 -display help | grep -x spice-app > /dev/null || { echo "run: QEMU can't use SPICE. On Debian or Ubuntu, install qemu-system-modules-spice" >&2; exit 1; }
     display=(-display none -spice "port=${SPICE_PORT:-5930},addr=127.0.0.1,disable-ticketing=on")
@@ -99,6 +109,19 @@ if [[ -n "${STICK:-}" ]]; then
     # With io_uring, QEMU 10.2.1 never answers a request to a USB stick.
     disk+=(-drive "if=none,id=stick,format=raw,aio=threads,file=$STICK")
     [[ "${USB:-}" == *drive=stick* ]] || USB="${USB:-} usb-storage,drive=stick,id=stick"
+fi
+tablet="${TABLET:-}"
+[[ -z "$tablet" && -z "${USB:-}" && -n "${SCREEN:-}" && "$SCREEN" != none ]] && tablet=1
+if [[ "$tablet" == 1 ]]; then
+    disk+=(-device qemu-xhci,id=pointing,msix=off,msi=on -device usb-tablet,bus=pointing.0)
+
+    if [[ -n "${TYPE:-}" ]]; then
+        # The monitor can only move a mouse. QEMU's other protocol, QMP, can also place a tablet's pointer.
+        rm -f "$out"/qmp.{in,out}; mkfifo "$out"/qmp.{in,out}
+        exec 9<> "$out/qmp.in"
+        disk+=(-chardev "pipe,id=qmp,path=$out/qmp" -mon chardev=qmp,mode=control)
+        echo '{"execute": "qmp_capabilities"}' > "$out/qmp.in"
+    fi
 fi
 if [[ -n "${USB:-}" ]]; then
     kind+=,i8042=off
@@ -173,6 +196,10 @@ press() {
             move:*)   key="${key#*:}"; echo "mouse_move ${key%:*} ${key#*:}" ;;
             button:*) echo "mouse_button ${key#*:}" ;;
             wheel:*)  echo "mouse_move 0 0 ${key#*:}" ;;
+            place:*)  key="${key#*:}"
+                      printf '{"execute": "input-send-event", "arguments": {"events": [%s, %s]}}\n' \
+                          "{\"type\": \"abs\", \"data\": {\"axis\": \"x\", \"value\": ${key%:*}}}" \
+                          "{\"type\": \"abs\", \"data\": {\"axis\": \"y\", \"value\": ${key#*:}}}" > "$out/qmp.in" ;;
             *)        echo "sendkey $key 20" ;;
         esac > "$out/monitor.in"
         sleep 0.1

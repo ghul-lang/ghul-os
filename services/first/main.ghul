@@ -3,7 +3,8 @@
 // the disk, and starts the process that this names. When that process exits, this one exits too, and the machine stops.
 // If the kernel's image has a disk in it, the system uses that one and leaves the machine's own disks alone. Otherwise,
 // it uses the first virtio disk. If there is a second one, or a USB stick with the file ghul-os.files, the files on that are
-// in the directory `saved`.
+// in the directory `saved`. The network's settings are in the file `network` on the disk, or ghul-os.network on a USB stick
+// if the disk is in the kernel's image.
 use default
 use Collections.Iterable
 use Concurrency.Future
@@ -20,10 +21,10 @@ DISK: word => 0x1042_1AF4w
 // The vendor and device numbers of the network cards that the service has drivers for: virtio, Intel 82576 and Intel I211.
 NETWORK_CARDS: word[] => [0x1041_1AF4w, 0x10C9_8086w, 0x1539_8086w]
 
-// The file on the disk that says what the network service's arguments are, and what they are without it. Those are for the network
-// that QEMU makes, with the proxy on the computer that QEMU runs on.
+// The file on the disk that has the network's settings, and what they are without it. Those are for the network that QEMU makes,
+// with the proxy on the computer that QEMU runs on.
 NETWORK_FILE: string => "network"
-NETWORK_IN_QEMU: string => "10.0.2.15/24 10.0.2.2 10.0.2.2:4680"
+NETWORK_IN_QEMU: string => "address 10.0.2.15/24\ngateway 10.0.2.2\nproxy 10.0.2.2:4680"
 
 // The class of a USB controller that follows the xHCI standard.
 USB: word => 0x0C_0330w
@@ -73,35 +74,59 @@ start_service(image: Processes.IMAGE, name: string, memory: word, services: Iter
     (own, others)
 si
 
-/// Starts the network service if there is a NIC that it can use. The service gets all of them, and uses the first that has a
-/// link. Returns the handle for the proxy, or null.
-start_network(image: Processes.IMAGE, files: FileSystems.Directory) -> Future[SERVICE?] is
-    let file = image.file("network")
-    let cards = devices() |> filter(d => NETWORK_CARDS |> any(k => k == SystemCalls.read_device(d, 0w))) |> LIST()
+/// Returns the text of the file with the network's settings on a USB stick, or why there isn't one.
+settings_on_stick(controllers: LIST[(own: SERVICE, others: SERVICE)]) -> Future[Result[string, string]] is
+    for controller in controllers do
+        case await StickSettings.read(controller.own)
+        when ok: Result.OK[StickSettings.FileText, Connections.Error] then
+            if ok.value.is_found then
+                return Result.OK(ok.value.text)
+            fi
+        when failed: Result.ERROR[StickSettings.FileText, Connections.Error] then
+            return Result.ERROR("{StickSettings.NAME} can't be read: {Connections.why(failed.error)}")
+        esac
+    od
 
-    if !file? \/ cards.count == 0 then
-        return null
-    fi
+    return Result.ERROR("a USB stick with {StickSettings.NAME} isn't plugged in")
+si
 
-    let settings = case await FileSystems.read_all(files, NETWORK_FILE, 0x1000)
+/// Returns the text of the file with the network's settings on the disk, or the settings for QEMU's network if there isn't one.
+settings_on_disk(files: FileSystems.Directory) -> Future[string] is
+    return case await FileSystems.read_all(files, NETWORK_FILE, 0x1000)
     when ok: Result.OK[LIST[ubyte], Connections.Error] then Text.Encoding.utf8.get_string(ok.value |> ARRAY())
     when failed: Result.ERROR[LIST[ubyte], Connections.Error] then NETWORK_IN_QEMU
     esac
+si
+
+/// Starts the network service. It gets all the NICs that it can use, and uses the first that has a link. Returns the handle for
+/// the proxy, or why the service wasn't started.
+start_network(file: Processes.FILE, text: string) -> Result[SERVICE, string] is
+    let cards = devices() |> filter(d => NETWORK_CARDS |> any(k => k == SystemCalls.read_device(d, 0w))) |> LIST()
+
+    if cards.count == 0 then
+        return Result.ERROR("the computer doesn't have a network card that this can use")
+    fi
+
+    let settings = Network.parse_settings(text)
+
+    if let failed: Result.ERROR[Network.Settings, string] = settings then
+        return Result.ERROR("its settings are wrong: {failed.error}")
+    fi
 
     let port = PORT.open()
     let proxy = PORT.open()
     let service = proxy.service(FOR_OTHERS)
 
     let started = Processes.start(
-        file, settings.split(['\n'])[0].split([' ']) |> filter(w => w.length > 0), Processes.LIMITS(NETWORK_MEMORY, 0w),
+        file, settings!.arguments, Processes.LIMITS(NETWORK_MEMORY, 0w),
         LIST[(name: string, service: SERVICE)](), [(name = "port", port = port), (name = "proxy", port = proxy)], cards |> index() |> map((i, c) => (name = "device{i}", handle = c))
     )
 
     if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = started then
-        throw Ghul.Exception("the network service wasn't started: {failed.error.why}")
+        return Result.ERROR("the network service wasn't started: {failed.error.why}")
     fi
 
-    return service
+    Result.OK(service)
 si
 
 /// Starts the disk service for the disk in the kernel's image, and returns the handle that this process has for it.
@@ -294,8 +319,19 @@ entry() -> Future is
 
         for_others.add((name = "files", service = files))
 
-        if let proxy = await start_network(image, directory) then
-            for_others.add((name = "proxy", service = proxy))
+        if let file = image.file("network") then
+            let settings = if image.file(DISK_IN_IMAGE)? then await settings_on_stick(controllers) else Result.OK[string, string](await settings_on_disk(directory)) fi
+
+            let started = case settings
+            when text: Result.OK[string, string] then start_network(file, text.value)
+            when failed: Result.ERROR[string, string] then Result.ERROR[SERVICE, string](failed.error)
+            esac
+
+            case started
+            when ok: Result.OK[SERVICE, string] then for_others.add((name = "proxy", service = ok.value))
+            when failed: Result.ERROR[SERVICE, string] then
+                (await terminal.write(Terminals.Line("first: programs can't use the network, because {failed.error}", Terminals.Style.PLAIN, null)))!
+            esac
         fi
 
         how = await start_from_disk(directory, for_others)

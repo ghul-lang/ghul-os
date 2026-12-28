@@ -14,5 +14,5 @@ until [[ -s "$1/port" ]]; do
     kill -0 $! 2> /dev/null || exit 1
     sleep 0.1
 done
-echo "10.0.2.15/24 10.0.2.2 10.0.2.2:$(sed -n '1s/^port //p' "$1/port")" > "$1/network.txt"
+printf 'address 10.0.2.15/24\ngateway 10.0.2.2\nproxy 10.0.2.2:%s\n' "$(sed -n '1s/^port //p' "$1/port")" > "$1/network.txt"
 echo $!

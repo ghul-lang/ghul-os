@@ -161,6 +161,10 @@ xHCI standard, if the kernel's image contains the service. It translates what th
 send, and passes those to the display service, which only accepts them from a driver. You can plug a keyboard or mouse in at any time, into
 the computer or into a hub (`services/usb/hub.ghul`).
 
+The driver also supports QEMU's USB tablet, which sends the position of the pointer instead of how far it moved. The pointer of the system
+then follows the host's pointer, and QEMU doesn't have to grab the mouse. The driver recognizes the tablet by its vendor and product
+IDs, and passes the position to the display service.
+
 The same service drives USB sticks (`services/usb/stick.ghul`). It looks for the file `ghul-os.files` in the top directory of a stick's FAT32 file system
 (`services/usb/fat.ghul`), and provides the blocks of that file to the file system as a disk. It doesn't write to any other blocks, so it can't
 damage the other files on the stick, and it doesn't change the FAT32 file system itself. After you unplug the stick, the file system
@@ -193,9 +197,19 @@ machines provide, or an Intel 82576 or I211. The I211 has been tested on one PC.
 the machine has any of those NICs, and the kernel's image has the service, the first process starts it. The service uses the first NIC that
 has a link.
 
-The file `network` on the disk has the computer's IPv4 address and prefix length, the gateway, and the proxy's address and port, such as
-`10.0.2.15/24 10.0.2.2 10.0.2.2:4680`. The first process also uses those addresses if the file isn't there, because they are the ones for
-QEMU's user-mode network.
+The file `network` on the disk has the computer's IPv4 address and prefix length, the gateway, and the proxy's address and port:
+
+```
+address 10.0.2.15/24
+gateway 10.0.2.2
+proxy 10.0.2.2:4680
+```
+
+The first process also uses those addresses if the file isn't there, because they are the ones for QEMU's user-mode network.
+
+If the disk is in the kernel's image, as it is on a real PC, the first process gets the settings from the file `ghul-os.network` in the top
+folder of a USB stick instead. The USB service reads the file when it finds the stick, and the first process asks each USB service for it. If a
+stick doesn't have the file, or the settings are wrong, the first process writes the reason to the console and doesn't start the network service.
 
 A process that has a handle for the service can open UDP sockets, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its sockets.
@@ -285,6 +299,7 @@ have a border, and you can't move or resize it until you restore it.
 
 The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window, in the
 order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
+If you click the console's entry, the display minimizes all windows. If they are all minimized already, it restores the ones that it minimized the last time.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
 
 Each entry has a small picture of its window, which the display makes from the window's surface. It is at most 64 by 40 pixels, or twice that on a screen that is at least 2560 pixels wide. When a process shows
@@ -299,12 +314,13 @@ Except for the small pictures, frames and the dock consist only of filled rectan
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
-text is sharper then. The order form in `examples/order` does that.
+picture is sharper then. All the examples do that, by opening their windows with `WindowFeature.SHARP`.
 
 You can also use these keys:
 
 - Alt-Tab goes to the next window that isn't minimized, or to the console after the last one
 - Ctrl-Alt with a function key goes to one of them: F1 for the console, F2 for the window that was opened first, and so on. If the window is minimized, this restores it
+- Ctrl-Alt-D does the same as a click on the console's entry in the dock
 - Alt-F4 asks the program to close its window, as the button does
 - Alt-F9 minimizes the window
 - Alt-F10 maximizes the window, or restores it

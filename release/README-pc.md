@@ -24,7 +24,7 @@ To start the system:
 
 Then type ghūl at the prompt. `:help` lists the commands, and `version()` shows the version of the system.
 
-To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off. The system doesn't support networking.
+To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off.
 
 The system runs programs on all of the PC's processors. If you want it to use only one, get
 [the source](https://github.com/ghul-lang/ghul-os) and set `SMP=off` for `release/pc.sh`, which builds this archive.
@@ -54,7 +54,8 @@ program isn't in the current directory, `run` and `start` look for it in `saved`
 
 You can move a window by its title bar, and resize most windows by dragging the right or the bottom border. To maximize a
 window or restore it, click the square button in its title bar or press Alt-F10. To minimize it, click the button with
-the line or press Alt-F9. To restore it then, click its name in the dock at the bottom of the screen. Ctrl-+ and Ctrl-- make the text in the
+the line or press Alt-F9. To restore it then, click its name in the dock at the bottom of the screen. To
+minimize all windows, click `Console` in the dock or press Ctrl-Alt-D, and do that again to bring them back. Ctrl-+ and Ctrl-- make the text in the
 console or a terminal window larger or smaller, and Ctrl-0 sets it back. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
 [The repository's README](https://github.com/ghul-lang/ghul-os#at-the-prompt) says more about each of these.
@@ -83,6 +84,35 @@ has room for 64 MB. The system doesn't write to any other part of the stick.
 
 If the folder `saved` isn't there, look at the lines that start with `usb:` above the first prompt. They show whether the system found the stick and
 the file.
+
+## sending requests to an HTTP service
+
+You can send a request from the prompt to an HTTP service, such as a language model (LLM), and the proxy streams the reply back. ghul-os doesn't have TCP, so
+[the proxy](https://github.com/ghul-lang/ghul-os/tree/main/proxy#readme), a program on a Linux computer on your local network, passes the request on to the service.
+
+The PC needs an Intel I211 network card. Wi-Fi doesn't work, and most other cards don't.
+
+1. Build the proxy on the Linux computer. In [its settings file](https://github.com/ghul-lang/ghul-os/tree/main/proxy#settings), set `listen` to that computer's address and port, and `allow` to the address that the PC will have.
+2. Put a text file called `ghul-os.network` in the top folder of the USB stick, with your own addresses in place of these:
+
+   ```
+   address 192.0.2.10/24
+   proxy 192.0.2.2:4680
+   ```
+
+   `address` is the PC's address and prefix length. Choose an address on your local network that other devices don't use, because the system doesn't get one from
+   your router. `proxy` is the Linux computer's address and the port that the proxy listens on. If that computer isn't on the same local network, add a line
+   with your router's address, such as `gateway 192.0.2.1`.
+3. Connect the network cable, and start the PC.
+
+Then try the proxy's own service, `echo`, which slowly sends back what you send:
+
+```ghul
+Proxies.ask("echo", "the proxy sends this back in parts")
+```
+
+If the system can't use the network, the line that starts with `first: programs can't use the network` above the first prompt shows why. The
+packets between the PC and the proxy aren't encrypted, so anyone who can read your local network's traffic can read them.
 
 ## what it has been tried on
 

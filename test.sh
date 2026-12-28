@@ -37,6 +37,8 @@
 # - network-protocols: the ARP, IPv4 and UDP stack on its own, on Linux
 # - requests: the request protocol over a simulated network that loses packets, on Linux
 # - proxy: a process sends requests to the proxy, which runs on this computer
+# - proxy-stick: the same on a machine like a PC, with an Intel 82576 and the network's settings on a USB stick. It also starts without
+#   the settings and with wrong ones
 # - proxy-services: the proxy forwards requests to a simulated HTTP service, on Linux
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
@@ -202,7 +204,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
+    local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services ]]; then
@@ -303,6 +305,9 @@ check() {
         proxy)   file="$here/src"; rtti=1; services="first display console disk files network"; disk="$out/disk.img"; memory=512
                  run="$here/tests/proxy"
                  mapfile -t expected < "$here/tests/proxy/expected" ;;
+        proxy-stick) file="$here/src"; rtti=1; services="first display console disk files usb network"; in_kernel="$out/disk.img"; stick="$out/stick.img"; memory=512
+                 network_card=igb; type="$here/tests/proxy/typed-stick"
+                 mapfile -t expected < <(cat "$here/tests/proxy/expected" "$here/tests/proxy/expected-stick") ;;
         image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
         screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
@@ -354,6 +359,9 @@ check() {
         usb)     file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed-usb"
                  usb="usb-hub,port=1 usb-hub,port=1.3 usb-kbd,port=1.3.2 usb-mouse,port=2"
                  mapfile -t expected < "$here/tests/pc/expected-usb" ;;
+        tablet)  file="$here/src"; rtti=1; services="first display console disk files usb"; disk="$out/disk.img"; memory=512; tablet=1
+                 run="$here/tests/tablet"; type="$here/tests/tablet/typed"
+                 mapfile -t expected < "$here/tests/tablet/expected" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;
         keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; port=1; port_is_used=1
@@ -374,7 +382,7 @@ check() {
     esac
 
     mkdir -p "$out"
-    if [[ -n "$in_kernel" ]] && ! put_system "$out" "$in_kernel" "$([[ "$name" == stick ]] && echo saved || echo system)" > "$out/system.log" 2>&1; then
+    if [[ -n "$in_kernel" ]] && ! put_system "$out" "$in_kernel" "$(case "$name" in stick) echo saved ;; proxy-stick) echo proxy ;; *) echo system ;; esac)" > "$out/system.log" 2>&1; then
         echo "failed: $name:"; tail -5 "$out/system.log"
         return 1
     fi
@@ -390,10 +398,12 @@ check() {
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == system ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
+        elif [[ "$name" == tablet ]]; then
+            "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
         elif [[ "$name" == proxy ]]; then
             peer="$("$here/proxy/start.sh" "$out")" || { echo "failed: $name:"; tail -5 "$out/proxy.log"; return 1; }
             connected=user
-            for file in network "$here/tests/system/start"; do
+            for file in network "$here/tests/proxy/start"; do
                 "$here/files/image.sh" "$disk" put "$(basename "$file")" "$([[ "$file" == network ]] && echo "$out/network.txt" || echo "$file")" || return 1
             done
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
@@ -442,13 +452,32 @@ check() {
         check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, behind a hub: $(cat "$out/check" "$out/behind-hub")"; return 1; }
     fi
 
+    # Start it with a stick that doesn't have the network's settings, and with wrong ones. The time with the right ones is below.
+    if [[ "$name" == proxy-stick ]]; then
+        peer="$("$here/proxy/start.sh" "$out")" || { echo "failed: $name:"; tail -5 "$out/proxy.log"; return 1; }
+        connected=user
+        echo "address 10.0.2.15" > "$out/wrong.txt"
+        {
+            "$here/files/image.sh" "$out/before.img" make 1024
+            for file in none wrong network; do
+                settings=(); [[ "$file" == none ]] || settings=("$out/$file.txt")
+                OUT="$out/tool" "$here/services/usb/test.sh" make "$out/$file-stick.img" "$out/before.img" "${settings[@]}"
+            done
+            cp "$out/network-stick.img" "$stick"
+        } > "$out/stick.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/stick.log"; kill "$peer"; return 1; }
+
+        for file in none wrong; do
+            OUT="$out" STICK="$out/$file-stick.img" NETWORK=user NETWORK_CARD=igb MEMORY=512 TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/$file" 2>&1
+        done
+    fi
+
     if [[ "$name" == network* ]] && ! start_peer "$out" "$([[ "$name" == *-frames ]] && echo frames || echo messages)"; then
         echo "failed: $name:"; tail -5 "$out/peer.log"
         return 1
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
@@ -458,6 +487,8 @@ check() {
 
     # The expected lines are from both times that this test starts the machine.
     [[ "$name" == saved ]] && serial+=$'\n'"$(tr -d '\r' < "$out/turned-off")"
+
+    [[ "$name" == proxy-stick ]] && serial+=$'\n'"$(cat "$out/none" "$out/wrong" | tr -d '\r')"
 
     if [[ "$name" == stick ]]; then
         serial+=$'\n'"$(cat "$out/turned-off" "$out/behind-hub" | tr -d '\r')"
@@ -534,7 +565,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb tablet keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

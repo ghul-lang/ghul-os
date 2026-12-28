@@ -17,7 +17,7 @@ trap 'rm -rf "${work:?}"' EXIT
 export BUILT="${BUILT:-$root/out/compiler}"
 
 if [[ -z "${KERNEL:-}" ]]; then
-    OUT="$work/kernel" SERVICES="first display console disk files" PROGRAM="$root/src" RTTI=1 "$root/build.sh"
+    OUT="$work/kernel" SERVICES="first display console disk files usb" PROGRAM="$root/src" RTTI=1 "$root/build.sh"
     KERNEL="$work/kernel/esp/EFI/BOOT/BOOTX64.EFI"
 fi
 

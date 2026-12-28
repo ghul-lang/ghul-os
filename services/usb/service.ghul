@@ -4,9 +4,10 @@ namespace Usb is
     use default
     use Concurrency.Future
 
-    // The protocols of a keyboard and a mouse.
+    // The protocols of a keyboard and a mouse, and the one that QEMU's tablet has.
     IS_KEYBOARD: int => 1
     IS_MOUSE: int => 2
+    IS_TABLET: int => 0
 
     /// What is plugged in to some ports.
     ///
@@ -221,10 +222,18 @@ namespace Usb is
                     if let moved = mouse_bytes(bytes) then
                         input.mouse(moved)
                     fi
+                elif endpoint.protocol == IS_TABLET then
+                    if let placed = tablet_state(bytes) then
+                        input.tablet(placed)
+                    fi
                 fi
             si)
 
-            let what = endpoints |> map(s => if s.protocol == IS_KEYBOARD then "a keyboard" elif s.protocol == IS_MOUSE then "a mouse" else "something else" fi) |> join(" and ")
+            if endpoints |> any(s => s.protocol == IS_TABLET) then
+                storage.is_virtual = true
+            fi
+
+            let what = endpoints |> map(s => if s.protocol == IS_KEYBOARD then "a keyboard" elif s.protocol == IS_MOUSE then "a mouse" elif s.protocol == IS_TABLET then "a tablet" else "something else" fi) |> join(" and ")
 
             write_line("usb: {name}: {device.name} is {what}")
         si
@@ -258,7 +267,10 @@ namespace Usb is
             let bus: BUS? mut = null
             let storage = STORAGE()
 
-            Concurrency.detach(Disks.serve(Program.port("port"), client => storage.disk(client)))
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[int, StickSettings.FileText]("network-settings", (_, _) => storage.network_settings())
+            Concurrency.detach(Disks.serve(Program.port("port"), client => storage.disk(client), operations))
 
             let controller = CONTROLLER(Program.handle("device"), port is
                 if let known = bus then

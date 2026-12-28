@@ -10,6 +10,13 @@ sudo apt-get install ovmf qemu-system-gui qemu-system-x86
 Then run `./start.sh`, and type ghūl at the prompt, in the window or in the terminal. `:help` lists the commands, and `exit()` shuts the system
 down. The comments at the top of `start.sh` list its options.
 
+While your pointer is over the window, the system's pointer follows it. If your desktop uses X11, keys such as Alt-F4 and Alt-Tab are then for the
+system too.
+
+If your desktop uses Wayland, press Ctrl-Alt-G to use those keys in the system, and press it again to use them on your desktop. The first time,
+GNOME asks whether to allow that. The close button of QEMU's window doesn't work with Wayland, so that Alt-F4 can't stop the system. To shut
+the system down, type `exit()`, or choose Quit in QEMU's Machine menu.
+
 The virtual machine has 3 GB of memory. To give it more, start it with `MEMORY=4096 ./start.sh`.
 
 The firmware clears the terminal when the system starts. If there were messages before that, `start.sh` shows them again when the system stops.
@@ -41,7 +48,8 @@ program isn't in the current directory, `run` and `start` look for it in `saved`
 
 You can move a window by its title bar, and resize most windows by dragging the right or the bottom border. To maximize a
 window or restore it, click the square button in its title bar or press Alt-F10. To minimize it, click the button with
-the line or press Alt-F9. To restore it then, click its name in the dock at the bottom of the screen. Ctrl-+ and Ctrl-- make the text in the
+the line or press Alt-F9. To restore it then, click its name in the dock at the bottom of the screen. To
+minimize all windows, click `Console` in the dock or press Ctrl-Alt-D, and do that again to bring them back. Ctrl-+ and Ctrl-- make the text in the
 console or a terminal window larger or smaller, and Ctrl-0 sets it back. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
 [The repository's README](https://github.com/ghul-lang/ghul-os#at-the-prompt) says more about each of these.
@@ -65,7 +73,7 @@ ssh -fN -L 5930:localhost:5930 user@host
 remote-viewer spice://localhost:5930
 ```
 
-Click in the viewer to use the mouse in the system, and press Shift-F12 to release it.
+While your pointer is over the viewer, the system's pointer follows it.
 
 QEMU only accepts connections from the computer that it runs on, so you need the tunnel. It doesn't ask for a password, so anyone else who
 is logged in to that computer can connect too. To use another port, set `SPICE_PORT`.

@@ -283,7 +283,49 @@ random_changes() is
     check("some changes don't matter", b.had.count > 0 /\ b.had.count < 90_000)
 si
 
+/// Reading settings files.
+settings_files() is
+    let whole = "# at home\r\n\r\naddress 192.0.2.10/24\r\n  gateway\t192.0.2.1\r\nproxy 192.0.2.2:4680\r\n"
+
+    for text in [whole, "\uFEFF{whole}"] do
+        let read = Network.parse_settings(text)
+
+        check("the settings", read? /\ read!.arguments =~ ["192.0.2.10/24", "192.0.2.1", "192.0.2.2:4680"])
+    od
+
+    let without = Network.parse_settings("proxy 192.0.2.2:1\naddress 192.0.2.10/24")
+
+    check("without a gateway", without? /\ without!.interface.gateway == 0u)
+    check("a proxy elsewhere", Network.parse_settings("address 192.0.2.10/24\ngateway 192.0.2.1\nproxy 198.51.100.7:4680")?)
+
+    for (text, expected) in [
+        ("", "it doesn't have an address"),
+        ("address 192.0.2.10/24", "it doesn't have a proxy"),
+        ("address 192.0.2.10", "line 1 has address 192.0.2.10, and it has to be like 192.0.2.10/24"),
+        ("address 192.0.2.10/31", "line 1 has address 192.0.2.10/31, and it has to be like 192.0.2.10/24"),
+        ("address 192.0.2.300/24", "line 1 has address 192.0.2.300/24, and it has to be like 192.0.2.10/24"),
+        ("\ngateway router", "line 2 has gateway router, and it has to be like 192.0.2.1"),
+        ("proxy 192.0.2.2", "line 1 has proxy 192.0.2.2, and it has to be like 192.0.2.2:4680"),
+        ("proxy 192.0.2.2:65536", "line 1 has proxy 192.0.2.2:65536, and it has to be like 192.0.2.2:4680"),
+        ("proxy 192.0.2.2:99999999999", "line 1 has proxy 192.0.2.2:99999999999, and it has to be like 192.0.2.2:4680"),
+        ("proxy", "line 1 doesn't have a name and a value"),
+        ("dns 192.0.2.1", "line 1 has dns, and the names are address, gateway and proxy"),
+        ("gateway 192.0.2.1\ngateway 192.0.2.1", "line 2 is a second gateway"),
+        ("address 192.0.2.0/24\nproxy 192.0.2.2:1", "192.0.2.0/24 is the address of a whole network, and not of a computer"),
+        ("address 192.0.2.255/24\nproxy 192.0.2.2:1", "192.0.2.255/24 is the address of a whole network, and not of a computer"),
+        ("address 192.0.2.10/24\nproxy 192.0.2.10:1", "the proxy's address isn't another computer's"),
+        ("address 192.0.2.10/24\nproxy 198.51.100.7:1", "the proxy isn't on the local network, so it needs a gateway"),
+        ("address 192.0.2.10/24\ngateway 198.51.100.1\nproxy 198.51.100.7:1", "the gateway isn't another computer on the local network")
+    ] do
+        let read = Network.parse_settings(text)
+        let why = if let failed: Ghul.Result.ERROR[Network.Settings, string] = read then failed.error else "it was read" fi
+
+        check("bad settings: {why}", why =~ expected)
+    od
+si
+
 texts()
+settings_files()
 known_bytes()
 datagrams()
 no_answer()

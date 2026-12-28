@@ -93,7 +93,7 @@ To get to the shell's prompt:
 shell/system.sh out/shell.img tests/shell/notes.txt
 
 # build the kernel with the services it starts
-SERVICES="first display console disk files" PROGRAM=src RTTI=1 ./build.sh
+SERVICES="first display console disk files usb" PROGRAM=src RTTI=1 ./build.sh
 
 # boot it, with 3 GB of memory
 DISK=out/shell.img MEMORY=3072 KEYBOARD=1 KVM=1 ./run.sh
@@ -116,7 +116,7 @@ for `build.sh`.
 To run processes on all of the machine's processors, set `SMP=all` for `build.sh`. This is the default for `release/pc.sh`. With
 `SMP=cores`, the kernel uses one hardware thread of each core. In QEMU, you also need `PROCESSORS=4,cores=2,threads=2` for `run.sh`.
 
-To use a USB keyboard and mouse, add `usb` to `SERVICES`. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
+With `usb` in `SERVICES`, you can use a USB keyboard and mouse. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
 
 To start a real PC from a USB stick, `release/pack.sh` and `release/pc.sh` make an archive with the kernel and a README that says how.
 
@@ -125,10 +125,12 @@ kernel uses that size, or else 1920 by 1080 at 60 Hz. If you then don't see a pi
 seconds. The screen then keeps the firmware's size until the next restart. On other machines, the kernel always uses a size that the firmware has.
 On a PC with that graphics hardware, the kernel uses page flipping, with two framebuffers in memory. At 3840 by 2160 pixels, they take about 64 MB.
 
-If the screen is at least 2560 pixels wide, the system shows each program's window at twice its size. A terminal window uses a
-larger font instead, so its text is sharper.
+If the screen is at least 2560 pixels wide, a program's window is twice as large. The programs in `examples` then draw with every pixel of the
+screen, because they open their windows with `WindowFeature.SHARP`. If a program doesn't do that, the system shows each of its pixels as four.
 
 To see the system's screen in a window, install `qemu-system-gui` and add `SCREEN=gtk`. You can then type in the window or in the terminal.
+While your pointer is over the window, the system's pointer follows it. If your desktop uses Wayland, press Ctrl-Alt-G to use keys such as Alt-F4 in
+the system, and press it again to use them on your desktop.
 To view the screen from another computer, add `SCREEN=spice` instead.
 [The release's README](release/README.md#viewing-the-screen-from-another-computer) says how to connect.
 
@@ -219,6 +221,8 @@ When a program opens a window, that window gets what you type. To type at the pr
 The dock at the bottom of the screen lists the console and the windows, with a small picture of each. Click a name to go to that window, or to restore it if you minimized it. If you
 can already type in the window, a click on its name minimizes it.
 
+To minimize all windows, click `Console` in the dock or press Ctrl-Alt-D. Do that again to bring the same windows back.
+
 If a program that you start writes text or reads a line, it gets a terminal window for that. Press Ctrl-C in that window to stop the program.
 You can resize the window and change the size of its text, with the same keys as in the console. When the program ends, press a key to close the
 window.
@@ -263,8 +267,10 @@ You can scroll the list with the mouse wheel or the arrow keys, and resize the w
 
 ### sending requests to an HTTP service
 
-In QEMU, you can send a request from the prompt to an HTTP service, such as a language model (LLM), and the proxy streams the reply back. A small program
+You can send a request from the prompt to an HTTP service, such as a language model (LLM), and the proxy streams the reply back. A small program
 on your Linux computer, [the proxy](proxy/README.md), passes the request on to the service.
+
+In QEMU:
 
 1. Build the proxy with `proxy/build.sh`, and start it with `out/proxy/ghul-os-proxy`.
 2. Add `network` to `SERVICES` when you build the kernel.
@@ -275,6 +281,8 @@ The proxy has a service for trying it out, `echo`, which slowly sends back what 
 ```ghul
 Proxies.ask("echo", "the proxy sends this back in parts")
 ```
+
+To do the same from a real PC, put a file with the network's settings on the USB stick. [The PC build's README](release/README-pc.md#sending-requests-to-an-http-service) describes the file.
 
 To use other services, write [a settings file](proxy/README.md#settings) for the proxy. The prompt and the text editor can use the proxy. A program that you start
 with `run` or `start` can't.

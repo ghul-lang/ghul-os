@@ -5,6 +5,9 @@ use Concurrency.Future
 /// The name of the file.
 NAME: string => "ghul-os.files"
 
+/// The name of the file with the network's settings.
+SETTINGS_NAME: string => "ghul-os.network"
+
 /// A disk in memory.
 class IMAGE(bytes: LIST[ubyte]): Fat.Sectors is
     sectors: long => long(bytes.count / Fat.SECTOR)
@@ -144,7 +147,7 @@ class MAKER(before: Before, size: int, clusters: int) is
             od
         od
 
-        _add_entry(name, own[0], bytes.count)
+        _add_entry(name, if count == 0 then 0 else own[0] fi, bytes.count)
     si
 
     _add_entry(name: string, cluster: int, length: int) is
@@ -295,6 +298,42 @@ image_file(image: IMAGE) -> Future[Fat.FILE_EXTENTS] is
     return (await Fat.find(image, NAME))!
 si
 
+// Reading a whole file.
+reads() -> Future is
+    for (size, length) in [(1, 0), (1, 1), (1, 512), (1, 1300), (8, 4096), (64, 100), (64, 4096)] do
+        let maker = MAKER(Before.PARTITIONS, size, 70_000 / size)
+        let bytes = pattern(length)
+
+        maker.add(NAME, pattern(100), 1)
+        maker.add(SETTINGS_NAME, bytes, 1)
+
+        let had = await Fat.read(maker.image, SETTINGS_NAME, 4096)
+
+        check("{length} bytes in clusters of {size}", had? /\ had =~ bytes)
+    od
+
+    let maker = MAKER(Before.PARTITIONS, 1, 5000)
+
+    check("without the file to read", !(await Fat.read(maker.image, SETTINGS_NAME, 4096))?)
+    maker.add(SETTINGS_NAME, pattern(4097), 1)
+    await cannot_read("too long", maker.image, "it has more than 4096 bytes")
+
+    let short = MAKER(Before.PARTITIONS, 1, 5000)
+
+    short.add(SETTINGS_NAME, pattern(4000), 1)
+    short.set_next(short.last[2], 0x0FFF_FFFFL)
+    await cannot_read("a short chain", short.image, "its file system is damaged")
+si
+
+cannot_read(what: string, image: IMAGE, expected: string) -> Future is
+    try
+        await Fat.read(image, SETTINGS_NAME, 4096)
+        check("{what}: it was read", false)
+    catch e: Fat.FAT_EXCEPTION
+        check("{what}: {e.message}", e.message =~ expected)
+    yrt
+si
+
 run(args: string[]) -> Future is
     if args[0] =~ "make" then
         let file = LIST[ubyte](IO.File.read_all_bytes(args[2]))
@@ -303,6 +342,11 @@ run(args: string[]) -> Future is
         maker.add("notes about this stick.txt", Text.Encoding.utf8.get_bytes("keep this") |> LIST(), 1)
         maker.add(NAME, file, 3)
         maker.add("another file.dat", pattern(100_000), 1)
+
+        if args.count > 3 then
+            maker.add(SETTINGS_NAME, LIST[ubyte](IO.File.read_all_bytes(args[3])), 1)
+        fi
+
         IO.File.write_all_bytes(args[1], maker.image.bytes.to_array())
         return
     fi
@@ -326,13 +370,14 @@ run(args: string[]) -> Future is
 si
 
 entry(args: string[]) -> Future[int] is
-    if args.count == 3 then
+    if args.count >= 3 then
         await run(args)
         return 0
     fi
 
     _failures = LIST[string]()
     await tests()
+    await reads()
 
     if failures.count == 0 then
         write_line("all tests of files on a stick passed")

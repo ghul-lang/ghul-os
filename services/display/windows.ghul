@@ -142,6 +142,9 @@ namespace Displays is
         // From front to back. The background is the last.
         _order: LIST[WINDOW]
 
+        // The windows that `_show_background` minimized last, from back to front.
+        _minimized_together: LIST[WINDOW]
+
         // How many steps from the middle the next window opens.
         _steps: int
 
@@ -185,6 +188,7 @@ namespace Displays is
         init(..) is
             _opened = LIST[WINDOW]()
             _order = LIST[WINDOW]()
+            _minimized_together = LIST[WINDOW]()
             _pressed_in = MAP[int, WINDOW]()
             outline_sides = []
             pointer_x = screen.width / 2
@@ -279,6 +283,7 @@ namespace Displays is
         remove(window: WINDOW) is
             _opened.remove(window)
             _order.remove(window)
+            _minimized_together.remove(window)
             _window_changed(window)
             on_changed(dock.area)
 
@@ -365,6 +370,32 @@ namespace Displays is
                 if let next = _front then
                     _focus(next)
                 fi
+            fi
+        si
+
+        // Minimizes all windows, so that the background is visible and gets the keyboard. If they are all minimized already, restores
+        // the ones that this minimized last, in the same order.
+        _show_background() is
+            if !has_background then
+                return
+            fi
+
+            let shown = _order |> filter(w => !w.is_background /\ !w.is_minimized) |> LIST()
+
+            if shown.count > 0 then
+                shown.reverse()
+                _minimized_together = shown
+
+                for window in shown do _minimize(window) od
+
+                bring(_opened[0])
+            else
+                let hidden = _minimized_together
+
+                _minimized_together = LIST[WINDOW]()
+                bring(_opened[0])
+
+                for window in hidden do bring(window) od
             fi
         si
 
@@ -532,6 +563,12 @@ namespace Displays is
             if !key.alt then
                 return false
             elif key.control then
+                if key.code == KeyCode.CHARACTER /\ (key.character == 'd' \/ key.character == 'D') then
+                    _show_background()
+
+                    return true
+                fi
+
                 let place = function_number(key.code)
 
                 if place > 0 /\ place <= _opened.count then
@@ -571,9 +608,12 @@ namespace Displays is
         si
 
         /// Handles a movement of the mouse, by a number of pixels.
-        move(right: int, down: int) is
-            pointer_x = max(0, min(pointer_x + right, screen.width - 1))
-            pointer_y = max(0, min(pointer_y + down, screen.height - 1))
+        move(right: int, down: int) is move_to(pointer_x + right, pointer_y + down) si
+
+        /// Handles a movement of the pointer to a place. If that isn't on the screen, the pointer goes to the nearest place that is.
+        move_to(x: int, y: int) is
+            pointer_x = max(0, min(x, screen.width - 1))
+            pointer_y = max(0, min(y, screen.height - 1))
 
             if _buttons == 0 then
                 let (window, part) = at(pointer_x, pointer_y)
@@ -703,7 +743,9 @@ namespace Displays is
 
         // Does what a click on a window's entry in the dock does.
         _use_entry(window: WINDOW) is
-            if window == focused /\ !window.is_background then
+            if window.is_background then
+                _show_background()
+            elif window == focused then
                 _minimize(window)
             else
                 bring(window)

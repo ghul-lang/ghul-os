@@ -8,7 +8,7 @@ namespace Usb is
     /// An IN endpoint, which a device uses to send what the user does.
     ///
     /// - interface: the number of the interface that has it. An interface is a part of a device with a class of its own
-    /// - protocol: 1 for a keyboard and 2 for a mouse
+    /// - protocol: 1 for a keyboard, 2 for a mouse and 0 for QEMU's tablet
     /// - number: the endpoint's number
     /// - size: the maximum number of bytes in one transfer
     /// - interval: how often to ask, as the device says it
@@ -73,6 +73,9 @@ namespace Usb is
 
         // The maximum number of bytes that this reads from an endpoint at once.
         MAX_REPORT_LENGTH: int static => 256
+
+        // The vendor and the product of QEMU's own devices.
+        QEMU: string static => "0627:0001"
         PAGE: int static => 4096
 
         // The maximum number of milliseconds that a request can take.
@@ -301,7 +304,10 @@ namespace Usb is
             await ask(TO_DEVICE, SET_CONFIGURATION, _byte(5), 0, 0)
 
             for endpoint in endpoints do
-                await ask(TO_INTERFACE, SET_PROTOCOL, 0, endpoint.interface, 0)
+                // A tablet only has one protocol.
+                if endpoint.protocol != 0 then
+                    await ask(TO_INTERFACE, SET_PROTOCOL, 0, endpoint.interface, 0)
+                fi
 
                 // Only send something when it changes. A device doesn't have to know this request.
                 try
@@ -363,7 +369,7 @@ namespace Usb is
                 if _byte(at + 1) == INTERFACE_DESCRIPTOR then
                     interface = _byte(at + 2)
                     protocol = _byte(at + 7)
-                    is_wanted = _byte(at + 5) == wanted /\ (wanted == HUB_CLASS \/ (_byte(at + 6) == BOOT_SUBCLASS /\ protocol != 0))
+                    is_wanted = _byte(at + 5) == wanted /\ (wanted == HUB_CLASS \/ (_byte(at + 6) == BOOT_SUBCLASS /\ protocol != 0) \/ _is_tablet(at))
                 elif _byte(at + 1) == ENDPOINT_DESCRIPTOR /\ is_wanted /\ _byte(at + 2) & 0x80 != 0 /\ _byte(at + 3) & 3 == 3 then
                     let size = pair(at + 4) & 0x7FF
 
@@ -379,6 +385,10 @@ namespace Usb is
 
             result
         si
+
+        // Whether the interface whose descriptor is at `at` in `_data` is QEMU's tablet. Other devices like this one can send what
+        // they do in a different format, which the driver would have to read from the device.
+        _is_tablet(at: int) -> bool => name =~ QEMU /\ _byte(at + 5) == HID_CLASS /\ _byte(at + 6) == 0 /\ _byte(at + 7) == 0
 
         // Returns how often the controller asks an endpoint, as a power of two of 125 microseconds.
         _interval(given: int) -> int is
