@@ -238,6 +238,18 @@ You can also use these keys:
 `services/console/tests` can test it on Linux. The display draws the parts that changed, at most once every 16 milliseconds, and copies only the
 pixels that you can see.
 
+If the graphics card can show either of two pictures, the display draws on the one that you can't see, and then asks the kernel to show it. This
+is page flipping, and it means that you never see a window that is only partly drawn. The next time, the display draws on the other picture. That
+one doesn't have the last changes yet, so the display draws those again too (`services/display/turns.ghul`). This works on two kinds of card:
+
+- Intel HD Graphics 6000, if the kernel set the size of the screen itself (`machine/x86-64/intel_pictures.ghul`). The card changes to the other
+  picture between two frames, and the display waits for that before it draws again
+- the standard graphics card of a virtual machine in QEMU, if its memory has room for two pictures (`machine/x86-64/virtual_pictures.ghul`). It
+  changes immediately
+
+On other machines, the display draws directly on the picture that you see. It also does that if the card doesn't change to the other picture within
+200 milliseconds.
+
 The display draws the mouse's pointer in front of the windows. The pointer appears when you move the mouse, and disappears when you press a key.
 On a PC with Intel HD Graphics 6000, if the kernel set the size of the screen itself, the graphics card shows the pointer instead
 (`machine/x86-64/intel_pointer.ghul`). The display then doesn't draw anything when only the pointer moves. When it starts, the kernel checks
