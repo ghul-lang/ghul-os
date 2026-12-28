@@ -26,12 +26,10 @@ namespace Displays is
 
     /// How much room the screen has for a window.
     ///
-    /// - max_size: the maximum size of a surface that fits on it with the frame of a window that the user can't resize, in
-    ///   the screen's pixels
-    /// - max_resizable_size: the same with the frame of a window that the user can resize, which is wider
+    /// - max_size: the maximum size of a surface that fits on it with a window's frame, in the screen's pixels
     /// - scale: how many times larger than usual things should be on this screen, which is 1 or 2
     @reflected()
-    struct Room(max_size: Size public, max_resizable_size: Size public, scale: int public);
+    struct Room(max_size: Size public, scale: int public);
 
     /// A new view.
     ///
@@ -46,11 +44,11 @@ namespace Displays is
         number: int public
     );
 
-    /// Which part of a surface to show.
+    /// Which parts of a surface to show.
     ///
     /// - surface: its number. If it isn't the one that the window has, the window gets this one and its size
     @reflected()
-    struct Show(surface: int public, area: Area public);
+    struct Show(surface: int public, areas: LIST[Area] public);
 
     /// Asks for a surface of another size.
     ///
@@ -68,6 +66,8 @@ namespace Displays is
     ///   first, and so on
     /// - Alt and Tab: gives the keyboard to the next window, or to the background after the last one
     /// - Alt and F4: asks to close the window
+    /// - Alt and F9: minimizes the window, so that only its entry in the dock is left
+    /// - Alt and F10: maximizes the window, or makes it the size that it was before, if the user can resize it
     trait View is
         /// The surface to draw in. It is ordinary memory, so you can read it too. The screen doesn't change until you
         /// call `show`. After `resize`, this is another surface.
@@ -76,6 +76,10 @@ namespace Displays is
         /// Shows part of the surface on the screen, and returns when that is done. Don't write to that part before then.
         /// If other windows cover all of it, this doesn't do anything.
         show(area: Area) -> Future[Result[int, Error]];
+
+        /// Shows several parts of the surface at once, such as the ones that have changed. If there are more than 64, this
+        /// shows all of the surface. If there are none, this only waits, for as long as it would to show a change.
+        show(areas: Collections.List[Area]) -> Future[Result[int, Error]];
 
         /// Makes `surface` a new one of another size, for a window that the user can resize. Call this after
         /// `Input.RESIZED`, or at any other time to choose the size yourself. If the window grows past the right or the bottom
@@ -102,12 +106,14 @@ namespace Displays is
 
         init(..) is _old = LIST[Shared.REGION]() si
 
-        show(area: Area) -> Future[Result[int, Error]] is
+        show(area: Area) -> Future[Result[int, Error]] => show([area])
+
+        show(areas: Collections.List[Area]) -> Future[Result[int, Error]] is
             let old = _old
 
             _old = LIST[Shared.REGION]()
 
-            let shown = await connection.call[Show, int]("show", Show(_number, area))
+            let shown = await connection.call[Show, int]("show", Show(_number, LIST[Area](areas)))
 
             for unused in old do unused.close() od
 
@@ -177,7 +183,7 @@ namespace Displays is
 
     /// Opens the background. There can only be one.
     open_background(service: Messages.SERVICE) -> Future[Result[View, Error]] =>
-        open(service, Wanted("", Size(0, 0), true, true, false, Size(0, 0), 0w))
+        open(service, Wanted("Console", Size(0, 0), true, true, false, Size(0, 0), 0w))
 
     /// Returns how much room there is for a window.
     room(service: Messages.SERVICE) -> Future[Result[Room, Error]] is

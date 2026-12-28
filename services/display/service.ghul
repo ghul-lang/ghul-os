@@ -7,10 +7,6 @@ namespace Displays is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// How many views there can be. Each takes as much memory as its surface, so if they are large, there is only
-    /// enough memory for fewer.
-    MAX_VIEWS: int => 8
-
     /// How many inputs to keep for a process that doesn't ask for them. Later ones are dropped.
     MAX_INPUTS: int => 256
 
@@ -46,6 +42,12 @@ namespace Displays is
         _last_number: int
 
         _inputs: LIST[Input]
+
+        /// Whether the window's small picture will be made after a wait.
+        is_picture_waiting: bool public
+
+        // What the calls to `show` wait for while the window is minimized, or null if there aren't any.
+        _shown: Future?
 
         // The call that is waiting for input, or null.
         _waiting: Future[Ghul.Result[Inputs, Error]]?
@@ -90,8 +92,25 @@ namespace Displays is
             return false
         si
 
+        /// Waits until a minimized window's small picture is made again, or the window is restored.
+        wait_minimized() -> Future is
+            let shown = _shown ?? Future()
+
+            _shown = shown
+            await shown
+        si
+
+        /// Ends the calls to `wait_minimized`.
+        end_wait() is
+            if let shown = _shown then
+                _shown = null
+                shown.state.complete()
+            fi
+        si
+
         /// Releases the memory.
         close() is
+            end_wait()
             region.close()
             keep(-1)
         si
@@ -164,6 +183,7 @@ namespace Displays is
 
         _views: LIST[SHOWN]
         _windows: WINDOWS
+        _dock: DOCK
 
         // The framebuffers, and the one that is being drawn in.
         _targets: LIST[TARGET]
@@ -188,10 +208,14 @@ namespace Displays is
         _is_waiting: bool
         _drawn: Future
 
+        // Whether a process waits for the next frame without a change of its own, so that there is one even if nothing changes.
+        _needs_frame: bool
+
         init(..) is
             _views = LIST[SHOWN]()
             _changes = CHANGES()
-            _windows = WINDOWS(Size(screen.width, screen.height), area => _changes.add(area))
+            _dock = DOCK(Size(screen.width, screen.height), scale_for(screen.width))
+            _windows = WINDOWS(Size(screen.width, screen.height), _dock, area => _changes.add(area))
 
             let font = title_font(scale_for(screen.width))
             let second = SystemCalls.map_second_framebuffer(handle)
@@ -208,6 +232,7 @@ namespace Displays is
             _is_on_card = _target.pointer.give_to_card(handle)
             _drawn = Future()
             _changes.add(Area(0, 0, screen.width, screen.height))
+
             update()
         si
 
@@ -216,6 +241,10 @@ namespace Displays is
 
         /// Draws what has changed, now or soon.
         update() is
+            for view in _views do
+                if !view.window.is_minimized then view.end_wait() fi
+            od
+
             if _has_moved then
                 let nowhere = word(screen.width)
 
@@ -224,7 +253,7 @@ namespace Displays is
                     handle, if _is_pointing then word(_windows.pointer_x) else nowhere fi, word(_windows.pointer_y))
             fi
 
-            if _is_waiting \/ _changes.is_empty then
+            if _is_waiting \/ (_changes.is_empty /\ !_needs_frame) then
                 return
             fi
 
@@ -265,6 +294,7 @@ namespace Displays is
 
             _last = SystemCalls.milliseconds()
             _drawn = Future()
+            _needs_frame = false
             _target = _targets[_back_buffer.number]
 
             let areas = _back_buffer.take(_changes)
@@ -272,8 +302,14 @@ namespace Displays is
             for area in areas do
                 _windows.visible(area, (window, part) => _draw_part(window, part))
 
-                if let outline = _windows.outline then
-                    _target.frames.draw_outline(outline, overlap(area, Area(0, 0, screen.width, screen.height)))
+                if _windows.outline? then
+                    _target.frames.draw_outline(_windows.outline_sides, overlap(area, _windows.workspace))
+                fi
+
+                let part = overlap(area, _dock.area)
+
+                if !part.is_empty() then
+                    _target.frames.draw_dock(_windows, _dock, part)
                 fi
 
                 if _is_pointing /\ !_is_on_card then
@@ -311,46 +347,21 @@ namespace Displays is
                 return
             fi
 
-            for y in area.y..area.y + area.height do
-                let from = window.pixels + word((y - window.y) * window.line) + word((area.x - window.x) * 4)
-                let to = _target.screen.address + word(y) * word(screen.line) + word(area.x * 4)
-                let at mut = 0
-
-                while at + 8 <= area.width * 4 do
-                    write(to, at, read[word](from, at))
-                    at = at + 8
-                od
-
-                if at < area.width * 4 then
-                    write(to, at, read[uint](from, at))
-                fi
-            od
+            copy_pixels(
+                _target.screen.address + word(area.y) * word(screen.line) + word(area.x * 4),
+                window.pixels + word((area.y - window.y) * window.line) + word((area.x - window.x) * 4),
+                screen.line, window.line, area.width, area.height)
         si
 
         // Does this for a surface whose pixels are two pixels of the screen wide and high.
         _copy_doubled(window: WINDOW, area: Area) is
+            let first = area.x - window.x
+
             for y in area.y..area.y + area.height do
-                let from = window.pixels + word(window.pixel_y(y) * window.line)
-                let to = _target.screen.address + word(y) * word(screen.line)
-                let end = area.x + area.width
-                let x mut = area.x
-
-                // The area can start or end in the middle of a pixel.
-                if (x - window.x) % 2 != 0 /\ x < end then
-                    write(to, x * 4, read[uint](from, (x - window.x) / 2 * 4))
-                    x = x + 1
-                fi
-
-                while x + 2 <= end do
-                    let pixel = word(read[uint](from, (x - window.x) / 2 * 4))
-
-                    write(to, x * 4, pixel | (pixel << 32))
-                    x = x + 2
-                od
-
-                if x < end then
-                    write(to, x * 4, read[uint](from, (x - window.x) / 2 * 4))
-                fi
+                copy_doubled_line(
+                    _target.screen.address + word(y) * word(screen.line) + word(area.x * 4),
+                    window.pixels + word(window.pixel_y(y) * window.line) + word(first / 2 * 4),
+                    first % 2 != 0, area.width)
             od
         si
 
@@ -358,9 +369,7 @@ namespace Displays is
         room() -> Future[Ghul.Result[Room, Error]] is
             let scale = scale_for(screen.width)
 
-            let max_size = (border: int) => Size(screen.width - border * scale * 2, screen.height - (TITLE + border) * scale)
-
-            return Ghul.Result.OK(Room(max_size(BORDER), max_size(WIDE_BORDER), scale))
+            return Ghul.Result.OK(Room(Size(screen.width - Style.BORDER * scale * 2, screen.height - (Style.TITLE + Style.BORDER + Style.DOCK) * scale), scale))
         si
 
         // Returns the view that a connection opened, or null.
@@ -368,7 +377,7 @@ namespace Displays is
 
         /// Opens a view, for the "open" operation.
         open(client: CLIENT, wanted: Wanted) -> Future[Ghul.Result[Opened, Error]] is
-            let size = if wanted.is_background then Size(screen.width, screen.height) else wanted.size fi
+            let size = if wanted.is_background then Size(_windows.workspace.width, _windows.workspace.height) else wanted.size fi
             let scale = scale_for(screen.width)
             let zoom = if wanted.is_background \/ wanted.is_full_size then 1 else scale fi
 
@@ -455,6 +464,34 @@ namespace Displays is
             update()
         si
 
+        // Makes a view's small picture again, now or when enough time has passed.
+        _change_picture(view: SHOWN) is
+            if view.is_picture_waiting then
+                return
+            fi
+
+            let time = view.window.picture.wait(SystemCalls.milliseconds())
+
+            if time == 0w then
+                _windows.make_picture(view.window, SystemCalls.milliseconds())
+            else
+                view.is_picture_waiting = true
+                Concurrency.detach(_make_picture_later(view, int(time)))
+            fi
+        si
+
+        _make_picture_later(view: SHOWN, milliseconds: int) -> Future is
+            await Concurrency.sleep(milliseconds)
+            view.is_picture_waiting = false
+
+            // It can have closed.
+            if _views.contains(view) then
+                _windows.make_picture(view.window, SystemCalls.milliseconds())
+                view.end_wait()
+                update()
+            fi
+        si
+
         /// Shows part of a view, for the "show" operation.
         show(client: CLIENT, what: Show) -> Future[Ghul.Result[int, Error]] is
             let view = _of(client)
@@ -465,26 +502,41 @@ namespace Displays is
 
             let window = view.window
             let zoom = window.zoom
-            let area = what.area
             let is_new = view.use_surface(what.surface, _windows)
             let whole = Area(0, 0, window.size.width, window.size.height)
-            let part = if is_new then whole else overlap(Area(area.x * zoom, area.y * zoom, area.width * zoom, area.height * zoom), whole) fi
+            let areas = if is_new \/ what.areas.count > CHANGES.MAX_AREAS then [whole] else what.areas |> map(a => Area(a.x * zoom, a.y * zoom, a.width * zoom, a.height * zoom)) |> ARRAY() fi
             let drawn = _drawn
             let is_visible mut = false
 
-            _windows.visible(Area(window.x + part.x, window.y + part.y, part.width, part.height), (there, visible) is
-                if there == window then
-                    is_visible = true
-                    _changes.add(visible)
-                fi
-            si)
+            // If nothing has changed, only the wait is the same.
+            let has_changed = areas.count > 0
 
-            if is_new \/ is_visible then
-                update()
+            for area in if has_changed then areas else [whole] fi do
+                let part = overlap(area, whole)
+
+                _windows.visible(Area(window.x + part.x, window.y + part.y, part.width, part.height), (there, visible) is
+                    if there == window then
+                        is_visible = true
+
+                        if has_changed then _changes.add(visible) else _needs_frame = true fi
+                    fi
+                si)
+            od
+
+            // For a minimized window, the wait is for its picture.
+            if has_changed \/ window.is_minimized then
+                _change_picture(view)
             fi
 
+            update()
+
+            // If none of it is visible, the process also waits, so that it doesn't draw as fast as it can.
             if is_visible then
                 await drawn
+            elif window.is_minimized then
+                if view.is_picture_waiting then await view.wait_minimized() fi
+            else
+                await Concurrency.sleep(int(BETWEEN))
             fi
 
             return Ghul.Result.OK(0)
@@ -529,7 +581,7 @@ namespace Displays is
         /// Handles a button that was pressed or released.
         press(button: int, is_down: bool) is
             _point(true)
-            _windows.press(button, is_down)
+            _windows.press(button, is_down, SystemCalls.milliseconds())
         si
 
         /// Handles a turn of the mouse's wheel.

@@ -49,6 +49,9 @@ namespace Windows is
         // The call to the display for the next events, if there is one.
         _next: Future[Result[LIST[Displays.Input], Connections.Error]]?
 
+        // The image that the surface is a copy of, except for what has changed since.
+        _shown: Raster.IMAGE?
+
         // Completes when that call does, or when the time to wait is over.
         _wait: Future?
 
@@ -58,16 +61,40 @@ namespace Windows is
         height: int => view.surface.height
 
         present(image: Raster.IMAGE) is
+            _check(image)
+
+            let changes = image.take_changes(self)
+            let is_same = if let shown = _shown then shown == image else false fi
+
+            _shown = image
+            _show(image, if is_same then changes else [Raster.AREA(0, 0, width, height)] fi)
+        si
+
+        present(image: Raster.IMAGE, area: Raster.AREA) is
+            _check(image)
+
+            if !(if let shown = _shown then shown == image else false fi) then
+                _shown = null
+            fi
+
+            _show(image, [area.within(width, height)])
+        si
+
+        _check(image: Raster.IMAGE) is
             if image.width != width \/ image.height != height then
                 throw Ghul.ArgumentException("the image isn't the size of the window")
             fi
+        si
 
+        _show(image: Raster.IMAGE, areas: Collections.List[Raster.AREA]) is
+            let changed = areas |> filter(a => !a.is_empty) |> LIST()
             let surface = view.surface
 
-            image.copy_to(surface.address, surface.line, surface.has_red_first)
+            for area in changed do image.copy_to(surface.address, surface.line, surface.has_red_first, area) od
 
+            // Do this even if nothing has changed, because the wait keeps a program that draws in a loop from using all of a processor.
             // Ignore an error here. If the display is gone, reading the next event reports it.
-            view.show(Displays.Area(0, 0, width, height)).wait()
+            view.show(changed |> map(a => Displays.Area(a.left, a.top, a.width, a.height)) |> LIST()).wait()
         si
 
         next_event() -> Event is
@@ -115,6 +142,8 @@ namespace Windows is
                     if isa Result.ERROR[int, Connections.Error](view.resize(Displays.Size(resized.width, resized.height)).result) then
                         continue
                     fi
+
+                    _shown = null
                 fi
 
                 return event

@@ -199,7 +199,8 @@ You can leave out `examples/`, as in `run("clock")`. If a program isn't in the c
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
 
 You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border, or the corner between
-them. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
+them. To maximize one, click the square button in the title bar or press Alt-F10. Do the same
+again to restore it. To minimize it, click the button with the line or press Alt-F9. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
 editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
 
 `run` waits until the program ends. To keep a program open while you do something else, use `start` instead:
@@ -210,6 +211,9 @@ start("examples/pendulums")
 ```
 
 When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
+
+The dock at the bottom of the screen lists the console and the windows, with a small picture of each. Click a name to go to that window, or to restore it if you minimized it. If you
+can already type in the window, a click on its name minimizes it.
 
 If a program that you start writes text or reads a line, it gets a terminal window for that. Press Ctrl-C in that window to stop the program.
 You can resize the window and change the size of its text, with the same keys as in the console. When the program ends, press a key to close the

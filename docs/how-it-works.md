@@ -258,20 +258,38 @@ A surface is the pixel memory that a program draws a window in. The process shar
 waits for input events: a key or button is pressed or released, the mouse moves, or you ask to close the window
 (`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11.
 
-Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen behind the
+Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
-One window at a time has the keyboard focus, and its title bar is blue. A new window opens in front of the others and gets the focus. If you
+One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus. If you
 click a window, it comes to the front and gets the focus. If you click the console, you can type there, and the windows stay in front of it.
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
 
-You can resize some windows, which have a wider border. Drag the right or the bottom border, or the corner between them. An outline shows the
+You can resize some windows, which have a button to maximize them. Drag the right or the bottom border, or the corner between them. An outline shows the
 new size until you release the button. The display then sends the process an event with that size, and the process calls `resize` for a surface
 of the new size and draws in it. The window keeps its old size and surface until the process calls `show`. If there isn't enough memory for
-the new surface, the window keeps its size, and its title bar says so until you click the window.
+the new surface, the window keeps its size, and its title bar is amber and shows a message until you click the window.
 A process can also call `resize` when the user hasn't resized the window. If the window grows past the right or the bottom of the screen, the
 display moves it so that it fits.
+
+To maximize a window, click the button with the square, double-click the title bar or press Alt-F10. Do the same again to restore it. The process gets the
+same event as when you drag a border, and the window changes when the process shows a surface of the new size. A maximized window doesn't
+have a border, and you can't move or resize it until you restore it.
+
+The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window, in the
+order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
+You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
+
+Each entry has a small picture of its window, which the display makes from the window's surface. It is at most 64 by 40 pixels, or twice that on a screen that is at least 2560 pixels wide. When a process shows
+a change, the display makes the picture again, but at most once a second for each window. Each pixel of the picture is the average of up to 16 pixels
+of the surface. The code is in `services/display/small_picture.ghul`.
+
+A minimized window keeps its surface and its size, and its process keeps running. The process isn't told. Each call to `show` waits until the picture in the dock changes, so a program
+that waits for `show` before it draws the next picture draws only one picture a second and uses less CPU time. If a window is only
+covered by others, `show` waits for 16 milliseconds.
+
+Except for the small pictures, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
@@ -279,9 +297,11 @@ text is sharper then. The order form in `examples/order` does that.
 
 You can also use these keys:
 
-- Alt-Tab goes to the next window, or to the console after the last one
-- Ctrl-Alt with a function key goes to one of them: F1 for the console, F2 for the window that was opened first, and so on
+- Alt-Tab goes to the next window that isn't minimized, or to the console after the last one
+- Ctrl-Alt with a function key goes to one of them: F1 for the console, F2 for the window that was opened first, and so on. If the window is minimized, this restores it
 - Alt-F4 asks the program to close its window, as the button does
+- Alt-F9 minimizes the window
+- Alt-F10 maximizes the window, or restores it
 
 `services/display/windows.ghul` decides which window an event is for, and which parts of the screen to draw again. It doesn't use the kernel, so
 `services/console/tests` can test it on Linux. The display draws the parts that changed, at most once every 16 milliseconds, and copies only the
