@@ -29,8 +29,8 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The system has also run on one real PC. It doesn't support multiprocessing (SMP). In QEMU, you can [send requests](#sending-requests-to-a-service) from
-the prompt to services that you choose. The system doesn't have TCP yet.
+The system has also run on one real PC. It doesn't support multiprocessing (SMP). In QEMU, you can [send requests](#sending-requests-to-an-http-service) from
+the prompt to HTTP services through a UDP proxy. The system doesn't have TCP yet.
 
 ## running a release
 
@@ -253,9 +253,9 @@ errors, they appear above the prompt. To open the selected file in the editor, c
 
 You can scroll the list with the mouse wheel or the arrow keys, and resize the window to see more of it. The list doesn't update by itself. To see new files, click Refresh.
 
-### sending requests to a service
+### sending requests to an HTTP service
 
-In QEMU, you can send a request from the prompt to an HTTP service, such as a language model, and read the reply as it arrives. A small program
+In QEMU, you can send a request from the prompt to an HTTP service, such as a language model (LLM), and the reply is streamed back. A small program
 on your Linux computer, [the proxy](proxy/README.md), passes the request on to the service.
 
 1. Build the proxy with `proxy/build.sh`, and start it with `out/proxy/ghul-os-proxy`.
@@ -375,7 +375,7 @@ it. Set `KVM=1` to make any of them faster.
 | `machine/x86-64/` | what depends on the processor: booting, page tables, interrupts, and `sin`, `pow` and the like |
 | `program/` | what every program is built with: how it starts, allocates memory and makes calls |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
-| `services/` | the display server, the console, terminal windows, the disk and USB drivers, the network, the file system, and `first`, the init process that starts them |
+| `services/` | the display server, the console, terminal windows, the disk, USB and network drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `explorer/` | the file explorer |
 | `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
@@ -384,9 +384,9 @@ it. Set `KVM=1` to make any of them faster.
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |
 | `connection/`, `format/` | calls between processes (IPC), and the serialization format |
 | `files/` | the on-disk format of the file system, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disk images |
-| `network/` | network protocols: ARP, IPv4 and UDP |
-| `requests/` | requests over UDP, with replies that arrive in parts |
-| `proxy/` | [the proxy](proxy/README.md), a Linux program that passes requests on to services |
+| `network/` | the network stack: ARP, IPv4 and UDP |
+| `requests/` | a request and response protocol over UDP, with retransmission and streamed replies |
+| `proxy/` | [the proxy](proxy/README.md), a Linux program that forwards requests to HTTP services |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |

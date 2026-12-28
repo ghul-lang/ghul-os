@@ -1,4 +1,4 @@
-// The side that asks: it sends requests, and receives the replies.
+// The client side: it sends requests, retransmits, and receives the replies.
 namespace Requests is
     use default
 
@@ -8,7 +8,7 @@ namespace Requests is
     /// - send: sends a packet to the proxy. The packet can be lost
     /// - now: returns the time in milliseconds
     class ASKER(asker: word, send: (LIST[ubyte]) -> void, now: () -> word) is
-        /// How long to wait for an answer before asking again: this at first, then twice as long each time, up to SLOWEST.
+        /// The retransmission timeout: this at first, then twice as long each time (exponential backoff), up to SLOWEST.
         FASTEST: word static => 100w
         SLOWEST: word static => 1_000w
 
@@ -51,7 +51,7 @@ namespace Requests is
             fi
         si
 
-        /// Asks again what wasn't answered in time.
+        /// Retransmits what wasn't answered in time.
         tick() is
             let time = now()
 
@@ -71,10 +71,10 @@ namespace Requests is
 
     /// A request, and the parts of its reply that weren't read yet.
     class REQUEST(owner: ASKER, number: uint, _bytes: LIST[ubyte], _changed: () -> void) is
-        /// How many parts to keep until they are read. The proxy keeps the rest.
+        /// The receive buffer, in parts. When it is full, the client stops asking for more (flow control).
         MOST_KEPT: int static => 32
 
-        /// How often to tell the proxy that the request is still wanted, while MOST_KEPT parts are kept.
+        /// How often to send a keepalive while the receive buffer is full.
         STILL_HERE: word static => 5_000w
 
         /// The start of the reply, once it has arrived.
@@ -86,7 +86,7 @@ namespace Requests is
         /// What to tell the user about the problem.
         why: string
 
-        /// When to ask again.
+        /// When to retransmit.
         due: word
 
         /// Whether nothing more will arrive.
@@ -253,7 +253,7 @@ namespace Requests is
                     _ask()
                 fi
             when Kind.NOTHING then
-                // The proxy sends the part by itself. Only ask again in case that is lost.
+                // The proxy sends the part by itself. Only retransmit in case that is lost.
                 if _step == _Step.RECEIVING /\ packet.number == _part then
                     _delay = ASKER.SLOWEST
                     due = owner.now() + _delay

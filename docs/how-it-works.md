@@ -176,44 +176,45 @@ checksum, so if the disk returns corrupt data, the process gets an error. [files
 
 ## the network
 
-The network service (`services/network`) is the driver for a network card. It can use a virtio card, which QEMU and other virtual machines
-provide, or an Intel 82576 or I211. It has only been tested in QEMU, which doesn't have an I211. If the machine has one of those cards, and the
-kernel's image has the service, the first process starts it.
+The network service (`services/network`) is the driver for a network interface card (NIC). It can use virtio-net, which QEMU and other virtual
+machines provide, or an Intel 82576 or I211. It has only been tested in QEMU, which doesn't have an I211. If the machine has one of those
+NICs, and the kernel's image has the service, the first process starts it.
 
-The file `network` on the disk has the computer's address, the router's, and the proxy's, such as `10.0.2.15/24 10.0.2.2 10.0.2.2:4680`. The first
-process also uses those addresses if the file isn't there, because they are the ones for QEMU's own network.
+The file `network` on the disk has the computer's IPv4 address and prefix length, the gateway, and the proxy's address and port, such as
+`10.0.2.15/24 10.0.2.2 10.0.2.2:4680`. The first process also uses those addresses if the file isn't there, because they are the ones for
+QEMU's user-mode network.
 
-A process that has a handle for the service can open UDP ports, and send and receive datagrams (`services/network/sockets.ghul`). When the
-process closes its connection or exits, the service closes its ports.
+A process that has a handle for the service can open UDP sockets, and send and receive datagrams (`services/network/sockets.ghul`). When the
+process closes its connection or exits, the service closes its sockets.
 
-The service keeps datagrams until they are received: up to 64 for each port, and 4 MB for all the ports together. It drops any others that arrive. When the ports
-have 4 MB, each of them can still keep one datagram, so a process that doesn't receive its datagrams can't stop the others. When it keeps 4 MB, the service uses about
-15 MB of memory. Its limit is 64 MB, and the first process reserves all of it.
+Each socket has a receive queue of up to 64 datagrams, and all the queues together can have up to 4 MB. The service drops any other datagrams that
+arrive. When the queues have 4 MB, each of them can still have one datagram, so a process that doesn't receive its datagrams can't stop the others. With
+4 MB in the queues, the service uses about 15 MB of memory. Its limit is 64 MB, and the first process reserves all of it.
 
-`network/` has the protocols: ARP, IPv4 and UDP. This code doesn't use the kernel, so `network/tests` can test it on Linux. It uses the card
-through the trait `Card`, which each driver implements. The service ignores packets that are too short, have a wrong checksum, or are split
-into fragments.
+`network/` has the network stack: ARP, IPv4 and UDP. It doesn't use the kernel, so `network/tests` can test it on Linux. It uses the NIC
+through the trait `Card`, which each driver implements. The stack ignores packets that are too short, have a wrong checksum, or are
+fragmented.
 
-### requests through a proxy
+### HTTP requests through a proxy
 
-The network service has a second port, `proxy`. A process with a handle for it can send requests to services through
+The network service has a second port, `proxy`. A process with a handle for it can send requests to HTTP services through
 [the proxy](../proxy/README.md), but can't use the network for anything else (`services/network/proxy.ghul`). The first process gives the handle to the
-shell. The shell gives it to the process that runs the lines you type, and to the text editor.
+shell. The shell gives it to the process that runs the lines you type, to the text editor, and to other shells.
 
-A request has the name of a service and up to 4 MB, and the reply arrives in parts. UDP can lose datagrams, repeat them, or deliver them in another order, so
-`requests/` has a small protocol on top of it:
+A request has the name of a service and up to 4 MB, and the response is streamed back. UDP can lose, duplicate or reorder datagrams, so
+`requests/` has a stop-and-wait protocol on top of it:
 
-- **ghul-os asks, and the proxy only answers.** Each request has one question on its way at a time. If the answer doesn't arrive, ghul-os asks again after 100
-  ms, and then less often, up to once a second. If the proxy is silent for 10 seconds, the request fails.
-- **Every part has a number,** for the request and for the reply. An answer has the number of its question, so ghul-os can ignore an answer that is late.
-- **The proxy passes a request on at most once,** because a request can cost money. The proxy chooses a random number when it starts, and every packet
+- **Only ghul-os has a retransmission timer.** Each request has one message in flight at a time. If the proxy doesn't respond, ghul-os retransmits after 100
+  ms, with exponential backoff up to 1 second. If the proxy doesn't respond for 10 seconds, the request times out.
+- **Every part has a sequence number,** for the request and for the response, so both sides can ignore duplicates.
+- **The proxy forwards a request at most once,** because a request can cost money. The proxy chooses a random number when it starts, and every packet
   has it. If the proxy was restarted after it received a whole request, the request fails, and the process decides whether to send it again.
-- **A process that reads slowly only delays its own reply.** The network service keeps 32 parts for it, and the proxy keeps up to 1 MB more before it stops reading from the
-  service.
-- **If a process cancels a request or exits,** the proxy closes its connection to the service. The proxy also does that if it doesn't get a question about
+- **Flow control is for each request.** The network service buffers 32 parts of the response. The proxy buffers up to 1 MB more, and then stops reading from the HTTP
+  service. A process that reads slowly only delays its own response.
+- **If a process cancels a request or exits,** the proxy closes its connection to the HTTP service. The proxy also does that if it doesn't receive anything for
   the request for 30 seconds.
 
-This code doesn't use the kernel either. `requests/tests` runs both sides on Linux, with a pretend network that loses, repeats and delays packets.
+This code doesn't use the kernel either. `requests/tests` runs both sides on Linux, with a simulated network that loses, duplicates and reorders packets.
 
 ## booting
 

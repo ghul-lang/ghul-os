@@ -1,23 +1,24 @@
-// What every device that follows version 1 of the virtio standard has: groups of registers, and queues in memory that the
-// process shares with the device. The process offers entries of a queue to the device. The device uses them, writes in the
-// queue which it is done with, and interrupts.
+// What every device that follows version 1 of the virtio standard has: groups of registers, and virtqueues in memory that the
+// process shares with the device. The process offers descriptors of a virtqueue to the device. The device uses them, writes in the
+// virtqueue which it is done with, and interrupts.
 namespace Virtio is
     use default
     use Ghul.Interop.read
     use Ghul.Interop.write
     use Machine.Registers
 
-    /// A queue that the process shares with a device.
+    /// A virtqueue that the process shares with a device.
     ///
-    /// - memory, physical: the address of the queue, for the process and for the device. It takes up `size_for(count)` bytes
-    /// - count: how many entries it has, which is a power of 2
-    /// - bell: the register that tells the device about new entries
-    /// - number: the queue's number
+    /// - memory, physical: the address of the virtqueue, for the process and for the device. It takes up `size_for(count)` bytes
+    /// - count: how many descriptors it has, which is a power of 2
+    /// - bell: the doorbell register, which tells the device about new descriptors
+    /// - number: the virtqueue's number
     class RING(memory: word, physical: word, count: int, bell: Registers, number: int) is
-        // The flag of an entry whose memory the device writes to.
+        // The flag of a descriptor whose memory the device writes to.
         IS_WRITTEN_TO: ushort static => 2us
 
-        /// The offsets of the lists of entries that were offered, and of those that the device is done with.
+        /// The offsets of the available ring, which has the descriptors that were offered, and of the used ring, which has those that
+        /// the device is done with.
         offered_at: int => count * 16
         done_at: int => count * 20
 
@@ -26,10 +27,10 @@ namespace Virtio is
         _offered: int
         _taken: int
 
-        /// How many bytes a queue needs. It has to start at a multiple of 16.
+        /// How many bytes a virtqueue needs. It has to start at a multiple of 16.
         size_for(count: int) -> int static => count * 32
 
-        /// Sets the memory of an entry.
+        /// Sets the memory of a descriptor.
         ///
         /// - at: the memory's address, for the device
         /// - is_written_to: whether the device writes there, and doesn't read
@@ -40,22 +41,22 @@ namespace Virtio is
             write(memory, index * 16 + 14, 0us)
         si
 
-        /// Asks the device not to interrupt when it is done with an entry. It can still do so.
+        /// Asks the device not to interrupt when it is done with a descriptor. It can still do so.
         silence() is write(memory, offered_at, 1us) si
 
-        /// Offers an entry to the device. The device might not notice before `ring`.
+        /// Offers a descriptor to the device. The device might not notice before `ring`.
         offer(index: int) is
             write(memory, offered_at + 4 + _offered % count * 2, ushort(index))
             _offered = (_offered + 1) & 0xFFFF
 
-            // The device can read the queue at any time, so this count has to be written last.
+            // The device can read the virtqueue at any time, so this count has to be written last.
             Registers(memory).`set(offered_at + 2, 2, word(_offered))
         si
 
-        /// Tells the device that there are new entries.
+        /// Tells the device that there are new descriptors.
         ring() is bell.`set(0, 2, word(number)) si
 
-        /// Returns an entry that the device is done with and how many bytes it wrote there, or null if there isn't one. The
+        /// Returns a descriptor that the device is done with and how many bytes it wrote there, or null if there isn't one. The
         /// device chose both numbers, so the caller has to check them.
         take() -> (index: uint, length: uint)? is
             if word(_taken) == Registers(memory).get(done_at + 2, 2) then
@@ -70,7 +71,7 @@ namespace Virtio is
         si
     si
 
-    /// A device. Making one finds its registers and resets it. Then call `agree`, `open_ring` for each queue, and `run`. Each
+    /// A device. Making one finds its registers and resets it. Then call `agree`, `open_ring` for each virtqueue, and `run`. Each
     /// throws a `Network.CARD_EXCEPTION` if that isn't possible.
     ///
     /// - device: the process's handle for the device
@@ -109,7 +110,7 @@ namespace Virtio is
 
         _common: Registers
 
-        // Where the registers start that tell the device about new entries, and how far apart they are.
+        // Where the registers start that tell the device about new descriptors, and how far apart they are.
         _bells: Registers
         _factor: word
 
@@ -173,7 +174,7 @@ namespace Virtio is
             settings = found[SETTINGS]
         si
 
-        /// Agrees with the device which features to use. Returns those of `wanted` that it has, which are bits in the first
+        /// Negotiates the features with the device. Returns those of `wanted` that it has, which are bits in the first
         /// half of the features.
         agree(wanted: word) -> word is
             _common.`set(FEATURES_FROM, 4, 1w)
@@ -199,11 +200,11 @@ namespace Virtio is
             return chosen
         si
 
-        /// Starts to use a queue.
+        /// Starts to use a virtqueue.
         ///
-        /// - number: which queue
-        /// - count: how many entries to use, which is a power of 2
-        /// - memory, physical: the address of zeroed memory for the queue, for the process and for the device
+        /// - number: which virtqueue
+        /// - count: how many descriptors to use, which is a power of 2
+        /// - memory, physical: the address of zeroed memory for the virtqueue, for the process and for the device
         open_ring(number: int, count: int, memory: word, physical: word) -> RING is
             _common.`set(QUEUE_NUMBER, 2, word(number))
 

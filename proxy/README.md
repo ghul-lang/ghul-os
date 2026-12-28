@@ -1,7 +1,7 @@
 # the proxy
 
-The proxy is a Linux program that passes requests from ghul-os on to HTTP services, and sends the replies back as they arrive. ghul-os doesn't have TCP or
-encryption, so it sends the requests to the proxy over UDP. The proxy uses libcurl to connect to the services.
+The proxy is a Linux program that forwards requests from ghul-os to HTTP and HTTPS services, and streams the responses back. ghul-os doesn't have TCP or
+TLS, so it sends the requests to the proxy over UDP. The proxy uses libcurl to connect to the services.
 
 ```sh
 proxy/build.sh
@@ -18,7 +18,7 @@ This example has two services. Each request is a `POST` with a JSON body.
 # a model on this computer
 service local http://127.0.0.1:8080/v1/chat/completions
 
-# a service that needs a key
+# a service that needs an API key
 service hosted https://api.example.com/v1/messages
   header version: 2026-01-01
   secret x-api-key: /home/me/.config/ghul-os-proxy/hosted.key
@@ -31,14 +31,14 @@ service hosted https://api.example.com/v1/messages
 | `service <name> <url>` | adds a service |
 | `header <name>: <value>` | adds a header to each request to the service above it |
 | `secret <name>: <file>` | does the same, but the value is in a file. The proxy refuses to start if other users can read the file |
-| `silence <seconds>` | sets how long the service above it can be silent before the request fails. The default is 900 |
+| `silence <seconds>` | sets the idle timeout for the service above it. The default is 900 |
 
 ## what it protects
 
-- **The keys stay on the computer that runs the proxy.** The proxy doesn't send them to ghul-os, and doesn't print them.
+- **The API keys stay on the computer that runs the proxy.** The proxy doesn't send them to ghul-os, and doesn't print them.
 - **A request can only go to a URL in the settings.** It has the name of a service, not a URL or headers, and the proxy doesn't follow redirects.
 - **The proxy prints a line when each request starts and ends,** with the service, the size and the status. It doesn't print what is in a request or a reply.
 
-**The packets between ghul-os and the proxy aren't encrypted or signed.** Anyone who can read your local network's traffic can read the requests and replies.
+**The packets between ghul-os and the proxy aren't encrypted or authenticated.** Anyone who can read your local network's traffic can read the requests and replies.
 Anyone who can send packets from an allowed address can use your services, which can cost you money. In QEMU, the packets don't leave your
 computer.

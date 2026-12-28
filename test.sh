@@ -27,13 +27,13 @@
 # - shares: programs share memory, and what happens to it when each one ends
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
-# - network: a process sends messages to a program on this computer through a network card, and compares the answers
-# - network-frames: the same, but the program is a whole computer, which also sends many damaged frames
-# - network-intel, network-intel-frames: the same two with an Intel card
-# - network-protocols: the protocols on their own, on Linux
-# - requests: requests and replies over a pretend network that loses packets, on Linux
+# - network: a process sends messages to a program on this computer through a virtio-net NIC, and compares the answers
+# - network-frames: the same, but the program is a whole computer, which also sends many corrupted frames
+# - network-intel, network-intel-frames: the same two with an Intel 82576
+# - network-protocols: the ARP, IPv4 and UDP stack on its own, on Linux
+# - requests: the request protocol over a simulated network that loses packets, on Linux
 # - proxy: a process sends requests to the proxy, which runs on this computer
-# - proxy-services: the proxy passes requests on to a pretend service, on Linux
+# - proxy-services: the proxy forwards requests to a simulated HTTP service, on Linux
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
 # - image: a program reads the executables in the kernel's image
