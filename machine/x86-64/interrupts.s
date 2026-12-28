@@ -374,6 +374,28 @@ interrupts_wait_to_leave:
     sti
     ret
 
+# processor_clear_unlocked(address, length): sets memory to zero without the kernel lock. It accepts interrupts meanwhile.
+# During a system call, CPU_STACK is where the stack has to be when the process stops, so this restores it.
+.globl processor_clear_unlocked
+processor_clear_unlocked:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    push    %gs:CPU_STACK
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
+    sti
+    mov     %rsi, %rcx
+    xor     %eax, %eax
+    rep stosb
+    cli
+    call    kernel_lock
+    pop     %gs:CPU_STACK
+    add     $48, %rsp
+    sti
+    ret
+
 # processor_yield(): does the same as interrupts_wait without halting. The processors that wait for the kernel lock get it first.
 .globl processor_yield
 processor_yield:

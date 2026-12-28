@@ -20,6 +20,7 @@ namespace Kernel is
             terminated()
             rolled_back()
             committed()
+            cleared()
 
             if Clock.milliseconds + (Clock.milliseconds - from) * 2w >= limit then break fi
 
@@ -136,6 +137,33 @@ namespace Kernel is
         for process in processes do Processes.terminate(process) od
 
         Console.write_line("kernel: rolled back {count} times")
+    si
+
+    /// Checks that this processor can have the kernel lock while another one clears memory for a process. The process is already
+    /// charged for the memory then, but doesn't have it yet.
+    cleared() is
+        let has_others = (Processors.used |> count()) > 1
+        let process = start(18)
+        let from = Clock.milliseconds
+        let seen mut = 0
+
+        while seen < 20 /\ Clock.milliseconds - from < (if has_others then 10_000w else 300w fi) do
+            if has_others then
+                Processes.wake_for_new()
+                Machine.let_others_run()
+            else
+                Processes.run_for(1w)
+            fi
+
+            if process.used > (process.mappings |> map(m => m.length) |> reduce(0w, (a, b) => a + b)) then
+                seen = seen + 1
+            fi
+        od
+
+        let has_failed = process.exit_status?
+
+        Processes.terminate(process)
+        Console.write_line("kernel: had the lock while memory was cleared: {(seen == 20) == has_others /\ !has_failed}")
     si
 
     /// Makes a process roll back while it makes checkpoints and commits them. If there are several processors, this one doesn't

@@ -435,17 +435,33 @@ namespace Processes is
         /// - address: where the process will find it, which has to be a multiple of `Memory.PAGE`
         /// - length: how many bytes. This is rounded up to whole pages
         /// - access: how the process can use it
-        add(address: word, length: word, access: Machine.Access) -> word is
+        add(address: word, length: word, access: Machine.Access) -> word => _add(address, length, access, false)
+
+        /// Does the same for the running process. If there is a lot of memory to clear, other processors can use the kernel
+        /// meanwhile, so call this only at the end of what a system call does.
+        add_unlocked(address: word, length: word, access: Machine.Access) -> word => _add(address, length, access, true)
+
+        // At this length, clearing memory takes longer than taking the kernel lock again.
+        MIN_UNLOCKED: word static => 0x1_0000w
+
+        _add(address: word, length: word, access: Machine.Access, can_unlock: bool) -> word is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
             if size < length \/ size > left \/ Memory.free_bytes < RESERVE \/ size > Memory.free_bytes - RESERVE then
                 return 0w
             fi
 
-            let physical = Memory.allocate_pages(size)
+            let is_unlocked = can_unlock /\ size >= MIN_UNLOCKED
+            let physical = if is_unlocked then Memory.allocate_uncleared_pages(size) else Memory.allocate_pages(size) fi
 
             if physical != 0w then
+                // This comes first, so that what others are allowed to use is right while the lock is free.
                 charge(size)
+
+                if is_unlocked then
+                    SchedulerTimes.clear_unlocked(physical, size)
+                fi
+
                 mappings.add(MAPPING(address, physical, size))
                 tables.map(address, physical, size, access)
             fi
@@ -819,7 +835,6 @@ namespace Processes is
 
         // This comes first, so that an interrupt from here on is either seen below or makes the wait at the end return.
         Machine.stay_in_user_mode()
-        Processors.set_idle(processor, false)
         _terminate_those()
         Serial.notify()
         Keyboard.notify()
@@ -862,6 +877,7 @@ namespace Processes is
             processor.interrupt_after(if processor.wakes_at == NEVER then 0w else processor.wakes_at * 1000w - time fi)
             SchedulerTimes.change(SchedulerTimes.IDLE)
             Machine.wait_to_leave()
+            Processors.set_idle(processor, false)
             SchedulerTimes.change(SchedulerTimes.SWITCHING)
         fi
     si
