@@ -17,7 +17,8 @@ The kernel also counts the time when no process can run. `Totals.read` (`program
 started, and how much memory the machine has and how much of it is free. Any process can call it.
 
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
-that start with `scheduler:` to its log (`src/scheduler_times.ghul`). They say for how long 0, 1, 2 or more processes could run at once, how
+that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
+it from Linux. The lines say for how long 0, 1, 2 or more processes could run at once, how
 long processes waited after they became ready, and how long the kernel itself ran. The kernel's time is divided into messages, switches
 between processes, clearing and copying memory, and the rest.
 

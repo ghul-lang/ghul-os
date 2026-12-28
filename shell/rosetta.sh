@@ -64,7 +64,7 @@ for task in "${tasks[@]}"; do
             *.keep|*.gitkeep) mkdir -p "$to/$task/$(dirname "${file#fixture/}")"; continue ;;
         esac
 
-        # The files that a task starts with are background_output its source when it runs.
+        # The files that a task starts with are beside its source when it runs.
         mkdir -p "$to/$task/$(dirname "${file#fixture/}")"
         cp "$from/tasks/$task/$file" "$to/$task/${file#fixture/}"
     done < <(cd "$from/tasks/$task" && find . -type f -o -type l | sed 's#^\./##')
