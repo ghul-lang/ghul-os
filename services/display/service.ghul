@@ -181,6 +181,9 @@ namespace Displays is
         // How long to wait for a page flip, in milliseconds. If it takes longer, only one framebuffer is used from then on.
         FLIP_TIMEOUT: word static => 200w
 
+        // How often to do each copy that is timed.
+        TIMED_COPIES: int static => 20
+
         _views: LIST[SHOWN]
         _windows: WINDOWS
         _dock: DOCK
@@ -229,6 +232,11 @@ namespace Displays is
             _is_on_card = _target.pointer.give_to_card(handle)
             _drawn = Future()
             _changes.add(Area(0, 0, screen.width, screen.height))
+
+            if times_copies() then
+                _time_copies()
+            fi
+
             update()
         si
 
@@ -342,47 +350,61 @@ namespace Displays is
                 return
             fi
 
-            for y in area.y..area.y + area.height do
-                let from = window.pixels + word((y - window.y) * window.line) + word((area.x - window.x) * 4)
-                let to = _target.screen.address + word(y) * word(screen.line) + word(area.x * 4)
-                let at mut = 0
-
-                while at + 8 <= area.width * 4 do
-                    write(to, at, read[word](from, at))
-                    at = at + 8
-                od
-
-                if at < area.width * 4 then
-                    write(to, at, read[uint](from, at))
-                fi
-            od
+            copy_pixels(
+                _target.screen.address + word(area.y) * word(screen.line) + word(area.x * 4),
+                window.pixels + word((area.y - window.y) * window.line) + word((area.x - window.x) * 4),
+                screen.line, window.line, area.width, area.height, copy_method())
         si
 
         // Does this for a surface whose pixels are two pixels of the screen wide and high.
         _copy_doubled(window: WINDOW, area: Area) is
+            let first = area.x - window.x
+
             for y in area.y..area.y + area.height do
-                let from = window.pixels + word(window.pixel_y(y) * window.line)
-                let to = _target.screen.address + word(y) * word(screen.line)
-                let end = area.x + area.width
-                let x mut = area.x
+                copy_doubled_line(
+                    _target.screen.address + word(y) * word(screen.line) + word(area.x * 4),
+                    window.pixels + word(window.pixel_y(y) * window.line) + word(first / 2 * 4),
+                    first % 2 != 0, area.width, copy_method())
+            od
+        si
 
-                // The area can start or end in the middle of a pixel.
-                if (x - window.x) % 2 != 0 /\ x < end then
-                    write(to, x * 4, read[uint](from, (x - window.x) / 2 * 4))
-                    x = x + 1
-                fi
+        // Writes how long each way of copying takes for a window that covers much of the screen, with one pixel of the
+        // surface for each pixel of the screen, and with each pixel doubled.
+        _time_copies() is
+            let width = screen.width / 5 * 4, height = screen.height / 5 * 4
+            let region = Shared.make(word(width) * word(height) * 4w)
 
-                while x + 2 <= end do
-                    let pixel = word(read[uint](from, (x - window.x) / 2 * 4))
+            if !region? then
+                return
+            fi
 
-                    write(to, x * 4, pixel | (pixel << 32))
-                    x = x + 2
+            let to = _targets[_targets.count - 1].screen.address
+
+            for method in [0, 1, 2, 0, 1, 2] do
+                let start = SystemCalls.milliseconds()
+
+                for _ in 0..TIMED_COPIES do
+                    copy_pixels(to, region.address, screen.line, width * 4, width, height, method)
                 od
 
-                if x < end then
-                    write(to, x * 4, read[uint](from, (x - window.x) / 2 * 4))
-                fi
+                finish_copies()
+
+                let middle = SystemCalls.milliseconds()
+
+                for _ in 0..TIMED_COPIES do
+                    for y in 0..height do
+                        copy_doubled_line(to + word(y) * word(screen.line), region.address + word(y / 2 * width * 4), false, width, method)
+                    od
+                od
+
+                finish_copies()
+
+                let end = SystemCalls.milliseconds()
+
+                write_line("copy {width}x{height}, method {method}: {double(middle - start) / TIMED_COPIES} ms, doubled {double(end - middle) / TIMED_COPIES} ms")
             od
+
+            region.close()
         si
 
         /// Returns how much room there is for a window, for the "room" operation.
@@ -522,19 +544,22 @@ namespace Displays is
 
             let window = view.window
             let zoom = window.zoom
-            let area = what.area
             let is_new = view.use_surface(what.surface, _windows)
             let whole = Area(0, 0, window.size.width, window.size.height)
-            let part = if is_new then whole else overlap(Area(area.x * zoom, area.y * zoom, area.width * zoom, area.height * zoom), whole) fi
+            let areas = if is_new \/ what.areas.count > CHANGES.MAX_AREAS then [whole] else what.areas |> map(a => Area(a.x * zoom, a.y * zoom, a.width * zoom, a.height * zoom)) |> ARRAY() fi
             let drawn = _drawn
             let is_visible mut = false
 
-            _windows.visible(Area(window.x + part.x, window.y + part.y, part.width, part.height), (there, visible) is
-                if there == window then
-                    is_visible = true
-                    _changes.add(visible)
-                fi
-            si)
+            for area in areas do
+                let part = overlap(area, whole)
+
+                _windows.visible(Area(window.x + part.x, window.y + part.y, part.width, part.height), (there, visible) is
+                    if there == window then
+                        is_visible = true
+                        _changes.add(visible)
+                    fi
+                si)
+            od
 
             _change_picture(view)
             update()
