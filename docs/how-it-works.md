@@ -281,7 +281,7 @@ The dock is a strip along the bottom of the screen, which windows can't cover. I
 order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
 
-Each entry has a small picture of its window, at most 64 by 40 pixels, which the display makes from the window's surface. When a process shows
+Each entry has a small picture of its window, which the display makes from the window's surface. It is at most 64 by 40 pixels, or twice that on a screen that is at least 2560 pixels wide. When a process shows
 a change, the display makes the picture again, but at most once a second for each window. Each pixel of the picture is the average of up to 16 pixels
 of the surface. The code is in `services/display/small_picture.ghul`.
 
