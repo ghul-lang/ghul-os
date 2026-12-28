@@ -29,15 +29,36 @@ namespace Shell is
                 return await _open(caller)
             fi
 
-            let before = ProcessList.read_all()
+            let (before, after) = await _watch()
 
-            await Concurrency.sleep(WATCHED)
-
-            for line in process_table(before, ProcessList.read_all()) do
+            for line in process_table(before, after) do
                 caller.say(line)
             od
 
             return null
+        si
+
+        /// Returns a line for each process, with the busiest first, for the function `processes` in cells/calls.ghul. The values
+        /// have tabs between them: the number, the kind, the state, the CPU use in tenths of a percent, the CPU time in
+        /// milliseconds, the memory in bytes and the name.
+        values() -> Future[LIST[string]] is
+            let (before, after) = await _watch()
+
+            return ProcessList.compare(before, after).processes |> Ghul.Pipes.map(u => _values(u)) |> LIST()
+        si
+
+        _values(use_of: ProcessList.USE) -> string is
+            let process = use_of.process
+
+            return "{process.number}\t{kind_of(process)}\t{state_of(process)}\t{tenths(use_of.share)}\t{process.time}\t{process.memory}\t{process.name}"
+        si
+
+        _watch() -> Future[(before: ProcessList.LISTING, after: ProcessList.LISTING)] is
+            let before = ProcessList.read_all()
+
+            await Concurrency.sleep(WATCHED)
+
+            return (before = before, after = ProcessList.read_all())
         si
 
         _open(caller: CALLER) -> Future[string?] is
@@ -62,6 +83,7 @@ namespace Shell is
             fi
 
             started.add(run_directory, MONITOR, process!, null, StartedKind.PROGRAM, caller.say)
+            caller.number = run_directory.number
 
             return null
         si
@@ -85,7 +107,7 @@ namespace Shell is
 
             result.add(
                 process_line(
-                    "{process.number}", process.name, if process.is_service then "service" else "program" fi, percentage(use_of.share),
+                    "{process.number}", process.name, kind_of(process), percentage(use_of.share),
                     seconds(process.time), megabytes(process.memory), state_of(process)))
         od
 
@@ -113,11 +135,12 @@ namespace Shell is
         return "{number,4} {shown,-28} {kind,-7} {busy,6} {time,10} {memory,9}  {state}".trim_end()
     si
 
-    percentage(part: double) -> string is
-        let tenths = int(part * 1000.0 + 0.5)
+    // A share, from 0 to 1, in tenths of a percent.
+    tenths(part: double) -> int => int(part * 1000.0 + 0.5)
 
-        return "{tenths / 10}.{tenths % 10}%"
-    si
+    percentage(part: double) -> string => "{tenths(part) / 10}.{tenths(part) % 10}%"
+
+    kind_of(process: ProcessList.PROCESS) -> string => if process.is_service then "service" else "program" fi
 
     seconds(milliseconds: long) -> string => "{milliseconds / 1000L}.{milliseconds % 1000L / 100L} s"
     megabytes(bytes: long) -> string => "{(bytes + 0x8_0000L) / 0x10_0000L} MB"
