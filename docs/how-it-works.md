@@ -530,7 +530,7 @@ functions.
   yours. If its parameters are different, later lines can call both. `programs()` lists the functions that the shell
   left out, and the manifests that it can't use.
 - A program can normally only use its own directory. If the function has a parameter of type `file` or `directory`, the program can use the
-  directory of that file, or that directory, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
+  directory that you pass, or the one that contains the file, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
   the manifest. `programs()` and Shift-Tab show which functions have that.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
