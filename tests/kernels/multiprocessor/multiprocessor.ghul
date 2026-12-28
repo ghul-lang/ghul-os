@@ -1,0 +1,137 @@
+// Runs processes on every processor, checks what they compute, and stops them while they run on another processor. With a
+// time limit, it does this again and again until 20 seconds before then.
+namespace Kernel is
+    use default
+    use Collections.LIST
+    use Processes.LIMITS
+    use Processes.PROCESS
+
+    run() is
+        let held = Memory.free_bytes + Memory.used
+
+        let limit = Machine.time_limit()
+        let round mut = 1
+
+        do
+            together()
+            checked()
+            terminated()
+            rolled_back()
+
+            if Clock.milliseconds + 20_000w >= limit then break fi
+
+            Console.write_line("kernel: round {round} has ended, after {Clock.milliseconds / 1000w} s, with {Memory.free_bytes + Memory.used} bytes of {held}")
+            SchedulerTimes.report()
+            round = round + 1
+        od
+
+        Console.write_line("kernel: every processor ran: {Processors.used |> all(p => p.idle_until(Clock.microseconds) < Clock.microseconds)}")
+        Console.write_line("kernel: idle at most as long as it ran: {Processors.idle <= Clock.milliseconds}")
+        SchedulerTimes.report()
+        Console.write_line(if Memory.free_bytes + Memory.used == held then "kernel: has all its memory" else "kernel: lost memory" fi)
+        Console.write_line("kernel: works")
+    si
+
+    start(argument: int) -> PROCESS =>
+        Processes.start(Processes.file("program"), ["{argument}"], LIMITS(0x200_0000w, 0w), [("serial", serial())])
+
+    /// Runs as many processes as there are processors, and compares the time that they ran for with the time that passed.
+    together() is
+        let count = Processors.used |> count()
+        let from = Clock.microseconds
+        let processes = [start(500) for i in 0..count]
+
+        for process in processes do Processes.wait_for(process) od
+
+        let passed = Clock.microseconds - from
+        let ran = processes |> map(p => p.time) |> reduce(0w, (a, b) => a + b)
+
+        Console.write_line("kernel: {count} processes ran for {ran / 1000w} ms in {passed / 1000w} ms")
+        Console.write_line("kernel: ran at the same time: {ran * 4w > passed * word(count) * 3w}")
+    si
+
+    /// Runs processes that compute, call each other and allocate memory, and that check the results. The kernel allocates memory
+    /// too, so its collector looks at the stack of a processor that is running a process.
+    checked() is
+        let port = Messages.PORT()
+        let service = Messages.SERVICE(port, 1w)
+        let answers = Processes.start(Processes.file("program"), ["7"], LIMITS(0x200_0000w, 0w), [("serial", serial()), ("port", port)])
+        let processes = LIST[PROCESS]()
+
+        for argument in 8::16 do
+            if argument <= 10 then
+                processes.add(Processes.start(Processes.file("program"), ["{argument}"], LIMITS(0x200_0000w, 0w), [("serial", serial()), ("answers", service)]))
+            else
+                processes.add(start(argument))
+            fi
+        od
+
+        while processes |> any(p => !p.exit_status?) do
+            Processes.run_for(1w)
+
+            let text = [round_trip(i) for i in 0..100] |> join(",")
+
+            assert text.length == 289 else "the kernel's text is wrong"
+        od
+
+        Processes.terminate(answers)
+
+        let failed = processes |> count(p => !is_success(p.exit_status!))
+
+        Console.write_line("kernel: {processes.count} processes checked their results, and {failed} failed")
+    si
+
+    round_trip(i: int) -> int => int.parse("{i}")
+
+    is_success(status: Processes.ExitStatus) -> bool =>
+        if let exited: Processes.ExitStatus.EXITED = status then exited.status == 0 else false fi
+
+    serial() -> Messages.Thing => Serial.DEVICE(false)
+
+    /// Terminates processes at any point in what they do. There are more of them than processors.
+    terminated() is
+        let running = LIST[PROCESS]()
+        let count mut = 0
+
+        for i in 0..6 do running.add(start(i % 4 + 1)) od
+
+        while count < 200 do
+            Processes.run_for(word(count % 3))
+
+            let at = count * 7 % running.count
+            let process = running[at]
+
+            Processes.terminate(process)
+            assert process.exit_status? /\ !process.processor? else "it still runs"
+            running[at] = start(count % 6 + 1)
+            count = count + 1
+        od
+
+        for process in running do Processes.terminate(process) od
+
+        Console.write_line("kernel: terminated {count} processes")
+    si
+
+    /// Makes processes roll back while they run.
+    rolled_back() is
+        let processes = [start(5) for i in 0..3]
+        let count mut = 0
+
+        while count < 100 do
+            Processes.run_for(3w)
+
+            let process = processes[count % 3]
+
+            assert !process.exit_status? else "it exited"
+
+            if Processes.roll_back_other(process, Checkpoints.ROLLED_BACK_BY_PARENT) then
+                assert !Processes.roll_back_other(process, Checkpoints.ROLLED_BACK_BY_PARENT) else "it rolls back twice"
+                count = count + 1
+            fi
+        od
+
+        for process in processes do Processes.terminate(process) od
+
+        Console.write_line("kernel: rolled back {count} times")
+    si
+si

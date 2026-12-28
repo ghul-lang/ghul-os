@@ -163,6 +163,53 @@ halt:
     hlt
     jmp     halt
 
+# processor_interrupt(id): interrupts another processor. machine_interrupt then calls user_mode_leave there. Interrupt
+# handlers can call this too, so nothing can come between the two writes.
+.set WAKE, 65
+.globl processor_interrupt
+processor_interrupt:
+    mov     $0x4000 | WAKE, %eax
+    mov     controller_at(%rip), %rsi
+    test    %rsi, %rsi
+    jnz     1f
+    mov     %edi, %edx
+    mov     $0x830, %ecx
+    mfence                                  # this wrmsr doesn't wait for earlier writes
+    wrmsr
+    ret
+1:  pushfq
+    cli
+2:  testl   $0x1000, 0x300(%rsi)            # whether the last one is still being sent
+    jz      3f
+    pause
+    jmp     2b
+3:  shl     $24, %edi
+    mov     %edi, 0x310(%rsi)
+    mov     %eax, 0x300(%rsi)
+    popfq
+    ret
+
+# processor_set_idle(id): says which processor an interrupt handler can wake, or -1 for none. This is a locked
+# instruction, so what this processor reads afterwards is at least as new as what a handler wrote before it looked.
+.globl processor_set_idle
+processor_set_idle:
+    inc     %edi
+    xchg    %edi, idle(%rip)
+    ret
+
+# int processor_wake_idle(): interrupts that processor and returns 1, or returns 0 if there isn't one.
+.globl processor_wake_idle
+processor_wake_idle:
+    mfence
+    mov     idle(%rip), %edi
+    dec     %edi
+    js      1f
+    call    processor_interrupt
+    mov     $1, %eax
+    ret
+1:  xor     %eax, %eax
+    ret
+
 # processors_stop(): stops every other processor that has started, wherever it is. A second call does nothing. If two
 # processors call this, only the first one returns. The kernel can also call this before it has any of its own data.
 .globl processors_stop
@@ -213,6 +260,8 @@ first_cr4:
 controller_at:
     .skip   8
 offered:
+    .skip   8
+idle:
     .skip   8
 .globl processor_that_stops
 processor_that_stops:

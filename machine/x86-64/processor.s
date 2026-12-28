@@ -17,11 +17,43 @@
 kernel_lock:
     mov     $1, %eax
     lock xadd %eax, lock_next(%rip)
-1:  cmp     %eax, lock_serving(%rip)
-    je      2f
-    pause
-    jmp     1b
-2:  movb    $1, %gs:CPU_HAS_LOCK
+    cmp     %eax, lock_serving(%rip)
+    jne     1f
+    movb    $1, %gs:CPU_HAS_LOCK
+    ret
+
+1:  push    %rcx
+    push    %rdx
+    mov     %eax, %ecx
+    rdtsc
+    shl     $32, %rdx
+    or      %rdx, %rax
+    push    %rax
+2:  pause
+    cmp     %ecx, lock_serving(%rip)
+    jne     2b
+    rdtsc
+    shl     $32, %rdx
+    or      %rdx, %rax
+    pop     %rdx
+    sub     %rdx, %rax
+    add     %rax, %gs:CPU_LOCK_WAITED
+    incq    %gs:CPU_LOCK_WAITS
+    movb    $1, %gs:CPU_HAS_LOCK
+    pop     %rdx
+    pop     %rcx
+    ret
+
+# word processor_lock_waited(processor) and processor_lock_waits(processor): return how many cycles a processor has waited
+# for the kernel lock, and how many times. `processor` is the address that processor_object returns on that processor.
+.globl processor_lock_waited
+processor_lock_waited:
+    mov     CPU_LOCK_WAITED - CPU_OBJECT(%rdi), %rax
+    ret
+
+.globl processor_lock_waits
+processor_lock_waits:
+    mov     CPU_LOCK_WAITS - CPU_OBJECT(%rdi), %rax
     ret
 
 # word processor_object(): returns the address of the word that refers to this processor's Processors.PROCESSOR.

@@ -20,6 +20,8 @@
 #                   program hangs. It doesn't count while interrupts are off (default: 0, for no limit)
 #   SERIAL_PORT     1 to use the serial port of a real PC that has a screen (default: 0). The kernel always uses the port
 #                   in a virtual machine, or if there isn't a screen
+#   SMP             which processors run processes: "all", "cores" for one hardware thread of each core, or "off" for
+#                   only the first one (default: off). The kernel starts the others anyway
 #   SCREEN_SIZE     how many pixels the kernel asks the firmware to give the screen, such as 3840x2160 (default: the
 #                   firmware's choice, if that isn't too small or too large). If the kernel can change the size of the
 #                   screen itself, it doesn't make it wider than this (default: as wide as the monitor says)
@@ -30,6 +32,13 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/tools.sh"
+
+case "${SMP:-off}" in
+    off) smp=0 ;;
+    cores) smp=1 ;;
+    all) smp=2 ;;
+    *) echo "build: SMP is off, cores or all, and not $SMP" >&2; exit 1 ;;
+esac
 
 out="${OUT:-$here/out}"
 machine="$here/machine/x86-64"
@@ -43,7 +52,7 @@ read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 # text won't throw an exception.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.allocate Memory.free Memory.allowed Kernel.write Kernel.is_restarting Checkpoints._allow" \
 NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out port_out_word machine_clear machine_copy page_tables_forget model_register model_register_set \
-    processor_object processors_stop machine_font machine_kept_text machine_time_limit machine_stop processor_id" \
+    processor_object processors_stop processor_wake_idle machine_font machine_kept_text machine_time_limit machine_stop processor_id" \
     compile_object "$out" "${sources[@]}"
 
 objects=("$out/program.o")
@@ -74,7 +83,7 @@ fi
 size="${SCREEN_SIZE:-0x0}"
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" --defsym SERIAL_PORT="${SERIAL_PORT:-0}" --defsym SCREEN_WIDTH="${size%x*}" --defsym SCREEN_HEIGHT="${size#*x}" -I "$out" -I "$here" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" --defsym SMP="$smp" --defsym SERIAL_PORT="${SERIAL_PORT:-0}" --defsym SCREEN_WIDTH="${size%x*}" --defsym SCREEN_HEIGHT="${size#*x}" -I "$out" -I "$here" "$file" -o "$object"
     objects+=("$object")
 done
 

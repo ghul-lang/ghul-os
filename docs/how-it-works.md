@@ -10,17 +10,23 @@ it writes a report to the first serial port and to the screen, and halts.
 Each program runs as a process, in user mode, with its own address space, heap and garbage collector. The scheduler is preemptive and
 round-robin, with a time slice of 10 ms.
 
+The kernel starts every processor that the firmware lists in its ACPI tables. By default, only the first one runs processes, and the
+others halt. The build setting `SMP` changes that (`build.sh`). The kernel has one lock, the big kernel lock: a processor takes it when it
+enters the kernel, and releases it when it returns to a process or halts. The scheduler has one list of processes for all the processors. When
+a process becomes ready, the scheduler wakes an idle processor, if possible one in a core that isn't busy.
+
 If a process causes a fault, makes an invalid system call or uses more CPU time than its limit, the kernel terminates it, reports why, and
 carries on. The executables of the first processes are in the kernel's image. Processes can start others from files.
 
-The kernel also counts the time when no process can run. `Totals.read` (`program/totals.ghul`) returns that time and the time since the kernel
-started, and how much memory the machine has and how much of it is free. Any process can call it.
+The kernel also counts the time for which each processor is idle. `Totals.read` (`program/totals.ghul`) returns those times, their average and
+the time since the kernel started, and how much memory the machine has and how much of it is free. Any process can call it.
 
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
 that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
 it from Linux. The lines say for how long 0, 1, 2 or more processes could run at once, how
 long processes waited after they became ready, and how long the kernel itself ran. The kernel's time is divided into messages, switches
-between processes, clearing and copying memory, and the rest.
+between processes, clearing and copying memory, and the rest. If several processors run processes, there is another line for each processor.
+It includes how long the processor waited for the kernel lock.
 
 ### starting a process
 

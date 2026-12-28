@@ -78,6 +78,12 @@ machine_uses_serial_port:
     or      $SERIAL_PORT, %eax
     ret
 
+# int machine_multiprocessing(): returns which processors run processes, as `Machine.multiprocessing` says.
+.globl machine_multiprocessing
+machine_multiprocessing:
+    mov     $SMP, %eax
+    ret
+
 # int machine_screen_width() and machine_screen_height(): return the size that the kernel is built to ask for, or 0.
 .globl machine_screen_width
 machine_screen_width:

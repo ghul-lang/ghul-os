@@ -6,25 +6,32 @@ use default
 read_machine() -> READING is
     let totals = Totals.read()
 
-    return READING(long(totals.uptime), long(totals.idle), long(totals.memory) / 0x10_0000L, long(totals.free_memory) / 0x10_0000L)
+    return READING(
+        long(totals.uptime), long(totals.idle), totals.processors |> map(idle => long(idle)) |> ARRAY(),
+        long(totals.memory) / 0x10_0000L, long(totals.free_memory) / 0x10_0000L)
 si
 
 /// Asks Linux, which has this in files.
 @IF.not.ghul_os()
 read_machine() -> READING is
-    // The line for all the processors says how long they spent on each kind of work, in hundredths of a second. The fourth
-    // and fifth are for doing nothing and for waiting for a disk.
-    let times =
-        IO.File.read_all_lines("/proc/stat")[0].split([' '])
-        |> filter(part => part.length > 0)
-        |> skip(1)
-        |> map(part => long.parse(part) * 10L)
-        |> ARRAY()
-
+    // The first line is for all the processors, and there is one for each of them below it.
+    let lines = IO.File.read_all_lines("/proc/stat") |> filter(line => line.starts_with("cpu")) |> map(times) |> ARRAY()
+    let count = long(lines.count - 1)
     let sizes = IO.File.read_all_lines("/proc/meminfo")
 
+    return READING(
+        lines[0].all / count, lines[0].idle / count, lines |> skip(1) |> map(line => line.idle) |> ARRAY(),
+        megabytes(sizes, "MemTotal:"), megabytes(sizes, "MemAvailable:"))
+si
+
+// Returns the times on one of those lines, in milliseconds. The line has how long the processor spent on each kind of work,
+// in hundredths of a second. The fourth and fifth are for doing nothing and for waiting for a disk.
+@IF.not.ghul_os()
+times(line: string) -> (all: long, idle: long) is
+    let times = line.split([' ']) |> filter(part => part.length > 0) |> skip(1) |> map(part => long.parse(part) * 10L) |> ARRAY()
+
     // The first eight are all the time there is. The others are parts of the first two.
-    return READING(times |> take(8) |> sum(), times[3] + times[4], megabytes(sizes, "MemTotal:"), megabytes(sizes, "MemAvailable:"))
+    return (all = times |> take(8) |> sum(), idle = times[3] + times[4])
 si
 
 // Returns the size on the line that starts with `name`. The file has it in kilobytes.

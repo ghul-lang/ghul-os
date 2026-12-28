@@ -24,7 +24,9 @@
 .set CPU_TASK, 144                          # the task segment, 104 bytes long
 .set CPU_STARTED_AT, 248                    # its count of cycles when it started, or 0 before that
 .set CPU_SEGMENTS, 256                      # the segment table
-.set CPU_SIZE, 320
+.set CPU_LOCK_WAITED, 320                   # how many cycles it has waited for the kernel lock
+.set CPU_LOCK_WAITS, 328                    # how many times it has had to wait for it
+.set CPU_SIZE, 336
 
 # What `Processors` allocates for each processor but the first: the page below its stack, its stack, the stack for faults,
 # and a page for its data. MEMORY in processors.ghul is the sum.

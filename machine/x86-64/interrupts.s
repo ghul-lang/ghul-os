@@ -3,7 +3,8 @@
 #
 # - 0 to 31 are faults. The handler calls machine_fault(saved) in faults.ghul. It uses a separate stack, so that it
 #   can report a fault that a full stack caused
-# - 32 to 47 are from the old interrupt controllers, 48 is the timer, and 49 to 63 are devices. The handler calls
+# - 32 to 47 are from the old interrupt controllers, 48 is the first processor's timer, 49 to 63 are devices, 64 is
+#   the timer of any other processor, and 65 is from another processor. The handler calls
 #   machine_interrupt(vector) in timer.ghul. It uses the stack that was in use, or the kernel's if a process was
 #   running. The code that was interrupted then continues, unless the process has to stop running. The handler doesn't
 #   take the kernel lock, so it must only change this processor's own data and what is made for several processors
@@ -18,7 +19,7 @@
 .set TASK, 40
 .set NMI, 2
 .set FAULTS, 32
-.set HANDLERS, 64
+.set HANDLERS, 66
 .set SPURIOUS, 255
 
 # The address in gs, and the one that swapgs exchanges it with.
@@ -242,7 +243,10 @@ save:
     test    %eax, %eax
     jnz     restore
 
-2:  set_kernel_thread
+    # Handle it on the stack that system calls use, because the collector looks for references there.
+2:  mov     %gs:CPU_STACK, %rsp
+    and     $-16, %rsp
+    set_kernel_thread
     mov     %rbx, %rdi
 1:  call    machine_fault
     testb   $3, 160(%rbx)
@@ -329,7 +333,7 @@ interrupts_on:
 
 # Halts without the kernel lock. The registers go on the stack, because the collector looks for references there and
 # another processor can run it meanwhile. The processor doesn't accept an interrupt between sti and hlt, so hlt can't
-# miss one.
+# miss one. If user_mode_leave has run since the last user_mode_stay, this doesn't halt.
 .globl interrupts_wait
 interrupts_wait:
     cli
@@ -338,9 +342,12 @@ interrupts_wait:
     .endr
     mov     %rsp, %gs:CPU_STACK
     unlock_kernel
+    cmpb    $0, %gs:CPU_IS_TO_LEAVE
+    jne     1f
     sti
     hlt
     cli
+1:  movb    $0, %gs:CPU_IS_TO_LEAVE
     call    kernel_lock
     add     $48, %rsp
     sti
@@ -434,6 +441,19 @@ user_mode_enter:
 .globl user_mode_leave
 user_mode_leave:
     movb    $1, %gs:CPU_IS_TO_LEAVE
+    ret
+
+# user_mode_stay(): forgets that user_mode_leave ran. user_mode_leave also wakes a processor that has nothing to do, so
+# call this before looking for something.
+.globl user_mode_stay
+user_mode_stay:
+    movb    $0, %gs:CPU_IS_TO_LEAVE
+    ret
+
+# int user_mode_is_leaving(): returns 1 if user_mode_leave has run since then, or 0.
+.globl user_mode_is_leaving
+user_mode_is_leaving:
+    movzbl  %gs:CPU_IS_TO_LEAVE, %eax
     ret
 
 # Saves the process's registers, and returns from user_mode_enter. All the registers are the process's, except for the
