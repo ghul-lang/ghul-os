@@ -21,7 +21,7 @@ SECTIONS
         BYTE(0)
     }
 
-    /* These only give the thread's variables their offsets. Their memory is in interrupts.s, and starts as zeros. */
+    /* These only give the thread's variables their offsets. Their memory is in processor.s, and starts as zeros. */
     .tdata : { *(.tdata .tdata.*) }
     .tbss : { *(.tbss .tbss.*) }
     ASSERT(SIZEOF(.tdata) == 0 && SIZEOF(.tbss) <= 64, "the kernel's thread needs more storage")

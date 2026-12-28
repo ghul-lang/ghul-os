@@ -1,0 +1,103 @@
+// The firmware's list of processors, from its ACPI tables. The kernel doesn't use anything else in them.
+namespace Acpi is
+    use Ghul.Interop.read
+
+    // Offsets in UEFI's system table: how many tables of other kinds there are, and the address of their list. Each entry
+    // of the list has a table's identifier, in 16 bytes, and its address.
+    TABLE_COUNT: int => 104
+    TABLES: int => 112
+    TABLE_ENTRY: int => 24
+
+    // Offsets in ACPI's first structure, and in the header that every table starts with.
+    ROOT_TABLE: int => 24
+    LENGTH: int => 4
+    HEADER: int => 36
+
+    // "APIC", the signature of the table that has the processors, and the offset of its entries. Each entry starts with
+    // a byte for its kind and one for its length.
+    PROCESSORS: int => 0x4349_5041
+    ENTRIES: int => 44
+
+    // The kinds of entry for a processor. The first has a number of 8 bits, and the second one of 32.
+    PROCESSOR: int => 0
+    PROCESSOR_32: int => 9
+
+    // The bit of an entry's flags for a processor that can be used.
+    IS_ENABLED: int => 1
+
+    /// Returns the numbers that interrupts are sent to each processor with, in the firmware's order. The result is empty if
+    /// the firmware doesn't have the table. Call this after `Firmware.leave`, but while the firmware's page tables are
+    /// still in use, because the kernel's don't map ACPI's tables.
+    ///
+    /// - system_table: the address of the UEFI system table
+    processors(system_table: word) -> Collections.LIST[word] is
+        let result = Collections.LIST[word]()
+        let table = _find(_first(system_table), PROCESSORS)
+
+        if table == 0w then
+            return result
+        fi
+
+        let length = read[int](table, LENGTH)
+        let at mut = ENTRIES
+
+        while at + 2 <= length do
+            let kind = int(read[ubyte](table, at)), size = int(read[ubyte](table, at + 1))
+
+            if size < 2 \/ at + size > length then
+                break
+            fi
+
+            if kind == PROCESSOR /\ size >= 8 then
+                _add(result, word(read[ubyte](table, at + 3)), read[int](table, at + 4))
+            elif kind == PROCESSOR_32 /\ size >= 16 then
+                _add(result, word(read[uint](table, at + 4)), read[int](table, at + 8))
+            fi
+
+            at = at + size
+        od
+
+        result
+    si
+
+    // Adds a processor that can be used, unless another entry already had it.
+    _add(numbers: Collections.LIST[word], number: word, flags: int) is
+        if flags & IS_ENABLED != 0 /\ !(numbers |> Ghul.Pipes.any(n => n == number)) then
+            numbers.add(number)
+        fi
+    si
+
+    // Returns the address of ACPI's first structure, or 0. Its identifier in UEFI is 8868e871-e4f1-11d3-bc22-0080c73c8881.
+    _first(system_table: word) -> word is
+        let tables = read[word](system_table, TABLES)
+
+        for i in 0..int(read[word](system_table, TABLE_COUNT)) do
+            let entry = tables + word(i * TABLE_ENTRY)
+
+            if read[uint](entry, 0) == 0x8868_E871u /\ read[uint](entry, 4) == 0x11D3_E4F1u /\ read[uint](entry, 8) == 0x8000_22BCu /\ read[uint](entry, 12) == 0x8188_3CC7u then
+                return read[word](entry, 16)
+            fi
+        od
+
+        0w
+    si
+
+    // Returns the address of the table with a signature, or 0. The root table has the addresses of the others.
+    _find(first: word, signature: int) -> word is
+        let root = if first == 0w then 0w else read[word](first, ROOT_TABLE) fi
+
+        if root == 0w then
+            return 0w
+        fi
+
+        for i in 0..(read[int](root, LENGTH) - HEADER) / 8 do
+            let table = read[word](root, HEADER + i * 8)
+
+            if table != 0w /\ read[int](table, 0) == signature then
+                return table
+            fi
+        od
+
+        0w
+    si
+si

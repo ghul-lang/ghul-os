@@ -7,6 +7,7 @@
 #                     the machine
 #   DISK=<file>       a file to use as the machine's disk. DISK2 is a second one
 #   MEMORY=<number>   how many megabytes of memory the machine has (default: 256)
+#   PROCESSORS=<...>  the machine's processors, as for QEMU's -smp option, such as 4,cores=2,threads=2 (default: 1)
 #   SCREEN=<display>  show the screen in a window. The value is for QEMU's -display option, such as gtk or vnc=:1.
 #                     With spice, a SPICE viewer on this computer can connect to port 5930, or to SPICE_PORT
 #                     Type in the window, or with KEYBOARD=1 at the serial port too
@@ -110,7 +111,7 @@ fi
 # programs use, so the kernel ignores it.
 machine() {
     timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
-        -machine "$kind" -cpu "$processor" -m "${MEMORY:-256}" "${display[@]}" -net none -no-reboot \
+        -machine "$kind" -cpu "$processor" -smp "${PROCESSORS:-1}" -m "${MEMORY:-256}" "${display[@]}" -net none -no-reboot \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \

@@ -3,6 +3,8 @@
 # it was loaded (its relocations), changes to the kernel's own stack, and calls kernel_main(image, system_table),
 # which is `Kernel.main`.
 
+.include "machine/x86-64/processor.inc"
+
 .section .text
 .globl start
 start:
@@ -121,11 +123,6 @@ machine_workspace:
 address machine_image_start, image_base
 address machine_code_start, code_start
 address machine_code_end, code_end
-address machine_stack_guard, stack_guard
-address machine_stack_end, stack_top
-
-# The collector looks for references in the stack, up to this address.
-address "$libghul_stack_high", stack_top
 
 address machine_call_table, call_table
 address machine_throw_null_reference, null_reference_used
@@ -192,6 +189,9 @@ port_in_long:
 # that it is virtual. A real PC restarts after RESTART_SECONDS, so that there is time to read the screen.
 .globl machine_stop
 machine_stop:
+    push    %rdi
+    call    processors_stop
+    pop     %rdi
     mov     $1, %r12d
     jmp     stop
 
@@ -286,10 +286,14 @@ bad_relocation:
 .balign 16
 workspace:
     .skip   16384
+
+# The first processor's stack, and the page below it.
 .balign 4096
+.globl stack_guard
 stack_guard:
     .skip   4096
-    .skip   262144
+    .skip   STACK_LENGTH
+.globl stack_top
 stack_top:
 
 # The firmware doesn't load an image unless it has a list of base relocations or is marked as one that can't move. So

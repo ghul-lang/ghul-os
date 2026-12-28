@@ -1,0 +1,139 @@
+// Finds out how the processors share cores, and starts them. The assembly is in `start_processor.s`.
+namespace Machine.X86_64 is
+    @extern("", "processors_prepare")
+    _prepare(pages: word, controller: word, id: word)
+
+    @extern("", "processor_new")
+    _new_processor(memory: word, cells: word, id: word) -> word
+
+    @extern("", "processor_offer")
+    _offer(processor: word) -> word
+
+    // Commands for the interrupt controller to send to another processor: reset it, and start it at a page.
+    INIT: word => 0x4500w
+    START: word => 0x4600w
+
+    // How long to wait after each of them, and for the processor to start, in microseconds. Intel's manual gives the first
+    // two. A processor starts in much less than the last.
+    INIT_TIME: word => 10_000w
+    START_TIME: word => 200w
+    MAX_START_TIME: word => 100_000w
+
+    // The leaf of the `cpuid` instruction that says how many of the low bits of a processor's number tell the threads of
+    // one core apart.
+    TOPOLOGY_LEAF: int => 11
+
+    _thread_bits() -> int =>
+        if Temperature._processor_id(0, 0) >= word(TOPOLOGY_LEAF) /\ Temperature._processor_id(TOPOLOGY_LEAF, 1) & 0xFFFFw != 0w then
+            int(Temperature._processor_id(TOPOLOGY_LEAF, 0) & 31w)
+        else
+            0
+        fi
+
+    /// This processor's interrupt controller. Call this only after `start_timer`.
+    controller: INTERRUPT_CONTROLLER => _controller!
+
+    // The first of the two pages below 1 MB that `prepare_to_start` uses.
+    low_pages: word public
+
+    // Waits until `is_done` returns true, or for this many microseconds. Returns whether it did.
+    _wait_until(time: word, is_done: () -> bool) -> bool is
+        let end = Clock.microseconds + time
+
+        while !is_done() do
+            if Clock.microseconds >= end then
+                return false
+            fi
+        od
+
+        true
+    si
+si
+
+namespace Machine is
+    /// How many bytes `new_processor` needs. The sizes of the parts are in `processor.inc`.
+    PROCESSOR_MEMORY: word => 4096w + 0x4_0000w + 0x4000w + 4096w
+
+    /// Returns the processor's count of cycles when it started, or 0 if it hasn't.
+    @extern("", "processor_started_at")
+    started_at(processor: word) -> word
+
+    /// Returns this processor's count of cycles.
+    cycles() -> word => X86_64._timestamp()
+
+    /// The number that interrupts are sent to this processor with.
+    own_processor_id() -> word => X86_64.controller.id
+
+    /// Returns which core the processor with a number is in.
+    core_of(id: word) -> word => id >> X86_64._thread_bits()
+
+    /// Sets up the memory for a processor that hasn't started. Returns the address of its version of the word that
+    /// `processor_object` returns.
+    ///
+    /// - memory: the address of PROCESSOR_MEMORY zeroed bytes. The first page is below its stack, and shouldn't be mapped
+    /// - id: the number that interrupts are sent to it with
+    new_processor(memory: word, id: word) -> word => X86_64._new_processor(memory, Memory.allocate_page(), id)
+
+    /// Gets ready to start processors, and returns whether it can. It can't if there isn't any memory for the code that
+    /// they start with.
+    prepare_to_start(tables: PageTables) -> bool is
+        let pages = Firmware.low_pages(2)
+
+        if pages == 0w then
+            return false
+        fi
+
+        let controller = X86_64.controller
+
+        X86_64.low_pages = pages
+        X86_64._prepare(pages, controller.memory, controller.id)
+        tables.map(pages, pages, Memory.PAGE, Access.EXECUTE)
+        tables.activate()
+        true
+    si
+
+    /// Stops the pages from `prepare_to_start` from being executed.
+    finish_starting(tables: PageTables) is
+        tables.map(X86_64.low_pages, X86_64.low_pages, Memory.PAGE, Access.READ_WRITE)
+        tables.activate()
+    si
+
+    /// Starts a processor, and returns whether it started. It then waits for the kernel lock.
+    ///
+    /// - processor: what `new_processor` returned
+    /// - id: the number that interrupts are sent to it with
+    start_processor(processor: word, id: word) -> bool is
+        let controller = X86_64.controller
+        let has_started = () => started_at(processor) != 0w
+
+        if !controller.can_send_to(id) then
+            return false
+        fi
+
+        X86_64._offer(processor)
+        controller.send(id, X86_64.INIT)
+        X86_64._wait_until(X86_64.INIT_TIME, () => false)
+        controller.send(id, X86_64.START | X86_64.low_pages / Memory.PAGE)
+
+        // Some processors miss the first one.
+        if !X86_64._wait_until(X86_64.START_TIME, has_started) then
+            controller.send(id, X86_64.START | X86_64.low_pages / Memory.PAGE)
+        fi
+
+        if X86_64._wait_until(X86_64.MAX_START_TIME, has_started) then
+            return true
+        fi
+
+        // If it took what it was offered, it is about to say so. Otherwise, reset it again so that it can't start later,
+        // when the page that it starts at has changed.
+        if X86_64._offer(0w) == 0w then
+            return X86_64._wait_until(X86_64.MAX_START_TIME, has_started)
+        fi
+
+        controller.send(id, X86_64.INIT)
+        false
+    si
+
+    /// Makes this processor's interrupt controller work.
+    accept_interrupts() is X86_64.controller.open() si
+si

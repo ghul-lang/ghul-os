@@ -5,17 +5,25 @@
 #   can report a fault that a full stack caused
 # - 32 to 47 are from the old interrupt controllers, 48 is the timer, and 49 to 63 are devices. The handler calls
 #   machine_interrupt(vector) in timer.ghul. It uses the stack that was in use, or the kernel's if a process was
-#   running. The code that was interrupted then continues, unless the process has to stop running
+#   running. The code that was interrupted then continues, unless the process has to stop running. The handler doesn't
+#   take the kernel lock, so it must only change this processor's own data and what is made for several processors
 # - 255 is what the interrupt controller raises if an interrupt went away. The handler ignores it
+
+.include "machine/x86-64/processor.inc"
 
 .set CODE, 8
 .set DATA, 16
 .set USER_DATA, 24
 .set USER_CODE, 32
 .set TASK, 40
+.set NMI, 2
 .set FAULTS, 32
 .set HANDLERS, 64
 .set SPURIOUS, 255
+
+# The address in gs, and the one that swapgs exchanges it with.
+.set GS_BASE, 0xC0000101
+.set OTHER_GS_BASE, 0xC0000102
 
 # Sets the address that a thread's own storage ends at, from rax. This changes rax, rcx and rdx.
 .set THREAD, 0xC0000100
@@ -27,35 +35,32 @@
 .endm
 
 .macro set_kernel_thread
-    lea     kernel_thread(%rip), %rax
+    mov     %gs:CPU_THREAD, %rax
     set_thread
 .endm
 
 .macro set_program_thread
-    mov     process_state(%rip), %rax
+    mov     %gs:CPU_PROCESS_STATE, %rax
     mov     STATE_THREAD(%rax), %rax
     set_thread
 .endm
 
+# Makes gs the kernel's, at the start of a handler, if a process was running. The code segment that was in use is at
+# `at` on the stack.
+.macro enter_kernel at
+    testb   $3, \at(%rsp)
+    jz      9f
+    swapgs
+9:
+.endm
+
 .section .text
 
-# faults_on(): replaces the firmware's segments and handlers with the kernel's.
+# faults_on(): replaces the firmware's segments and handlers with the kernel's, and gives the first processor its data and
+# the kernel lock.
 .globl faults_on
 faults_on:
-    lea     task(%rip), %rax
-    lea     fault_stack_top(%rip), %rcx
-    mov     %rcx, 36(%rax)                  # the first interrupt stack
-
-    # The address of the task segment is in four separate parts of its descriptor.
-    lea     segments + TASK(%rip), %rdx
-    mov     %ax, 2(%rdx)
-    shr     $16, %rax
-    mov     %al, 4(%rdx)
-    mov     %ah, 7(%rdx)
-    shr     $16, %rax
-    mov     %eax, 8(%rdx)
-
-    # The address of a handler is in separate parts too. Each stub below takes 16 bytes.
+    # The address of a handler is in three separate parts. Each stub below takes 16 bytes.
     lea     handlers(%rip), %rdi
     lea     stubs(%rip), %rsi
     mov     $0x8E01, %edx                   # present, interrupts off, first interrupt stack
@@ -75,9 +80,41 @@ faults_on:
     lea     ignore(%rip), %rax
     call    set_handler
 
+    lea     first_processor(%rip), %rdi
+    lea     stack_guard(%rip), %rax
+    mov     %rax, CPU_STACK_GUARD(%rdi)
+    lea     stack_top(%rip), %rax
+    mov     %rax, CPU_STACK_END(%rdi)
+    movb    $1, CPU_HAS_LOCK(%rdi)
+    movq    $1, CPU_STARTED_AT(%rdi)
+    movl    $1, lock_next(%rip)
+    lea     fault_stack_top(%rip), %rsi
+
+# processor_on(data, fault_stack): makes this processor use its own data, segments and fault stack, and the kernel's
+# handlers. The data already has the addresses of the processor's stack.
+.globl processor_on
+processor_on:
+    movw    $104, CPU_TASK + 102(%rdi)      # no table of ports
+    mov     %rsi, CPU_TASK + 36(%rdi)       # the first interrupt stack
+
+    .irp at, 0, 8, 16, 24, 32, 40, 48
+    mov     segments + \at(%rip), %rax
+    mov     %rax, CPU_SEGMENTS + \at(%rdi)
+    .endr
+
+    # The address of the task segment is in four separate parts of its descriptor.
+    lea     CPU_TASK(%rdi), %rax
+    lea     CPU_SEGMENTS + TASK(%rdi), %rdx
+    mov     %ax, 2(%rdx)
+    shr     $16, %rax
+    mov     %al, 4(%rdx)
+    mov     %ah, 7(%rdx)
+    shr     $16, %rax
+    mov     %eax, 8(%rdx)
+
     sub     $24, %rsp
     movw    $segments_end - segments - 1, (%rsp)
-    lea     segments(%rip), %rax
+    lea     CPU_SEGMENTS(%rdi), %rax
     mov     %rax, 2(%rsp)
     lgdt    (%rsp)
     movw    $256 * 16 - 1, (%rsp)
@@ -97,7 +134,18 @@ faults_on:
     xor     %eax, %eax
     mov     %eax, %fs
     mov     %eax, %gs
-    lea     kernel_thread(%rip), %rax       # after fs, since that can change it
+
+    # This comes after the segments, because loading fs and gs can change their addresses.
+    mov     %rdi, %rax
+    mov     %rdi, %rdx
+    shr     $32, %rdx
+    mov     $GS_BASE, %ecx
+    wrmsr
+    xor     %eax, %eax
+    xor     %edx, %edx
+    mov     $OTHER_GS_BASE, %ecx
+    wrmsr
+    lea     CPU_THREAD(%rdi), %rax
     mov     %rax, (%rax)
     set_thread
     mov     $TASK, %eax
@@ -126,7 +174,9 @@ stubs:
     push    $0
     .endif
     push    $vector
-    .if vector < FAULTS
+    .if vector == NMI
+    jmp     nmi
+    .elseif vector < FAULTS
     jmp     save
     .else
     jmp     interrupt
@@ -135,9 +185,19 @@ stubs:
 .endr
 .balign 16
 
+# A processor that stops the kernel sends this interrupt to the others, because they can't turn it off. They never
+# continue, so it doesn't matter what this one interrupted.
+nmi:
+    cmpq    $0, processor_that_stops(%rip)
+    je      save
+1:  cli
+    hlt
+    jmp     1b
+
 # Saves the registers in the order that the unwinder uses, with room for the stack pointer and the address in the
 # code.
 save:
+    enter_kernel 24
     sub     $136, %rsp
     mov     %rax, (%rsp)
     mov     %rdx, 8(%rsp)
@@ -160,6 +220,8 @@ save:
     cld
     testb   $3, 160(%rbx)                   # whether it was in a process
     jz      1f
+
+    call    kernel_lock
 
     # If a process wrote to a page that it can only read, `Checkpoints` can have protected the page. checkpoints_allow
     # then lets the process write, and the process continues as if nothing had happened. That doesn't allocate, so it
@@ -204,6 +266,7 @@ restore:
 # The interrupted code needs every register to stay the same. rbx keeps the stack pointer, because the floating point
 # registers have to be saved at a multiple of 16.
 interrupt:
+    enter_kernel 24
     push    %rax
     push    %rcx
     push    %rdx
@@ -243,8 +306,14 @@ interrupt:
 return:
     testb   $3, 8(%rsp)
     jz      ignore
-    cmpb    $0, user_mode_is_to_leave(%rip)
+    cmpb    $0, %gs:CPU_IS_TO_LEAVE
     jne     user_mode_left
+
+    # A fault took the kernel lock, but an interrupt didn't.
+    cmpb    $0, %gs:CPU_HAS_LOCK
+    je      1f
+    unlock_kernel
+1:  swapgs
 ignore:
     iretq
 
@@ -258,11 +327,37 @@ interrupts_on:
     sti
     ret
 
-# The processor doesn't accept an interrupt between sti and hlt, so hlt can't miss one.
+# Halts without the kernel lock. The registers go on the stack, because the collector looks for references there and
+# another processor can run it meanwhile. The processor doesn't accept an interrupt between sti and hlt, so hlt can't
+# miss one.
 .globl interrupts_wait
 interrupts_wait:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
     sti
     hlt
+    cli
+    call    kernel_lock
+    add     $48, %rsp
+    sti
+    ret
+
+# processor_yield(): does the same without halting. The processors that wait for the kernel lock get it first.
+.globl processor_yield
+processor_yield:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
+    call    kernel_lock
+    add     $48, %rsp
+    sti
     ret
 
 # calls_on(): makes the processor's syscall instruction run system_call_entry.
@@ -297,7 +392,8 @@ calls_on:
 .set STATE_FLOATING, 256
 
 # user_mode_enter(state): runs a process from where it last stopped. While the process runs, interrupts and system calls
-# use the stack below this point. user_mode_left returns to the caller of this.
+# use the stack below this point. The registers are on it for the collector too, as in interrupts_wait. This releases the
+# kernel lock, and user_mode_left takes it again and returns to the caller of this.
 .globl user_mode_enter
 user_mode_enter:
     pushfq
@@ -308,10 +404,10 @@ user_mode_enter:
     push    %r14
     push    %r15
     cli
-    mov     %rsp, kernel_stack(%rip)
-    mov     %rsp, task + 4(%rip)
-    mov     %rdi, process_state(%rip)
-    movb    $0, user_mode_is_to_leave(%rip)
+    mov     %rsp, %gs:CPU_STACK
+    mov     %rsp, %gs:CPU_TASK + 4
+    mov     %rdi, %gs:CPU_PROCESS_STATE
+    movb    $0, %gs:CPU_IS_TO_LEAVE
     set_program_thread
     push    $USER_DATA | 3
     push    STATE_STACK(%rdi)
@@ -329,20 +425,23 @@ user_mode_enter:
     mov     \n * 8(%rdi), %r\n
     .endr
     mov     40(%rdi), %rdi
+    unlock_kernel
+    swapgs
     iretq
 
 # user_mode_leave(): terminates the running process once the kernel has finished what it is doing for it.
 # user_mode_enter then returns, and can be called again.
 .globl user_mode_leave
 user_mode_leave:
-    movb    $1, user_mode_is_to_leave(%rip)
+    movb    $1, %gs:CPU_IS_TO_LEAVE
     ret
 
 # Saves the process's registers, and returns from user_mode_enter. All the registers are the process's, except for the
-# stack pointer, which is at the values that iretq would use to return to the process. Interrupts are off.
+# stack pointer, which is at the values that iretq would use to return to the process. Interrupts are off, and gs is the
+# kernel's. A system call or a fault already has the kernel lock.
 user_mode_left:
     push    %rax
-    mov     process_state(%rip), %rax
+    mov     %gs:CPU_PROCESS_STATE, %rax
     mov     %rdx, 8(%rax)
     mov     %rcx, 16(%rax)
     mov     %rbx, 24(%rax)
@@ -362,8 +461,11 @@ user_mode_left:
     cld
     ldmxcsr default_mode(%rip)
     set_kernel_thread
-    mov     kernel_stack(%rip), %rsp
-    pop     %r15
+    mov     %gs:CPU_STACK, %rsp
+    cmpb    $0, %gs:CPU_HAS_LOCK
+    jne     1f
+    call    kernel_lock
+1:  pop     %r15
     pop     %r14
     pop     %r13
     pop     %r12
@@ -391,9 +493,10 @@ process_state_new:
 # Handles a system call. The number is in rax, and up to three arguments are in rdi, rsi and rdx. The result is in
 # rax. The syscall instruction changes rcx and r11. All the other registers stay the same.
 system_call_entry:
-    mov     %rsp, process_stack(%rip)
-    mov     kernel_stack(%rip), %rsp
-    push    process_stack(%rip)
+    swapgs
+    mov     %rsp, %gs:CPU_PROCESS_STACK
+    mov     %gs:CPU_STACK, %rsp
+    push    %gs:CPU_PROCESS_STACK
     push    %rcx
     push    %r11
     push    %rdi
@@ -411,6 +514,7 @@ system_call_entry:
     mov     %rcx, %r8
     mov     %rdx, %r9
     mov     %rax, %r10
+    call    kernel_lock
     set_kernel_thread
     sti
     mov     %r9, %rcx
@@ -433,9 +537,11 @@ system_call_entry:
     pop     %rdi
     pop     %r11
     pop     %rcx
-    cmpb    $0, user_mode_is_to_leave(%rip)
+    cmpb    $0, %gs:CPU_IS_TO_LEAVE
     jne     1f
+    unlock_kernel
     pop     %rsp
+    swapgs
     sysretq
 
     # user_mode_left expects the stack to have what an interrupt leaves there.
@@ -479,6 +585,7 @@ machine_fault_address:
     ret
 
 .section .data
+# Each processor has a copy of this, with the address of its own task segment.
 .balign 16
 segments:
     .quad   0
@@ -490,29 +597,12 @@ segments:
     .quad   0
 segments_end:
 
-.balign 16
-task:
-    .skip   102
-    .word   104                             # no table of ports
-
+.globl default_mode
 default_mode:
     .long   0x1F80                          # no floating point operation is a fault
 
 .section .bss
 
-# The kernel has one thread. Its storage is in the 64 bytes before kernel_thread. image.ld checks that it fits.
-.balign 64
-    .skip   64
-kernel_thread:
-    .skip   8
-kernel_stack:
-    .skip   8
-process_stack:
-    .skip   8
-process_state:
-    .skip   8
-user_mode_is_to_leave:
-    .skip   1
 .balign 16
 handlers:
     .skip   256 * 16

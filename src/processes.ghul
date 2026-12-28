@@ -3,7 +3,7 @@
 //
 // The scheduler is preemptive and round-robin. It runs while the kernel waits for a process to exit. The kernel only
 // switches processes when it isn't doing anything for the one that was running. So a function in the kernel is never
-// interrupted half way through by another process, and the kernel only needs one stack.
+// interrupted half way through by another process, and the kernel only needs one stack for each processor.
 namespace Processes is
     use Ghul.Interop.read
 
@@ -113,7 +113,7 @@ namespace Processes is
         thread: word public
 
         /// The address of the code that runs when it uses a null reference, or 0. While the process is running,
-        /// `Processes.null_handler` has this instead.
+        /// its processor has this instead.
         null_handler: word public
 
         /// The earliest time that it can next run, as `Clock.milliseconds` measures it.
@@ -552,27 +552,14 @@ namespace Processes is
     /// The page tables that the kernel uses when no process is running.
     kernel_tables: Machine.PageTables public
 
-    // The process that is running, or null.
-    _current: PROCESS?
-
     // The processes that haven't exited and aren't running, in the order that they next run.
     _started: Collections.LIST[PROCESS]
 
     // The processes that are to be terminated before any process next runs.
     _terminating: Collections.QUEUE[PROCESS]
 
-    // How many milliseconds are left of the running process's time slice, or 0 if no process is running or its time
-    // slice is over.
-    _slice_left: word
-
     // How many microseconds the machine has waited because no process could run.
     _idle: word
-
-    // When it last started to wait, in microseconds since the kernel started, or 0 if a process has run since.
-    _idle_from: word
-
-    // Whether a process ran the last time that `_run_next` was called.
-    _has_run: bool
 
     /// How many milliseconds the machine has waited, since the kernel started, because no process could run.
     idle: word => _idle / 1000w
@@ -584,6 +571,7 @@ namespace Processes is
         kernel_tables = tables
         _started = Collections.LIST[PROCESS]()
         _terminating = Collections.QUEUE[PROCESS]()
+        Processors.open()
         SchedulerTimes.open()
         Machine.calls_on()
     si
@@ -760,17 +748,18 @@ namespace Processes is
         Mouse.notify()
         Devices.notify()
 
+        let processor = Processors.this
         let time = Clock.microseconds
         let now = time / 1000w
 
         // End the last wait with this reading of the timer, because each one takes time.
-        if _idle_from != 0w then
-            _idle = _idle + time - _idle_from
-            _idle_from = 0w
+        if processor.idle_from != 0w then
+            _idle = _idle + time - processor.idle_from
+            processor.idle_from = 0w
         fi
 
-        SchedulerTimes.count(_started, _has_run, time)
-        _has_run = false
+        SchedulerTimes.count(_started, processor.has_run, time)
+        processor.has_run = false
 
         for i in 0.._started.count do
             let process = _started[i]
@@ -778,8 +767,8 @@ namespace Processes is
             if process.ready_at <= now then
                 _started.remove_at(i)
                 SchedulerTimes.chosen(process, time)
-                _has_run = true
-                _run(process)
+                processor.has_run = true
+                _run(processor, process)
 
                 if process.exit_status? then
                     process.release()
@@ -791,19 +780,19 @@ namespace Processes is
             fi
         od
 
-        _idle_from = time
+        processor.idle_from = time
         SchedulerTimes.change(SchedulerTimes.IDLE)
         Machine.wait()
         SchedulerTimes.change(SchedulerTimes.SWITCHING)
     si
 
     // Runs a process until its time slice is over, or until it stops for another reason.
-    _run(process: PROCESS) is
+    _run(processor: Processors.PROCESSOR, process: PROCESS) is
         let from = Clock.microseconds
 
-        _current = process
-        null_handler = process.null_handler
-        Checkpoints.running = process.checkpoint
+        processor.process = process
+        processor.null_handler = process.null_handler
+        processor.checkpoint = process.checkpoint
         process.tables.activate()
 
         if process.buffer != 0w then
@@ -822,14 +811,14 @@ namespace Processes is
         // Start the time slice while the processor doesn't accept interrupts. If interrupts used it up before the process
         // ran, `enter_user_mode` would clear the request to stop the process, and nothing would stop it later.
         Machine.interrupts_off()
-        _slice_left = TIME_SLICE
+        processor.slice_left = TIME_SLICE
         Machine.enter_user_mode(process.state)
         Machine.interrupts_on()
         SchedulerTimes.change(SchedulerTimes.SWITCHING)
         kernel_tables.activate()
-        _slice_left = 0w
-        Checkpoints.running = null
-        process.null_handler = null_handler
+        processor.slice_left = 0w
+        processor.checkpoint = null
+        process.null_handler = processor.null_handler
         process.slices = process.slices + 1w
         process.time = process.time + Clock.microseconds - from
 
@@ -842,7 +831,7 @@ namespace Processes is
             process.rolls_back_for = Checkpoints.OUT_OF_TIME
         fi
 
-        _current = null
+        processor.process = null
 
         if !process.exit_status? then
             _finish(process)
@@ -868,10 +857,12 @@ namespace Processes is
     /// Counts a millisecond of the running process's time slice, and ends it if that was the last. The timer's
     /// interrupt calls this, so it must not allocate.
     tick() is
-        if _slice_left > 0w then
-            _slice_left = _slice_left - 1w
+        let processor = Processors.this
 
-            if _slice_left == 0w then
+        if processor.slice_left > 0w then
+            processor.slice_left = processor.slice_left - 1w
+
+            if processor.slice_left == 0w then
                 Machine.leave_user_mode()
             fi
         fi
@@ -880,8 +871,10 @@ namespace Processes is
     /// Ends the running process's time slice, if there is one, so that a process that has something to do can
     /// run. Interrupts call this, so it must not allocate.
     preempt() is
-        if _slice_left > 0w then
-            _slice_left = 0w
+        let processor = Processors.this
+
+        if processor.slice_left > 0w then
+            processor.slice_left = 0w
             Machine.leave_user_mode()
         fi
     si
@@ -891,12 +884,7 @@ namespace Processes is
     ///
     /// - slot: the address on its stack that the return address would go at
     can_throw(slot: word) -> bool =>
-        null_handler != 0w /\ slot % 8w == 0w /\ slot >= STACK_START /\ slot < STACK_END
-
-    /// The address of the code that runs when the running process uses a null reference, or 0. It is here, and not
-    /// only in the process, because the fault handler uses it. The fault handler mustn't use an object, because the
-    /// reference to that could be null.
-    null_handler: word
+        Processors.this.null_handler != 0w /\ slot % 8w == 0w /\ slot >= STACK_START /\ slot < STACK_END
 
     /// Whether an address is in the 64 KB below a process's stack. A fault there usually means that the stack grew
     /// too large.
@@ -913,7 +901,7 @@ namespace Processes is
             roll_back(Checkpoints.FAULTED)
         else
             _report("terminated", why, place)
-            Screen.leave_failed(_current!)
+            Screen.leave_failed(current)
             _end(ExitStatus.TERMINATED)
         fi
     si
@@ -924,7 +912,7 @@ namespace Processes is
     /// Makes the running process roll back to its checkpoint, once the kernel has finished what it is doing for it.
     /// `reason` is what the system call that made the checkpoint returns.
     roll_back(reason: word) is
-        _current!.rolls_back_for = reason
+        current.rolls_back_for = reason
         Machine.leave_user_mode()
     si
 
@@ -949,7 +937,7 @@ namespace Processes is
 
     // Terminates the running process, once the kernel has finished what it is doing for it.
     _end(exit_status: ExitStatus) is
-        _current!.exit_status = exit_status
+        current.exit_status = exit_status
         Machine.leave_user_mode()
     si
 
@@ -959,15 +947,15 @@ namespace Processes is
         let now = Clock.milliseconds
         let until = now + milliseconds
 
-        _current!.ready_at = if milliseconds >= 0w /\ until >= now then until else 0x7FFF_FFFF_FFFF_FFFFw fi
+        current.ready_at = if milliseconds >= 0w /\ until >= now then until else 0x7FFF_FFFF_FFFF_FFFFw fi
         Machine.leave_user_mode()
     si
 
     /// How many processes haven't exited. This doesn't include the one that is running.
     count: int => _started.count
 
-    /// The process that is running. There has to be one.
-    current: PROCESS => _current!
+    /// The process that this processor is running. There has to be one.
+    current: PROCESS => Processors.this.process!
 
     /// Terminates the running process with a status, because it asked to. If it can roll back to its checkpoint, it
     /// rolls back instead.

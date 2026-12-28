@@ -205,4 +205,61 @@ for line in report do
     assert KernelText.logged.to_string().contains("\n{line}\n") else "the scheduler didn't report: {line}"
 od
 
-write_line("the kernel's memory and the scheduler's times: all passed")
+// The firmware's list of processors. These tables have the parts that the kernel reads.
+let firmware = Machine.allocate_from_linux(PAGE, PAGE)
+let first = firmware + 0x200w, root = firmware + 0x300w, other = firmware + 0x400w, list = firmware + 0x500w
+
+write(firmware, Acpi.TABLE_COUNT, 2w)
+write(firmware, Acpi.TABLES, firmware + 0x100w)
+write(firmware, 0x100, 0x1234w)
+write(firmware, 0x118, 0x11D3_E4F1_8868_E871w)
+write(firmware, 0x120, 0x8000_22BCu)
+write(firmware, 0x124, 0x8188_3CC7u)
+write(firmware, 0x128, first)
+write(first, Acpi.ROOT_TABLE, root)
+write(root, Acpi.LENGTH, Acpi.HEADER + 16)
+write(root, Acpi.HEADER, other)
+write(root, Acpi.HEADER + 8, list)
+write(other, 0, 0x5043_4146)
+write(list, 0, Acpi.PROCESSORS)
+
+let length mut = Acpi.ENTRIES
+
+// Adds an entry of `size` bytes: its kind and size, and then these values at these offsets.
+add_entry(kind: int, size: int, values: (offset: int, value: int)[]) is
+    write(list, length, ubyte(kind))
+    write(list, length + 1, ubyte(size))
+    for (offset, value) in values do write(list, length + offset, value) od
+    length = length + size
+    write(list, Acpi.LENGTH, length)
+si
+
+// The number of the first kind is the fourth byte, so it is written with the kind and the size.
+add_processor(number: int, flags: int) is
+    add_entry(Acpi.PROCESSOR, 8, [(4, flags)])
+    write(list, length - 5, ubyte(number))
+si
+
+add_processor(0, 1)
+add_processor(2, 1)
+// An interrupt controller for devices, a processor that is turned off, and one that is in the list twice.
+add_entry(1, 12, [(4, 1)])
+add_processor(4, 0)
+add_entry(Acpi.PROCESSOR_32, 16, [(4, 2), (8, 1)])
+add_entry(Acpi.PROCESSOR_32, 16, [(4, 300), (8, 1)])
+assert Acpi.processors(firmware) |> join(" ") =~ "0 2 300" else "the processors are {Acpi.processors(firmware)}"
+
+// An entry that is longer than the table, and one without a length, end the list.
+write(list, Acpi.LENGTH, length - 1)
+assert Acpi.processors(firmware) |> join(" ") =~ "0 2"
+write(list, Acpi.LENGTH, length)
+write(list, Acpi.ENTRIES + 9, 0ub)
+assert Acpi.processors(firmware) |> join(" ") =~ "0"
+
+// Firmware without the table, and without ACPI.
+write(list, 0, 0)
+assert Acpi.processors(firmware).count == 0
+write(firmware, Acpi.TABLE_COUNT, 1w)
+assert Acpi.processors(firmware).count == 0
+
+write_line("the kernel's memory, the scheduler's times and the list of processors: all passed")

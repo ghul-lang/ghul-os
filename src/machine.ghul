@@ -18,6 +18,18 @@
 // - start_mouse() -> int: gets the mouse ready, and returns its kind, or -1 if there isn't one. Call it after `start_keyboard`
 // - read_input_byte() -> int: returns the next byte from the keyboard or the mouse, or -1. FROM_MOUSE is added to a
 //   byte from the mouse
+// - own_processor_id() -> word: returns the number that interrupts are sent to this processor with
+// - core_of(id: word) -> word: returns which core the processor with a number is in. Processors in one core share it
+// - PROCESSOR_MEMORY: word: how many bytes `new_processor` needs
+// - new_processor(memory: word, id: word) -> word: sets up the memory for a processor that hasn't started. Returns the
+//   address of its version of the word that `processor_object` returns
+// - prepare_to_start(tables: PageTables) -> bool: gets ready to start processors, and returns whether it can. Call
+//   `finish_starting(tables)` when they have started
+// - start_processor(processor: word, id: word) -> bool: starts a processor from `new_processor`, and returns whether it
+//   started. It then waits for the kernel lock, and calls `Processors.begin`
+// - started_at(processor: word) -> word, cycles() -> word: the counts of cycles of a processor when it started, and of this
+//   one now
+// - accept_interrupts(): makes this processor's interrupt controller work
 namespace Machine is
     /// What a page of memory can be used for. Only the kernel can use pages of the first four kinds.
     enum Access is
@@ -120,7 +132,8 @@ namespace Machine is
     @extern("", "interrupts_on")
     interrupts_on()
 
-    /// Lets the processor accept interrupts, and waits until it has handled one.
+    /// Lets the processor accept interrupts, and waits until it has handled one. It doesn't have the kernel lock
+    /// meanwhile, so another processor can change anything in the kernel.
     @extern("", "interrupts_wait")
     wait()
 
@@ -157,7 +170,7 @@ namespace Machine is
     new_process_state(state: word, start: word, stack: word, arguments: word, length: word, thread: word)
 
     /// Runs a process from where it last stopped, without the kernel's privileges. Returns after something calls
-    /// `leave_user_mode`.
+    /// `leave_user_mode`. The processor doesn't have the kernel lock while the process runs.
     @extern("", "user_mode_enter")
     enter_user_mode(state: word)
 
@@ -172,7 +185,7 @@ namespace Machine is
     /// Returns the address of the instruction that a process will run next. The process mustn't be running.
     process_place(state: word) -> word => Ghul.Interop.read[word](state, PLACE * 8)
 
-    /// Makes the processor report faults through `Faults`.
+    /// Makes the processor report faults through `Faults`, and gives it the kernel lock.
     @extern("", "faults_on")
     faults_on()
 
@@ -218,12 +231,24 @@ namespace Machine is
     @extern("", "firmware_call")
     firmware_call(function: word, a: word, b: word, c: word, d: word, e: word) -> word
 
-    /// Returns the address of the page below the kernel's stack. The page isn't mapped, so a stack that grows too
+    /// Returns the address of a word that each processor has its own version of. `Processors` keeps a reference there.
+    @extern("", "processor_object")
+    processor_object() -> word
+
+    /// Lets the processors that wait for the kernel lock have it first.
+    @extern("", "processor_yield")
+    let_others_run()
+
+    /// Stops the other processors for good. It doesn't wait for the kernel lock, and it must not allocate.
+    @extern("", "processors_stop")
+    stop_others()
+
+    /// Returns the address of the page below this processor's stack in the kernel. The page isn't mapped, so a stack that grows too
     /// large causes a fault.
     @extern("", "machine_stack_guard")
     stack_guard() -> word
 
-    /// Returns the address that the kernel's stack grows down from.
+    /// Returns the address that this processor's stack in the kernel grows down from.
     @extern("", "machine_stack_end")
     stack_end() -> word
 si
