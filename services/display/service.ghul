@@ -7,10 +7,6 @@ namespace Displays is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// How many views there can be. Each takes as much memory as its surface, so if they are large, there is only
-    /// enough memory for fewer.
-    MAX_VIEWS: int => 8
-
     /// How many inputs to keep for a process that doesn't ask for them. Later ones are dropped.
     MAX_INPUTS: int => 256
 
@@ -46,6 +42,13 @@ namespace Displays is
         _last_number: int
 
         _inputs: LIST[Input]
+
+        // How often a minimized window is shown, in milliseconds. Its process waits this long for each call to `show`, so that it doesn't
+        // draw more often.
+        BETWEEN_MINIMIZED: word static => 1000w
+
+        // What the calls to `show` wait for while the window is minimized, or null if there aren't any.
+        _shown: Future?
 
         // The call that is waiting for input, or null.
         _waiting: Future[Ghul.Result[Inputs, Error]]?
@@ -90,8 +93,39 @@ namespace Displays is
             return false
         si
 
+        /// Waits until a minimized window is shown again, or for `BETWEEN_MINIMIZED`.
+        wait_minimized() -> Future is
+            if let shown = _shown then
+                await shown
+                return
+            fi
+
+            let shown = Future()
+
+            _shown = shown
+            Concurrency.detach(_end_later(shown))
+            await shown
+        si
+
+        _end_later(shown: Future) -> Future is
+            await Concurrency.sleep(int(BETWEEN_MINIMIZED))
+
+            if _shown == shown then
+                end_wait()
+            fi
+        si
+
+        /// Ends the calls to `wait_minimized`.
+        end_wait() is
+            if let shown = _shown then
+                _shown = null
+                shown.state.complete()
+            fi
+        si
+
         /// Releases the memory.
         close() is
+            end_wait()
             region.close()
             keep(-1)
         si
@@ -164,6 +198,7 @@ namespace Displays is
 
         _views: LIST[SHOWN]
         _windows: WINDOWS
+        _dock: DOCK
 
         // The framebuffers, and the one that is being drawn in.
         _targets: LIST[TARGET]
@@ -191,7 +226,8 @@ namespace Displays is
         init(..) is
             _views = LIST[SHOWN]()
             _changes = CHANGES()
-            _windows = WINDOWS(Size(screen.width, screen.height), area => _changes.add(area))
+            _dock = DOCK(Size(screen.width, screen.height), scale_for(screen.width))
+            _windows = WINDOWS(Size(screen.width, screen.height), _dock, area => _changes.add(area))
 
             let font = title_font(scale_for(screen.width))
             let second = SystemCalls.map_second_framebuffer(handle)
@@ -216,6 +252,10 @@ namespace Displays is
 
         /// Draws what has changed, now or soon.
         update() is
+            for view in _views do
+                if !view.window.is_minimized then view.end_wait() fi
+            od
+
             if _has_moved then
                 let nowhere = word(screen.width)
 
@@ -273,7 +313,13 @@ namespace Displays is
                 _windows.visible(area, (window, part) => _draw_part(window, part))
 
                 if _windows.outline? then
-                    _target.frames.draw_outline(_windows.outline_sides, overlap(area, Area(0, 0, screen.width, screen.height)))
+                    _target.frames.draw_outline(_windows.outline_sides, overlap(area, _windows.workspace))
+                fi
+
+                let part = overlap(area, _dock.area)
+
+                if !part.is_empty() then
+                    _target.frames.draw_dock(_windows, _dock, part)
                 fi
 
                 if _is_pointing /\ !_is_on_card then
@@ -358,7 +404,7 @@ namespace Displays is
         room() -> Future[Ghul.Result[Room, Error]] is
             let scale = scale_for(screen.width)
 
-            return Ghul.Result.OK(Room(Size(screen.width - Style.BORDER * scale * 2, screen.height - (Style.TITLE + Style.BORDER) * scale), scale))
+            return Ghul.Result.OK(Room(Size(screen.width - Style.BORDER * scale * 2, screen.height - (Style.TITLE + Style.BORDER + Style.DOCK) * scale), scale))
         si
 
         // Returns the view that a connection opened, or null.
@@ -366,7 +412,7 @@ namespace Displays is
 
         /// Opens a view, for the "open" operation.
         open(client: CLIENT, wanted: Wanted) -> Future[Ghul.Result[Opened, Error]] is
-            let size = if wanted.is_background then Size(screen.width, screen.height) else wanted.size fi
+            let size = if wanted.is_background then Size(_windows.workspace.width, _windows.workspace.height) else wanted.size fi
             let scale = scale_for(screen.width)
             let zoom = if wanted.is_background \/ wanted.is_full_size then 1 else scale fi
 
@@ -481,8 +527,13 @@ namespace Displays is
                 update()
             fi
 
+            // If none of it is visible, the process also waits, so that it doesn't draw as fast as it can.
             if is_visible then
                 await drawn
+            elif window.is_minimized then
+                await view.wait_minimized()
+            else
+                await Concurrency.sleep(int(BETWEEN))
             fi
 
             return Ghul.Result.OK(0)

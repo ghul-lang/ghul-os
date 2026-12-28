@@ -11,16 +11,20 @@ namespace WindowTests is
     use IO.KeyCode
 
     // Windows that write what is sent to them in `log`.
-    class DESK(size: Size, scale: int) is
+    class DESK(size: Size, scale: int, has_dock: bool) is
         log: LIST[string]
         changes: LIST[Area]
         time: word
         windows: WINDOWS
+        dock: Displays.DOCK
 
         init(..) is
             log = LIST[string]()
             changes = LIST[Area]()
-            windows = WINDOWS(size, area => changes.add(area))
+            dock = Displays.DOCK(size, if has_dock then scale else 0 fi)
+            windows = WINDOWS(size, dock, area is
+                if !area.is_empty() then changes.add(area) fi
+            si)
         si
 
         add(name: string, width: int, height: int, is_background: bool) -> WINDOW => add(name, width, height, is_background, null, 0w, 0w)
@@ -107,7 +111,7 @@ namespace WindowTests is
     si
 
     behind(check: (string, string, string) -> void) is
-        let desk = DESK(Size(400, 300), 1)
+        let desk = DESK(Size(400, 300), 1, false)
 
         desk.add("back", 400, 300, true, 1w, 0w)
         desk.add("earlier", 200, 100, false, 10w, 0w)
@@ -129,7 +133,7 @@ namespace WindowTests is
         let place = (window: WINDOW) => "{window.x} {window.y}"
         let alt = (code: KeyCode, control: bool) => Key(code, ' ', false, control, true)
 
-        let desk = DESK(Size(400, 300), 1)
+        let desk = DESK(Size(400, 300), 1, false)
 
         check("windows: a key without a window", (desk.types('a'); desk.take()), "")
 
@@ -212,6 +216,8 @@ namespace WindowTests is
 
         resized(check)
         maximized(check)
+        minimized(check)
+        docked(check)
         large(check)
         framed(check)
         styled(check)
@@ -221,7 +227,7 @@ namespace WindowTests is
 
     // The user resizes a window.
     resized(check: (string, string, string) -> void) is
-        let desk = DESK(Size(400, 300), 1)
+        let desk = DESK(Size(400, 300), 1, false)
         let one = desk.add("one", 200, 100, false, Size(150, 80))
         let area = (a: Area?) => if a? then "{a.x} {a.y} {a.width} {a.height}" else "none" fi
 
@@ -259,7 +265,7 @@ namespace WindowTests is
         check("resize: and doesn't hear of it", desk.take(), "")
 
         // On a large screen, a pixel of the surface is two pixels of the screen.
-        let large = DESK(Size(800, 600), 2)
+        let large = DESK(Size(800, 600), 2, false)
         let two = large.add("two", 400, 200, false, Size(400, 200))
 
         check("resize: a large one", (large.drag(604, 404, 625, 415); large.take()), "two resized 210 105")
@@ -270,7 +276,7 @@ namespace WindowTests is
         check("resize: outside the screen", "{two.x}; {large.take()}", "600; two resized 200 110")
 
         // A process makes its window larger, and it moves so that all of it is on the screen.
-        let other = DESK(Size(400, 300), 1)
+        let other = DESK(Size(400, 300), 1, false)
         let three = other.add("three", 200, 100, false, Size(150, 80))
 
         other.windows.resize(three, Size(250, 100), 0w)
@@ -291,7 +297,7 @@ namespace WindowTests is
 
     // The user maximizes a window, and makes it the size that it was before.
     maximized(check: (string, string, string) -> void) is
-        let desk = DESK(Size(400, 300), 1)
+        let desk = DESK(Size(400, 300), 1, false)
         let alt = (code: KeyCode) => Key(code, ' ', false, false, true)
         let one = desk.add("one", 200, 100, false, Size(150, 80))
 
@@ -335,12 +341,12 @@ namespace WindowTests is
 
         desk.keys(alt(KeyCode.F10))
         desk.double_click(150, 90, 150, 90, 100w)
-        check("maximize: a window that can't be resized", "{fixed.buttons} {desk.take()}", "[CLOSE_BUTTON] ")
+        check("maximize: a window that can't be resized", "{fixed.buttons} {desk.take()}", "[MINIMIZE_BUTTON, CLOSE_BUTTON] ")
         check("maximize: a narrow window", "{desk.add("narrow", 80, 40, false, Size(10, 10)).buttons}", "[CLOSE_BUTTON]")
-        check("maximize: a wider one", "{desk.add("wider", 88, 40, false, Size(10, 10)).buttons}", "[MAXIMIZE_BUTTON, CLOSE_BUTTON]")
+        check("maximize: a wider one", "{desk.add("wider", 88, 40, false, Size(10, 10)).buttons}", "[MINIMIZE_BUTTON, MAXIMIZE_BUTTON, CLOSE_BUTTON]")
 
         // On a large screen, a pixel of the surface is two pixels of the screen.
-        let large = DESK(Size(800, 600), 2)
+        let large = DESK(Size(800, 600), 2, false)
         let two = large.add("two", 400, 200, false, Size(400, 200))
 
         large.keys(alt(KeyCode.F10))
@@ -348,11 +354,112 @@ namespace WindowTests is
         check("maximize: a large one is shown", large.follow(two, 800, 552), "0 0 800 600")
     si
 
+    // The user minimizes windows, and restores them.
+    minimized(check: (string, string, string) -> void) is
+        let desk = DESK(Size(1280, 356), 1, true)
+        let alt = (code: KeyCode, control: bool) => Key(code, ' ', false, control, true)
+        let click_entry = (at: int) is
+            let entry = desk.dock.entry(at)
+
+            desk.click(entry.x + 5, entry.y + 5)
+        si
+
+        desk.add("back", 1280, 300, true)
+
+        let one = desk.add("one", 200, 100, false, Size(150, 80))
+        let two = desk.add("two", 200, 100, false)
+
+        desk.click(two.title_bar.x + two.title_bar.width - 40, two.title_bar.y + 5)
+        check("minimize: the button", "{two.is_minimized} {desk.focused} [{desk.take()}]", "true one []")
+        check("minimize: a click where it was is for the background", (desk.click(two.x + 190, two.y + 95); "{desk.focused} [{desk.take()}]"), "back [back move 758 223, back down 758 223, back up 758 223]")
+        desk.windows.bring(one)
+
+        desk.keys(alt(KeyCode.F9, false))
+        check("minimize: Alt-F9, and the background gets the keyboard", "{one.is_minimized} {desk.focused}", "true back")
+        desk.keys(alt(KeyCode.F9, false))
+        check("minimize: not the background", desk.focused, "back")
+        desk.keys(alt(KeyCode.TAB, false))
+        check("minimize: Alt-Tab without another window", desk.focused, "back")
+        desk.keys(alt(KeyCode.F2, true))
+        check("restore: Ctrl-Alt-F2", "{one.is_minimized} {desk.focused}", "false one")
+        desk.keys(alt(KeyCode.TAB, false))
+        check("minimize: Alt-Tab leaves out a minimized window", desk.focused, "back")
+
+        click_entry(2)
+        check("dock: a minimized window", "{two.is_minimized} {desk.focused}", "false two")
+        click_entry(1)
+        check("dock: a window without the keyboard", "{two.is_minimized} {desk.focused}", "false one")
+        click_entry(1)
+        check("dock: the window with the keyboard", "{one.is_minimized} {desk.focused}", "true two")
+        click_entry(0)
+        check("dock: the background", "{two.is_minimized} {desk.focused}", "false back")
+        click_entry(0)
+        check("dock: the background again", desk.focused, "back")
+        click_entry(5)
+        check("dock: where there isn't an entry", desk.focused, "back")
+
+        let first = desk.dock.entry(1), second = desk.dock.entry(2)
+
+        desk.drag(first.x + 5, first.y + 5, second.x + 5, second.y + 5)
+        check("dock: the button is released over another entry", "{one.is_minimized} {two.is_minimized} {desk.focused}", "true false back")
+        desk.take()
+
+        // A process can still draw, change its size and close.
+        desk.changes.clear()
+        desk.follow(one, 180, 90)
+        check("minimize: another size isn't drawn", "{one.is_minimized} {desk.changes.count}", "true 0")
+        desk.windows.remove(one)
+        check("minimize: only the dock is drawn when it closes", "{desk.changes |> map(a => desk.area(a)) |> join(", ")}; {desk.focused}", "0 300 1280 56; back")
+
+        // The program that is minimized during a drag gets the release of the button.
+        desk.windows.bring(two)
+        desk.to(two.x + 10, two.y + 10)
+        desk.press(1, true)
+        desk.keys(alt(KeyCode.F9, false))
+        desk.press(1, false)
+        check("minimize: a button that is held in it", desk.take(), "two move 10 10, two down 10 10, two up 10 10")
+
+        // A new window goes in front of a minimized one, although that was opened later.
+        let early = desk.add("early", 200, 100, false, 10w, 0w)
+        let late = desk.add("late", 200, 100, false, 30w, 0w)
+
+        desk.keys(alt(KeyCode.F9, false))
+        desk.add("new", 200, 100, false, 40w, 20w)
+        check("minimize: a new window gets the keyboard", desk.focused, "new")
+    si
+
+    // The dock's place, and what windows can't do because of it.
+    docked(check: (string, string, string) -> void) is
+        for (width, height, scale, wanted) in [
+            (1280, 800, 1, "4 748 152 48, 1096 748 152 48"), (1920, 1080, 1, "4 1028 200 48, 1432 1028 200 48"),
+            (3840, 2160, 2, "8 2056 400 96, 2864 2056 400 96")
+        ] do
+            let desk = DESK(Size(width, height), scale, true)
+
+            check("dock: the first and the last entry, {width}", "{desk.area(desk.dock.entry(0))}, {desk.area(desk.dock.entry(7))}", wanted)
+        od
+
+        let desk = DESK(Size(400, 356), 1, true)
+        let one = desk.add("one", 200, 100, false, Size(150, 80))
+
+        check("dock: a window opens in the middle of the rest", desk.area(one.outside), "96 76 208 128")
+        check("dock: a title bar stays above it", (desk.drag(150, 90, 150, 350); "{one.y}"), "300")
+        desk.drag(150, 290, 150, 90)
+        check("dock: a border stays above it", (desk.take(); desk.drag(200, 202, 200, 350); desk.log[desk.log.count - 1]), "one resized 200 196")
+        desk.take()
+        desk.keys(Key(KeyCode.F10, ' ', false, false, true))
+        check("dock: the size of a maximized window", desk.take(), "one resized 400 276")
+
+        let dock = desk.dock
+
+        check("dock: names", ["Clock", "notes/a.txt", "/saved/b.txt", "folder/", ""] |> map(n => dock.name_of(n)) |> join("|"), "Clock|a.txt|b.txt|folder/|")
+    si
+
     // A frame only has the colors of the style, except at the edges of characters.
     framed(check: (string, string, string) -> void) is
         let font = Fonts.FONT(IO.File.read_all_bytes("fonts/fira-code-8x16.font"))
         let screen = PainterTests.screen(40, 10, font)
-        let desk = DESK(Size(screen.width, screen.height), 1)
+        let desk = DESK(Size(screen.width, screen.height), 1, false)
         let window = desk.add("", 200, 60, false, Size(100, 50))
         let frames = Displays.FRAMES(screen, font)
 
@@ -403,7 +510,7 @@ namespace WindowTests is
 
     // On a large screen, the frames are twice as large.
     large(check: (string, string, string) -> void) is
-        let desk = DESK(Size(800, 600), 2)
+        let desk = DESK(Size(800, 600), 2, false)
         let one = desk.add("one", 400, 200, false)
         let two = desk.add("two", 400, 200, false)
         let area = (a: Area) => "{a.x} {a.y} {a.width} {a.height}"
@@ -425,22 +532,31 @@ namespace WindowTests is
     // as if all of it was drawn.
     drawn(check: (string, string, string) -> void, seed: int) is
         let random = Ghul.Random(seed)
-        let size = Size(90, 80)
-        let desk = DESK(size, seed % 2 + 1)
+        let has_dock = seed % 3 != 0, scale = seed % 2 + 1
+        let size = Size(90, if has_dock then 80 + Displays.Style.DOCK * scale else 80 fi)
+        let desk = DESK(size, scale, has_dock)
         let open = LIST[WINDOW]()
         let is_dragging mut = false
         let shown = repeat("", size.width * size.height) |> LIST()
+
+        entry(window: WINDOW?) -> string =>
+            if window? then "entry {window.title} {window.is_minimized} {desk.windows.focused == window}" else "dock" fi
 
         // Returns what should be at a place.
         wanted(x: int, y: int) -> string is
             let (window, part) = desk.windows.at(x, y)
 
-            if let outline = desk.windows.outline /\ desk.windows.outline_sides |> any(s => s.contains(x, y)) then
+            if part == Part.DOCK then
+                return entry(window)
+            elif let outline = desk.windows.outline /\ desk.windows.outline_sides |> any(s => s.contains(x, y)) then
                 return "outline"
             fi
 
-            return if window? then "{window.title} {x - window.x} {y - window.y} {(part == Part.TITLE_BAR \/ part == Part.MAXIMIZE_BUTTON \/ part == Part.CLOSE_BUTTON) /\ desk.windows.focused == window}" else "" fi
+            return if window? then "{window.title} {x - window.x} {y - window.y} {(part == Part.TITLE_BAR \/ part == Part.MINIMIZE_BUTTON \/ part == Part.MAXIMIZE_BUTTON \/ part == Part.CLOSE_BUTTON) /\ desk.windows.focused == window}" else "" fi
         si
+
+        // The service draws the whole screen first.
+        desk.changes.add(Area(0, 0, size.width, size.height))
 
         for step in 0..40 do
             let window = if open.count > 0 then open[random.next(open.count)] else null fi
@@ -451,7 +567,7 @@ namespace WindowTests is
                 is_dragging = false
             fi
 
-            case random.next(12)
+            case random.next(14)
             when 0, 1 then
                 if open.count < 5 then
                     open.add(desk.add("{step}", 1 + random.next(80), 1 + random.next(60), !desk.windows.has_background /\ random.next(2) == 0, if random.next(2) == 0 then Size(1, 1) else null fi))
@@ -475,6 +591,15 @@ namespace WindowTests is
                     desk.to(random.next(size.width), random.next(size.height))
                     is_dragging = true
                 fi
+            when 12 then
+                desk.keys(Key(KeyCode.F9, ' ', false, false, true))
+            when 13 then
+                // Click an entry in the dock.
+                if open.count > 0 then
+                    let place = desk.dock.entry(random.next(open.count))
+
+                    desk.click(place.x, place.y)
+                fi
             when 10, 11 then
                 // Maximize a window or make it the size that it was before, and sometimes show it.
                 if window? /\ !window.is_background then
@@ -485,7 +610,7 @@ namespace WindowTests is
                         if window.is_maximized then
                             desk.windows.resize(window, Size(window.normal.width, window.normal.height), 0w)
                         else
-                            desk.windows.resize(window, Size(size.width / window.zoom * window.zoom, (size.height - window.title_height) / window.zoom * window.zoom), 0w)
+                            desk.windows.resize(window, Size(size.width / window.zoom * window.zoom, (desk.windows.workspace.height - window.title_height) / window.zoom * window.zoom), 0w)
                         fi
                     fi
                 fi
@@ -514,9 +639,20 @@ namespace WindowTests is
                     od
                 si)
 
+                let strip = Displays.overlap(area, desk.dock.area)
+
+                for y in strip.y..strip.y + strip.height do
+                    for x in strip.x..strip.x + strip.width do
+                        let at = y * size.width + x
+
+                        times[at] = times[at] + 1
+                        shown[at] = entry(desk.windows.at(x, y).window)
+                    od
+                od
+
                 if let outline = desk.windows.outline then
                     for side in desk.windows.outline_sides do
-                        let part = Displays.overlap(Displays.overlap(area, side), Area(0, 0, size.width, size.height))
+                        let part = Displays.overlap(Displays.overlap(area, side), desk.windows.workspace)
 
                         for y in part.y..part.y + part.height do
                             for x in part.x..part.x + part.width do shown[y * size.width + x] = "outline" od

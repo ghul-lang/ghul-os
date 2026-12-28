@@ -30,6 +30,9 @@ namespace Displays is
         /// Whether the user asked to maximize it. That is done when the process shows a surface of the right size.
         is_maximizing: bool public
 
+        /// Whether it is only an entry in the dock. It keeps its place, its size and its surface.
+        is_minimized: bool public
+
         /// Where its surface was before it was maximized, and how large it was on the screen.
         normal: Area public
 
@@ -69,10 +72,12 @@ namespace Displays is
         buttons: Part[] =>
             if is_background then
                 []
-            elif !min_size? \/ title_bar.width < Style.MIN_WIDTH_FOR_BUTTONS * scale then
+            elif title_bar.width < Style.MIN_WIDTH_FOR_BUTTONS * scale then
                 [Part.CLOSE_BUTTON]
+            elif !min_size? then
+                [Part.MINIMIZE_BUTTON, Part.CLOSE_BUTTON]
             else
-                [Part.MAXIMIZE_BUTTON, Part.CLOSE_BUTTON]
+                [Part.MINIMIZE_BUTTON, Part.MAXIMIZE_BUTTON, Part.CLOSE_BUTTON]
             fi
 
         /// Where one of its buttons is. This is empty if it doesn't have that button.
@@ -96,9 +101,12 @@ namespace Displays is
         /// The window's own surface.
         CONTENT,
         TITLE_BAR,
+        MINIMIZE_BUTTON,
         /// The button that maximizes a window, or makes it the size that it was before.
         MAXIMIZE_BUTTON,
         CLOSE_BUTTON,
+        /// The dock. If one of its entries is there, the window is that entry's.
+        DOCK,
         /// A border that doesn't do anything.
         BORDER,
         /// The right or the bottom border of a window that the user can resize.
@@ -108,7 +116,7 @@ namespace Displays is
     /// The windows on a screen, with the background behind them.
     ///
     /// - changed: called with each area of the screen that has to be drawn again
-    class WINDOWS(screen: Size, changed: (Area) -> void) is
+    class WINDOWS(screen: Size, dock: DOCK, on_changed: (Area) -> void) is
         // How far each new window is below and to the right of the last one, and after how many it starts again.
         STEP: int static => 28
         STEPS: int static => 8
@@ -179,6 +187,28 @@ namespace Displays is
         /// How many there are, with the background.
         count: int => _opened.count
 
+        /// All of them, in the order of their entries in the dock: the background, and then the windows, with the oldest first.
+        entries: Collections.List[WINDOW] => _opened
+
+        /// The area that windows can be in, which is the screen without the dock.
+        workspace: Area => Area(0, 0, screen.width, screen.height - dock.area.height)
+
+        // Reports that part of the windows has to be drawn again. The dock covers the rest of the area.
+        changed(area: Area) is on_changed(overlap(area, workspace)) si
+
+        // Reports that a window has to be drawn again, if it is on the screen.
+        _window_changed(window: WINDOW) is
+            if !window.is_minimized then changed(window.outside) fi
+        si
+
+        // Reports that a window's entry in the dock has to be drawn again.
+        _entry_changed(window: WINDOW) is
+            if let i = 0.._opened.count |> find(i => _opened[i] == window) then on_changed(dock.entry(i)) fi
+        si
+
+        // The window that is in front, or the background, or null if there isn't either.
+        _front: WINDOW? => _order |> find(w => !w.is_minimized)
+
         /// Whether there is a background.
         has_background: bool => _opened.count > 0 /\ _opened[0].is_background
 
@@ -194,6 +224,7 @@ namespace Displays is
                 _opened.insert(0, window)
                 _order.add(window)
                 changed(window.outside)
+                on_changed(dock.area)
 
                 if !focused? then
                     focused = window
@@ -202,10 +233,10 @@ namespace Displays is
                 return
             fi
 
-            // The windows start from the middle of the screen. If one is too large for that, its title bar is still on
+            // The windows start from the middle of the workspace. If one is too large for that, its title bar is still on
             // the screen.
             window.x = max(window.border, min((screen.width - window.size.width) / 2 + _steps * STEP * window.scale, screen.width - window.size.width - window.border))
-            window.y = max(window.title_height, min((screen.height - window.size.height) / 2 + _steps * STEP * window.scale, screen.height - window.size.height - window.border))
+            window.y = max(window.title_height, min((workspace.height - window.size.height) / 2 + _steps * STEP * window.scale, workspace.height - window.size.height - window.border))
             _steps = (_steps + 1) % STEPS
 
             _opened.add(window)
@@ -214,7 +245,7 @@ namespace Displays is
 
             if behind_since > 0w then
                 for i in 0.._order.count do
-                    if !_order[i].is_background /\ _order[i].opened_at >= behind_since then
+                    if !_order[i].is_background /\ !_order[i].is_minimized /\ _order[i].opened_at >= behind_since then
                         place = i + 1
                     fi
                 od
@@ -222,6 +253,7 @@ namespace Displays is
 
             _order.insert(place, window)
             changed(window.outside)
+            on_changed(dock.area)
 
             if place == 0 then
                 _focus(window)
@@ -232,7 +264,8 @@ namespace Displays is
         remove(window: WINDOW) is
             _opened.remove(window)
             _order.remove(window)
-            changed(window.outside)
+            _window_changed(window)
+            on_changed(dock.area)
 
             for key in _pressed_in.keys |> filter(k => _pressed_in[k] == window) |> LIST() do
                 _pressed_in.remove(key)
@@ -255,8 +288,8 @@ namespace Displays is
             if focused == window then
                 focused = null
 
-                if _order.count > 0 then
-                    _focus(_order[0])
+                if let next = _front then
+                    _focus(next)
                 fi
             fi
         si
@@ -269,14 +302,23 @@ namespace Displays is
 
             if let old = focused then
                 changed(old.title_bar)
+                _entry_changed(old)
             fi
 
             focused = window
             changed(window.title_bar)
+            _entry_changed(window)
         si
 
-        /// Brings a window to the front, and gives it the keyboard. The background stays behind the windows.
+        /// Brings a window to the front, and gives it the keyboard. The background stays behind the windows. If the window is
+        /// minimized, it is on the screen again.
         bring(window: WINDOW) is
+            if window.is_minimized then
+                window.is_minimized = false
+                changed(window.outside)
+                _entry_changed(window)
+            fi
+
             if !window.is_background /\ _order[0] != window then
                 _order.remove(window)
                 _order.insert(0, window)
@@ -286,12 +328,34 @@ namespace Displays is
             _focus(window)
         si
 
-        /// The area that a maximized window fills, with its title bar.
-        room: Area => Area(0, 0, screen.width, screen.height)
+        // Takes a window off the screen, so that only its entry in the dock is left. The window that is then in front gets the keyboard.
+        _minimize(window: WINDOW) is
+            if window.is_background \/ window.is_minimized then
+                return
+            fi
+
+            changed(window.outside)
+            window.is_minimized = true
+            _entry_changed(window)
+
+            // If the user is dragging the window or its border, that ends. The process still gets the release of a button in its surface.
+            if _held_in == window /\ _held != Part.CONTENT then
+                _held = Part.BORDER
+                _outline(null, 0)
+            fi
+
+            if focused == window then
+                focused = null
+
+                if let next = _front then
+                    _focus(next)
+                fi
+            fi
+        si
 
         // Returns how large the surface of a window is on the screen when it is maximized. It has a whole number of the surface's pixels.
         _maximized_size(window: WINDOW) -> Size =>
-            Size(room.width / window.zoom * window.zoom, (room.height - window.title_height) / window.zoom * window.zoom)
+            Size(workspace.width / window.zoom * window.zoom, (workspace.height - window.title_height) / window.zoom * window.zoom)
 
         // Asks for the size of a maximized window, or for the size that it had before.
         _maximize_or_restore(window: WINDOW) is
@@ -311,7 +375,7 @@ namespace Displays is
         ///
         /// - pixels: the address of the surface
         resize(window: WINDOW, size: Size, pixels: word) is
-            changed(window.outside)
+            _window_changed(window)
 
             let max_size = _maximized_size(window)
             let is_max_size = size.width == max_size.width /\ size.height == max_size.height
@@ -320,8 +384,8 @@ namespace Displays is
                 window.is_maximizing = false
                 window.is_maximized = true
                 window.normal = window.inside
-                window.x = room.x
-                window.y = room.y + window.title_height
+                window.x = workspace.x
+                window.y = workspace.y + window.title_height
             elif window.is_maximized /\ !is_max_size then
                 window.is_maximized = false
                 window.x = window.normal.x
@@ -334,13 +398,13 @@ namespace Displays is
             fi
 
             if size.height > window.size.height then
-                window.y = _on_screen(window.y, size.height, window.title_height, window.border, screen.height)
+                window.y = _on_screen(window.y, size.height, window.title_height, window.border, workspace.height)
             fi
 
             window.note = null
             window.size = size
             window.pixels = pixels
-            changed(window.outside)
+            _window_changed(window)
         si
 
         // Returns where a window's surface has to start so that its end is on the screen. This isn't more than `at`. If the window
@@ -358,14 +422,17 @@ namespace Displays is
 
             if window.note? \/ note? then
                 window.note = note
-                changed(window.title_bar)
+
+                if !window.is_minimized then
+                    changed(window.title_bar)
+                fi
             fi
         si
 
         /// Calls `draw` for each part of an area of the screen, with the window that is visible there, or null if
-        /// there isn't one. The parts don't overlap.
+        /// there isn't one. The parts don't overlap, and don't include the dock.
         visible(area: Area, draw: (WINDOW?, Area) -> void) is
-            _visible(overlap(area, Area(0, 0, screen.width, screen.height)), 0, draw)
+            _visible(overlap(area, workspace), 0, draw)
         si
 
         // Does this for the windows from `at` in the order, for an area where those before it aren't visible.
@@ -380,7 +447,7 @@ namespace Displays is
             let window = _order[at]
             let part = overlap(area, window.outside)
 
-            if part.is_empty() then
+            if window.is_minimized \/ part.is_empty() then
                 _visible(area, at + 1, draw)
                 return
             fi
@@ -398,8 +465,16 @@ namespace Displays is
 
         /// Returns what is at a place on the screen.
         at(x: int, y: int) -> (window: WINDOW?, part: Part) is
+            if dock.area.contains(x, y) then
+                let entry = dock.entry_at(x, y, _opened.count)
+
+                return (if entry? then _opened[entry] else null fi, Part.DOCK)
+            fi
+
             for window in _order do
-                if window.inside.contains(x, y) then
+                if window.is_minimized then
+                    continue
+                elif window.inside.contains(x, y) then
                     return (window, Part.CONTENT)
                 elif window.title_bar.contains(x, y) then
                     for button in window.buttons do
@@ -451,13 +526,21 @@ namespace Displays is
                 return place > 0
             elif key.code == KeyCode.TAB then
                 if let i = 0.._opened.count |> find(i => _opened[i] == focused) then
-                    bring(_opened[(i + 1) % _opened.count])
+                    let next = 1.._opened.count |> map(n => _opened[(i + n) % _opened.count]) |> find(w => !w.is_minimized)
+
+                    if next? then bring(next) fi
                 fi
 
                 return true
             elif key.code == KeyCode.F4 then
                 if let window = focused /\ !window.is_background then
                     window.put(Input.CLOSE)
+                fi
+
+                return true
+            elif key.code == KeyCode.F9 then
+                if let window = focused then
+                    _minimize(window)
                 fi
 
                 return true
@@ -503,7 +586,7 @@ namespace Displays is
         _move(window: WINDOW, x: int, y: int) is
             let min_length = MIN_VISIBLE * window.scale
             let new_x = max(min_length - window.size.width, min(x, screen.width - min_length))
-            let new_y = max(window.title_height, min(y, screen.height))
+            let new_y = max(window.title_height, min(y, workspace.height))
 
             if new_x != window.x \/ new_y != window.y then
                 changed(window.outside)
@@ -541,7 +624,7 @@ namespace Displays is
                     window.size.width
                 fi,
                 if _is_heightening then
-                    dragged(window.size.height, pointer_y - window.y - _held_y, min_size.height, screen.height - window.y - window.border)
+                    dragged(window.size.height, pointer_y - window.y - _held_y, min_size.height, workspace.height - window.y - window.border)
                 else
                     window.size.height
                 fi
@@ -571,9 +654,17 @@ namespace Displays is
             if let window = _held_in then
                 if _held == Part.CONTENT then
                     window.put(Input.POINTER_UP(window.pixel_x(pointer_x), window.pixel_y(pointer_y), button))
+                elif _held == Part.DOCK then
+                    let (there, part) = at(pointer_x, pointer_y)
+
+                    if _buttons == 0 /\ part == Part.DOCK /\ there == window then
+                        _use_entry(window)
+                    fi
                 elif _buttons == 0 /\ window.button_area(_held).contains(pointer_x, pointer_y) then
                     if _held == Part.CLOSE_BUTTON then
                         window.put(Input.CLOSE)
+                    elif _held == Part.MINIMIZE_BUTTON then
+                        _minimize(window)
                     else
                         _maximize_or_restore(window)
                     fi
@@ -592,6 +683,15 @@ namespace Displays is
             if _buttons == 0 then
                 _held = Part.NONE
                 _held_in = null
+            fi
+        si
+
+        // Does what a click on a window's entry in the dock does.
+        _use_entry(window: WINDOW) is
+            if window == focused /\ !window.is_background then
+                _minimize(window)
+            else
+                bring(window)
             fi
         si
 
@@ -620,7 +720,7 @@ namespace Displays is
             _held = if part == Part.CONTENT \/ button == 1 then part else Part.BORDER fi
             _held_in = window
 
-            if window? then
+            if window? /\ part != Part.DOCK then
                 say(window, null)
                 _held_x = pointer_x - window.x
                 _held_y = pointer_y - window.y
