@@ -76,26 +76,26 @@ namespace Usb is
     /// - count: how many ports it has
     class HUB_PORTS(device: DEVICE, count: int public): Ports is
         // What a hub is asked for: a port's state, and to turn something about a port off or on.
-        GET_STATE: int static => 0
-        TURN_OFF: int static => 1
-        TURN_ON: int static => 3
+        GET_STATUS: int static => 0
+        CLEAR_FEATURE: int static => 1
+        SET_FEATURE: int static => 3
 
         // Who the requests are for: a port. The first is for one that the hub answers with data.
         FROM_PORT: int static => 0xA3
         TO_PORT: int static => 0x23
 
-        // What can be turned on or off. The changes start at FIRST_CHANGE.
-        RESETTING: int static => 4
-        POWER: int static => 8
-        FIRST_CHANGE: int static => 16
-        CHANGES: int static => 5
+        // What can be turned on or off. The change bits start at C_PORT_CONNECTION.
+        PORT_RESET: int static => 4
+        PORT_POWER: int static => 8
+        C_PORT_CONNECTION: int static => 16
+        CHANGE_FEATURES: int static => 5
 
         // Bits of a port's state.
-        IS_PLUGGED_IN: int static => 1
-        IS_ON: int static => 2
-        IS_RESETTING: int static => 0x10
-        IS_LOW_SPEED: int static => 0x200
-        IS_HIGH_SPEED: int static => 0x400
+        CONNECTED: int static => 1
+        ENABLED: int static => 2
+        IN_RESET: int static => 0x10
+        LOW_SPEED: int static => 0x200
+        HIGH_SPEED: int static => 0x400
 
         // A route has four bits for a port.
         MAX_PORTS: int static => 15
@@ -110,7 +110,7 @@ namespace Usb is
             let result mut = 0
 
             await _work_queue.run(() -> Future is
-                await device.ask(FROM_PORT, GET_STATE, 0, port, 4)
+                await device.ask(FROM_PORT, GET_STATUS, 0, port, 4)
                 result = device.pair(0) | (device.pair(2) << 16)
             si)
 
@@ -124,32 +124,32 @@ namespace Usb is
         /// - milliseconds: how long the hub says that takes
         start(milliseconds: int) -> Future is
             for port in 1::count do
-                await _set(port, TURN_ON, POWER)
+                await _set(port, SET_FEATURE, PORT_POWER)
             od
 
             await Concurrency.sleep(max(milliseconds, 100))
         si
 
         is_plugged_in(port: int) -> Future[bool] is
-            return await _state(port) & IS_PLUGGED_IN != 0
+            return await _state(port) & CONNECTED != 0
         si
 
         clear_changes(port: int) -> Future[bool] is
             let state = await _state(port)
 
-            for i in 0..CHANGES do
+            for i in 0..CHANGE_FEATURES do
                 if state & (1 << (16 + i)) != 0 then
-                    await _set(port, TURN_OFF, FIRST_CHANGE + i)
+                    await _set(port, CLEAR_FEATURE, C_PORT_CONNECTION + i)
                 fi
             od
 
-            return state & (IS_PLUGGED_IN << 16) != 0
+            return state & (CONNECTED << 16) != 0
         si
 
         turn_on(port: int) -> Future[int] is
             // Give the plug time to make contact.
             await Concurrency.sleep(100)
-            await _set(port, TURN_ON, RESETTING)
+            await _set(port, SET_FEATURE, PORT_RESET)
 
             let state mut = 0
 
@@ -157,7 +157,7 @@ namespace Usb is
                 await Concurrency.sleep(10)
                 state = await _state(port)
 
-                if state & (IS_ON | IS_RESETTING) == IS_ON then
+                if state & (ENABLED | IN_RESET) == ENABLED then
                     break
                 fi
             od
@@ -166,9 +166,9 @@ namespace Usb is
             await clear_changes(port)
 
             return
-                if state & (IS_ON | IS_RESETTING) != IS_ON then 0
-                elif state & IS_LOW_SPEED != 0 then DEVICE.LOW_SPEED
-                elif state & IS_HIGH_SPEED != 0 then DEVICE.HIGH_SPEED
+                if state & (ENABLED | IN_RESET) != ENABLED then 0
+                elif state & LOW_SPEED != 0 then DEVICE.LOW_SPEED
+                elif state & HIGH_SPEED != 0 then DEVICE.HIGH_SPEED
                 else DEVICE.FULL_SPEED
                 fi
         si

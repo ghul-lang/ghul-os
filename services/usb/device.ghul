@@ -7,12 +7,12 @@ namespace Usb is
 
     /// An IN endpoint, which a device uses to send what the user does.
     ///
-    /// - part: the number of the part of the device that has it
+    /// - interface: the number of the interface that has it. An interface is a part of a device with a class of its own
     /// - protocol: 1 for a keyboard and 2 for a mouse
     /// - number: the endpoint's number
     /// - size: the maximum number of bytes in one transfer
     /// - interval: how often to ask, as the device says it
-    struct IN_ENDPOINT(part: int public, protocol: int public, number: int public, size: int public, interval: int public);
+    struct IN_ENDPOINT(interface: int public, protocol: int public, number: int public, size: int public, interval: int public);
 
     /// An endpoint of a USB stick, for bytes in one direction.
     ///
@@ -42,33 +42,33 @@ namespace Usb is
         SET_IDLE: int static => 10
         SET_PROTOCOL: int static => 11
 
-        // Who a request is for: the device, or a part of it with a class of its own. FROM_DEVICE is for one that the
-        // device answers with data.
+        // Who a request is for: the device, one of its interfaces, or an endpoint. FROM_DEVICE is for one that the device answers with
+        // data.
         TO_DEVICE: int static => 0
-        TO_PART: int static => 0x21
+        TO_INTERFACE: int static => 0x21
         FROM_DEVICE: int static => 0x80
         TO_ENDPOINT: int static => 2
 
         // The kinds of descriptor.
-        ABOUT_DEVICE: int static => 1
-        ABOUT_CONFIGURATION: int static => 2
-        ABOUT_PART: int static => 4
-        ABOUT_ENDPOINT: int static => 5
-        ABOUT_BURST: int static => 0x30
+        DEVICE_DESCRIPTOR: int static => 1
+        CONFIGURATION_DESCRIPTOR: int static => 2
+        INTERFACE_DESCRIPTOR: int static => 4
+        ENDPOINT_DESCRIPTOR: int static => 5
+        ENDPOINT_COMPANION_DESCRIPTOR: int static => 0x30
 
         // The class of keyboards and mice, and the subclass of those that can use the simple protocol that firmware
         // uses.
-        HUB: int static => 9
-        FOR_PEOPLE: int static => 3
-        IS_SIMPLE: int static => 1
+        HUB_CLASS: int static => 9
+        HID_CLASS: int static => 3
+        BOOT_SUBCLASS: int static => 1
 
         // The class of a USB stick, the subclass of one that takes the usual commands, and the protocol that they all have.
-        FOR_STORAGE: int static => 8
-        TAKES_COMMANDS: int static => 6
-        ONE_AT_A_TIME: int static => 0x50
+        MASS_STORAGE_CLASS: int static => 8
+        SCSI_SUBCLASS: int static => 6
+        BULK_ONLY_PROTOCOL: int static => 0x50
 
         // What a hub's own descriptor is, and who the request for it is for.
-        ABOUT_HUB: int static => 0x29
+        HUB_DESCRIPTOR: int static => 0x29
         FROM_HUB: int static => 0xA0
 
         // The maximum number of bytes that this reads from an endpoint at once.
@@ -79,7 +79,7 @@ namespace Usb is
         REQUEST_TIMEOUT: int static => 2000
 
         // The bit of the slot's context for a hub.
-        IS_HUB: int static => 1 << 26
+        HUB_FLAG: int static => 1 << 26
 
         // The speeds that need a special case.
         FULL_SPEED: int static => 1
@@ -92,7 +92,7 @@ namespace Usb is
         /// The maker and the number of the device, as eight hexadecimal digits.
         name: string
 
-        /// The class of the device, or 0 if its parts say that.
+        /// The class of the device, or 0 if its interfaces say that.
         `class: int
 
         // The pages of the controller's memory that the device uses.
@@ -190,7 +190,7 @@ namespace Usb is
 
             // A device of full speed says in its first 8 bytes how much it takes at once.
             if speed == FULL_SPEED then
-                await _read(ABOUT_DEVICE, 8)
+                await _read(DEVICE_DESCRIPTOR, 8)
 
                 if _byte(7) != size then
                     size = _byte(7)
@@ -200,7 +200,7 @@ namespace Usb is
                 fi
             fi
 
-            await _read(ABOUT_DEVICE, 18)
+            await _read(DEVICE_DESCRIPTOR, 18)
             name = "{pair(8):x4}:{pair(10):x4}"
             `class = _byte(4)
         si
@@ -240,7 +240,7 @@ namespace Usb is
 
             // The controller tells of the last entry, or of an earlier one if that fails.
             controller.on_transfer(slot, 1, completion is done.try_set_result(completion) si)
-            controller.ring_bell(slot, 1)
+            controller.ring_doorbell(slot, 1)
             _request = done
             Concurrency.detach(_limit(done))
 
@@ -249,7 +249,7 @@ namespace Usb is
             // After a failure, the endpoint doesn't do anything until it is reset and told where to go on.
             if !completion.has_worked /\ !_is_gone then
                 await controller.command(Kinds.RESET_ENDPOINT, 0w, slot, 1)
-                await controller.command(Kinds.MOVE_ENDPOINT, _requests.next, slot, 1)
+                await controller.command(Kinds.SET_DEQUEUE_POINTER, _requests.next, slot, 1)
             fi
 
             _check("request {what}", completion)
@@ -281,13 +281,13 @@ namespace Usb is
 
         /// Finds the keyboards and mice in the device, and starts them. Returns the endpoints that send what the user does.
         start_endpoints() -> Future[LIST[IN_ENDPOINT]] is
-            await _read(ABOUT_CONFIGURATION, 9)
+            await _read(CONFIGURATION_DESCRIPTOR, 9)
 
             let length = min(pair(2), PAGE)
 
-            await _read(ABOUT_CONFIGURATION, length)
+            await _read(CONFIGURATION_DESCRIPTOR, length)
 
-            let endpoints = _find_endpoints(length, FOR_PEOPLE)
+            let endpoints = _find_endpoints(length, HID_CLASS)
 
             if endpoints.count == 0 then
                 return endpoints
@@ -296,11 +296,11 @@ namespace Usb is
             await ask(TO_DEVICE, SET_CONFIGURATION, _byte(5), 0, 0)
 
             for endpoint in endpoints do
-                await ask(TO_PART, SET_PROTOCOL, 0, endpoint.part, 0)
+                await ask(TO_INTERFACE, SET_PROTOCOL, 0, endpoint.interface, 0)
 
                 // Only send something when it changes. A device doesn't have to know this request.
                 try
-                    await ask(TO_PART, SET_IDLE, 0, endpoint.part, 0)
+                    await ask(TO_INTERFACE, SET_IDLE, 0, endpoint.interface, 0)
                 catch e: USB_EXCEPTION
                     write_line("usb: {name}: {e.message}")
                 yrt
@@ -314,20 +314,20 @@ namespace Usb is
         ///
         /// - changed: called with the number of a port when something changed there
         start_hub(changed: (int) -> void) -> Future[(ports: int, milliseconds: int)] is
-            await _read(ABOUT_CONFIGURATION, 9)
+            await _read(CONFIGURATION_DESCRIPTOR, 9)
 
             let length = min(pair(2), PAGE)
 
-            await _read(ABOUT_CONFIGURATION, length)
+            await _read(CONFIGURATION_DESCRIPTOR, length)
 
-            let endpoints = _find_endpoints(length, HUB) |> take(1) |> LIST()
+            let endpoints = _find_endpoints(length, HUB_CLASS) |> take(1) |> LIST()
 
             if endpoints.count == 0 then
                 return (0, 0)
             fi
 
             await ask(TO_DEVICE, SET_CONFIGURATION, _byte(5), 0, 0)
-            await ask(FROM_HUB, GET_DESCRIPTOR, ABOUT_HUB << 8, 0, 8)
+            await ask(FROM_HUB, GET_DESCRIPTOR, HUB_DESCRIPTOR << 8, 0, 8)
 
             let ports = min(_byte(2), HUB_PORTS.MAX_PORTS)
             let milliseconds = _byte(5) * 2
@@ -335,7 +335,7 @@ namespace Usb is
             // How long the hub takes to translate for a slower device.
             let time = if speed == HIGH_SPEED then (pair(3) >> 5) & 3 else 0 fi
 
-            await _listen(endpoints, IS_HUB, ports, time, (endpoint, bytes) is
+            await _listen(endpoints, HUB_FLAG, ports, time, (endpoint, bytes) is
                 for port in 1::ports do
                     if port / 8 < bytes.count /\ int(bytes[port / 8]) & (1 << (port % 8)) != 0 then
                         changed(port)
@@ -346,24 +346,24 @@ namespace Usb is
             return (ports, milliseconds)
         si
 
-        // Reads the descriptors in `_data`. `wanted` is the class of the parts to look for.
+        // Reads the descriptors in `_data`. `wanted` is the class of the interfaces to look for.
         _find_endpoints(length: int, wanted: int) -> LIST[IN_ENDPOINT] is
             let result = LIST[IN_ENDPOINT]()
             let at mut = 0
-            let part mut = 0
+            let interface mut = 0
             let protocol mut = 0
             let is_wanted mut = false
 
             while at + 2 <= length /\ _byte(at) >= 2 do
-                if _byte(at + 1) == ABOUT_PART then
-                    part = _byte(at + 2)
+                if _byte(at + 1) == INTERFACE_DESCRIPTOR then
+                    interface = _byte(at + 2)
                     protocol = _byte(at + 7)
-                    is_wanted = _byte(at + 5) == wanted /\ (wanted == HUB \/ (_byte(at + 6) == IS_SIMPLE /\ protocol != 0))
-                elif _byte(at + 1) == ABOUT_ENDPOINT /\ is_wanted /\ _byte(at + 2) & 0x80 != 0 /\ _byte(at + 3) & 3 == 3 then
+                    is_wanted = _byte(at + 5) == wanted /\ (wanted == HUB_CLASS \/ (_byte(at + 6) == BOOT_SUBCLASS /\ protocol != 0))
+                elif _byte(at + 1) == ENDPOINT_DESCRIPTOR /\ is_wanted /\ _byte(at + 2) & 0x80 != 0 /\ _byte(at + 3) & 3 == 3 then
                     let size = pair(at + 4) & 0x7FF
 
                     if size <= MAX_REPORT_LENGTH then
-                        result.add(IN_ENDPOINT(part, protocol, _byte(at + 2) & 15, size, _byte(at + 6)))
+                        result.add(IN_ENDPOINT(interface, protocol, _byte(at + 2) & 15, size, _byte(at + 6)))
                     fi
 
                     is_wanted = false
@@ -411,7 +411,7 @@ namespace Usb is
                 _set_endpoint(indexes[i], 7, endpoints[i].size, _interval(endpoints[i].interval), rings[i])
             od
 
-            _check("starting its endpoints", await controller.command(Kinds.CONFIGURE_ENDPOINTS, _input.physical, slot, 0))
+            _check("starting its endpoints", await controller.command(Kinds.CONFIGURE_ENDPOINT, _input.physical, slot, 0))
 
             for i in 0..endpoints.count do
                 let endpoint = endpoints[i]
@@ -420,7 +420,7 @@ namespace Usb is
 
                 let ask = () is
                     ring.add(reports.physical + word(offset), uint(endpoint.size), uint((Kinds.NORMAL << 10) | 0x24))
-                    controller.ring_bell(slot, indexes[i])
+                    controller.ring_doorbell(slot, indexes[i])
                 si
 
                 controller.on_transfer(slot, indexes[i], completion is
@@ -445,14 +445,14 @@ namespace Usb is
             fi
         si
 
-        /// Finds the two endpoints of a USB stick and starts them. Returns the number of the part that has them, and
+        /// Finds the two endpoints of a USB stick and starts them. Returns the number of the interface that has them, and
         /// null if the device isn't a stick.
-        start_stick() -> Future[(part: int, from: PIPE, to: PIPE)?] is
-            await _read(ABOUT_CONFIGURATION, 9)
+        start_stick() -> Future[(interface: int, from: PIPE, to: PIPE)?] is
+            await _read(CONFIGURATION_DESCRIPTOR, 9)
 
             let length = min(pair(2), PAGE)
 
-            await _read(ABOUT_CONFIGURATION, length)
+            await _read(CONFIGURATION_DESCRIPTOR, length)
 
             let found = _find_pipes(length)
 
@@ -467,9 +467,9 @@ namespace Usb is
         si
 
         // Looks for the endpoints of a stick in the descriptors in `_data`.
-        _find_pipes(length: int) -> (part: int, from: PIPE, to: PIPE)? is
+        _find_pipes(length: int) -> (interface: int, from: PIPE, to: PIPE)? is
             let at mut = 0
-            let part mut = 0
+            let interface mut = 0
             let is_wanted mut = false
             let from: PIPE? mut = null
             let to: PIPE? mut = null
@@ -478,16 +478,16 @@ namespace Usb is
             while at + 2 <= length /\ _byte(at) >= 2 do
                 let kind = _byte(at + 1)
 
-                if kind == ABOUT_PART then
-                    // Some sticks have a newer protocol too, as another setting of the same part. Only the first setting is on.
-                    is_wanted = !(from? /\ to?) /\ _byte(at + 3) == 0 /\ _byte(at + 5) == FOR_STORAGE /\ _byte(at + 6) == TAKES_COMMANDS /\ _byte(at + 7) == ONE_AT_A_TIME
+                if kind == INTERFACE_DESCRIPTOR then
+                    // Some sticks have a newer protocol too, as another setting of the same interface. Only the first is on.
+                    is_wanted = !(from? /\ to?) /\ _byte(at + 3) == 0 /\ _byte(at + 5) == MASS_STORAGE_CLASS /\ _byte(at + 6) == SCSI_SUBCLASS /\ _byte(at + 7) == BULK_ONLY_PROTOCOL
 
                     if is_wanted then
-                        part = _byte(at + 2)
+                        interface = _byte(at + 2)
                         from = null
                         to = null
                     fi
-                elif kind == ABOUT_ENDPOINT /\ is_wanted /\ _byte(at + 3) & 3 == 2 then
+                elif kind == ENDPOINT_DESCRIPTOR /\ is_wanted /\ _byte(at + 3) & 3 == 2 then
                     let pipe = PIPE(_byte(at + 2) & 15, _byte(at + 2) & 0x80 != 0, pair(at + 4) & 0x7FF, 0, _ring())
 
                     if pipe.is_in then
@@ -497,7 +497,7 @@ namespace Usb is
                     fi
 
                     last = pipe
-                elif kind == ABOUT_BURST /\ is_wanted then
+                elif kind == ENDPOINT_COMPANION_DESCRIPTOR /\ is_wanted then
                     if let pipe = last then
                         pipe.burst = _byte(at + 2) & 15
                     fi
@@ -506,7 +506,7 @@ namespace Usb is
                 at = at + _byte(at)
             od
 
-            if from? /\ to? then (part = part, from = from, to = to) else null fi
+            if from? /\ to? then (interface = interface, from = from, to = to) else null fi
         si
 
         // Starts endpoints of a stick, or starts them again.
@@ -527,7 +527,7 @@ namespace Usb is
                 controller.on_transfer(slot, pipe.index, completion is _end_transfer(completion) si)
             od
 
-            let completion = await controller.command(Kinds.CONFIGURE_ENDPOINTS, _input.physical, slot, 0)
+            let completion = await controller.command(Kinds.CONFIGURE_ENDPOINT, _input.physical, slot, 0)
 
             write(_input.memory, 0, 0u)
             _check("starting its endpoints", completion)
@@ -565,14 +565,14 @@ namespace Usb is
 
                 // Each entry says how many packets come after it.
                 let packets = min((left + pipe.size - 1) / pipe.size, 31)
-                let control = uint((Kinds.NORMAL << 10) | 4) | (if left > 0 then RING.IS_PART else 0x20u fi)
+                let control = uint((Kinds.NORMAL << 10) | 4) | (if left > 0 then RING.CHAIN else 0x20u fi)
 
                 _entries.add(pipe.ring.add(pages[i].physical, uint(size | (packets << 17)), control))
                 i = i + 1
             od
 
             _transfer = done
-            controller.ring_bell(slot, pipe.index)
+            controller.ring_doorbell(slot, pipe.index)
 
             return await done
         si
@@ -580,7 +580,7 @@ namespace Usb is
         /// Lets an endpoint go on after the stick refused a transfer.
         clear_stall(pipe: PIPE) -> Future is
             await controller.command(Kinds.RESET_ENDPOINT, 0w, slot, pipe.index)
-            await controller.command(Kinds.MOVE_ENDPOINT, pipe.ring.next, slot, pipe.index)
+            await controller.command(Kinds.SET_DEQUEUE_POINTER, pipe.ring.next, slot, pipe.index)
             await ask(TO_ENDPOINT, CLEAR_FEATURE, 0, pipe.address, 0)
         si
 
