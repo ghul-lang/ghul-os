@@ -529,7 +529,9 @@ functions.
   name, the first one in the search path gets it. If you define a function with the same name and parameters in a line, later lines call
   yours. If its parameters are different, later lines can call both. `programs()` lists the functions that the shell
   left out, and the manifests that it can't use.
-- A function with a parameter of type `file` or `directory` doesn't work yet, because a program can only use its own directory.
+- A program can normally only use its own directory. If the function has a parameter of type `file` or `directory`, the program can use the
+  directory of that file, or that directory, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
+  the manifest. `programs()` and Shift-Tab show which functions have that.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
 

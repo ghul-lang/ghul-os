@@ -70,25 +70,64 @@ namespace Shell is
 
         /// Runs a program for a line that called its function. Returns its exit status, as `Steps.call` does.
         run(what: Steps.ProgramCall) -> Future[int] is
+            let arguments = LIST[string](["/{what.path}"])
+
+            arguments.add_range(what.arguments |> Ghul.Pipes.map(a => a.text))
+
+            let call = CALL(if what.waits then RUNS.RUN else STARTS.START fi, arguments)
+
+            if what.gives.length > 0 then
+                case await _given(what)
+                when ok: Result.OK[GIVEN_DIRECTORY, string] then call.gives = ok.value
+                when failed: Result.ERROR[GIVEN_DIRECTORY, string] then
+                    write_line("{what.name} {failed.error}")
+                    return -1
+                esac
+            fi
+
             // A line can make several calls at once, but the shell only runs one program at a time.
             while _is_running do
                 await Concurrency.sleep(10)
             od
 
-            let arguments = LIST[string](["/{what.path}"])
-
-            arguments.add_range(what.arguments |> Ghul.Pipes.map(a => a.text))
             _is_running = true
 
-            let status = if what.waits then await run_program(what.name, CALL(RUNS.RUN, arguments)) else await start_program(CALL(STARTS.START, arguments)) fi
+            let status = if what.waits then await run_program(what.name, call) else await start_program(call) fi
 
             _is_running = false
 
             return status
         si
 
-        _line(function: PROGRAM_FUNCTION) -> string static =>
-            if function.description.length > 0 then "{function.signature} // {function.description}" else function.signature fi
+        // Finds the directory that a call gives to its program. A file doesn't have to exist, because the program might make it.
+        _given(what: Steps.ProgramCall) -> Future[Result[GIVEN_DIRECTORY, string]] is
+            let path = FileSystems.path_from("", what.gives)
+            let end = path.last_index_of('/')
+            let directory = if what.is_directory then path elif end > 0 then path.substring(0, end) else "" fi
+            let entry = await files.about(path)
+
+            if !what.is_directory /\ (path.length == 0 \/ (entry? /\ entry!.is_directory)) then
+                return Result.ERROR("needs a file, and /{path} is a directory")
+            fi
+
+            let place = await files.about(directory)
+
+            if directory.length > 0 /\ (!place? \/ !place!.is_directory) then
+                return Result.ERROR("can't find the directory /{directory}")
+            fi
+
+            return Result.OK(GIVEN_DIRECTORY(directory, what.can_write))
+        si
+
+        /// Whether an argument of a program's function is a directory. The first argument is 0.
+        wants_directory(name: string, argument: int) -> bool =>
+            _functions |> Ghul.Pipes.any(f => f.name =~ name /\ f.parameters.count > argument /\ f.parameters[argument].is_directory)
+
+        _line(function: PROGRAM_FUNCTION) -> string static is
+            let about = [function.description, function.path_parameter?.warning ?? ""] |> Ghul.Pipes.filter(t => t.length > 0) |> Ghul.Pipes.join(". ")
+
+            return if about.length > 0 then "{function.signature} // {about}" else function.signature fi
+        si
 
         /// Lists the functions, for the call `programs()`.
         list() -> Future is
@@ -159,8 +198,6 @@ namespace Shell is
                 return "{parameter.name} is a keyword"
             elif paths.try_get_value(function.name, other ref) /\ !(other =~ function.path) then
                 return "/{other} has that name"
-            elif function.parameters |> Ghul.Pipes.any(p => p.type_name =~ "file" \/ p.type_name =~ "directory") then
-                return "the shell can't give a program a file or a directory yet"
             fi
 
             return null

@@ -235,6 +235,9 @@ To call a program of your own like this, describe its functions in the `shell` s
 `examples/clock/ghul-project.json`. [The documentation of ghul-cli](https://github.com/ghul-lang/ghul-cli/blob/main/docs/projects.md) explains
 that section. Put the program's folder in a directory of the search path, and type `programs()` so that the shell reads the file.
 
+If your program reads a file, give its function a parameter of type `file`. A call such as `words("notes.txt")` then lets the program read the
+directory that `notes.txt` is in, but not its own. To let it change the files there too, add `"access": "write"` to the parameter.
+
 You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border, or the corner between
 them. To maximize one, click the square button in the title bar or press Alt-F10. Do the same
 again to restore it. To minimize it, click the button with the line or press Alt-F9. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the

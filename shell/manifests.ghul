@@ -20,7 +20,20 @@ namespace Shell is
     /// A parameter of a function that calls a program.
     ///
     /// - type_name: its type in the manifest, such as `int` or `strings`
-    class PARAMETER(name: string, type_name: string, description: string) is
+    /// - can_write: for a file or a directory, whether the program can change what is in the directory
+    class PARAMETER(name: string, type_name: string, description: string, can_write: bool) is
+        is_directory: bool => type_name =~ "directory"
+
+        /// Whether the program can use the directory that this names, or the directory of the file that it names.
+        is_path: bool => is_directory \/ type_name =~ "file"
+
+        /// What the program can change, as a sentence, or empty.
+        warning: string =>
+            if !(is_path /\ can_write) then ""
+            elif is_directory then "The program can change the files in {name}."
+            else "The program can change the files in the directory of {name}."
+            fi
+
         /// Its type in ghūl.
         in_call: string =>
             case type_name
@@ -39,6 +52,9 @@ namespace Shell is
     ) is
         signature: string => "{name}({parameters |> Ghul.Pipes.map(p => "{p.name}: {p.in_call}") |> Ghul.Pipes.join(", ")})"
 
+        /// The parameter for a file or a directory, or null. The program then has that directory, and not its own.
+        path_parameter: PARAMETER? => parameters |> Ghul.Pipes.find(p => p.is_path)
+
         /// The source of the function. It has the manifest's description as its doc comment.
         ///
         /// - waits: whether it waits until the program ends
@@ -48,12 +64,15 @@ namespace Shell is
             result.add("/// {_line(if description.length > 0 then description else "Starts {path}." fi)}")
 
             for parameter in parameters do
-                if parameter.description.length > 0 then
-                    result.add("/// - {parameter.name}: {_line(parameter.description)}")
+                let about = [_line(parameter.description), parameter.warning] |> Ghul.Pipes.filter(t => t.length > 0) |> Ghul.Pipes.join(". ")
+
+                if about.length > 0 then
+                    result.add("/// - {parameter.name}: {about}")
                 fi
             od
 
-            let call = "Sessions.call_program(\"{name}\", \"{_escaped(path)}\", {waits}, {_arguments()})"
+            let given = if let p = path_parameter then "{p.name}, {p.is_directory}, {p.can_write}, " else "" fi
+            let call = "Sessions.call_program(\"{name}\", \"{_escaped(path)}\", {waits}, {given}{_arguments()})"
 
             result.add(if opens == Opens.CONSOLE then "{signature} -> int => {call}" else "{signature} is let _ = {call} si" fi)
 
@@ -83,6 +102,11 @@ namespace Shell is
             for parameter in parameters do
                 if parameter.type_name =~ "strings" then
                     result = result.replace("{{{parameter.name}}}", "{{{parameter.name} |> Ghul.Pipes.join(\" \")}}")
+                elif parameter.is_directory then
+                    // The program starts in the directory.
+                    result = result.replace("{{{parameter.name}}}", ".")
+                elif parameter.is_path then
+                    result = result.replace("{{{parameter.name}}}", "{{Sessions.name_of({parameter.name})}}")
                 fi
             od
 
@@ -147,12 +171,16 @@ namespace Shell is
             fi
 
             for each in _items(value, "parameters") do
-                let parameter = PARAMETER(_text(each, "name") ?? "", _text(each, "type") ?? "", _text(each, "description") ?? "")
+                let parameter = PARAMETER(_text(each, "name") ?? "", _text(each, "type") ?? "", _text(each, "description") ?? "", (_text(each, "access") ?? "") =~ "write")
 
                 if !_is_name(parameter.name) then
                     return Result.ERROR("{at}.parameters[{parameters.count}] needs a name with only lowercase letters, digits and _")
                 elif !(TYPES |> Ghul.Pipes.any(t => t =~ parameter.type_name)) then
                     return Result.ERROR("{at}.parameters[{parameters.count}].type must be {TYPES |> Ghul.Pipes.join(", ")}")
+                fi
+
+                if parameter.is_path /\ (parameters |> Ghul.Pipes.any(p => p.is_path)) then
+                    return Result.ERROR("{at} can only have one parameter that is a file or a directory")
                 fi
 
                 parameters.add(parameter)
