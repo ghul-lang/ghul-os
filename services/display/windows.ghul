@@ -4,12 +4,6 @@ namespace Displays is
     use default
     use IO.KeyCode
 
-    /// The height of a window's title bar, and the width of the border on its other sides, in pixels. The border of a
-    /// window that the user can resize is wider, so that they can drag it. On a large screen they are all twice that.
-    TITLE: int => 24
-    BORDER: int => 1
-    WIDE_BORDER: int => 4
-
     /// A window, or the background.
     ///
     /// - size: how large its surface is on the screen
@@ -30,6 +24,15 @@ namespace Displays is
         /// When it was opened. `WINDOWS` sets this.
         opened_at: word public
 
+        /// Whether it fills the screen, with a title bar but without a border. The user can't move or resize it then.
+        is_maximized: bool public
+
+        /// Whether the user asked to maximize it. That is done when the process shows a surface of the right size.
+        is_maximizing: bool public
+
+        /// Where its surface was before it was maximized, and how large it was on the screen.
+        normal: Area public
+
         /// A message for the user that its title bar has in place of the title, or null.
         note: string? public
 
@@ -37,8 +40,8 @@ namespace Displays is
         label: string => note ?? title
 
         /// The height of its title bar, and the width of its border.
-        title_height: int => TITLE * scale
-        border: int => (if min_size? then WIDE_BORDER else BORDER fi) * scale
+        title_height: int => Style.TITLE * scale
+        border: int => if is_maximized then 0 else Style.BORDER * scale fi
 
         /// How many pixels of the screen each pixel of its surface is wide and high.
         zoom: int => if is_background \/ is_full_size then 1 else scale fi
@@ -62,8 +65,28 @@ namespace Displays is
         /// Where its title bar is. This is empty for the background.
         title_bar: Area => if is_background then Area(0, 0, 0, 0) else Area(x - border, y - title_height, size.width + border * 2, title_height) fi
 
-        /// Where the button that closes it is, at the right end of the title bar. This is empty for the background.
-        close_button: Area => overlap(title_bar, Area(x + size.width + border - title_height, y - title_height, title_height, title_height))
+        /// The buttons at the right end of its title bar, from left to right.
+        buttons: Part[] =>
+            if is_background then
+                []
+            elif !min_size? \/ title_bar.width < Style.MIN_WIDTH_FOR_BUTTONS * scale then
+                [Part.CLOSE_BUTTON]
+            else
+                [Part.MAXIMIZE_BUTTON, Part.CLOSE_BUTTON]
+            fi
+
+        /// Where one of its buttons is. This is empty if it doesn't have that button.
+        button_area(button: Part) -> Area is
+            let all = buttons
+
+            for i in 0..all.count do
+                if all[i] == button then
+                    return overlap(title_bar, Area(title_bar.x + title_bar.width - (all.count - i) * title_height, title_bar.y, title_height, title_height))
+                fi
+            od
+
+            Area(0, 0, 0, 0)
+        si
     si
 
     /// What is at a place on the screen.
@@ -73,6 +96,8 @@ namespace Displays is
         /// The window's own surface.
         CONTENT,
         TITLE_BAR,
+        /// The button that maximizes a window, or makes it the size that it was before.
+        MAXIMIZE_BUTTON,
         CLOSE_BUTTON,
         /// A border that doesn't do anything.
         BORDER,
@@ -88,8 +113,10 @@ namespace Displays is
         STEP: int static => 28
         STEPS: int static => 8
 
-        /// How wide the lines of the outline are, in pixels.
-        OUTLINE: int static => 3
+        /// How long after one click on a title bar another can be to count as a double click, in milliseconds, and how far the pointer
+        /// can move between them, in pixels.
+        DOUBLE_CLICK: word static => 400w
+        DOUBLE_CLICK_DISTANCE: int static => 4
 
         // How much of a window's width always stays on the screen when the user moves it.
         MIN_VISIBLE: int static => 32
@@ -117,12 +144,21 @@ namespace Displays is
         _held_x: int
         _held_y: int
 
+        // The window that the last click on a title bar was in, and when and where that was.
+        _clicked: WINDOW?
+        _clicked_at: word
+        _clicked_x: int
+        _clicked_y: int
+
         // Whether the drag that resizes a window changes its width, and whether it changes its height.
         _is_widening: bool
         _is_heightening: bool
 
         /// Where the window that is being resized will be, with its frame, or null if there isn't one.
         outline: Area?
+
+        /// The areas that the outline consists of.
+        outline_sides: Area[]
 
         /// The window that has the keyboard, or null if there isn't a window or a background.
         focused: WINDOW?
@@ -135,6 +171,7 @@ namespace Displays is
             _opened = LIST[WINDOW]()
             _order = LIST[WINDOW]()
             _pressed_in = MAP[int, WINDOW]()
+            outline_sides = []
             pointer_x = screen.width / 2
             pointer_y = screen.height / 2
         si
@@ -201,10 +238,14 @@ namespace Displays is
                 _pressed_in.remove(key)
             od
 
+            if _clicked == window then
+                _clicked = null
+            fi
+
             if _held_in == window then
                 _held = Part.BORDER
                 _held_in = null
-                _outline(null)
+                _outline(null, 0)
             fi
 
             if _order.count == 0 \/ _order[0].is_background then
@@ -245,12 +286,48 @@ namespace Displays is
             _focus(window)
         si
 
+        /// The area that a maximized window fills, with its title bar.
+        room: Area => Area(0, 0, screen.width, screen.height)
+
+        // Returns how large the surface of a window is on the screen when it is maximized. It has a whole number of the surface's pixels.
+        _maximized_size(window: WINDOW) -> Size =>
+            Size(room.width / window.zoom * window.zoom, (room.height - window.title_height) / window.zoom * window.zoom)
+
+        // Asks for the size of a maximized window, or for the size that it had before.
+        _maximize_or_restore(window: WINDOW) is
+            if !window.min_size? then
+                return
+            fi
+
+            let size = if window.is_maximized then Size(window.normal.width, window.normal.height) else _maximized_size(window) fi
+
+            window.is_maximizing = !window.is_maximized
+            window.put(Input.RESIZED(size.width / window.zoom, size.height / window.zoom))
+        si
+
         /// Gives a window a surface of another size. Its top left corner stays where it is, unless the window grows past the
-        /// right or the bottom of the screen.
+        /// right or the bottom of the screen. If the user asked to maximize the window and this is the size for that, it is
+        /// maximized. If it is maximized already and this is another size, it goes back to where it was.
         ///
         /// - pixels: the address of the surface
         resize(window: WINDOW, size: Size, pixels: word) is
             changed(window.outside)
+
+            let max_size = _maximized_size(window)
+            let is_max_size = size.width == max_size.width /\ size.height == max_size.height
+
+            if window.is_maximizing /\ is_max_size then
+                window.is_maximizing = false
+                window.is_maximized = true
+                window.normal = window.inside
+                window.x = room.x
+                window.y = room.y + window.title_height
+            elif window.is_maximized /\ !is_max_size then
+                window.is_maximized = false
+                window.x = window.normal.x
+                window.y = window.normal.y
+                window.size = Size(window.normal.width, window.normal.height)
+            fi
 
             if size.width > window.size.width then
                 window.x = _on_screen(window.x, size.width, window.border, window.border, screen.width)
@@ -277,6 +354,8 @@ namespace Displays is
         ///
         /// - note: the message, or null for the title
         say(window: WINDOW, note: string?) is
+            window.is_maximizing = window.is_maximizing /\ !note?
+
             if window.note? \/ note? then
                 window.note = note
                 changed(window.title_bar)
@@ -322,9 +401,13 @@ namespace Displays is
             for window in _order do
                 if window.inside.contains(x, y) then
                     return (window, Part.CONTENT)
-                elif window.close_button.contains(x, y) then
-                    return (window, Part.CLOSE_BUTTON)
                 elif window.title_bar.contains(x, y) then
+                    for button in window.buttons do
+                        if window.button_area(button).contains(x, y) then
+                            return (window, button)
+                        fi
+                    od
+
                     return (window, Part.TITLE_BAR)
                 elif window.outside.contains(x, y) then
                     return (window, if window.min_size? /\ (x >= window.x \/ y >= window.y + window.size.height) then Part.RESIZE else Part.BORDER fi)
@@ -378,6 +461,12 @@ namespace Displays is
                 fi
 
                 return true
+            elif key.code == KeyCode.F10 then
+                if let window = focused then
+                    _maximize_or_restore(window)
+                fi
+
+                return true
             fi
 
             false
@@ -397,7 +486,7 @@ namespace Displays is
             elif let window = _held_in then
                 if _held == Part.CONTENT then
                     window.put(Input.POINTER_MOVE(window.pixel_x(pointer_x), window.pixel_y(pointer_y)))
-                elif _held == Part.TITLE_BAR then
+                elif _held == Part.TITLE_BAR /\ !window.is_maximized then
                     _move(window, pointer_x - _held_x, pointer_y - _held_y)
                 elif _held == Part.RESIZE then
                     let size = _dragged_size(window)
@@ -405,7 +494,7 @@ namespace Displays is
                     _outline(Area(
                         window.x - window.border, window.y - window.title_height,
                         size.width + window.border * 2, size.height + window.title_height + window.border
-                    ))
+                    ), window.border)
                 fi
             fi
         si
@@ -425,16 +514,15 @@ namespace Displays is
         si
 
         // Changes the outline of the window that is being resized.
-        _outline(area: Area?) is
-            if let old = outline then
-                sides(old, OUTLINE) |> each(changed)
-            fi
+        //
+        // - thickness: how wide its lines are
+        _outline(area: Area?, thickness: int) is
+            for side in outline_sides do changed(side) od
 
             outline = area
+            outline_sides = if area? then sides(area, thickness) else [] fi
 
-            if area? then
-                sides(area, OUTLINE) |> each(changed)
-            fi
+            for side in outline_sides do changed(side) od
         si
 
         // Returns the size that the surface of a window will have if the user releases the button now, in pixels of the
@@ -461,12 +549,14 @@ namespace Displays is
         si
 
         /// Handles a button of the mouse that was pressed or released.
-        press(button: int, is_down: bool) is
+        ///
+        /// - now: the time in milliseconds, for double clicks
+        press(button: int, is_down: bool, now: word) is
             if is_down then
                 _buttons = _buttons + 1
 
                 if _buttons == 1 then
-                    _hold(button)
+                    _hold(button, now)
                 fi
 
                 if _held == Part.CONTENT /\ _held_in? then
@@ -481,14 +571,19 @@ namespace Displays is
             if let window = _held_in then
                 if _held == Part.CONTENT then
                     window.put(Input.POINTER_UP(window.pixel_x(pointer_x), window.pixel_y(pointer_y), button))
-                elif _held == Part.CLOSE_BUTTON /\ _buttons == 0 /\ window.close_button.contains(pointer_x, pointer_y) then
-                    window.put(Input.CLOSE)
+                elif _buttons == 0 /\ window.button_area(_held).contains(pointer_x, pointer_y) then
+                    if _held == Part.CLOSE_BUTTON then
+                        window.put(Input.CLOSE)
+                    else
+                        _maximize_or_restore(window)
+                    fi
                 elif _held == Part.RESIZE /\ _buttons == 0 then
                     let size = _dragged_size(window)
 
-                    _outline(null)
+                    _outline(null, 0)
 
                     if size.width != window.size.width \/ size.height != window.size.height then
+                        window.is_maximizing = false
                         window.put(Input.RESIZED(size.width / window.zoom, size.height / window.zoom))
                     fi
                 fi
@@ -519,7 +614,7 @@ namespace Displays is
         si
 
         // Handles the first button that is pressed. Only the left one, which is 1, can use the frame.
-        _hold(button: int) is
+        _hold(button: int, now: word) is
             let (window, part) = at(pointer_x, pointer_y)
 
             _held = if part == Part.CONTENT \/ button == 1 then part else Part.BORDER fi
@@ -540,7 +635,29 @@ namespace Displays is
                 fi
 
                 bring(window)
+
+                if _held == Part.TITLE_BAR /\ _is_double_click(window, now) then
+                    // Moving the pointer before the button is released doesn't move the window.
+                    _held = Part.BORDER
+                    _maximize_or_restore(window)
+                fi
             fi
+        si
+
+        // Whether a click on a title bar is the second of a double click. If not, keeps it, because it could be the first.
+        _is_double_click(window: WINDOW, now: word) -> bool is
+            let distance = DOUBLE_CLICK_DISTANCE * window.scale
+
+            let result =
+                _clicked == window /\ now - _clicked_at <= DOUBLE_CLICK /\
+                abs(pointer_x - _clicked_x) <= distance /\ abs(pointer_y - _clicked_y) <= distance
+
+            _clicked = if result then null else window fi
+            _clicked_at = now
+            _clicked_x = pointer_x
+            _clicked_y = pointer_y
+
+            result
         si
     si
 si
