@@ -30,9 +30,19 @@ CHARACTER: int => 8
 COLUMNS: (title: string, width: int)[] => [("time", 8), ("memory", 8), ("CPU", 6), ("kind", 7)]
 WIDTH_FOR_TIME: int => 440
 
-/// Returns how many processes the page has room for.
-rows_that_fit(image_height: int, totals: int, scale: int) -> int =>
-    max(0, (image_height / scale - TABS_HEIGHT - 16) / LINE - totals - 1)
+/// Returns how many processes the page has room for. If that isn't all of them, one line says how many more there are.
+rows_that_fit(image_height: int, table: TABLE, scale: int) -> int is
+    let lines = max(1, (image_height / scale - TABS_HEIGHT - 16) / LINE - table.totals.count - 1)
+
+    return if lines < table.processes.count then lines - 1 else lines fi
+si
+
+// What that line says.
+_others(above: int, below: int) -> string =>
+    if above > 0 /\ below > 0 then "{above} more above, {below} below"
+    elif above > 0 then "{above} more above"
+    else "{below} more below"
+    fi
 
 /// Draws the table.
 ///
@@ -48,26 +58,25 @@ draw_table(image: Raster.IMAGE, table: TABLE, first: int, scale: int) is
         return
     fi
 
-    _draw_cells(image, baseline, scale, "", ["time", "memory", "CPU", "kind"], (130ub, 140ub, 160ub))
+    _draw_cells(image, baseline, scale, "name", ["time", "memory", "CPU", "kind"], (130ub, 140ub, 160ub))
 
-    let room = rows_that_fit(image.height, table.totals.count, scale)
-    let left_out = table.processes.count - first - room
+    let room = rows_that_fit(image.height, table, scale)
 
     for row in table.processes |> skip(first) |> take(room) do
         baseline = baseline + LINE * scale
         _draw_row(image, baseline, scale, row, if row.kind =~ "service" then (120ub, 190ub, 235ub) else (210ub, 215ub, 225ub) fi)
     od
 
+    if room < table.processes.count then
+        image.color(130ub, 140ub, 160ub)
+        image.sans_text(double(12 * scale), double(baseline + LINE * scale), TEXT * scale, _others(first, table.processes.count - first - room))
+    fi
+
     // The totals are at the bottom.
     baseline = image.height - (TABS_HEIGHT + 4 + LINE * (table.totals.count - 1)) * scale
     image.stroke(double(scale))
     image.color(50ub, 58ub, 78ub)
     image.line(double(12 * scale), double(baseline - LINE * scale + 4 * scale), double(image.width - 12 * scale), double(baseline - LINE * scale + 4 * scale))
-
-    if left_out > 0 then
-        image.color(130ub, 140ub, 160ub)
-        image.sans_text(double(12 * scale), double((8 + TEXT) * scale), TEXT * scale, "{left_out} more below")
-    fi
 
     for row in table.totals do
         _draw_row(image, baseline, scale, row, (170ub, 178ub, 195ub))

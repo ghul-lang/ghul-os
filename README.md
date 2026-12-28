@@ -209,7 +209,8 @@ run("examples/monitor")
 run("examples/logo")
 ```
 
-The monitor shows how busy each processor is, the total for all of them, and how much memory is in use.
+The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
+`monitor()`, as described in [listing the processes](#listing-the-processes).
 
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
@@ -295,6 +296,22 @@ with `start`, and editors, stay open. `exit()` in the first shell closes the oth
 
 Another shell uses about 50 MB of memory at first. Your lines can make it use more, so `shell()` only opens one if there is room for 128 MB, or more on a
 large screen.
+
+### listing the processes
+
+`processes()` lists the processes that are running, with the busiest first. For each one, it shows:
+
+- its number, and its name or the path of its program
+- whether it is a service, which is a part of the system, or a program
+- its CPU use, as a percentage of the time of all the processors, measured over half a second
+- how long it has run since it started, and how much memory it has
+- its state: running, ready to run, or waiting
+
+The last rows are for the kernel, the memory that processes share, what is free, and the total.
+
+`monitor()` opens the monitor in a window. Press Tab or click Processes to change from the graphs to the same list, which is updated every second.
+If the list doesn't fit, scroll it with the mouse wheel or the arrow keys, or make the window larger. The monitor that you open with
+`start("monitor")` can only show the graphs.
 
 ### exploring the files
 
@@ -413,6 +430,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh                      # build and boot the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
+RACE_DELAY=100 ./test.sh       # wait for up to 100 microseconds at places where processors could race
 files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, requests/, proxy/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
@@ -447,6 +465,7 @@ it. Set `KVM=1` to make any of them faster.
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |
+| `monitor/` | the manifest of the monitor that `monitor()` opens. Its source is in `examples/monitor/` |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `release/` | packing the system for a release or a real PC, and the script that starts it in QEMU |

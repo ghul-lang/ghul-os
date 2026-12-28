@@ -32,6 +32,7 @@ start("pendulums")
 explore()
 edit("examples/clock/face.ghul")
 shell()
+monitor()
 ```
 
 - `run` compiles a program and runs it. This one shows a picture.
@@ -42,8 +43,9 @@ shell()
 - `edit` opens a text editor, which underlines errors in ghūl source. Ctrl-Space completes a name, Ctrl-S saves the file and Ctrl-Q closes the
   editor.
 - `shell` opens another shell in a window, with its own variables. To close it, type `exit()` there.
+- `monitor` opens a window with graphs of the CPU and memory use. Press Tab for a list of the processes. `processes()` shows that list at the prompt.
 
-`examples/` also has `logo`, `monitor` and `order`. `cd("rosetta")` changes the current directory, and `cd()` goes back to the top one. If a
+`examples/` also has `logo` and `order`. `cd("rosetta")` changes the current directory, and `cd()` goes back to the top one. If a
 program isn't in the current directory, `run` and `start` look for it in `saved` and `examples`.
 
 You can move a window by its title bar, and resize most windows by dragging the right or the bottom border. To maximize a

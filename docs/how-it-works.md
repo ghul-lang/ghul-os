@@ -21,6 +21,15 @@ carries on. The executables of the first processes are in the kernel's image. Pr
 The kernel also counts the time for which each processor is idle. `Totals.read` (`program/totals.ghul`) returns those times, their average and
 the time since the kernel started, and how much memory the machine has and how much of it is free. Any process can call it.
 
+`ProcessList.read_all` (`program/process_list.ghul`) returns the processes, with their names, states, CPU time and memory. A process can only list
+itself and its descendants, unless it has the handle `processes`. The kernel gives that handle to the first process, which passes it to the shell.
+The shell only passes it to the monitor that `monitor()` opens (`shell/processes.ghul`). It compiles the monitor in `examples/` from source that
+other programs can change, so that one doesn't get the handle. The handle is read-only: to terminate a process, you still need a handle for that
+process. The kernel rounds the times down to 10 ms, so that a process can't use them for precise timing of what another one does.
+
+The parent chooses a process's name. `FileSystems.load` sets it to the path of the executable. For a program that the shell compiled, the shell
+sets it to the path of the source. The kernel replaces characters that aren't printable ASCII.
+
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
 that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
 it from Linux. The lines say for how long 0, 1, 2 or more processes could run at once, how
@@ -706,6 +715,10 @@ An editor and `projects.sh` can accept a program that a build refuses:
 - Some sources are listed in scripts. `test.sh` lists those of ghul-link, which is in another repository, and builds some of `tests/works/` a
   second time as programs. `compiler/tree.sh` and `shell/system.sh` list what the compiler is given on the system, which doesn't have a `ghul`
   command to read a manifest.
+
+With `RACE_DELAY=100` a processor waits for a random time of up to 100 microseconds before it halts. It also does this before and
+after it clears memory without the kernel lock (`processor_delay` in `machine/x86-64/interrupts.s`). Another processor or an interrupt is then more likely to come in between, so a
+race condition there shows up as a test that fails or hangs.
 
 With `COLLECT_EVERY=1` the collector also overwrites the memory that it frees, so a reference that it missed shows up as a wrong answer.
 `tests/works/collected` allocates 1 GB, and then takes longer than the time a test is given.

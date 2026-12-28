@@ -30,10 +30,30 @@ tr -d '\r' < "$out/log" | grep -xF "starting: ghūl OS $SYSTEM_VERSION" > /dev/n
 # A line in the last shell's window sends a request.
 grep -x '.* echo: 13 bytes' "$out/port" > /dev/null || { echo "failed: shell/test.sh: the shell in a window can't use the proxy"; exit 1; }
 
+# list_processes: replaces what is different each time in the lines of `processes()`. It sorts the processes by name, leaves out those that aren't always
+# there, and replaces the times and the sizes of the totals.
+list_processes() {
+    awk '
+        / (service|program) +[0-9.]+% / {
+            name = $2 " " $3
+            if (name ~ /^(first|display|disk|files) service$/ || name ~ /^(shell|session) program$/) seen[name] = 1
+            listing = 1
+            next
+        }
+        listing && /^$/ {
+            count = split("disk service,display service,files service,first service,session program,shell program", names, ",")
+            for (i = 1; i <= count; i++) if (names[i] in seen) print "N " names[i]
+            split("", seen); listing = 0
+        }
+        /^     (kernel|shared|free|total) .* MB/ { sub(/ .*[0-9.]+ MB/, "     " $1 " #"); gsub(/  +1 proc/, " 1 proc") }
+        { print }'
+}
+
 # check_lines <log> <expected>: compares the lines that are left on the terminal. It leaves out the reports of compilers that
 # ran out of memory because of other programs, because there can be one or two of them each time.
 check_lines() {
     LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' |
+        list_processes |
         sed -z 's/\n\?\nprocess terminated: out of memory\n  [0-9]* bytes were asked for, and other programs are using the memory//g' > "$1.shown"
     diff <(sed "s/VERSION$/$SYSTEM_VERSION/" "$root/tests/shell/$2") "$1.shown" || { echo "failed: shell/test.sh: $2"; exit 1; }
 }
