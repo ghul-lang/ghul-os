@@ -118,17 +118,23 @@ machine() {
         ${NO_SCREEN:+-vga none} "${stopper[@]}" "${screen[@]}" "${disk[@]}" "${serial[@]}"
 }
 
-# take_screenshot <file>: saves a screenshot. The screen can still be changing after the text is on the serial
-# port, so this waits until two in a row are the same.
+# take_screenshot <file>: saves a screenshot. The screen can still be changing after the text is on the serial port, and
+# the small pictures in the dock change up to a second after their windows, so this waits until the screen has been the
+# same for a second and a half.
 take_screenshot() {
-    local i
+    local i since="${EPOCHREALTIME/./}"
     rm -f "$1.before"
     for ((i = 0; i < 50; i++)); do
         take_one_screenshot "$1" || return
-        cmp -s "$1" "$1.before" && break
+        if cmp -s "$1" "$1.before"; then
+            ((${EPOCHREALTIME/./} - since >= 1500000)) && break
+        else
+            since="${EPOCHREALTIME/./}"
+        fi
         mv "$1" "$1.before"
         sleep 0.3
     done
+    [[ -e "$1" ]] || mv "$1.before" "$1"
     rm -f "$1.before"
 }
 
