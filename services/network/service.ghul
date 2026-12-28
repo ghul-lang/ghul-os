@@ -94,8 +94,7 @@ namespace Sockets is
     si
 
     /// Runs the operations.
-    class SOCKETS(network: Network.NETWORK) is
-        _udp: Network.UDP
+    class SOCKETS(network: Network.NETWORK, udp: Network.UDP) is
         _ports: MAP[int, OPEN_PORT]
         _kept: KEPT
 
@@ -103,7 +102,6 @@ namespace Sockets is
         _is_ticking: bool
 
         init(..) is
-            _udp = Network.UDP(network)
             _ports = MAP[int, OPEN_PORT]()
             _kept = KEPT()
         si
@@ -120,7 +118,7 @@ namespace Sockets is
             fi
 
             let entry = OPEN_PORT(client.number, _kept)
-            let opened = _udp.open(port, datagram => entry.arrived(datagram))
+            let opened = udp.open(port, datagram => entry.arrived(datagram))
 
             if opened == 0 then
                 return Result.ERROR(Error.FAILED(if port == 0 then "every port is in use" else "port {port} is in use, or isn't a port" fi))
@@ -145,7 +143,7 @@ namespace Sockets is
                 return Result.ERROR(Error.FAILED("the network cable isn't connected"))
             fi
 
-            if !_udp.send(datagram.from, datagram.to, datagram.port, datagram.bytes) then
+            if !udp.send(datagram.from, datagram.to, datagram.port, datagram.bytes) then
                 return Result.ERROR(Error.FAILED("there is no way to {Network.address_text(datagram.to)} port {datagram.port}, or too much is waiting to be sent"))
             fi
 
@@ -200,7 +198,7 @@ namespace Sockets is
         si
 
         _close(port: int) is
-            _udp.close(port)
+            udp.close(port)
             _ports[port].close()
             _ports.remove(port)
         si
@@ -225,8 +223,8 @@ namespace Sockets is
     si
 
     /// Answers calls until the port is closed.
-    serve(port: Messages.PORT, network: Network.NETWORK) -> Future is
-        let sockets = SOCKETS(network)
+    serve(port: Messages.PORT, network: Network.NETWORK, udp: Network.UDP) -> Future is
+        let sockets = SOCKETS(network, udp)
         let operations = Connections.OPERATIONS()
 
         operations.operation[int, uint]("address", (client: CLIENT, _: int) -> Future[Result[uint, Error]] is return Result.OK(network.settings.address) si)
@@ -239,11 +237,21 @@ namespace Sockets is
     si
 
     /// Drives the card that the process was given as "device", and answers calls for "port". The process's arguments are this
-    /// computer's address with the number of bits of the local network, such as `10.0.2.15/24`, and the router's address.
+    /// computer's address with the number of bits of the local network, such as `10.0.2.15/24`, and the router's address. A third
+    /// one is the proxy's address and port, such as `10.0.2.2:4680`. If it is there, this also answers calls for "proxy".
     run() -> Future is
         let own = Program.arguments[0].split(['/'])
         let settings = Network.Settings(Network.parse_address(own[0])!, int.parse(own[1]), Network.parse_address(Program.arguments[1])!)
 
-        await serve(Program.port("port"), Network.NETWORK(Network.open_card(Program.handle("device")), settings, () => SystemCalls.milliseconds()))
+        let network = Network.NETWORK(Network.open_card(Program.handle("device")), settings, () => SystemCalls.milliseconds())
+        let udp = Network.UDP(network)
+
+        if Program.arguments.count > 2 then
+            let proxy = Program.arguments[2].split([':'])
+
+            Concurrency.detach(Proxies.serve(Program.port("proxy"), Proxies.PROXY(network, udp, Network.parse_address(proxy[0])!, int.parse(proxy[1]))))
+        fi
+
+        await serve(Program.port("port"), network, udp)
     si
 si

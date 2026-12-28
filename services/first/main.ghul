@@ -17,6 +17,14 @@ DISK_IN_IMAGE: string => "disk-image"
 // The vendor and device numbers of a virtio disk.
 DISK: word => 0x1042_1AF4w
 
+// The vendor and device numbers of a virtio network card.
+NETWORK_CARD: word => 0x1041_1AF4w
+
+// The file on the disk that says what the network service's arguments are, and what they are without it. Those are for the network
+// that QEMU makes, with the proxy on the computer that QEMU runs on.
+NETWORK_FILE: string => "network"
+NETWORK_IN_QEMU: string => "10.0.2.15/24 10.0.2.2 10.0.2.2:4680"
+
 // The class of a USB controller that follows the xHCI standard.
 USB: word => 0x0C_0330w
 
@@ -26,6 +34,7 @@ CONSOLE_MEMORY: word => 0x100_0000w
 DISPLAY_MEMORY: word => 0x100_0000w
 DISK_MEMORY: word => 0x100_0000w
 USB_MEMORY: word => 0x100_0000w
+NETWORK_MEMORY: word => 0x400_0000w
 OWN_MEMORY: word => 0x80_0000w
 
 /// Returns how much memory the file service can use. If the machine has more memory, it gets more, because it keeps
@@ -62,6 +71,36 @@ start_service(image: Processes.IMAGE, name: string, memory: word, services: Iter
     fi
 
     (own, others)
+si
+
+/// Starts the network service if there is a card that it can use. Returns the handle for the proxy, or null.
+start_network(image: Processes.IMAGE, files: FileSystems.Directory) -> Future[SERVICE?] is
+    let file = image.file("network")
+    let card = devices() |> find(d => SystemCalls.read_device(d, 0w) == NETWORK_CARD)
+
+    if !file? \/ !card? then
+        return null
+    fi
+
+    let settings = case await FileSystems.read_all(files, NETWORK_FILE, 0x1000)
+    when ok: Result.OK[LIST[ubyte], Connections.Error] then Text.Encoding.utf8.get_string(ok.value |> ARRAY())
+    when failed: Result.ERROR[LIST[ubyte], Connections.Error] then NETWORK_IN_QEMU
+    esac
+
+    let port = PORT.open()
+    let proxy = PORT.open()
+    let service = proxy.service(FOR_OTHERS)
+
+    let started = Processes.start(
+        file, settings.split(['\n'])[0].split([' ']) |> filter(w => w.length > 0), Processes.LIMITS(NETWORK_MEMORY, 0w),
+        LIST[(name: string, service: SERVICE)](), [(name = "port", port = port), (name = "proxy", port = proxy)], [(name = "device", handle = card)]
+    )
+
+    if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = started then
+        throw Ghul.Exception("the network service wasn't started: {failed.error.why}")
+    fi
+
+    return service
 si
 
 /// Starts the disk service for the disk in the kernel's image, and returns the handle that this process has for it.
@@ -253,6 +292,11 @@ entry() -> Future is
         let directory = (await FileSystems.connect(own_files))!
 
         for_others.add((name = "files", service = files))
+
+        if let proxy = await start_network(image, directory) then
+            for_others.add((name = "proxy", service = proxy))
+        fi
+
         how = await start_from_disk(directory, for_others)
 
         // Save the changes to the disk, because the machine is about to stop.

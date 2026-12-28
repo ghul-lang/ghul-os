@@ -31,6 +31,8 @@
 # - network-frames: the same, but the program is a whole computer, which also sends many damaged frames
 # - network-intel, network-intel-frames: the same two with an Intel card
 # - network-protocols: the protocols on their own, on Linux
+# - requests: requests and replies over a pretend network that loses packets, on Linux
+# - proxy: a process sends requests to the proxy, which runs on this computer
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
 # - image: a program reads the executables in the kernel's image
@@ -170,6 +172,22 @@ start_peer() {
 }
 export -f start_peer
 
+# start_proxy <directory>: builds and starts the proxy on this computer. Its process ID is then in `peer`, and
+# <directory>/network.txt has the file for the disk that says where it is.
+start_proxy() {
+    OUT="$1/proxy" "$here/proxy/build.sh" > "$1/proxy.log" 2>&1 || return 1
+    rm -f "$1/port"
+    "$1/proxy/ghul-os-proxy" 127.0.0.1:0 > "$1/port" 2>> "$1/proxy.log" &
+    peer=$!
+    until [[ -s "$1/port" ]]; do
+        kill -0 "$peer" 2> /dev/null || return 1
+        sleep 0.1
+    done
+    connected=user
+    echo "10.0.2.15/24 10.0.2.2 10.0.2.2:$(sed -n '1s/^port //p' "$1/port")" > "$1/network.txt"
+}
+export -f start_proxy
+
 # take_apart <directory>: runs the tests of the shell's source that can run on Linux.
 take_apart() (
     set -e
@@ -198,7 +216,7 @@ check() {
     local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/; s/^network-protocols$/network/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
@@ -271,6 +289,9 @@ check() {
                  run="$here/tests/network"
                  [[ "$name" == *intel* ]] && network_card=igb
                  mapfile -t expected < "$here/tests/network/expected" ;;
+        proxy)   file="$here/src"; rtti=1; services="first display console disk files network"; disk="$out/disk.img"; memory=512
+                 run="$here/tests/proxy"
+                 mapfile -t expected < "$here/tests/proxy/expected" ;;
         image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
         screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
@@ -358,6 +379,12 @@ check() {
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == system ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
+        elif [[ "$name" == proxy ]]; then
+            start_proxy "$out" || { echo "failed: $name:"; tail -5 "$out/proxy.log"; return 1; }
+            for file in network "$here/tests/system/start"; do
+                "$here/files/image.sh" "$disk" put "$(basename "$file")" "$([[ "$file" == network ]] && echo "$out/network.txt" || echo "$file")" || return 1
+            done
+            "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == saved ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/saved/start" &&
                 "$here/files/image.sh" "$disk2" make 1024 || return 1
@@ -495,7 +522,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
