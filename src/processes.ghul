@@ -40,7 +40,7 @@ namespace Processes is
     ) is
         /// Allows half of the memory that is free now, and any amount of time.
         init() is
-            memory = Memory.free / 2w
+            memory = Memory.free_bytes / 2w
             time = 0w
         si
     si
@@ -367,7 +367,7 @@ namespace Processes is
         has_room_for(length: word) -> bool is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
-            length > 0w /\ size >= length /\ size <= left /\ Memory.free >= RESERVE /\ size <= Memory.free - RESERVE /\
+            length > 0w /\ size >= length /\ size <= left /\ Memory.free_bytes >= RESERVE /\ size <= Memory.free_bytes - RESERVE /\
                 size <= STACK_START - 0x1_0000w - next
         si
 
@@ -410,11 +410,11 @@ namespace Processes is
         add(address: word, length: word, access: Machine.Access) -> word is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
-            if size < length \/ size > left \/ Memory.free < RESERVE \/ size > Memory.free - RESERVE then
+            if size < length \/ size > left \/ Memory.free_bytes < RESERVE \/ size > Memory.free_bytes - RESERVE then
                 return 0w
             fi
 
-            let physical = Memory.take_run(size)
+            let physical = Memory.allocate_pages(size)
 
             if physical != 0w then
                 charge(size)
@@ -433,7 +433,7 @@ namespace Processes is
 
                 unmap(piece.address, piece.length)
                 pieces.remove_at(pieces.count - 1)
-                Memory.give_back_run(piece.physical, piece.length)
+                Memory.free_pages(piece.physical, piece.length)
                 uncharge(piece.length)
             od
         si
@@ -483,7 +483,7 @@ namespace Processes is
                     pieces.remove_at(i)
 
                     if !(checkpoint? /\ checkpoint.holds(piece)) then
-                        Memory.give_back_run(piece.physical, piece.length)
+                        Memory.free_pages(piece.physical, piece.length)
                         uncharge(piece.length)
                     fi
 
@@ -522,7 +522,7 @@ namespace Processes is
             checkpoint?.release()
 
             for piece in pieces do
-                Memory.give_back_run(piece.physical, piece.length)
+                Memory.free_pages(piece.physical, piece.length)
             od
 
             for view in views do
@@ -530,7 +530,7 @@ namespace Processes is
             od
 
             if state != 0w then
-                Memory.give_back_run(state, Memory.PAGE)
+                Memory.free_pages(state, Memory.PAGE)
             fi
 
             tables.release()
@@ -596,7 +596,7 @@ namespace Processes is
         handles: Collections.Iterable[(name: string, thing: Messages.Thing)]
     ) -> PROCESS is
         let bytes = Arguments.encode(arguments)
-        let held = if bytes.count == 0 then 0w else Memory.take_run(word(bytes.count)) fi
+        let held = if bytes.count == 0 then 0w else Memory.allocate_pages(word(bytes.count)) fi
 
         try
             if held == 0w /\ bytes.count > 0 then
@@ -623,7 +623,7 @@ namespace Processes is
             return process
         finally
             if held != 0w then
-                Memory.give_back_run(held, word(bytes.count))
+                Memory.free_pages(held, word(bytes.count))
             fi
         yrt
     si
@@ -674,7 +674,7 @@ namespace Processes is
                 Machine.copy(arguments, held, length)
             fi
 
-            process.state = Memory.take_page()
+            process.state = Memory.allocate_page()
 
             // The stack starts 8 bytes below a multiple of 16, as it does in a function that has just been called.
             Machine.new_process_state(process.state, start, STACK_END - 8w, at, length, process.thread)

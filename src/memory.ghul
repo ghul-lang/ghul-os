@@ -1,8 +1,8 @@
-// The machine's free memory, in runs of whole pages. The kernel's garbage collector, page tables and processes take
-// runs from here and give them back.
+// The machine's free memory, in runs of whole pages. The kernel's garbage collector, page tables and processes
+// allocate runs here and free them.
 //
-// The collector reuses the pages that it puts objects in, and doesn't give them back. It only gives back the tables
-// that it replaces with larger ones.
+// The collector reuses the pages that it puts objects in, and doesn't free them. It only frees the tables that it
+// replaces with larger ones.
 namespace Memory is
     use Ghul.Interop.read
     use Ghul.Interop.write
@@ -24,7 +24,7 @@ namespace Memory is
     _refused: word
 
     /// How many bytes are free.
-    free: word
+    free_bytes: word
 
     /// How many bytes the kernel's collector has.
     used: word => _used
@@ -52,12 +52,12 @@ namespace Memory is
             fi
         od
 
-        total = free
+        total = free_bytes
     si
 
     _add(start: word, end: word) is
         if start < end then
-            _give_back(start, end - start)
+            _free(start, end - start)
         fi
     si
 
@@ -69,10 +69,10 @@ namespace Memory is
     /// asks for private memory that it can read and write, so this ignores all of them except `length`.
     ///
     /// - length: how many bytes. This is rounded up to whole pages
-    @export("host_take")
-    take(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word is
+    @export("host_allocate")
+    allocate(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word is
         let size = _rounded(length)
-        let result = _take(size)
+        let result = _allocate(size)
 
         if result == 0w then
             _refused = length
@@ -85,9 +85,9 @@ namespace Memory is
         result
     si
 
-    // Takes `size` bytes, a multiple of PAGE, from the first run that is long enough. Returns their address, or 0.
+    // Allocates `size` bytes, a multiple of PAGE, from the first run that is long enough. Returns their address, or 0.
     // The memory isn't cleared.
-    _take(size: word) -> word is
+    _allocate(size: word) -> word is
         let before mut = 0w
         let run mut = _runs
 
@@ -96,7 +96,7 @@ namespace Memory is
             let length = read[word](run, 8)
 
             if length >= size then
-                free = free - size
+                free_bytes = free_bytes - size
             fi
 
             if length == size then
@@ -121,12 +121,11 @@ namespace Memory is
         0w
     si
 
-    /// Returns the address of zeroed pages, or 0 if there isn't a free run that is long enough. Give them back with
-    /// `give_back_run`.
+    /// Returns the address of zeroed pages, or 0 if there isn't a free run that is long enough. Free them with `free_pages`.
     ///
     /// - length: how many bytes. This is rounded up to whole pages
-    take_run(length: word) -> word is
-        let result = _take(_rounded(length))
+    allocate_pages(length: word) -> word is
+        let result = _allocate(_rounded(length))
 
         if result != 0w then
             Machine.clear(result, _rounded(length))
@@ -135,34 +134,33 @@ namespace Memory is
         result
     si
 
-    /// Returns the address of a page that isn't cleared, or 0 if no memory is free. Give it back with
-    /// `give_back_run`.
-    take_unset_page() -> word => _take(PAGE)
+    /// Returns the address of a page that isn't cleared, or 0 if no memory is free. Free it with `free_pages`.
+    allocate_uncleared_page() -> word => _allocate(PAGE)
 
-    /// Frees memory from `take_run`, `take_page` or `take_unset_page`.
+    /// Frees memory from `allocate_pages`, `allocate_page` or `allocate_uncleared_page`.
     ///
     /// - address: the address that it returned
     /// - length: the length that it was asked for
-    give_back_run(address: word, length: word) is
-        _give_back(address, _rounded(length))
+    free_pages(address: word, length: word) is
+        _free(address, _rounded(length))
     si
 
-    /// Frees memory from `take`. The collector calls this in place of the C function `munmap`. Always returns 0,
+    /// Frees memory from `allocate`. The collector calls this in place of the C function `munmap`. Always returns 0,
     /// which means that it worked.
-    @export("host_give_back")
-    give_back(address: word, length: word) -> int is
-        _give_back(address, _rounded(length))
+    @export("host_free")
+    free(address: word, length: word) -> int is
+        _free(address, _rounded(length))
         _used = _used - _rounded(length)
 
         0
     si
 
     // Adds a run to the list of free runs, and joins it to the runs that it touches.
-    _give_back(address: word, length: word) is
+    _free(address: word, length: word) is
         let before mut = 0w
         let after mut = _runs
 
-        free = free + length
+        free_bytes = free_bytes + length
 
         while after != 0w /\ after < address do
             before = after
@@ -191,10 +189,10 @@ namespace Memory is
         fi
     si
 
-    /// Returns the address of a zeroed page. If no memory is free, it reports that and stops the kernel. Give the
-    /// page back with `give_back_run`.
-    take_page() -> word is
-        let result = take_run(PAGE)
+    /// Returns the address of a zeroed page. If no memory is free, it reports that and stops the kernel. Free it with
+    /// `free_pages`.
+    allocate_page() -> word is
+        let result = allocate_pages(PAGE)
 
         if result == 0w then
             _refused = PAGE
@@ -206,7 +204,7 @@ namespace Memory is
 
     /// How many bytes the kernel's collector can expect to get. The collector asks once, when it starts.
     @export("host_memory_allowed")
-    allowed() -> word => free
+    allowed() -> word => free_bytes
 
     /// Reports that the kernel has run out of memory, and stops it. The collector calls this if a collection doesn't
     /// free enough.
@@ -216,7 +214,7 @@ namespace Memory is
         Console.write("  ")
         Console.write_number(_refused)
         Console.write(" bytes were asked for, and ")
-        Console.write_number(free)
+        Console.write_number(free_bytes)
         Console.write_line(" are left")
         Faults.stop_here()
     si

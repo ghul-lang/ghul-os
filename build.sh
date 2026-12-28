@@ -38,10 +38,10 @@ mkdir -p "$out/esp/EFI/BOOT"
 read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 
 # ghul-llvm checks that these functions don't allocate. An interrupt can arrive while the kernel is allocating. The
-# collector calls Memory.take and Memory.give_back. The callers of the others can't have a collection happen. The code
+# collector calls Memory.allocate and Memory.free. The callers of the others can't have a collection happen. The code
 # that reports a fault mustn't allocate either, but that can't be checked, because LLVM can't tell that reading its
 # text won't throw an exception.
-NO_ALLOCATE="Machine.X86_64._interrupt Memory.take Memory.give_back Memory.allowed Kernel.write Kernel.is_restarting Checkpoints._allow" \
+NO_ALLOCATE="Machine.X86_64._interrupt Memory.allocate Memory.free Memory.allowed Kernel.write Kernel.is_restarting Checkpoints._allow" \
 NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out port_out_word machine_clear machine_copy page_tables_forget model_register model_register_set \
     machine_font machine_kept_text machine_time_limit machine_stop processor_id" \
     compile_object "$out" "${sources[@]}"

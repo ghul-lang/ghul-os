@@ -2,7 +2,7 @@
 //
 // After a process makes a checkpoint, its pages are write-protected. The first write to a page is a fault. The kernel
 // handles it by keeping a copy of the page and then letting the process write to it. To roll back, the kernel restores
-// the copies, takes away memory and handles that the process was given after the checkpoint, and restores its
+// the copies, removes memory and handles that the process was given after the checkpoint, and restores its
 // registers. The process then continues from the system call that made the checkpoint, which returns the reason for
 // rolling back.
 //
@@ -75,7 +75,7 @@ namespace Checkpoints is
         // stack was added after it.
         _next: word
 
-        // Memory that the process had at the checkpoint and has given back since. It can't be freed while the process
+        // Memory that the process had at the checkpoint and has unmapped since. It can't be freed while the process
         // can roll back.
         _removed: Collections.LIST[Processes.PIECE]
         _removed_views: Collections.LIST[Shared.VIEW]
@@ -101,7 +101,7 @@ namespace Checkpoints is
 
         init(..) is
             _tables = process.tables.root
-            _state = Memory.take_page()
+            _state = Memory.allocate_page()
             _removed = Collections.LIST[Processes.PIECE]()
             _removed_views = Collections.LIST[Shared.VIEW]()
             _loaded = Collections.LIST[Processes.PIECE]()
@@ -142,13 +142,13 @@ namespace Checkpoints is
         si
 
         /// Commits the process's changes since the checkpoint, so that it can't roll back. The kernel frees the copies,
-        /// and the memory that the process has given back.
+        /// and the memory that the process has unmapped.
         commit() is
             if is_active then
                 is_active = false
                 process.handles.commit()
                 _drop_copies()
-                _give_back_removed()
+                _free_removed()
                 _drop_told()
             fi
         si
@@ -194,7 +194,7 @@ namespace Checkpoints is
                 let piece = process.pieces[at]
 
                 if (piece.address >= _next /\ piece.address < Processes.STACK_START) \/ _was_loaded(piece) then
-                    Memory.give_back_run(piece.physical, piece.length)
+                    Memory.free_pages(piece.physical, piece.length)
                     process.uncharge(piece.length)
                     process.pieces.remove_at(at)
                 fi
@@ -251,7 +251,7 @@ namespace Checkpoints is
             Machine.set_system_call_result(process.state, reason)
         si
 
-        /// Called when the process gives back memory. If the process had the memory at the checkpoint and can still
+        /// Called when the process unmaps memory. If the process had the memory at the checkpoint and can still
         /// roll back, this keeps the memory for it and returns true. Otherwise it returns false, and the caller has to
         /// free the memory.
         holds(piece: Processes.PIECE) -> bool is
@@ -285,7 +285,7 @@ namespace Checkpoints is
             fi
 
             if _written == 0w \/ read[word](_written, 8) == MOST then
-                let page = Memory.take_unset_page()
+                let page = Memory.allocate_uncleared_page()
 
                 if page == 0w then
                     is_refused = true
@@ -300,7 +300,7 @@ namespace Checkpoints is
             let copy mut = 0w
 
             if is_active then
-                copy = _take()
+                copy = _allocate()
 
                 if copy == 0w then
                     return false
@@ -322,8 +322,8 @@ namespace Checkpoints is
 
         // Returns the address of a page for a copy, or 0 if there isn't enough memory. The copies count as memory that
         // the process is using.
-        _take() -> word is
-            let result = if process.left < Memory.PAGE \/ Memory.free < Processes.RESERVE then 0w else Memory.take_unset_page() fi
+        _allocate() -> word is
+            let result = if process.left < Memory.PAGE \/ Memory.free_bytes < Processes.RESERVE then 0w else Memory.allocate_uncleared_page() fi
 
             if result == 0w then
                 is_refused = true
@@ -335,8 +335,8 @@ namespace Checkpoints is
         si
 
         // Frees a copy.
-        _give_back(page: word) is
-            Memory.give_back_run(page, Memory.PAGE)
+        _free(page: word) is
+            Memory.free_pages(page, Memory.PAGE)
             process.uncharge(Memory.PAGE)
         si
 
@@ -357,13 +357,13 @@ namespace Checkpoints is
                             Machine.copy(copy, read[word](entry, 8), Memory.PAGE)
                         fi
 
-                        _give_back(copy)
+                        _free(copy)
                     fi
 
                     process.tables.protect(address, Memory.PAGE)
                 od
 
-                Memory.give_back_run(_written, Memory.PAGE)
+                Memory.free_pages(_written, Memory.PAGE)
                 _written = next
             od
 
@@ -380,7 +380,7 @@ namespace Checkpoints is
                     let copy = read[word](entry, 16)
 
                     if copy != 0w then
-                        _give_back(copy)
+                        _free(copy)
                         write(entry, 16, 0w)
                     fi
                 od
@@ -389,10 +389,10 @@ namespace Checkpoints is
             od
         si
 
-        // Frees the memory that the process has given back since the checkpoint.
-        _give_back_removed() is
+        // Frees the memory that the process has unmapped since the checkpoint.
+        _free_removed() is
             for piece in _removed do
-                Memory.give_back_run(piece.physical, piece.length)
+                Memory.free_pages(piece.physical, piece.length)
                 process.uncharge(piece.length)
             od
 
@@ -409,17 +409,17 @@ namespace Checkpoints is
         release() is
             is_active = false
             _drop_copies()
-            _give_back_removed()
+            _free_removed()
             _drop_told()
 
             while _written != 0w do
                 let next = read[word](_written, 0)
 
-                Memory.give_back_run(_written, Memory.PAGE)
+                Memory.free_pages(_written, Memory.PAGE)
                 _written = next
             od
 
-            Memory.give_back_run(_state, Memory.PAGE)
+            Memory.free_pages(_state, Memory.PAGE)
         si
     si
 
@@ -472,7 +472,7 @@ namespace Checkpoints is
     why_not(process: PROCESS) -> word =>
         if process.handles.has_any(t => _is_busy(t)) then
             IS_BUSY
-        elif Memory.free < Processes.RESERVE then
+        elif Memory.free_bytes < Processes.RESERVE then
             NO_MEMORY
         else
             CREATED

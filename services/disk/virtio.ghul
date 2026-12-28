@@ -235,7 +235,7 @@ namespace Disks is
 
         // Does a request, and returns whether it worked.
         //
-        // - request: the number of the request, from `_take`. Its data is already in its memory if this is a write
+        // - request: the number of the request, from `_acquire`. Its data is already in its memory if this is a write
         // - kind: READ, WRITE or FLUSH
         // - start: the first block
         // - length: how many bytes of data there are
@@ -289,7 +289,7 @@ namespace Disks is
         si
 
         // Waits for a free request, and returns its number.
-        _take() -> Future[int] is
+        _acquire() -> Future[int] is
             for i in 0..REQUESTS do
                 if _waiting[i] == 0w then
                     _waiting[i] = -1w
@@ -305,7 +305,7 @@ namespace Disks is
         si
 
         // Frees a request, or gives it to the next operation that is waiting for one.
-        _give_back(request: int) is
+        _release(request: int) is
             if _queue.count > 0 then
                 _waiting[request] = -1w
                 _queue.dequeue().set_result(request)
@@ -316,7 +316,7 @@ namespace Disks is
 
         /// Reads blocks. Returns null if the disk couldn't. The caller has to check them with `allows` first.
         read_blocks(start: long, count: int) -> Future[LIST[ubyte]?] is
-            let request = await _take()
+            let request = await _acquire()
             let length = count * Files.BLOCK
             let has_worked = await _do(request, READ, start, length)
             let result = LIST[ubyte](length)
@@ -329,14 +329,14 @@ namespace Disks is
                 od
             fi
 
-            _give_back(request)
+            _release(request)
 
             return if has_worked then result else null fi
         si
 
         /// Writes blocks, and returns whether that worked. The caller has to check them with `allows` first.
         write_blocks(start: long, bytes: LIST[ubyte]) -> Future[bool] is
-            let request = await _take()
+            let request = await _acquire()
             let to = _memory + word(DATA + request * DATA_SIZE)
 
             for i in 0..bytes.count do
@@ -345,7 +345,7 @@ namespace Disks is
 
             let has_worked = await _do(request, WRITE, start, bytes.count)
 
-            _give_back(request)
+            _release(request)
 
             return has_worked
         si
@@ -356,10 +356,10 @@ namespace Disks is
                 return true
             fi
 
-            let request = await _take()
+            let request = await _acquire()
             let has_worked = await _do(request, FLUSH, 0L, 0)
 
-            _give_back(request)
+            _release(request)
 
             return has_worked
         si

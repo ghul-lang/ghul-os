@@ -42,7 +42,7 @@ let ranges = [
     RANGE(FREE, 90, 10), RANGE(FREE, 80, 10)]
 
 let ALL = 100
-let start = Machine.take_from_linux(PAGE, word(ALL) * PAGE)
+let start = Machine.allocate_from_linux(PAGE, word(ALL) * PAGE)
 let map = Machine.workspace()
 
 for i in 0..(ALL * 512) do write(start, i * 8, OLD) od
@@ -77,32 +77,32 @@ od
 let expected = is_free |> count(f => f)
 
 Memory.start(start + 93w * PAGE, 3w * PAGE)
-assert Memory.free == word(expected) * PAGE else "{Memory.free / PAGE} pages are free, not {expected}"
+assert Memory.free_bytes == word(expected) * PAGE else "{Memory.free_bytes / PAGE} pages are free, not {expected}"
 
 // The longest run is the two that touch.
-assert Memory.take_run(33w * PAGE) == 0w else "it gave a run across memory that isn't free"
-let long = Memory.take_run(32w * PAGE)
+assert Memory.allocate_pages(33w * PAGE) == 0w else "it allocated a run across memory that isn't free"
+let long = Memory.allocate_pages(32w * PAGE)
 assert long == start else "it didn't join the ranges that touch"
-Memory.give_back_run(long, 32w * PAGE)
+Memory.free_pages(long, 32w * PAGE)
 
-let taken = SET[int]()
+let allocated = SET[int]()
 
-take_all() is
+allocate_all() is
     do
-        let address = Memory.take_unset_page()
+        let address = Memory.allocate_uncleared_page()
 
         if address == 0w then return fi
 
         let page = int((address - start) / PAGE)
 
-        assert address >= start /\ page < ALL /\ is_free[page] else "it gave page {page}, which isn't free"
-        assert taken.add(page) else "it gave page {page} twice"
+        assert address >= start /\ page < ALL /\ is_free[page] else "it allocated page {page}, which isn't free"
+        assert allocated.add(page) else "it allocated page {page} twice"
         for i in 0..512 do write(address, i * 8, 0w) od
     od
 si
 
-take_all()
-assert taken.count == expected /\ Memory.free == 0w else "it gave {taken.count} pages of {expected}"
+allocate_all()
+assert allocated.count == expected /\ Memory.free_bytes == 0w else "it allocated {allocated.count} pages of {expected}"
 
 for page in (0..ALL) |> filter(p => !is_free[p]) do
     for i in 0..512 do
@@ -111,9 +111,9 @@ for page in (0..ALL) |> filter(p => !is_free[p]) do
 od
 
 // All of it can be used again.
-for page in taken do Memory.give_back_run(start + word(page) * PAGE, PAGE) od
+for page in allocated do Memory.free_pages(start + word(page) * PAGE, PAGE) od
 
-assert Memory.free == word(expected) * PAGE /\ Memory.take_run(32w * PAGE) == start else "it didn't take the pages back"
+assert Memory.free_bytes == word(expected) * PAGE /\ Memory.allocate_pages(32w * PAGE) == start else "it didn't free the pages"
 
 // The kernel can reach what was free or only for starting, and none of the rest.
 class TABLES: Machine.PageTables is
