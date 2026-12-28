@@ -11,8 +11,11 @@ namespace Shell is
     /// The process that a session runs in. The shell starts it, and it asks the shell for each line to run.
     ///
     /// - path: the path of the program
-    /// - call_program: runs a program for a line, and returns its exit status
-    class SESSION_PROCESS(tools: TOOLS, path: string, call_program: (Steps.ProgramCall) -> Future[int]) is
+    /// - call_program: runs a program for a line
+    /// - call_shell: does one of the shell's own calls for a line
+    class SESSION_PROCESS(
+        tools: TOOLS, path: string, call_program: (Steps.ProgramCall) -> Future[int?], call_shell: (Steps.ShellCall) -> Future[Steps.Reply]
+    ) is
         // The maximum memory that the process can use, including everything that the lines create.
         MEMORY: word static => 0x800_0000w
 
@@ -35,6 +38,7 @@ namespace Shell is
 
         // How many programs the line is waiting for, since when, and how long it waited for others before.
         _calls: int
+        _is_busy: bool
         _calls_since: word
         _waited: word
 
@@ -50,7 +54,8 @@ namespace Shell is
             let operations = Connections.OPERATIONS()
 
             operations.operation[Outcome, Step](Steps.NEXT, (client, outcome) => _next(outcome))
-            operations.operation[Steps.ProgramCall, int](Steps.CALL, (client, what) => _call(what))
+            operations.operation[Steps.ProgramCall, Steps.Reply](Steps.CALL, (client, what) => _call(() => _program(what)))
+            operations.operation[Steps.ShellCall, Steps.Reply](Steps.CALL_SHELL, (client, what) => _call(() => call_shell(what)))
             _service = port.service(1w)
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
         si
@@ -125,22 +130,34 @@ namespace Shell is
             fi
         si
 
-        _call(what: Steps.ProgramCall) -> Future[Result[int, Error]] is
+        _program(what: Steps.ProgramCall) -> Future[Steps.Reply] is
+            return Steps.reply(await call_program(what))
+        si
+
+        _call(make: () -> Future[Steps.Reply]) -> Future[Result[Steps.Reply, Error]] is
             if _calls == 0 then
                 _calls_since = SystemCalls.milliseconds()
             fi
 
             _calls = _calls + 1
 
-            let status = await call_program(what)
+            // A line can make several calls at once, but the shell only does one at a time.
+            while _is_busy do
+                await Concurrency.sleep(10)
+            od
 
+            _is_busy = true
+
+            let reply = await make()
+
+            _is_busy = false
             _calls = _calls - 1
 
             if _calls == 0 then
                 _waited = _waited + SystemCalls.milliseconds() - _calls_since
             fi
 
-            return Result.OK(status)
+            return Result.OK(reply)
         si
 
         _stop_late(ran: Future[Result[Outcome, string]]) -> Future is

@@ -21,7 +21,7 @@ namespace Sessions is
     /// - name: the name of the function
     /// - path: the path of the program's directory
     /// - waits: whether to wait until the program ends
-    call_program(name: string, path: string, waits: bool, arguments: Collections.Iterable[string]) -> int =>
+    call_program(name: string, path: string, waits: bool, arguments: Collections.Iterable[string]) -> int? =>
         _call(Steps.ProgramCall(name, path, waits, "", false, false, _texts(arguments)))
 
     /// Does the same, and gives the program a directory to use instead of its own.
@@ -31,7 +31,7 @@ namespace Sessions is
     /// - can_write: whether the program can change what is in the directory
     call_program(
         name: string, path: string, waits: bool, given: string, is_directory: bool, can_write: bool, arguments: Collections.Iterable[string]
-    ) -> int =>
+    ) -> int? =>
         _call(Steps.ProgramCall(name, path, waits, IO.Path.get_full_path(given), is_directory, can_write, _texts(arguments)))
 
     /// Returns the name of a file, without its directory.
@@ -39,19 +39,39 @@ namespace Sessions is
 
     _texts(arguments: Collections.Iterable[string]) -> LIST[Steps.Text] => arguments |> Ghul.Pipes.map(a => Steps.Text(a)) |> LIST()
 
-    _call(what: Steps.ProgramCall) -> int is
-        // The program might read the keyboard, and what the line has written has to come first.
+    _call(what: Steps.ProgramCall) -> int? is
+        _give_way()
+
+        let reply = _reply(what.name, Steps.call(_shell!, what).result)
+
+        return if reply.has_number then reply.number else null fi
+    si
+
+    /// Asks the shell to do one of its own calls. The functions in `ShellCalls` use this.
+    ///
+    /// - wants_text: whether to return what the call would write, and not write it
+    ask(name: string, arguments: Collections.Iterable[string], wants_text: bool) -> (number: int?, text: string) is
+        _give_way()
+
+        let what = Steps.ShellCall(name, _texts(arguments), IO.Directory.get_current_directory(), wants_text)
+        let reply = _reply(name, Steps.call(_shell!, what).result)
+
+        return (number = if reply.has_number then reply.number else null fi, text = reply.text)
+    si
+
+    // A program might read the keyboard, and what the line has written has to come first.
+    _give_way() is
         LibraryKeys.release()
         Console.flush()
+    si
 
-        let ended = Steps.call(_shell!, what).result
-
-        if let failed: Result.ERROR[int, Connections.Error] = ended then
-            write_line("{what.name} can't be called: {failed.error}")
-            return -1
+    _reply(name: string, result: Result[Steps.Reply, Connections.Error]) -> Steps.Reply is
+        if let failed: Result.ERROR[Steps.Reply, Connections.Error] = result then
+            write_line("{name} can't be called: {failed.error}")
+            return Steps.reply(null)
         fi
 
-        return ended!
+        return result!
     si
 
     /// Runs the lines that the shell sends, or a program.
@@ -100,7 +120,8 @@ namespace Sessions is
         fi
 
         Console.value_label = if step.value_type.length > 0 then "{step.value_type}: " else "" fi
-        Console.hides_value = step.hides_value
+        Console.hides_value = step.called.length > 0
+        ShellCalls.called = step.called
 
         try
             module!.run()

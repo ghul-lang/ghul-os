@@ -25,7 +25,10 @@ namespace Shell is
     /// - builds: compiles the lines
     /// - analyser: answers questions about text that isn't run
     /// - programs: the programs that have functions
-    class SESSION_LINES(files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER, programs: PROGRAM_CALLS): Ghul.Repl.CommandHost is
+    /// - own: does the shell's own calls for a line
+    class SESSION_LINES(
+        files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER, programs: PROGRAM_CALLS, own: LINE_CALLS
+    ): Ghul.Repl.CommandHost is
         // The limits for a compiler that is started only for one line. That happens if the compiler that stays
         // running can't compile the line.
         BUILD_MILLISECONDS: word static => 120_000w
@@ -66,7 +69,7 @@ namespace Shell is
             _notebook = NOTEBOOK()
             _sources = MAP[string, string]()
             commands = Ghul.Repl.CELL_COMMANDS(self)
-            _process = SESSION_PROCESS(tools, CELL_BUILDS.FIRST_CELL, what => programs.run(what))
+            _process = SESSION_PROCESS(tools, CELL_BUILDS.FIRST_CELL, what => programs.run(what), what => own.run(what))
             _program_source = ""
             _program_cells = Collections.SET[string]()
             _output = OUTPUT()
@@ -82,6 +85,7 @@ namespace Shell is
 
             // Lines can use `show` without a `use`.
             session.bind("show", "use Pictures.show")
+            OWN_CALLS.functions |> Ghul.Pipes.each(name => session.bind(name, "use ShellCalls.{name}"))
 
             session
         si
@@ -119,7 +123,7 @@ namespace Shell is
 
             _is_interrupted = false
 
-            let added = await _run_line(text, 0, false)
+            let added = await _run_line(text, 0, "")
 
             if added.status == CellStatus.INTERRUPTED then
                 return
@@ -209,6 +213,10 @@ namespace Shell is
                 fi
             od
 
+            if let name = OWN_CALLS.functions |> Ghul.Pipes.find(n => shown? /\ shown.ends_with("{n}(...)")) then
+                return OWN_CALLS.description(name, 0)
+            fi
+
             return shown
         si
 
@@ -269,6 +277,10 @@ namespace Shell is
             if programs.has_function(name) /\ !_defines(name) then
                 programs.explain(name)
                 return CellStatus.OK
+            elif OWN_CALLS.is_function(name) /\ !_defines(name) then
+                write_line("{name} is a function, so it needs parentheses:")
+                write_line(OWN_CALLS.description(name, 0) ?? name)
+                return CellStatus.OK
             fi
 
             await _add_programs(source, false)
@@ -277,13 +289,13 @@ namespace Shell is
                 return CellStatus.INTERRUPTED
             fi
 
-            // A program that fails has said so already.
-            let called = Statements.called_in(source)
-            let hides_value = if called? then programs.has_function(called) /\ !_defines(called) else false fi
+            // Such a function has already written what there is to say.
+            let name_called = Statements.called_in(source) ?? ""
+            let called = if (programs.has_function(name_called) \/ OWN_CALLS.is_function(name_called)) /\ !_defines(name_called) then name_called else "" fi
 
-            _is_only_program = hides_value
+            _is_only_program = called.length > 0
 
-            let ended = await _run_line(source, number, hides_value)
+            let ended = await _run_line(source, number, called)
 
             _is_only_program = false
 
@@ -297,8 +309,8 @@ namespace Shell is
         // Compiles and runs a line. Returns how it ended. If the line couldn't run because something is wrong with
         // the system, `problem` says what.
         //
-        // - hides_value: whether to leave out the value of the line
-        _run_line(source: string, number: int, hides_value: bool) -> Future[(status: CellStatus, problem: string?)] is
+        // - called: as for `Steps.Step`
+        _run_line(source: string, number: int, called: string) -> Future[(status: CellStatus, problem: string?)] is
             let request mut = _session.prepare(source, number)
             let compiled mut = await _compile(request)
 
@@ -327,7 +339,7 @@ namespace Shell is
                 return (status = CellStatus.FAILED, problem = cast string?(failed.error))
             fi
 
-            let ran = await _process.run(Steps.Step(builds.path_of(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory, hides_value))
+            let ran = await _process.run(Steps.Step(builds.path_of(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory, called))
             let undone = if _is_interrupted then CellStatus.INTERRUPTED else CellStatus.THREW fi
 
             case ran

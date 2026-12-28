@@ -229,7 +229,13 @@ for hour in 1::3 do clock("0{hour}:00:00") od
 A function returns the exit status of its program if the shell waits for that program to end. A function for a program with a window returns
 nothing, and doesn't wait.
 
-To list these functions, type `programs()`. Press Tab to complete their names, and Shift-Tab to see their parameters.
+The shell's own calls, such as `run`, `start` and `list`, are functions too:
+
+```ghul
+for time in ["10:08:36", "12:00:00"] do start("examples/clock", time) od
+```
+
+To list the functions for programs, type `programs()`. Press Tab to complete their names, and Shift-Tab to see their parameters.
 
 To call a program of your own like this, describe its functions in the `shell` section of its `ghul-project.json`, as in
 `examples/clock/ghul-project.json`. [The documentation of ghul-cli](https://github.com/ghul-lang/ghul-cli/blob/main/docs/projects.md) explains

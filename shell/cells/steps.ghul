@@ -20,9 +20,9 @@ namespace Steps is
     /// - path: the file with the line's code
     /// - value_type: the type of the value to show, or empty if the line doesn't show one
     /// - directory: the directory to run the line in
-    /// - hides_value: whether to leave out the value
+    /// - called: the shell's or a program's function that is all the line calls, or empty. The value of such a line isn't shown
     @reflected()
-    struct Step(path: string public, value_type: string public, directory: string public, hides_value: bool public);
+    struct Step(path: string public, value_type: string public, directory: string public, called: string public);
 
     NEXT: string => "next"
 
@@ -43,12 +43,33 @@ namespace Steps is
         name: string public, path: string public, waits: bool public, gives: string public, is_directory: bool public, can_write: bool public,
         arguments: Collections.LIST[Text] public);
 
-    CALL: string => "call"
+    /// One of the shell's own calls, from a line.
+    ///
+    /// - directory: the current directory
+    /// - wants_text: whether to return what the call would write, and not write it
+    @reflected()
+    struct ShellCall(name: string public, arguments: Collections.LIST[Text] public, directory: string public, wants_text: bool public);
 
-    /// Asks the shell to run a program. Returns its exit status, or -1 if the program didn't start or was terminated. If the call
-    /// doesn't wait for the program, this returns 0 once it has started.
-    call(connection: Connections.CONNECTION, what: ProgramCall) -> Future[Result[int, Error]] =>
-        connection.call[ProgramCall, int](CALL, what)
+    /// The result of a call.
+    ///
+    /// - has_number: whether there is a number. If not, a program didn't start, or was terminated, or the call doesn't have one
+    /// - number: the exit status of a program that the call waited for, or the number that `stop` takes
+    @reflected()
+    struct Reply(has_number: bool public, number: int public, text: string public);
+
+    /// Returns a reply without text.
+    reply(number: int?) -> Reply => Reply(number?, number ?? 0, "")
+
+    CALL: string => "call"
+    CALL_SHELL: string => "call-shell"
+
+    /// Asks the shell to run a program.
+    call(connection: Connections.CONNECTION, what: ProgramCall) -> Future[Result[Reply, Error]] =>
+        connection.call[ProgramCall, Reply](CALL, what)
+
+    /// Asks the shell to do one of its own calls.
+    call(connection: Connections.CONNECTION, what: ShellCall) -> Future[Result[Reply, Error]] =>
+        connection.call[ShellCall, Reply](CALL_SHELL, what)
 
     /// Tells the shell how the last line went, and waits for the next line. The first time, there isn't a last line,
     /// and the shell ignores the outcome.
@@ -60,7 +81,8 @@ namespace Steps is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Outcome, Step](NEXT)
-        operations.operation[ProgramCall, int](CALL)
+        operations.operation[ProgramCall, Reply](CALL)
+        operations.operation[ShellCall, Reply](CALL_SHELL)
 
         return await Connections.connect(service, operations)
     si

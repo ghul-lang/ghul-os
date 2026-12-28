@@ -466,8 +466,8 @@ You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor tak
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
 still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
 is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
-`start_with_memory`, it shows only directories and files whose names end with `.ghul`. The compiler doesn't know the calls that the shell
-handles, such as `cd` and `run`, so the shell has their names and parameters in `shell/own_calls.ghul`. The up arrow brings back what you
+`start_with_memory`, it shows only directories and files whose names end with `.ghul`. The shell has the names and parameters of its own calls,
+such as `cd` and `run`, in `shell/own_calls.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
 
@@ -519,7 +519,7 @@ functions.
   the compiler compiles that before the line. This takes less than a second. The compiler then treats them like the functions that you define.
 - Such a function doesn't start the program itself. It sends a request to the shell (`call` in `shell/cells/steps.ghul`), and waits for the
   reply.
-- The function returns the program's exit status for `console`, or -1 if the program was terminated or didn't start. For `window` and
+- The function returns the program's exit status for `console`, or null if the program was terminated or didn't start. For `window` and
   `terminal`, it doesn't return a value. If a line only calls such a function, the shell doesn't show the exit status.
 - If you press Ctrl-C while a line waits for a program, the program ends. If the line does more than call that program, the line ends too. The
   time that a program takes doesn't count towards a line's one-minute limit.
@@ -532,6 +532,26 @@ functions.
 - A program can normally only use its own directory. If the function has a parameter of type `file` or `directory`, the program can use the
   directory that you pass, or the one that contains the file, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
   the manifest. `programs()` and Shift-Tab show which functions have that.
+
+The shell handles its own calls, such as `run("clock")`, without the compiler if a line is only that call and its arguments are literals. In any
+other line, they are ordinary functions (`shell/cells/calls.ghul`), so you can pass variables and use the results:
+
+```ghul
+for name in names do run(name) od
+let clock = start("examples/clock")
+stop(clock)
+for name in list("programs") do write_line(name) od
+```
+
+- `run` and `run_with_input` return the exit status of the program, and `start` and `start_with_memory` return the number that `stop` takes. All four
+  return null if the program doesn't start.
+- `list`, `started` and `search_path` return a list. They only write it if that call is all that the line has.
+- You can pass up to 4 arguments of any type for a program, or a `string[]` with any number of them. `search_path` works the
+  same way.
+- `exit`, `programs`, `shell` and `version` aren't functions, so they only work alone on a line.
+- ghūl has a function `list` too, which makes a list from a sequence. `xs |> list()` still calls that one, unless `xs` is a string: `"abc" |> list()`
+  lists the directory `abc`. If you pass `list` itself as a function, the compiler sometimes can't tell which one you mean. Write
+  `xs => list(xs)` then.
 
 `run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
 

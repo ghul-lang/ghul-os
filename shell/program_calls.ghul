@@ -14,12 +14,12 @@ namespace Shell is
     ///
     /// - tools: the names of its tools aren't used for programs
     /// - run_program: runs a program and waits for it. It gets the name of the function, and a call of `run`. It returns the exit
-    ///   status, or -1 if the program didn't start or was terminated
-    /// - start_program: starts a program. It gets a call of `start`, and returns 0
+    ///   status, or null if the program didn't start or was terminated
+    /// - start_program: starts a program. It gets a call of `start`, and returns the program's number, or null
     /// - has_screen: whether a program can have a window
     class PROGRAM_CALLS(
         files: FileSystems.Directory, search_path: SEARCH_PATH, tools: TOOLS,
-        run_program: (string, CALL) -> Future[int], start_program: (CALL) -> Future[int], has_screen: bool
+        run_program: (string, CALL) -> Future[int?], start_program: (CALL) -> Future[int?], has_screen: bool
     ) is
         MANIFEST: string static => "ghul-project.json"
 
@@ -36,7 +36,6 @@ namespace Shell is
         // What is wrong with manifests, and which functions were left out.
         _problems: LIST[string]
         _taken: SET[string]?
-        _is_running: bool
 
         init(..) is
             _functions = LIST[PROGRAM_FUNCTION]()
@@ -68,8 +67,8 @@ namespace Shell is
 
         _waits(function: PROGRAM_FUNCTION) -> bool => function.opens == Opens.CONSOLE \/ (function.opens == Opens.TERMINAL /\ !has_screen)
 
-        /// Runs a program for a line that called its function. Returns its exit status, as `Steps.call` does.
-        run(what: Steps.ProgramCall) -> Future[int] is
+        /// Runs a program for a line that called its function. Returns its exit status, or its number if the call doesn't wait for it.
+        run(what: Steps.ProgramCall) -> Future[int?] is
             let arguments = LIST[string](["/{what.path}"])
 
             arguments.add_range(what.arguments |> Ghul.Pipes.map(a => a.text))
@@ -81,22 +80,11 @@ namespace Shell is
                 when ok: Result.OK[GIVEN_DIRECTORY, string] then call.gives = ok.value
                 when failed: Result.ERROR[GIVEN_DIRECTORY, string] then
                     write_line("{what.name} {failed.error}")
-                    return -1
+                    return null
                 esac
             fi
 
-            // A line can make several calls at once, but the shell only runs one program at a time.
-            while _is_running do
-                await Concurrency.sleep(10)
-            od
-
-            _is_running = true
-
-            let status = if what.waits then await run_program(what.name, call) else await start_program(call) fi
-
-            _is_running = false
-
-            return status
+            return if what.waits then await run_program(what.name, call) else await start_program(call) fi
         si
 
         // Finds the directory that a call gives to its program. A file doesn't have to exist, because the program might make it.

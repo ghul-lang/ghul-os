@@ -54,7 +54,7 @@ for ((i = 0; i < ${#fetched_libraries[@]}; i++)); do
             folders+=("$name") ;;
     esac
 done
-cp "$here"/cells/{steps,sessions}.ghul "$tree/os/shell"
+cp "$here"/cells/{calls,steps,sessions}.ghul "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree/os" "${folders[@]/#/$tree/}" -type f ! -name '*.ghul' -delete
 rm -rf "${tree:?}"/os/{format,connection}/tests

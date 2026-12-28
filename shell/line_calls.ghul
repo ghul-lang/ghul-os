@@ -1,0 +1,37 @@
+// The shell's own calls when a line makes them with arguments that aren't literals, or as a part of something larger.
+// The functions in cells/calls.ghul ask for these.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+
+    /// Does what the functions in the namespace `ShellCalls` ask for.
+    ///
+    /// - programs: reads the manifests again if the search path changes
+    class LINE_CALLS(runs: RUNS, calls: SharedCalls, tools: TOOLS, search_path: SEARCH_PATH, programs: PROGRAM_CALLS) is
+        run(what: Steps.ShellCall) -> Future[Steps.Reply] is
+            let call = CALL(what.name, LIST[string](what.arguments |> Ghul.Pipes.map(a => a.text)))
+
+            // An earlier part of the line might have changed it.
+            current_directory = what.directory
+
+            if what.wants_text then
+                return Steps.Reply(
+                    false, 0,
+                    if search_path.has(call) then search_path.directories |> Ghul.Pipes.map(d => "/{d}\n") |> Ghul.Pipes.join("")
+                    else await calls.text_of(call)
+                    fi)
+            elif runs.has(call) then
+                return Steps.reply(await runs.run(call.name, call))
+            elif search_path.has(call) then
+                await search_path.run(call)
+                await programs.read()
+            elif calls.has(call) then
+                return Steps.reply(await calls.run(call))
+            else
+                await tools.run(call)
+            fi
+
+            return Steps.reply(null)
+        si
+    si
+si
