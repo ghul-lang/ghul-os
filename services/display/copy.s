@@ -3,18 +3,12 @@
 # - 1: ordinary stores
 # - 2: streaming stores, which don't read the memory into the cache first
 #
-# SCREEN_COPY chooses one when this is built. If it is 0, service.ghul copies the rows itself, 8 bytes at a time.
+# SCREEN_COPY chooses one when this is built. If it is 0, copy.ghul copies the rows itself, 8 bytes at a time.
 
 # display_copy_method(): returns SCREEN_COPY.
 .globl display_copy_method
 display_copy_method:
     mov     $SCREEN_COPY, %eax
-    ret
-
-# display_times_copies(): returns whether the service has to time each way of copying when it starts.
-.globl display_times_copies
-display_times_copies:
-    mov     $TIME_COPIES, %eax
     ret
 
 # display_copy_row(to, from, count, method): copies count pixels.

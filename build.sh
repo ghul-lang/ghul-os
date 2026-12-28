@@ -25,7 +25,6 @@
 #                   screen itself, it doesn't make it wider than this (default: as wide as the monitor says)
 #   SCREEN_COPY     how the display service copies windows to the screen, as in services/display/copy.s: 0, 1 or 2
 #                   (default: 0)
-#   TIME_COPIES     1 for the display service to time each of those ways when it starts, and write the times (default: 0)
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   SYSTEM_VERSION  the version that the system shows when it starts (default: what the file VERSION says)

@@ -303,7 +303,7 @@ build_program() {
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"
         as -I "$root" --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym HEAP_PERCENT="${HEAP_PERCENT:-0}" \
-            --defsym SCREEN_COPY="${SCREEN_COPY:-0}" --defsym TIME_COPIES="${TIME_COPIES:-0}" "$file" -o "$object"
+            --defsym SCREEN_COPY="${SCREEN_COPY:-0}" "$file" -o "$object"
         objects+=("$object")
     done
 
