@@ -1,62 +1,80 @@
-// A console service that the shell provides for the compiler. The compiler stays running, and reads a line from here
-// for each thing that it should do.
+// A service that the shell provides for the compiler, in place of the console. The compiler stays running, and reads a line
+// from here for each thing that it should do. A line can have the whole text of a file, so it is sent in parts.
 namespace Shell is
+    use Analysis.Part
     use Concurrency.Future
     use Connections.Error
     use Ghul.Result
+    use Text.Encoding
 
-    /// A console service that gives one program its input, and reads what it writes.
+    /// A service that gives the compiler its lines, and reads what it writes.
     ///
-    /// - on_text: called with the text that the program writes
+    /// - on_text: called with the text that the compiler writes
     class FEED(on_text: (ubyte[]) -> void) is
-        /// The service to give to the program as its console.
+        /// The service to give to the compiler as its console.
         service: Messages.SERVICE
 
-        /// The prompt from the last time that the program asked for a line.
+        /// How many bytes of memory the compiler could still have when it last asked for a line, or "" if it hasn't asked.
         prompt: string
 
-        // The program's call that is waiting for a line, and the line that is waiting for a call.
-        _wants: Future[Result[string, Error]]?
+        // The compiler's call that is waiting for a line, and the line that is waiting for a call.
+        _wants: Future[string]?
         _line: string?
+
+        // The line that the compiler is reading, and where its next part starts.
+        _bytes: ubyte[]
+        _at: int
 
         init(..) is
             let port = Messages.PORT.open()
             let operations = Connections.OPERATIONS()
 
-            operations.operation[string, string]("read_line", (client, prompt) => (self.prompt = prompt; _next()))
+            operations.operation[string, Part]("read_part", (client, left) => _next(left))
             service = port.service(1w)
             prompt = ""
+            _bytes = []
 
             Concurrency.detach(Connections.SERVER(port, operations, on_text).serve())
         si
 
-        _next() -> Future[Result[string, Error]] is
-            let line = Future[Result[string, Error]]()
+        _next(left: string) -> Future[Result[Part, Error]] is
+            if _at == _bytes.count then
+                let line = Future[string]()
 
-            _wants = line
-            _send()
+                prompt = left
+                _wants = line
+                _send()
+                _bytes = Encoding.utf8.get_bytes(await line)
+                _at = 0
+            fi
 
-            return await line
+            let part = Analysis.part_of(_bytes, _at)
+
+            _at = _at + part.bytes.count
+
+            return Result.OK(part)
         si
 
         _send() is
             if let line = _line, wants = _wants then
                 _line = null
                 _wants = null
-                wants.set_result(Result.OK(line))
+                wants.set_result(line)
             fi
         si
 
-        /// Sends a line to the program, as soon as it asks for one.
+        /// Sends a line to the compiler, as soon as it asks for one.
         give(line: string) is
             _line = line
             _send()
         si
 
-        /// Drops the call of a program that has ended.
+        /// Drops the call of a compiler that has ended, and what it hasn't read.
         clear() is
             _line = null
             _wants = null
+            _bytes = []
+            _at = 0
             prompt = ""
         si
     si

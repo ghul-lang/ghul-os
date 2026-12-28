@@ -6,7 +6,15 @@ namespace Shell is
     use Text.Encoding
 
     /// The files that a question is about. Make a new one when the text of a file changes.
-    class QUESTION_FILES(files: Collections.List[(path: string, source: string)] public);
+    class QUESTION_FILES(files: Collections.List[(path: string, source: string)] public) is
+        /// Whether the compiler stopped while it worked on these. It isn't asked about them again.
+        has_failed: bool public
+
+        /// Whether other files have the same paths and texts.
+        is_same(other: QUESTION_FILES) -> bool =>
+            files.count == other.files.count /\
+            files |> Ghul.Pipes.all(f => other.files |> Ghul.Pipes.any(o => o.path =~ f.path /\ o.source =~ f.source))
+    si
 
     /// A second compiler, which stays running and answers questions about text without running it. For instance, it
     /// lists the names that you can type at a place, or says what a name is. It starts at the first question.
@@ -55,9 +63,8 @@ namespace Shell is
         // Why it can't answer, until `take_problem` returns it.
         _problem: string?
 
-        /// Whether you can ask questions. This is false if the compiler couldn't be started, or has exited
-        /// unexpectedly.
-        is_available: bool
+        // Whether the compiler couldn't be started, or exited unexpectedly, since the last question began.
+        _has_failed: bool
 
         // Whether `stop` ended the compiler. If so, the next question starts it again.
         _is_stopping: bool
@@ -68,7 +75,6 @@ namespace Shell is
             _kind = ""
             _said = ""
             _turn = Concurrency.Mutex()
-            is_available = true
         si
 
         _start() -> Future is
@@ -82,16 +88,17 @@ namespace Shell is
             fi
 
             _is_stopping = false
+            _said = ""
             _process = result!
             _ending = _watch(result!)
         si
 
         _give_up(why: string) is
-            is_available = false
+            _has_failed = true
             _problem = "completion and types aren't available: the compiler for them {why}"
         si
 
-        /// Returns why it stopped answering. Later calls return null, so that this is only shown once.
+        /// Returns why it couldn't answer the last question. Later calls return null, so that this is only shown once.
         take_problem() -> string? is
             let result = _problem
 
@@ -185,7 +192,8 @@ namespace Shell is
         can_run: bool => _process? \/ Memory.allowed() - TOOLS.OWN_MEMORY >= MEMORY
 
         /// Asks a question about some files. Returns the reply, or null if there isn't one. It has the kind "error" if the
-        /// compiler couldn't answer.
+        /// compiler couldn't answer. If the compiler stopped by itself, `files.has_failed` is true, and the next question
+        /// about other files starts it again.
         ///
         /// - files: what the question is about. The compiler doesn't have any other files, except the libraries
         /// - request: a request in the compiler's format, or null to only check the files
@@ -194,6 +202,13 @@ namespace Shell is
             await _turn.acquire()
 
             try
+                if files.has_failed then
+                    return null
+                fi
+
+                _has_failed = false
+                _problem = null
+
                 if _given != files then
                     if is_nearly_full then
                         await close()
@@ -212,6 +227,7 @@ namespace Shell is
 
                 return if request? then await _ask(request, kind) else null fi
             finally
+                files.has_failed = files.has_failed \/ _has_failed
                 _turn.release()
             yrt
         si
@@ -232,7 +248,7 @@ namespace Shell is
         si
 
         _ask(request: string, kind: string) -> Future[string?] is
-            if !_process? /\ is_available then
+            if !_process? then
                 await _start()
             fi
 
