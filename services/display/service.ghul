@@ -212,6 +212,9 @@ namespace Displays is
         _is_waiting: bool
         _drawn: Future
 
+        // Whether a process waits for the next frame without a change of its own, so that there is one even if nothing changes.
+        _needs_frame: bool
+
         init(..) is
             _views = LIST[SHOWN]()
             _changes = CHANGES()
@@ -258,7 +261,7 @@ namespace Displays is
                     handle, if _is_pointing then word(_windows.pointer_x) else nowhere fi, word(_windows.pointer_y))
             fi
 
-            if _is_waiting \/ _changes.is_empty then
+            if _is_waiting \/ (_changes.is_empty /\ !_needs_frame) then
                 return
             fi
 
@@ -299,6 +302,7 @@ namespace Displays is
 
             _last = SystemCalls.milliseconds()
             _drawn = Future()
+            _needs_frame = false
             _target = _targets[_back_buffer.number]
 
             let areas = _back_buffer.take(_changes)
@@ -561,18 +565,26 @@ namespace Displays is
             let drawn = _drawn
             let is_visible mut = false
 
-            for area in areas do
+            // If nothing has changed, only the wait is the same.
+            let has_changed = areas.count > 0
+
+            for area in if has_changed then areas else [whole] fi do
                 let part = overlap(area, whole)
 
                 _windows.visible(Area(window.x + part.x, window.y + part.y, part.width, part.height), (there, visible) is
                     if there == window then
                         is_visible = true
-                        _changes.add(visible)
+
+                        if has_changed then _changes.add(visible) else _needs_frame = true fi
                     fi
                 si)
             od
 
-            _change_picture(view)
+            // For a minimized window, the wait is for its picture.
+            if has_changed \/ window.is_minimized then
+                _change_picture(view)
+            fi
+
             update()
 
             // If none of it is visible, the process also waits, so that it doesn't draw as fast as it can.
