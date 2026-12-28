@@ -202,15 +202,17 @@ getrlimit:
 stub $libghul_out_of_memory
     jmp     host_out_of_memory
 
-# The functions that the collector uses for threads, up to the refuse lines below. There is only one thread. Its
+# The functions that the collector uses for threads, up to the refuse lines below. A process has only one thread. Its
 # record has three words: the address of its lists of free cells, its stack pointer while it is stopped, which isn't
-# used here, and the end of its stack.
+# used here, and the end of its stack. The kernel's versions of the first four are in processor.s.
 .section .tbss, "awT", @nobits
 .balign 8
 .globl "$libghul_thread_cells"
 .type "$libghul_thread_cells", @tls_object
 "$libghul_thread_cells":
     .skip   8
+
+.ifdef PROGRAM
 .section .bss
 .balign 8
 thread:
@@ -236,10 +238,14 @@ stub $libghul_threads_current
 1:  xor     %eax, %eax
     ret
 
+stub $libghul_heap_lock
+    ret
+.endif
+.section .text
+
 stub $libghul_threads_unmap
     jmp     munmap
 
-stub $libghul_heap_lock
 stub $libghul_heap_unlock
 stub $libghul_threads_stop
 stub $libghul_threads_resume
