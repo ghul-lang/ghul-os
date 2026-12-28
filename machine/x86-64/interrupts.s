@@ -353,7 +353,28 @@ interrupts_wait:
     sti
     ret
 
-# processor_yield(): does the same without halting. The processors that wait for the kernel lock get it first.
+# interrupts_wait_to_leave(): does the same, but after an interrupt that doesn't run user_mode_leave, it halts again.
+.globl interrupts_wait_to_leave
+interrupts_wait_to_leave:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
+1:  cmpb    $0, %gs:CPU_IS_TO_LEAVE
+    jne     2f
+    sti
+    hlt
+    cli
+    jmp     1b
+2:  movb    $0, %gs:CPU_IS_TO_LEAVE
+    call    kernel_lock
+    add     $48, %rsp
+    sti
+    ret
+
+# processor_yield(): does the same as interrupts_wait without halting. The processors that wait for the kernel lock get it first.
 .globl processor_yield
 processor_yield:
     cli

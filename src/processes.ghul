@@ -730,13 +730,21 @@ namespace Processes is
         process.exit_status!
     si
 
+    // When `run_for` ends, in milliseconds, or 0.
+    _look_at: word
+
     /// Runs processes for at least `milliseconds`.
     run_for(milliseconds: word) is
         let end = Clock.milliseconds + milliseconds
 
+        // Only the first processor calls this. It has to look at the time again when that has passed.
+        _look_at = end
+
         while Clock.milliseconds < end do
             run_next()
         od
+
+        _look_at = 0w
     si
 
     /// Terminates a process, if it hasn't already exited, and waits until it has. Call this only while this processor isn't
@@ -799,6 +807,7 @@ namespace Processes is
                 process.exit_status = ExitStatus.TERMINATED
                 _started.remove(process)
                 process.release()
+                Processors.wake_first()
             fi
         od
     si
@@ -837,16 +846,22 @@ namespace Processes is
 
             if process.exit_status? then
                 process.release()
+                Processors.wake_first()
             else
                 _started.add(process)
             fi
         else
             processor.idle_from = time
             processor.wakes_at = _next_time(time / 1000w)
+
+            if processor.number == 0 /\ _look_at != 0w /\ _look_at < processor.wakes_at then
+                processor.wakes_at = _look_at
+            fi
+
             Processors.set_idle(processor, true)
             processor.interrupt_after(if processor.wakes_at == NEVER then 0w else processor.wakes_at * 1000w - time fi)
             SchedulerTimes.change(SchedulerTimes.IDLE)
-            Machine.wait()
+            Machine.wait_to_leave()
             SchedulerTimes.change(SchedulerTimes.SWITCHING)
         fi
     si
@@ -992,8 +1007,8 @@ namespace Processes is
         fi
     si
 
-    /// Counts a millisecond of the running process's time slice, and ends it if that was the last. The timer's
-    /// interrupt calls this, so it must not allocate.
+    /// Counts a millisecond of the running process's time slice, and ends it if that was the last. If the processor is idle, this
+    /// wakes it when it is time to look for a process. The timer's interrupt calls this, so it must not allocate.
     tick() is
         let processor = Processors.this
 
@@ -1003,6 +1018,16 @@ namespace Processes is
             if processor.slice_left == 0w then
                 Machine.leave_user_mode()
             fi
+        elif processor.is_idle /\ Clock.milliseconds >= processor.wakes_at then
+            Machine.leave_user_mode()
+        fi
+    si
+
+    /// Makes this processor look for a process now if it is idle, or as soon as it is. Interrupts call this, so it must not
+    /// allocate.
+    look() is
+        if Processors.this.slice_left == 0w then
+            Machine.leave_user_mode()
         fi
     si
 
@@ -1011,7 +1036,9 @@ namespace Processes is
     preempt() is
         let processor = Processors.this
 
-        if processor.slice_left > 0w /\ Machine.wake_idle() == 0 then
+        if processor.slice_left == 0w then
+            Machine.leave_user_mode()
+        elif Machine.wake_idle() == 0 then
             processor.slice_left = 0w
             Machine.leave_user_mode()
         fi
