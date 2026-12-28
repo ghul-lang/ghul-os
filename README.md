@@ -187,6 +187,13 @@ underlines errors and warnings, and shows the message for the line that the curs
 The first check takes a few seconds. If the editor shows `there isn't enough memory to check this file`, close some programs, or start the system
 with more memory, as in `MEMORY=4096`. You can still edit the file, and the editor checks it when there is enough memory.
 
+The compiler checks a file together with the other `.ghul` files in its directory and the directories below. If a program has files in several
+directories, put a `ghul-project.json` in the top one, so that they are all checked together. The file can be empty. The errors are up to date
+while you type, also for files that you have open in other windows.
+
+How many programs can be checked at the same time depends on the memory. If the editor shows `other projects are using the memory`, stop typing in
+the others for a moment.
+
 ### programs with windows
 
 The folder `examples` on the disk has a few small programs that open a window:

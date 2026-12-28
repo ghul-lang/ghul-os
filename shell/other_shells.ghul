@@ -23,6 +23,9 @@ namespace Shell is
         /// The caller of the call that it is waiting for, or null.
         caller: CALLER? public
 
+        /// The arguments of the compilation that it is waiting for, or null.
+        compiling: string? public
+
         init() is
             _processes = MAP[int, Running]()
             _text = []
@@ -90,9 +93,9 @@ namespace Shell is
     /// one to start processes and to compile.
     ///
     /// - calls: the calls that all the shells share
-    /// - analyser: the service for questions about text
+    /// - answers: makes the service "analyser" for each shell
     class OTHER_SHELLS(
-        tools: TOOLS, compiler: Compiler, calls: SHARED_CALLS, terminals: TERMINALS, started: STARTED_PROGRAMS, analyser: SERVICE
+        tools: TOOLS, compiler: Compiler, calls: SHARED_CALLS, terminals: TERMINALS, started: STARTED_PROGRAMS, answers: ANSWERS
     ) is
         SHELL: string static => "shell"
 
@@ -121,6 +124,7 @@ namespace Shell is
             operations.operation[long, bool]("has_room", (client, memory) => _has_room(word(memory)))
             operations.operation[long, int]("make_room", (client, memory) => _make_room(word(memory)))
             operations.operation[string, Analysis.Part]("compile", (client, arguments) => _compile(_shell(client), arguments))
+            operations.operation[string, int]("cancel", (client, arguments) => _cancel(arguments))
             operations.operation[FirstShell.Call, Analysis.Part]("call", (client, call) => _call(_shell(client), call))
             operations.operation[int, Analysis.Part]("more", (client, _) => _more(_shell(client)))
 
@@ -138,11 +142,23 @@ namespace Shell is
 
                 client.on_closed = () is
                     _shells.remove(client.number)
+                    _give_up(shell)
                     shell.close()
                 si
             fi
 
             _shells[client.number]
+        si
+
+        // Cancels what is being compiled for a shell.
+        _give_up(shell: OTHER_SHELL) is
+            if let arguments = shell.compiling then
+                compiler.cancel(arguments)
+            fi
+
+            if let caller = shell.caller then
+                calls.interrupt(caller)
+            fi
         si
 
         _start(shell: OTHER_SHELL, start: FirstShell.Start) -> Future[Result[int, Error]] is
@@ -189,13 +205,23 @@ namespace Shell is
         si
 
         _compile(shell: OTHER_SHELL, arguments: string) -> Future[Result[Analysis.Part, Error]] is
+            shell.compiling = arguments
+
             let made = await compiler.compile(arguments)
+
+            shell.compiling = null
 
             return Result.OK(
                 shell.give(
                     if !made? then "{FirstShell.CANNOT_COMPILE}"
                     else "{if made.is_made then FirstShell.MADE else FirstShell.NOT_MADE fi}{made.report}"
                     fi))
+        si
+
+        _cancel(arguments: string) -> Future[Result[int, Error]] is
+            compiler.cancel(arguments)
+
+            return Result.OK(0)
         si
 
         _call(shell: OTHER_SHELL, call: FirstShell.Call) -> Future[Result[Analysis.Part, Error]] is
@@ -259,6 +285,9 @@ namespace Shell is
 
             services.add_range(tools.for_lines)
             services.add((name = "first-shell", service = _service))
+
+            let analyser = answers.session()
+
             services.add((name = "analyser", service = analyser))
 
             // The shell keeps its files in its run directory, so they are removed when it ends.
@@ -272,6 +301,9 @@ namespace Shell is
             uses.reserved = MEMORY
 
             let process = await tools.starter.begin(SHELL, arguments, uses, services)
+
+            // Only the shell has this now, so its files are closed when it ends.
+            analyser.close()
 
             if let failed: Result.ERROR[Running, Processes.Refusal] = process then
                 window.close()

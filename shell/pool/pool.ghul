@@ -1,0 +1,414 @@
+// The analysers that are running. Each has the files of one project at a time.
+namespace Analysers is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Ghul.Result
+
+    /// Why an analyser stopped.
+    ///
+    /// - is_short: whether that was only because other programs were using the memory
+    class STOPPED(why: string public, is_short: bool public);
+
+    /// A process that analyses source.
+    trait Worker is
+        /// Starts it. Returns the reason if it can't start, or null.
+        start() -> Future[string?];
+
+        /// Whether it has started and hasn't stopped.
+        is_running: bool;
+
+        /// Why it stopped by itself, or null.
+        stopped: STOPPED?;
+
+        /// Sends a request in the compiler's format, and returns the reply of that kind, or of the kind "error". Returns null if it
+        /// stopped.
+        ask(request: string, kind: string) -> Future[string?];
+
+        /// Stops it, and waits until its memory is free.
+        stop() -> Future;
+    si
+
+    /// A set of files that an analyser checks together.
+    ///
+    /// - key: the directory of a project, or another name that no other project has
+    class PROJECT(key: string public) is
+        /// The text of each file, by its path.
+        texts: MAP[string, string]
+
+        // The paths of a session's files, in the order that the session gave them in.
+        _order: LIST[string]
+
+        // Changes with the texts.
+        _version: int
+
+        // The version of the texts that an analyser stopped at, and the one that there wasn't an analyser for.
+        _failed: int
+        _refused: int
+
+        /// Held while an analyser works on the project, and while its files are read.
+        turn: Concurrency.Mutex
+
+        /// Whether it is open in an editor.
+        is_pinned: bool public
+
+        /// Whether its files are the cells of a session, which need an analyser for cells. All of them are sent when one changes, because the
+        /// compiler otherwise forgets the inferred types of the variables in the others.
+        is_session: bool public
+
+        /// Its analyser, or null.
+        analyser: ANALYSER? public
+
+        init(..) is
+            texts = MAP[string, string]()
+            _order = LIST[string]()
+            turn = Concurrency.Mutex()
+            _failed = -1
+            _refused = -1
+        si
+
+        /// Changes the text of a file, or removes the file if `text` is null.
+        set_text(path: string, text: string?) is
+            if !text? then
+                if texts.remove(path) then
+                    _version = _version + 1
+                fi
+            elif !texts.contains_key(path) \/ texts[path] !~ text then
+                texts[path] = text
+                _version = _version + 1
+            fi
+        si
+
+        /// Remembers the order of a session's files. A line can only use those before it. Call this before `set_text`.
+        ///
+        /// - paths: some files in order. If they are all the files of the session, this is their order. If not, new ones go to the end
+        set_order(paths: LIST[string]) is
+            let others = _order |> Ghul.Pipes.filter(p => texts.contains_key(p) /\ !paths.contains(p)) |> LIST()
+
+            if others.count == 0 \/ paths |> Ghul.Pipes.any(p => !texts.contains_key(p)) then
+                others.add_range(paths)
+                _order = others
+            fi
+        si
+
+        /// Returns the texts of a session, in order.
+        in_order() -> LIST[(path: string, source: string)] =>
+            [(path = p, source = texts[p]) for p in _order if texts.contains_key(p)] |> LIST()
+
+        /// Whether an analyser stopped by itself while it had these texts. They aren't checked again until one changes.
+        has_failed: bool => _failed == _version
+        fail() is _failed = _version si
+
+        /// Whether there wasn't an analyser for these texts. If so, asking again isn't a new action of the user's.
+        was_refused: bool => _refused == _version
+        refuse() is _refused = _version si
+    si
+
+    /// A running analyser, and the files that it has.
+    ///
+    /// - number: analysers that started later have higher numbers
+    /// - is_for_cells: whether each file is a cell with a namespace of its own, as in a session. Otherwise the files share their names. The
+    ///   compiler can't change this after it has started
+    class ANALYSER(worker: Worker public, number: int public, is_for_cells: bool public) is
+        /// The text of each file that it has, by its path.
+        given: MAP[string, string]
+
+        /// The project that uses it, or null.
+        project: PROJECT? public
+
+        /// When a client last used it.
+        used: long public
+
+        is_busy: bool public
+
+        init(..) is given = MAP[string, string]() si
+
+        use_: USE => USE(number, if project? then used else null fi, project?.is_pinned ?? false, is_busy)
+
+        /// Returns the files that differ from those of a project. A file that isn't in the project gets an empty text.
+        changes(texts: MAP[string, string]) -> LIST[(path: string, source: string)] is
+            let result = LIST[(path: string, source: string)]()
+
+            for old in given.keys do
+                if !texts.contains_key(old) then
+                    result.add((path = old, source = ""))
+                fi
+            od
+
+            for file in texts do
+                if !given.contains_key(file.key) \/ given[file.key] !~ file.value then
+                    result.add((path = file.key, source = file.value))
+                fi
+            od
+
+            result
+        si
+
+        /// Remembers that it has these files.
+        gave(texts: MAP[string, string]) is
+            given.clear()
+
+            for file in texts do
+                given[file.key] = file.value
+            od
+        si
+    si
+
+    /// How a client asks.
+    ///
+    /// - is_action: whether the user has just done something in the project, so that its analyser is in use
+    /// - may_take_pinned: whether this can take the analyser of a project that is open in an editor
+    struct URGENCY(is_action: bool public, may_take_pinned: bool public);
+
+    /// Starts analysers when projects need them, up to a maximum. After that, a project gets the analyser of another one, which gets one
+    /// again when it needs it.
+    ///
+    /// - make: makes an analyser, which hasn't started. The argument is whether it is for cells
+    /// - max_count: the maximum number of analysers
+    /// - has_room: whether there is enough memory for one more
+    /// - now: returns the time in milliseconds
+    /// - keeps_spare: whether to have one of each kind ready, for the next shell and the next editor, if the maximum allows it
+    class POOL(make: (bool) -> Worker, max_count: int, has_room: () -> bool, now: () -> long, keeps_spare: bool) is
+        // How long ago an analyser has to have been used before another project can take it, in milliseconds: the first if the user is
+        // using that other project, and otherwise the second. Then two clients can't take it from each other all the time.
+        QUIET: long static => 2_000L
+        LONG_QUIET: long static => 20_000L
+
+        // How long a user's action waits for an analyser, and the time between two tries.
+        WAIT: long static => 3_000L
+        TRY_AGAIN: int static => 100
+
+        _analysers: LIST[ANALYSER]
+        _last: int
+
+        init(..) is _analysers = LIST[ANALYSER]() si
+
+        count: int => _analysers.count
+
+        /// Starts the analysers that should be ready and aren't.
+        prepare() -> Future is
+            for is_for_cells in [true, false] do
+                if keeps_spare /\ _analysers.count < max_count /\ has_room() /\ !_spare(is_for_cells)? then
+                    await _start(null, is_for_cells, null)
+                fi
+            od
+        si
+
+        _spare(is_for_cells: bool) -> ANALYSER? => _analysers |> Ghul.Pipes.find(a => !a.project? /\ a.is_for_cells == is_for_cells)
+
+        // Starts an analyser. Returns the reason if it can't start, or null.
+        //
+        // - instead: an analyser of the other kind to stop first, or null
+        _start(project: PROJECT?, is_for_cells: bool, instead: ANALYSER?) -> Future[string?] is
+            if instead? then
+                _remove(instead)
+            fi
+
+            _last = _last + 1
+
+            let result = ANALYSER(make(is_for_cells), _last, is_for_cells)
+
+            result.is_busy = true
+            _assign(result, project)
+            _analysers.add(result)
+
+            if instead? then
+                await instead.worker.stop()
+            fi
+
+            let problem = await result.worker.start()
+
+            result.is_busy = false
+
+            if problem? then
+                _remove(result)
+            fi
+
+            return problem
+        si
+
+        _assign(analyser: ANALYSER, project: PROJECT?) is
+            if let old = analyser.project then
+                old.analyser = null
+            fi
+
+            analyser.project = project
+            analyser.used = now()
+
+            if project? then
+                project.analyser = analyser
+            fi
+        si
+
+        _remove(analyser: ANALYSER) is
+            _assign(analyser, null)
+            _analysers.remove(analyser)
+        si
+
+        // Gives the project an analyser if it doesn't have one. Returns the reason if it can't, or null.
+        _give(project: PROJECT, urgency: URGENCY) -> Future[string?] is
+            for stopped in _analysers |> Ghul.Pipes.filter(a => !a.is_busy /\ !a.worker.is_running) |> LIST() do
+                _remove(stopped)
+            od
+
+            let start = now()
+
+            do
+                if project.analyser? then
+                    return null
+                fi
+
+                if let spare = _spare(project.is_session) /\ !spare.is_busy then
+                    _assign(spare, project)
+                    return null
+                fi
+
+                if _analysers.count < max_count /\ has_room() then
+                    return await _start(project, project.is_session, null)
+                fi
+
+                let quiet = if urgency.is_action then QUIET else LONG_QUIET fi
+
+                // One of the right kind only needs other files, which is faster than a start.
+                let same = _analysers |> Ghul.Pipes.filter(a => a.is_for_cells == project.is_session) |> Ghul.Pipes.map(a => a.use_)
+
+                let choice =
+                    to_take(same, now(), quiet, false) ??
+                    to_take(_analysers |> Ghul.Pipes.map(a => a.use_), now(), quiet, urgency.may_take_pinned)
+
+                if choice? then
+                    let taken = (_analysers |> Ghul.Pipes.find(a => a.number == choice.number))!
+
+                    if taken.is_for_cells != project.is_session then
+                        return await _start(project, project.is_session, taken)
+                    fi
+
+                    _assign(taken, project)
+                    return null
+                fi
+
+                if !urgency.is_action \/ _analysers.count == 0 \/ now() - start >= WAIT then
+                    break
+                fi
+
+                await Concurrency.sleep(TRY_AGAIN)
+            od
+
+            return if _analysers.count == 0 then "there isn't enough memory to check this file" else "other projects are using the memory" fi
+        si
+
+        /// Sends what has changed in a project's files to its analyser, and then a request. The caller has the project's turn.
+        ///
+        /// - always: a file to send even if it hasn't changed, or null. The reply to an edit is only about the files that it sends
+        /// - request: the request, or null. The result is then the reply to the edit
+        /// - kind: the kind of reply to the request
+        ask(project: PROJECT, always: string?, request: string?, kind: string, urgency: URGENCY) -> Future[Result[string, string]] is
+            if project.has_failed then
+                return Result.ERROR("the compiler stopped while it checked this file")
+            fi
+
+            if let why = await _give(project, urgency) then
+                project.refuse()
+                return Result.ERROR(why)
+            fi
+
+            let analyser = project.analyser
+
+            // The analyser can have been stopped for its memory just as it started.
+            if !analyser? then
+                return Result.ERROR("the compiler is restarting")
+            fi
+
+            if urgency.is_action then
+                analyser.used = now()
+            fi
+
+            analyser.is_busy = true
+
+            let reply = await _ask(analyser, project, always, request, kind)
+
+            analyser.is_busy = false
+
+            if reply? then
+                Concurrency.detach(prepare())
+                return Result.OK(reply)
+            fi
+
+            let stopped = analyser.worker.stopped
+
+            _remove(analyser)
+
+            if stopped? /\ !stopped.is_short then
+                project.fail()
+            else
+                project.refuse()
+            fi
+
+            return Result.ERROR(if stopped? then "the compiler {stopped.why}" else "the compiler is restarting" fi)
+        si
+
+        _ask(analyser: ANALYSER, project: PROJECT, always: string?, request: string?, kind: string) -> Future[string?] is
+            let changes = analyser.changes(project.texts)
+
+            if always? /\ project.texts.contains_key(always) /\ !(changes |> Ghul.Pipes.any(c => c.path =~ always)) then
+                changes.add((path = always, source = project.texts[always]))
+            fi
+
+            if project.is_session /\ changes.count > 0 then
+                let removed = changes |> Ghul.Pipes.filter(c => !project.texts.contains_key(c.path)) |> LIST()
+
+                changes.clear()
+                changes.add_range(removed)
+                changes.add_range(project.in_order())
+            fi
+
+            if changes.count > 0 then
+                let checked = await analyser.worker.ask(ANALYSIS_MESSAGES.edit(changes), "diagnostics")
+
+                if !checked? then
+                    return null
+                fi
+
+                analyser.gave(project.texts)
+
+                if !request? then
+                    return checked
+                fi
+            fi
+
+            return if request? then await analyser.worker.ask(request, kind) else await analyser.worker.ask(ANALYSIS_MESSAGES.compile(), "diagnostics") fi
+        si
+
+        /// Stops an analyser because its memory is needed. Returns whether there was one.
+        free_one() -> Future[bool] is
+            let use_ = to_stop(_analysers |> Ghul.Pipes.map(a => a.use_))
+
+            if !use_? then
+                return false
+            fi
+
+            let analyser = (_analysers |> Ghul.Pipes.find(a => a.number == use_.number))!
+
+            _remove(analyser)
+            await analyser.worker.stop()
+
+            return true
+        si
+
+        /// Stops a project's analyser, if it has a request.
+        interrupt(project: PROJECT) -> Future is
+            if let analyser = project.analyser /\ analyser.is_busy then
+                _remove(analyser)
+                await analyser.worker.stop()
+            fi
+        si
+
+        /// Lets other projects have the analyser of one that has gone.
+        release(project: PROJECT) is
+            if let analyser = project.analyser then
+                _assign(analyser, null)
+            fi
+        si
+    si
+si

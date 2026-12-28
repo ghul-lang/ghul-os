@@ -482,17 +482,8 @@ use the directory of the file that you name. Its memory limit is 64 MB, and all 
 editor uses the whole console, and the shell waits for it.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
-[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. To check the file, the editor asks the compiler that the shell uses for Tab at
-the prompt (`shell/answers.ghul` and `tools/edit/shell_analyser.ghul`). The first check takes a few seconds, because that compiler has to start. The
-compiler also gets the other `.ghul` files in the directory and in those below it, as with `run("examples/clock")`. If the open file has
-fewer errors when it's checked without those other files, the editor leaves them out. It reads them when it starts, so if you change one of them,
-open the file again to check it with the change.
-
-The files can be longer than a message, so the editor sends them to the shell in parts, and the shell sends them to the compiler in the same way
-(`shell/questions.ghul`). All the files together can have about 2 MB. If the compiler stops while it checks a file, the editor shows
-`the compiler stopped while it checked this file`. When you change the text, the shell starts the compiler again. If the compiler stopped
-because other programs were using the memory, the editor shows `there isn't enough memory to check this file`, or that the compiler is restarting.
-It then asks again by itself, even if you don't change the text.
+[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as
+[the analysers](#the-analysers) describes.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
 program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell does this even while it is
@@ -573,13 +564,46 @@ on the disk stay.
 If a line declares a type again, earlier functions and variables go on using the type as it was. The shell lists those that do.
 
 The commands that start with `:` and the search for names come from the same library, so they are the same as in ghūl's REPL. The shell
-doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab for the first time, or use `:type`, `:hover` or `:complete`, the shell
-starts a second compiler process (`shell/analyser.ghul`), which takes about 4 seconds. That one stays running too, and returns answers to
-questions about text without compiling it to a program. Its memory limit is 512 MB. If there isn't enough memory for it, the shell says so
-and goes on without it. If `run` needs that memory, the shell terminates the second compiler, and restarts it when you next need it.
+doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab, or use `:type`, `:hover` or `:complete`, the shell asks an analyser.
 
-The shells and the text editors share that compiler, which handles one request at a time. It keeps the files of the last one that asked. When another one
-asks, the shell first gives the compiler the files for that question, and replaces the text of the old ones with an empty text.
+### the analysers
+
+An analyser is a compiler process that stays running and answers questions about source without compiling it to a program
+(`shell/analyser.ghul`). It lists the names that fit at a position, describes a name, and reports errors. Its memory limit is 512 MB, and it
+takes about 4 seconds to start.
+
+Each project has an analyser of its own, which only has the files of that project. A project is one of these:
+
+- the lines of one shell
+- the `.ghul` files in a directory with a `ghul-project.json`, and in the directories below it. A directory below with a `ghul-project.json` of
+  its own is another project. The shell doesn't read what is in that file
+- without a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
+  fewer errors when it's checked by itself, it is a project of its own
+
+The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
+2,304 MB. An analyser is either for shells, where each line is a cell with a namespace of its own, or for editors, where the files of a
+project share their names. If another project needs an analyser after that, the pool takes the one that was used longest ago, and prefers
+one of the right kind. It takes the analyser of a project that is open in an editor last, and it doesn't take one that is working, or that
+somebody used in the last 2 seconds. One of the right kind stays running. The pool only replaces its files, which is faster than a start.
+Otherwise it stops, and another one starts.
+
+The project that lost its analyser gets one again when you next type there or press Tab. Until then, an editor keeps the errors that it had. If
+the pool can't give a project an analyser, the editor shows `other projects are using the memory` or
+`there isn't enough memory to check this file`, and asks again every second. When a program needs memory that isn't free, the pool stops
+analysers until there is enough (`make_room`). With 7 GB or more, the pool also keeps one of each kind running, for the next shell and the next editor.
+
+Shells and editors ask through the service `analyser` (`shell/answers.ghul`). Each one gets a service handle of its own, and an editor's can only be used
+for files in the editor's directory. A request is a line of JSON, which `shell/pool/projects.ghul` describes. A request or a reply can be longer than
+a message, so it is sent in parts (`shell/questions.ghul`).
+
+The pool reads a project's files from the disk. The text of a file that is open in an editor counts instead of the file on the disk, before you save it
+too. After each change, the pool sends only the changed file to the analyser, or all of a shell's lines if the change is in a shell. The reply can leave out errors that the change causes
+in other files, so the editor asks for a full check when you stop typing. If two editors have files of one project open, both get the errors.
+A program that writes a `.ghul` file can tell the pool with the request `changed`. The pool doesn't notice other changes on the disk until you open another
+file of the project.
+
+If an analyser stops while it checks a file, the editor shows `the compiler stopped while it checked this file`, and the pool doesn't check the
+same text again. When you change the text, the pool starts another analyser.
 
 ### more than one shell
 
@@ -588,12 +612,11 @@ process of its own for its lines. The shells don't share variables, a current di
 
 The first shell has all the memory that is left, so it starts the processes for the others. It gives each of them the service `first-shell`
 (`shell/first_shell.ghul`), with operations that start, stop and roll back a process, and compile a program. In another shell,
-`shell/remote.ghul` calls those operations. The rest of the code is the same in every shell, because it uses the traits `Starter`, `Compiler`,
-`Analyser` and `SharedCalls`, and each of them has a class for the first shell and one for the others. When a shell exits, its connection closes, and the
+`shell/remote.ghul` calls those operations. The rest of the code is the same in every shell, because it uses the traits `Starter`, `Compiler`
+and `SharedCalls`, and each of them has a class for the first shell and one for the others. When a shell exits, its connection closes, and the
 first shell terminates the processes that it started for that one.
 
-All the shells use the same compiler process for lines and programs, and the same second compiler for Tab. The first shell keeps a queue of
-requests for each. The compiler can only use files in `system`, so each shell writes its lines there in a directory of its own, such as `system/started/2`.
+All the shells use the same compiler process for lines and programs, and the first shell keeps a queue of requests for it. The compiler can only use files in `system`, so each shell writes its lines there in a directory of its own, such as `system/started/2`.
 
 The first shell also handles `start`, `started`, `stop`, `edit`, `explore` and `shell` for the others, because the programs that they open
 belong to all the shells (`shell/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the first
