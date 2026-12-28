@@ -1,0 +1,123 @@
+use default
+use Concurrency.Future
+use Ghul.Repl.ANALYSIS_MESSAGES
+use Ghul.Result
+
+/// Asks the shell's service "analyser" about the project. That service reads the files from the disk itself, so this only tells it
+/// which ones have changed.
+class PROJECT_ANALYSER(connection: Connections.CONNECTION): Agent.Analyzer is
+    MANIFEST: string static => "ghul-project.json"
+
+    // How often to ask again if there isn't an analyser, and how long to wait each time, in milliseconds.
+    MOST_TRIES: int static => 30
+    PAUSE: int static => 2_000
+
+    // Whether the service has read the project's files.
+    _has_files: bool
+
+    // The service starts another analyser by itself if one stops.
+    session: int => 0
+
+    init(..) is si
+
+    sources() -> Future[Agent.SOURCE[]] is
+        let result = LIST[Agent.SOURCE]()
+
+        for path in _find("") do
+            if let text = (await file("/{path}")).text then
+                result.add(Agent.SOURCE(path, "/{path}", text))
+            fi
+        od
+
+        return result
+    si
+
+    // The paths of the source files in a directory and those below it. A directory with a manifest is another project.
+    _find(directory: string) -> string{} is
+        let here = "/{directory}"
+
+        for path in IO.Directory.get_files(here) |> sort() do
+            let name = IO.Path.get_file_name(path) ?? ""
+
+            if name.ends_with(".ghul") then
+                yield _joined(directory, name)
+            fi
+        od
+
+        for path in IO.Directory.get_directories(here) |> sort() do
+            let name = IO.Path.get_file_name(path) ?? ""
+
+            if !name.starts_with('.') /\ !IO.File.exists("/{_joined(directory, name)}/{MANIFEST}") then
+                yield in _find(_joined(directory, name))
+            fi
+        od
+    si
+
+    _joined(directory: string, name: string) -> string static => if directory =~ "" then name else "{directory}/{name}" fi
+
+    /// The text of a file, or null if there isn't one. If an editor has the file open, this is the text there.
+    ///
+    /// - path: the path from /
+    file(path: string) -> Future[(text: string?, is_open: bool, is_unsaved: bool)] is
+        let reply = ANALYSIS_MESSAGES.parse(await _send(_about("source", path)))
+
+        if !reply? then
+            throw Agent.ToolException("the analyser's reply isn't in the expected format")
+        fi
+
+        return (
+            text = ANALYSIS_MESSAGES.text(reply, "text"), is_open = _is_true(reply, "is_open"), is_unsaved = _is_true(reply, "is_unsaved"))
+    si
+
+    _is_true(value: Json.Value, name: string) -> bool static => if let member = Json.get(value, name) then Json.as_bool(member) ?? false else false fi
+
+    _about(kind: string, path: string) -> string static is
+        let result = ANALYSIS_MESSAGES.request(kind)
+
+        Json.set(result, "path", Json.of(path))
+
+        return Json.write(result)
+    si
+
+    ask(request: string) -> Future[string] is
+        if (ANALYSIS_MESSAGES.kind_of(request) ?? "") !~ "edit" then
+            return await _send(request)
+        fi
+
+        // The first request makes the service read all the files.
+        if _has_files then
+            for changed in ANALYSIS_MESSAGES.items(ANALYSIS_MESSAGES.parse(request)!, "files") do
+                await _send(_about("changed", ANALYSIS_MESSAGES.text(changed, "path") ?? ""))
+            od
+        fi
+
+        // A change can also cause errors in other files, or correct them.
+        let reply = await _send(ANALYSIS_MESSAGES.compile())
+
+        _has_files = true
+
+        return reply
+    si
+
+    // Sends a request. If there isn't an analyser, because other projects use the memory, this waits for one.
+    _send(request: string) -> Future[string] is
+        let why mut = ""
+
+        for i in 0..MOST_TRIES do
+            case await Analysis.ask(connection, request)
+            when failed: Result.ERROR[string, Connections.Error] then
+                throw Agent.ToolException("the analyser can't be used: {Connections.why(failed.error)}")
+            when ok: Result.OK[string, Connections.Error] then
+                if (ANALYSIS_MESSAGES.kind_of(ok.value) ?? "") !~ "unavailable" then
+                    return ok.value
+                fi
+
+                why = ANALYSIS_MESSAGES.text(ANALYSIS_MESSAGES.parse(ok.value)!, "message") ?? ""
+            esac
+
+            await Concurrency.sleep(PAUSE)
+        od
+
+        throw Agent.ToolException("the project can't be checked now: {why}")
+    si
+si

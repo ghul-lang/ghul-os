@@ -1,0 +1,35 @@
+use default
+use Concurrency.Future
+use Ghul.Result
+
+/// Compiles and runs the project's program with the shell's service "runner".
+class PROJECT_RUNNER(connection: Connections.CONNECTION): Agent.Runner is
+    limits: string =>
+        "The program doesn't have a network or a screen, so it can't open a window. It can read the project's files, and can only write "
+        "files in /tmp. It is terminated after {Runners.MILLISECONDS / 1000} seconds."
+
+    build() -> Future[string?] is
+        let report = _result(await connection.call[int, string]("build", 0))
+
+        return if report =~ "" then null else report fi
+    si
+
+    run(arguments: string[], input: string) -> Future[Agent.RUN] is
+        if Text.Encoding.utf8.get_bytes("{input}{arguments |> join("")}").count > Runners.MAX_BYTES then
+            throw Agent.ToolException("the input is too long")
+        fi
+
+        let run = Runners.Run(arguments |> map(a => Runners.Argument(a)) |> LIST(), input)
+        let ran = _result(await connection.call[Runners.Run, Runners.Ran]("run", run))
+
+        // Standard output and standard error are the same here.
+        return Agent.RUN(ran.output, if ran.was_terminated /\ !ran.is_late then "the system terminated the program" else "" fi, if ran.was_terminated then -1 else ran.status fi, ran.is_late)
+    si
+
+    _result[T](result: Result[T, Connections.Error]) -> T static =>
+        if let failed: Result.ERROR[T, Connections.Error] = result then
+            throw Agent.ToolException(Connections.why(failed.error))
+        else
+            result!
+        fi
+si

@@ -1,0 +1,91 @@
+// Opens coding agents, each in a window of its own.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// Handles the call `agent("examples/clock")`. The agent can change the files in that directory, and compile and run the program there.
+    ///
+    /// - answers, runners: make the services "analyser" and "runner" for each agent
+    /// - for_proxy: the service "proxy", if there is one
+    class AGENTS(
+        files: FileSystems.Directory, tools: TOOLS, answers: ANSWERS, runners: RUNNERS, for_proxy: (name: string, service: SERVICE)[],
+        terminals: TERMINALS, started: STARTED_PROGRAMS
+    ) is
+        AGENT: string static => "agent"
+
+        // The directory with what the agent tells the model about the language.
+        GUIDES: string static => "system/guides"
+
+        // The maximum memory that an agent can use. All of it is reserved, because an agent that runs out of memory loses the conversation.
+        MEMORY: word static => 0x600_0000w
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ AGENT
+
+        /// Opens an agent. Returns the reason if it can't, or null.
+        open(call: CALL, caller: CALLER) -> Future[string?] is
+            if !terminals.has_screen then
+                return "needs a screen"
+            elif for_proxy.count == 0 then
+                return "needs the network, because the model runs on another computer"
+            elif call.arguments.count != 1 then
+                return "needs a program's directory"
+            fi
+
+            let typed = call.arguments[0]
+            let path = FileSystems.path_from(caller.directory, typed)
+            let entry = await files.about(path)
+
+            if !entry? then
+                return "can't find {typed}"
+            elif !entry!.is_directory then
+                return "needs a directory, and {typed} is a file"
+            elif path.length == 0 then
+                return "can't use the top directory. Choose one in it"
+            fi
+
+            if let why = await terminals.why_full() then
+                return why
+            fi
+
+            await tools.starter.make_room(MEMORY + terminals.memory)
+
+            let opened = await terminals.open("{AGENT} {path}", "", terminals.memory)
+
+            if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
+                return failed.error
+            fi
+
+            let window = opened!
+            let uses = USES(path, true, MEMORY, 0w, window.console)
+            let own = LIST[(name: string, service: SERVICE)]()
+
+            uses.reserved = MEMORY
+            own.add((name = "analyser", service = answers.agent(path)))
+            own.add((name = "runner", service = runners.service(path)))
+
+            if let ok: Result.OK[SERVICE, Error] = await files.share(GUIDES, false) then
+                own.add((name = "guides", service = ok.value))
+            fi
+
+            let process = await tools.starter.begin(tools.path_of_tool(AGENT), [path], uses, own |> Ghul.Pipes.cat(for_proxy))
+
+            // Only the agent has these now, so they end when it does.
+            for each in own do
+                each.service.close()
+            od
+
+            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+                window.close()
+                return failed.error.why
+            fi
+
+            started.add(await started.make_run_directory(), "{AGENT} /{path}", process!, window, StartedKind.AGENT, caller.say)
+
+            return null
+        si
+    si
+si

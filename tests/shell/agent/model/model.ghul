@@ -1,0 +1,94 @@
+// Simulates a model's service with the Anthropic Messages format: `ghul-os-simulated-model <directory> <replies>`. It writes its port
+// on the first line, and then gives one of the replies to each request. The requests' tool results go to the file `results` in the
+// directory.
+//
+// In the file with the replies, each one ends with an empty line. A line that starts with `call` has a tool's name and its arguments as
+// JSON. Another line is text.
+use default
+use Concurrency.Future
+use Json.Value
+use Net
+
+/// The body of a request.
+read_request(connection: Tcp.Connection) -> Future[string] is
+    let length mut = 0
+
+    while let line = await connection.receive_line()! /\ line !~ "" do
+        if line.to_lower().starts_with("content-length:") then
+            length = int.parse(line.substring(15).trim())
+        fi
+    od
+
+    let body = await connection.receive_bytes(length)!
+
+    return if body? then Text.Encoding.utf8.get_string(body) else "" fi
+si
+
+/// An event of a streaming reply.
+///
+/// - rest: the members of its JSON besides the type
+event(name: string, rest: string) -> string => "event: {name}\ndata: {{\"type\":\"{name}\"{rest}}}\n\n"
+
+/// The events for one part of a reply.
+part(index: int, line: string) -> string is
+    let words = line.split([' '])
+    let is_call = words[0] =~ "call"
+    let block = if is_call then "{{\"type\":\"tool_use\",\"id\":\"t{index}\",\"name\":\"{words[1]}\",\"input\":{{}}}}" else "{{\"type\":\"text\",\"text\":\"\"}}" fi
+    let text = Json.write(Json.of(if is_call then line.substring(6 + words[1].length) else line fi))
+    let delta = if is_call then "\"input_json_delta\",\"partial_json\"" else "\"text_delta\",\"text\"" fi
+
+    return "{event("content_block_start", ",\"index\":{index},\"content_block\":{block}")}"
+        "{event("content_block_delta", ",\"index\":{index},\"delta\":{{\"type\":{delta}:{text}}}")}"
+        "{event("content_block_stop", ",\"index\":{index}")}"
+si
+
+reply(lines: string[]) -> string is
+    let reason = if lines |> any(l => l.starts_with("call ")) then "tool_use" else "end_turn" fi
+
+    return "{event("message_start", ",\"message\":{{\"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}")}"
+        "{[part(i, lines[i]) for i in 0..lines.count] |> string()}"
+        "{event("message_delta", ",\"delta\":{{\"stop_reason\":\"{reason}\"}},\"usage\":{{\"output_tokens\":7}}")}"
+        "{event("message_stop", "")}"
+si
+
+/// The results of tools in the last message of a request.
+results(body: string) -> string{} is
+    let messages = Json.as_array(Json.get(Json.parse(body), "messages")!)!
+    let content = Json.as_array(Json.get(messages[messages.count - 1], "content")!)
+
+    if content? then
+        for block in content do
+            if (Json.as_string(Json.get(block, "type")!) ?? "") =~ "tool_result" then
+                yield Json.as_string(Json.get(block, "content")!) ?? Json.write(Json.get(block, "content")!)
+            fi
+        od
+    fi
+si
+
+entry(args: string[]) -> Future is
+    let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let file = "{args[0]}/results"
+
+    IO.File.write_all_text(file, "")
+    write_line("{listener.endpoint.port}")
+    IO.Std.out.flush()
+
+    for lines in IO.File.read_all_text(args[1]).trim().replace("\n\n", "\u0001").split(['\u0001']) do
+        let connection = use await listener.accept()!
+
+        for result in results(await read_request(connection)) do
+            IO.File.append_all_text(file, "{result}\n\n")
+        od
+
+        let body = Text.Encoding.utf8.get_bytes(reply(lines.split(['\n'])))
+        let at mut = 0
+
+        await connection.send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")!
+
+        // In small pieces, as a model does.
+        while at < body.count do
+            await connection.send(body |> skip(at) |> take(97) |> ARRAY())!
+            at = at + 97
+        od
+    od
+si

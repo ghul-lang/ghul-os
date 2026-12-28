@@ -1,0 +1,196 @@
+// The service "runner", which compiles and runs programs for the coding agents.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// Gives each coding agent a service that can only run the program in the agent's own directory. That program can read the files in
+    /// the directory, but not change them. It doesn't have the network or the screen.
+    ///
+    /// - tools: starts the programs. Nothing else uses it
+    /// - programs: compiles the programs. Nothing else uses it
+    class RUNNERS(files: FileSystems.Directory, tools: TOOLS, programs: PROGRAMS) is
+        // The console of the programs, and what they can read.
+        _output: OUTPUT
+        _input: INPUT
+
+        _port: Messages.PORT
+
+        // The directory of each agent, by the number of its service handle.
+        _directories: MAP[word, string]
+        _last: word
+
+        // Held while a program is compiled or runs, because they all use the same files for that.
+        _turn: Concurrency.Mutex
+
+        // The agent that has the turn, and the one whose program was compiled last.
+        _user: word
+        _built: word
+        _ready: READY?
+
+        // The program that is running.
+        _running: Running?
+
+        init(..) is
+            let operations = Connections.OPERATIONS()
+
+            _output = OUTPUT()
+            _input = INPUT()
+            _directories = MAP[word, string]()
+            _turn = Concurrency.Mutex()
+            _port = Messages.PORT.open()
+            operations.operation[int, string]("build", (client, _) => _build(client.opener))
+            operations.operation[Runners.Run, Runners.Ran]("run", (client, run) => _run(client.opener, run))
+
+            let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = (number: word) is _remove(number) si
+            Concurrency.detach(server.serve())
+        si
+
+        /// Makes the service for an agent.
+        ///
+        /// - directory: the directory with the program
+        service(directory: string) -> SERVICE is
+            _last = _last + 1w
+            _directories[_last] = directory
+
+            _port.service(_last)
+        si
+
+        // Stops what an agent that has gone was doing.
+        _remove(number: word) is
+            _directories.remove(number)
+
+            if _user == number then
+                programs.interrupt()
+                _running?.terminate()
+            fi
+        si
+
+        _build(number: word) -> Future[Result[string, Error]] is
+            await _begin(number)
+
+            try
+                return Result.OK(await _compile(number) ?? "")
+            finally
+                _end()
+            yrt
+        si
+
+        _begin(number: word) -> Future is
+            await _turn.acquire()
+            _user = number
+        si
+
+        _end() is
+            _user = 0w
+            _turn.release()
+        si
+
+        // Compiles an agent's program. Returns what the compiler reports if that fails, or null.
+        _compile(number: word) -> Future[string?] is
+            _built = 0w
+
+            if !_directories.contains_key(number) then
+                return "the agent has gone"
+            fi
+
+            let directory = _directories[number]
+            let lines = LIST[string]()
+
+            case await programs.prepare("the project", directory, line => lines.add(line))
+            when ok: Result.OK[READY, string] then
+                _built = number
+                _ready = ok.value
+                return null
+            when failed: Result.ERROR[READY, string] then
+                lines.add(failed.error)
+                return shortened(lines |> Ghul.Pipes.join("\n"))
+            esac
+        si
+
+        _run(number: word, run: Runners.Run) -> Future[Result[Runners.Ran, Error]] is
+            await _begin(number)
+
+            try
+                if _built != number then
+                    if let report = await _compile(number) then
+                        return Result.ERROR(Error.FAILED(report))
+                    fi
+                fi
+
+                return await _start(_ready!, run)
+            finally
+                _end()
+            yrt
+        si
+
+        _start(ready: READY, run: Runners.Run) -> Future[Result[Runners.Ran, Error]] is
+            let more = LIST[(name: string, service: SERVICE)]()
+
+            await remove_all(files, programs.temporary)
+            await programs.add_temporary(programs.temporary, more)
+            _input.use_text(run.input)
+            more.add((name = "input", service = _input.service))
+
+            if ready.is_quick then
+                more.add((name = Sessions.PROGRAM, service = await files.share(programs.loaded_in, false)!))
+            fi
+
+            _output.clear()
+            await tools.starter.make_room(Runners.MEMORY)
+
+            let begun = await tools.starter.begin(
+                if ready.is_quick then CELL_BUILDS.FIRST_CELL else programs.made fi, run.arguments |> Ghul.Pipes.map(a => a.text),
+                USES(ready.directory, false, Runners.MEMORY, 0w, _output.service), more)
+
+            if let failed: Result.ERROR[Running, Processes.Refusal] = begun then
+                return Result.ERROR(Error.FAILED(failed.error.why))
+            fi
+
+            let process = begun!
+            let is_late mut = false
+
+            // The time that the program waits counts too, so the limit of the process itself isn't enough.
+            let limit = () -> Future is
+                await Concurrency.sleep(Runners.MILLISECONDS)
+
+                if _running == process then
+                    is_late = true
+                    process.terminate()
+                fi
+            si
+
+            _running = process
+            Concurrency.detach(limit())
+
+            let status = await process.wait()
+
+            _running = null
+
+            let output = shortened(await _output.take())
+
+            return Result.OK(
+                case status
+                when e: Processes.ExitStatus.EXITED then Runners.Ran(output, e.status, false, false)
+                when t: Processes.ExitStatus.TERMINATED then Runners.Ran(output, 0, true, is_late)
+                esac)
+        si
+
+        /// Returns a text that fits in a message. If it is too long, the middle is left out.
+        shortened(text: string) -> string static is
+            // A character has up to 3 bytes in UTF-8.
+            let half = Runners.MAX_BYTES / 6 - 20
+
+            if text.length <= half * 2 then
+                return text
+            fi
+
+            return "{text.substring(0, half)}\n(cut: {text.length - half * 2} characters)\n{text.substring(text.length - half)}"
+        si
+    si
+si

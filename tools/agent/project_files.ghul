@@ -1,0 +1,119 @@
+use default
+use Agent.ToolException
+
+/// The project's files. The process can't use any others.
+///
+/// - analyser: knows which files are open in an editor
+class PROJECT_FILES(analyser: PROJECT_ANALYSER): Agent.Files is
+    MOST_BYTES: long static => 1_000_000L
+
+    // What the name of a file that isn't complete yet ends with.
+    INCOMPLETE: string static => ".agent"
+
+    _folders: Agent.FOLDERS
+
+    init(..) is
+        _folders = Agent.FOLDERS("/", [], ["/"])
+    si
+
+    list(path: string) -> Agent.ENTRY[] is
+        let here = _to_read(path)
+
+        if !IO.Directory.exists(here) then
+            throw ToolException("{path} isn't a folder")
+        fi
+
+        let name_of = (p: string) => IO.Path.get_file_name(p) ?? ""
+
+        let folders = IO.Directory.get_directories(here) |> map(p => Agent.ENTRY(name_of(p), true))
+        let files = IO.Directory.get_files(here) |> map(p => Agent.ENTRY(name_of(p), false))
+
+        return folders |> cat(files) |> filter(e => !e.name.starts_with(".")) |> LIST()
+    si
+
+    read(path: string) -> ubyte[] is
+        let file = _to_read(path)
+        let open = analyser.file(file).result
+
+        if open.is_unsaved then
+            return Text.Encoding.utf8.get_bytes(open.text ?? "")
+        fi
+
+        _check_exists(file, path)
+
+        let size = LibraryFiles.about(file.substring(1))?.length ?? 0L
+
+        if size > MOST_BYTES then
+            throw ToolException("{path} is too long: it has {size} bytes")
+        fi
+
+        return _done(path, () => IO.File.read_all_bytes(file))
+    si
+
+    write(path: string, bytes: ubyte[]) is
+        let file = _to_write(path)
+
+        _check_exists(file, path)
+        _put(file, bytes, path)
+    si
+
+    create(path: string, bytes: ubyte[]) is
+        let file = _to_write(path)
+
+        if IO.File.exists(file) \/ IO.Directory.exists(file) then
+            throw ToolException("{path} exists already")
+        fi
+
+        _done(path, () => IO.Directory.create_directory(IO.Path.get_directory_name(file) ?? "/"))
+        _put(file, bytes, path)
+    si
+
+    delete(path: string) is
+        let file = _to_write(path)
+
+        _check_exists(file, path)
+        _done(path, () => (IO.File.delete(file); true))
+    si
+
+    _to_read(path: string) -> string is
+        let result = _folders.absolute(path)
+
+        _folders.to_read(result)
+
+        return result
+    si
+
+    _to_write(path: string) -> string is
+        let result = _folders.absolute(path)
+
+        _folders.to_write(result)
+
+        // The editor would write its own text over the change when the user saves the file.
+        if analyser.file(result).result.is_open then
+            throw ToolException("{path} is open in the editor, so you can't change it. Ask the user to save it and close the editor")
+        fi
+
+        return result
+    si
+
+    _check_exists(file: string, path: string) is
+        if !IO.File.exists(file) then
+            throw ToolException("{path} isn't a file")
+        fi
+    si
+
+    // Replaces a file at once, so that it always has either the old text or the new one.
+    _put(file: string, bytes: ubyte[], path: string) is
+        let copy = "{file}{INCOMPLETE}"
+
+        _done(path, () => (IO.File.write_all_bytes(copy, bytes |> ARRAY()); IO.File.move(copy, file, true); true))
+    si
+
+    _done[T](path: string, work: () -> T) -> T is
+        try
+            return work()
+        catch e: IO.IOException
+            throw ToolException("{path}: {e.message}")
+        yrt
+    si
+si
