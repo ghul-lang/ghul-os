@@ -1,0 +1,60 @@
+use default
+use Concurrency.Future
+use Requests.Problem
+
+ECHO: string => "echo"
+
+log(text: string) is
+    write_line("{Time.DateTime.now:HH:mm:ss} {text}")
+    IO.Std.out.flush()
+si
+
+/// Works on a request.
+handle(settings: SETTINGS, name: string, body: LIST[ubyte], reply: Requests.REPLY) -> Future is
+    let service = settings.find(name)
+    let count = body.count
+
+    if service? then
+        log("{name}: {count} bytes")
+
+        let status = await forward(service, body, reply)
+
+        log("{name}: {if reply.is_stopped then "stopped" elif status == 0 then "can't be reached" else "status {status}" fi}, {reply.total} bytes")
+    elif name =~ ECHO then
+        log("{name}: {count} bytes")
+        await echo(body, reply)
+    else
+        log("a request for a service that isn't in the settings")
+        reply.fail(Problem.NO_SERVICE, "the proxy doesn't have a service called {name}")
+    fi
+si
+
+tick(answerer: Requests.ANSWERER) -> Future is
+    do
+        await Concurrency.sleep(1000)
+        answerer.tick()
+    od
+si
+
+/// Answers the packets that arrive at the socket, until the program ends.
+run(settings: SETTINGS, socket: SOCKET) -> Future is
+    let watch = Time.Stopwatch.start_new()
+
+    let answerer = Requests.ANSWERER(
+        Requests.random_word(),
+        (name, body, reply) is Concurrency.detach(handle(settings, name, body, reply)) si,
+        () => word(watch.elapsed_milliseconds)
+    )
+
+    let arrived = receive_all(socket)
+
+    Concurrency.detach(tick(answerer))
+
+    do
+        let (from, bytes) = await arrived.receive()
+
+        if bytes? /\ settings.allowed.contains(from.address) then
+            answerer.arrived(bytes, answer => socket.send(from, answer))
+        fi
+    od
+si

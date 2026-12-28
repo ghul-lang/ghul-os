@@ -29,8 +29,8 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The system has also run on one real PC. It doesn't support multiprocessing (SMP). Programs can't use a network yet: there are drivers for network
-cards, but only their tests start them.
+The system has also run on one real PC. It doesn't support multiprocessing (SMP). In QEMU, you can [send requests](#sending-requests-to-an-http-service) from
+the prompt to HTTP services through a UDP proxy. The system doesn't have TCP yet.
 
 ## running a release
 
@@ -253,6 +253,24 @@ errors, they appear above the prompt. To open the selected file in the editor, c
 
 You can scroll the list with the mouse wheel or the arrow keys, and resize the window to see more of it. The list doesn't update by itself. To see new files, click Refresh.
 
+### sending requests to an HTTP service
+
+In QEMU, you can send a request from the prompt to an HTTP service, such as a language model (LLM), and the proxy streams the reply back. A small program
+on your Linux computer, [the proxy](proxy/README.md), passes the request on to the service.
+
+1. Build the proxy with `proxy/build.sh`, and start it with `out/proxy/ghul-os-proxy`.
+2. Add `network` to `SERVICES` when you build the kernel.
+3. Set `NETWORK=user` for `run.sh`.
+
+The proxy has a service for trying it out, `echo`, which slowly sends back what you send:
+
+```ghul
+Proxies.ask("echo", "the proxy sends this back in parts")
+```
+
+To use other services, write [a settings file](proxy/README.md#settings) for the proxy. The prompt and the text editor can use the proxy. A program that you start
+with `run` or `start` can't.
+
 ### Rosetta Code programs
 
 You can put about 1,700 of [ghūl's Rosetta Code solutions](https://github.com/ghul-lang/ghul-rosetta-code) on the disk. Run these commands
@@ -338,7 +356,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh                      # build and boot the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
-files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, src/ and services/console/ have one too
+files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, requests/, proxy/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
 ```
@@ -357,7 +375,7 @@ it. Set `KVM=1` to make any of them faster.
 | `machine/x86-64/` | what depends on the processor: booting, page tables, interrupts, and `sin`, `pow` and the like |
 | `program/` | what every program is built with: how it starts, allocates memory and makes calls |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
-| `services/` | the display server, the console, terminal windows, the disk, USB and network card drivers, the file system, and `first`, the init process that starts them |
+| `services/` | the display server, the console, terminal windows, the disk, USB and network drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `explorer/` | the file explorer |
 | `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
@@ -366,7 +384,9 @@ it. Set `KVM=1` to make any of them faster.
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |
 | `connection/`, `format/` | calls between processes (IPC), and the serialization format |
 | `files/` | the on-disk format of the file system, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disk images |
-| `network/` | network protocols: ARP, IPv4 and UDP |
+| `network/` | the network stack: ARP, IPv4 and UDP |
+| `requests/` | a request and response protocol over UDP, with retransmission and streamed replies |
+| `proxy/` | [the proxy](proxy/README.md), a Linux program that forwards requests to HTTP services |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |

@@ -1,0 +1,381 @@
+// Tests requests and replies on Linux, over a simulated network that loses, duplicates, reorders and corrupts packets. The clock is
+// simulated too, so an hour takes no time. A failure names its seed, which gives the same run again.
+use default
+use Requests.ANSWERER
+use Requests.ASKER
+use Requests.Packet
+use Requests.Problem
+use Requests.REPLY
+use Requests.REQUEST
+use Requests.Start
+
+let failed mut = 0
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        failed = failed + 1
+        write_line("failed: {what}")
+    fi
+si
+
+/// How bad a network is. The first three are percentages, and `slowest` is in milliseconds.
+struct Faults(lost: int public, repeated: int public, damaged: int public, slowest: int public);
+
+GOOD: Faults => Faults(0, 0, 0, 1)
+BAD: Faults => Faults(20, 10, 5, 30)
+AWFUL: Faults => Faults(25, 30, 5, 400)
+
+/// What the simulated proxy does with a request: it sends back the body, in pieces, one after another.
+///
+/// - piece: how many bytes each has
+/// - pause: how many milliseconds to wait between them
+struct Service(piece: int public, pause: int public);
+
+/// A reply that is being made.
+class WORK(reply: REPLY, body: LIST[ubyte], due: word) is
+    due: word public
+    at: int public
+si
+
+/// Two computers and the network between them.
+class WORLD(seed: int, faults: Faults, service: Service) is
+    time: word
+    faults: Faults public
+    asker: ASKER
+    answerer: ANSWERER
+
+    /// How many times each body arrived at a service, over all runs of the proxy.
+    handled: MAP[string, int]
+
+    /// Whether the proxy is running.
+    is_up: bool public
+
+    /// The replies that are being made.
+    works: LIST[WORK]
+    questions: int
+    _random: Ghul.Random
+    _packets: LIST[(due: word, to_proxy: bool, bytes: LIST[ubyte])]
+    _runs: word
+    _next_tick: word
+
+    init(..) is
+        time = 1_000w
+        _random = Ghul.Random(seed)
+        _packets = LIST[(due: word, to_proxy: bool, bytes: LIST[ubyte])]()
+        handled = MAP[string, int]()
+        works = LIST[WORK]()
+        asker = ASKER(77w, bytes => _send(true, bytes), () => time)
+        restart()
+    si
+
+    restart() is
+        is_up = true
+        _runs = _runs + 1w
+        works.clear()
+        answerer = ANSWERER(_runs, (name, body, reply) => _handle(name, body, reply), () => time)
+    si
+
+    _handle(name: string, body: LIST[ubyte], reply: REPLY) is
+        let text = "{body.count}:{if body.count > 0 then int(body[0]) else 0 fi}"
+
+        handled[text] = if handled.contains_key(text) then handled[text] + 1 else 1 fi
+
+        if name =~ "echo" then
+            reply.start(Start(200, 7))
+            works.add(WORK(reply, body, time))
+        else
+            reply.fail(Problem.NO_SERVICE, "there isn't a service called {name}")
+        fi
+    si
+
+    _send(to_proxy: bool, bytes: LIST[ubyte]) is
+        if to_proxy then questions = questions + 1 fi
+
+        for i in 0..if _random.next(100) < faults.repeated then 2 else 1 fi do
+            if _random.next(100) >= faults.lost then
+                let copy = LIST[ubyte](bytes)
+
+                // UDP's checksum finds nearly all damage. What could still arrive is a packet from something else.
+                if _random.next(100) < faults.damaged then
+                    for at in 1..18 do copy[at] = ubyte(_random.next(256)) od
+                fi
+
+                _packets.add((due = time + word(1 + _random.next(faults.slowest)), to_proxy = to_proxy, bytes = copy))
+            fi
+        od
+    si
+
+    /// Lets one millisecond pass.
+    step() is
+        time = time + 1w
+
+        let arrived = _packets |> filter(p => p.due <= time) |> LIST()
+
+        if arrived.count > 0 then
+            let left = _packets |> filter(p => p.due > time) |> LIST()
+
+            _packets.clear()
+            _packets.add_range(left)
+
+            for packet in arrived do
+                if !packet.to_proxy then
+                    asker.arrived(packet.bytes)
+                elif is_up then
+                    answerer.arrived(packet.bytes, bytes => _send(false, bytes))
+                fi
+            od
+        fi
+
+        for work in works |> filter(w => w.due <= time) |> LIST() do
+            if work.reply.is_stopped then
+                works.remove(work)
+            elif work.reply.has_room then
+                let count = if work.body.count - work.at < service.piece then work.body.count - work.at else service.piece fi
+
+                work.reply.add(Requests.slice(work.body, work.at, count))
+                work.at = work.at + count
+                work.due = time + word(service.pause)
+
+                if work.at == work.body.count then
+                    work.reply.end()
+                    works.remove(work)
+                fi
+            fi
+        od
+
+        if let next = asker.next_tick then
+            if next <= time then asker.tick() fi
+        fi
+
+        if time >= _next_tick then
+            answerer.tick()
+            _next_tick = time + 1_000w
+        fi
+    si
+
+    /// Lets time pass until a request has ended, but at most `limit` milliseconds. Returns what was read.
+    finish(request: REQUEST, limit: int) -> LIST[ubyte] is
+        let result = LIST[ubyte]()
+
+        for i in 0..limit do
+            step()
+
+            while let part = request.take() do result.add_range(part) od
+
+            if request.has_ended then break fi
+        od
+
+        result
+    si
+
+    /// Lets time pass until nothing is left at either end, but at most `limit` milliseconds.
+    settle(limit: int) is
+        for i in 0..limit do
+            if asker.count == 0 /\ answerer.count == 0 then break fi
+            step()
+        od
+    si
+si
+
+/// Returns bytes that differ from place to place. The first one is `first`.
+body_of(count: int, first: int) -> LIST[ubyte] => 0..count |> map(i => ubyte((first + i + i / 251) & 0xFF)) |> LIST()
+
+ignore() is si
+
+is_failed(request: REQUEST, problem: Problem) -> bool => request.problem == problem
+
+test_sizes(faults: Faults, name: string, sizes: int[], seeds: int) is
+    for seed in 1::seeds do
+        for (i, size) in sizes |> index() do
+            let world = WORLD(seed, faults, Service(3_000, 0))
+            let sent = body_of(size, i)
+            let request = world.asker.start("echo", LIST[ubyte](sent), ignore)
+            let received = world.finish(request, 3_000_000)
+            let what = "{name}, {size} bytes, seed {seed}"
+
+            check("{what}: ended", request.has_ended)
+            check("{what}: no problem, but {request.why}", request.problem == Problem.NONE)
+            check("{what}: status", request.start? /\ request.start!.status == 200 /\ request.start!.retry_after == 7)
+            check("{what}: the same bytes, but {received.count} at {world.time}", received =~ sent)
+            check("{what}: once", world.handled |> all(h => h.value == 1) /\ world.handled.count == 1)
+            world.settle(40_000)
+            check("{what}: nothing left", world.asker.count == 0 /\ world.answerer.count == 0)
+        od
+    od
+si
+
+test_several_at_once() is
+    for seed in 1::20 do
+        let world = WORLD(seed, BAD, Service(500, 20))
+        let sent = [body_of(5_000 * i + 1, i) for i in 1::8]
+        let requests = [world.asker.start("echo", LIST[ubyte](s), ignore) for s in sent]
+        let received = [LIST[ubyte]() for _ in sent]
+
+        for i in 0..200_000 do
+            world.step()
+
+            for (n, request) in requests |> index() do
+                while let part = request.take() do received[n].add_range(part) od
+            od
+
+            if world.asker.count == 0 then break fi
+        od
+
+        check("several at once, seed {seed}: {received |> map(r => "{r.count}") |> join(" ")}", received |> index() |> all(r => r.value =~ sent[r.index]))
+        check("several at once, once each, seed {seed}", world.handled.count == 8 /\ world.handled |> all(h => h.value == 1))
+    od
+si
+
+test_slow_service() is
+    let world = WORLD(1, GOOD, Service(10, 180_000))
+    let sent = body_of(30, 1)
+    let request = world.asker.start("echo", LIST[ubyte](sent), ignore)
+    let received = world.finish(request, 1_000_000)
+
+    check("a service that is silent for minutes", received =~ sent /\ request.problem == Problem.NONE)
+    check("it is asked about once a second, not {world.questions} times", world.questions < 450)
+si
+
+// Stops the proxy at each moment, and starts it again after a while.
+test_restart(gap: int) is
+    for moment in 1..120 do
+        let world = WORLD(moment, Faults(5, 5, 0, 3), Service(400, 5))
+        let sent = body_of(4_000, 3)
+        let request = world.asker.start("echo", LIST[ubyte](sent), ignore)
+        let received = LIST[ubyte]()
+
+        for i in 0..moment do
+            world.step()
+            while let part = request.take() do received.add_range(part) od
+        od
+
+        world.is_up = false
+        for i in 0..gap do world.step() od
+        world.restart()
+        received.add_range(world.finish(request, 60_000))
+
+        let what = "a restart after {moment} ms, for {gap}"
+
+        check("{what}: ended", request.has_ended)
+        check("{what}: at most once", world.handled |> all(h => h.value == 1))
+
+        if request.problem != Problem.NONE then
+            check("{what}: {request.why}", is_failed(request, if gap < 9_000 then Problem.RESTARTED else Problem.SILENT fi))
+        else
+            check("{what}: the same bytes, but {received.count} at {world.time}, {request.why}, ended {request.has_ended}, handled {world.handled |> map(h => "{h.key}x{h.value}") |> join(" ")}", received =~ sent)
+        fi
+
+        world.settle(60_000)
+        check("{what}: nothing left", world.asker.count == 0 /\ world.answerer.count == 0)
+    od
+si
+
+test_cancel() is
+    for moment in 0..150 do
+        let world = WORLD(moment, Faults(20, 10, 0, 5), Service(400, 5))
+        let request = world.asker.start("echo", body_of(4_000, 3), ignore)
+
+        for i in 0..moment do world.step() od
+
+        let had_ended = request.has_ended
+
+        request.cancel()
+        check("cancelled after {moment} ms", had_ended \/ is_failed(request, Problem.CANCELLED))
+        check("cancelled after {moment} ms: nothing to read", had_ended \/ !request.take()?)
+        world.settle(45_000)
+
+        // The service notices the next time that it has something to add.
+        for i in 0..10 do world.step() od
+        check("cancelled after {moment} ms: nothing left", world.asker.count == 0 /\ world.answerer.count == 0 /\ world.works.count == 0)
+    od
+si
+
+test_no_proxy() is
+    let world = WORLD(1, GOOD, Service(400, 5))
+
+    world.is_up = false
+
+    let request = world.asker.start("echo", body_of(10, 1), ignore)
+
+    world.finish(request, 20_000)
+    check("no proxy", is_failed(request, Problem.SILENT))
+    check("no proxy: after 10 seconds, not {world.time}", world.time > 10_900w /\ world.time < 12_500w)
+si
+
+// A program that doesn't read stops the service, and loses nothing.
+test_slow_reader() is
+    let world = WORLD(1, BAD, Service(10_000, 0))
+    let sent = body_of(3_000_000, 9)
+    let request = world.asker.start("echo", LIST[ubyte](sent), ignore)
+
+    // Let the program's side fill up too.
+    while world.works.count == 0 do world.step() od
+    for i in 0..60_000 do world.step() od
+
+    let at = world.works[0].at
+
+    for i in 0..300_000 do world.step() od
+    check("a program that doesn't read stops the service", world.works.count == 1 /\ world.works[0].at == at /\ at < sent.count)
+    check("a program that doesn't read: no problem", request.problem == Problem.NONE)
+
+    let received = world.finish(request, 3_000_000)
+
+    check("a program that reads late gets it all", received =~ sent /\ request.problem == Problem.NONE)
+si
+
+test_refusals() is
+    let world = WORLD(1, BAD, Service(400, 5))
+    let unknown = world.asker.start("other", body_of(10, 1), ignore)
+
+    world.finish(unknown, 60_000)
+    check("a service that isn't there: {unknown.why}", unknown.why =~ "there isn't a service called other")
+
+    let long = WORLD(1, GOOD, Service(400, 5))
+    let request = long.asker.start("echo", body_of(Requests.MOST_REQUEST + 1, 1), ignore)
+
+    long.finish(request, 60_000)
+    check("a request that is too long: {request.why}", request.why =~ "a request can have 4 MB" /\ long.handled.count == 0)
+si
+
+// Random packets mustn't stop either side, and mustn't start a request.
+test_nonsense() is
+    let random = Ghul.Random(5)
+    let world = WORLD(5, GOOD, Service(400, 5))
+
+    for i in 0..100_000 do
+        let bytes = [ubyte(random.next(256)) for _ in 0..random.next(60)] |> LIST()
+
+        if bytes.count > 1 /\ random.next(2) == 0 then
+            bytes[0] = ubyte([1, 2, 3, 4, 65, 66, 67, 68, 69, 70, 71][random.next(11)])
+            bytes[1] = ubyte(random.next(3))
+        fi
+
+        world.answerer.arrived(bytes, _ is si)
+        world.asker.arrived(bytes)
+    od
+
+    check("nonsense doesn't start a request", world.handled.count == 0 /\ world.answerer.count == 0)
+si
+
+let packet = Packet(Requests.Kind.REPLY, Requests.Then.ENDS, 0x0123_4567_89AB_CDEFw, 5w, 6u, 0xFFFF_FFFEu, body_of(3, 1))
+
+check("a packet is read as it was written", Packet.read(packet.to_bytes()) =~ packet)
+test_sizes(GOOD, "good", [0, 1, 1_393, 1_394, 1_395, 1_396, 2_800, 100_000, 4_000_000], 1)
+test_sizes(BAD, "bad", [0, 1, 1_395, 50_000], 40)
+test_sizes(BAD, "bad", [1_000_000], 1)
+test_sizes(AWFUL, "awful", [0, 1_395, 6_000], 40)
+test_several_at_once()
+test_slow_service()
+test_restart(50)
+test_restart(12_000)
+test_cancel()
+test_no_proxy()
+test_slow_reader()
+test_refusals()
+test_nonsense()
+
+if failed > 0 then
+    throw Ghul.Exception("{failed} checks failed")
+fi
+
+write_line("all tests passed")

@@ -1,0 +1,81 @@
+// Sends requests to the proxy, which runs on this computer, and checks the replies.
+use default
+use Concurrency.Future
+use Ghul.Result
+use Requests.Problem
+
+body_of(count: int, seed: int) -> LIST[ubyte] is
+    let random = Ghul.Random(seed)
+
+    [ubyte(random.next(256)) for i in 0..count] |> LIST()
+si
+
+/// Reads a whole reply. Returns it and the number of parts.
+read(reply: Proxies.REPLY) -> Future[(bytes: LIST[ubyte], parts: int)] is
+    let bytes = LIST[ubyte]()
+    let parts mut = 0
+
+    while let part = (await reply.next())! do
+        bytes.add_range(part)
+        parts = parts + 1
+    od
+
+    return (bytes, parts)
+si
+
+send(proxy: Proxies.REMOTE, count: int, seed: int) -> Future[bool] is
+    let sent = body_of(count, seed)
+    let reply = (await proxy.send("echo", sent))!
+    let (bytes, parts) = await read(reply)
+
+    return reply.status == 200 /\ bytes =~ sent
+si
+
+entry() -> Future is
+    let proxy = (await Proxies.connect())!
+    let reply = (await proxy.send("echo", "a text that comes back in parts"))!
+    let (bytes, parts) = await read(reply)
+
+    write_line("{Text.Encoding.utf8.get_string(bytes |> ARRAY())}: {if parts > 1 then "in parts" else "at once" fi}, status {reply.status}")
+
+    for count in [0, 1, 1_400, 100_000, 1_000_000] do
+        write_line("{count} bytes: {if await send(proxy, count, count) then "right" else "wrong" fi}")
+    od
+
+    let several = [send(proxy, 5_000 * i, i) for i in 1::4]
+    let right mut = 0
+
+    for result in several do
+        if await result then right = right + 1 fi
+    od
+
+    write_line("4 at once: {right} right")
+
+    if let failed: Result.ERROR[Proxies.REPLY, Proxies.Failure] = await proxy.send("other", "hello") then
+        write_line("other: {failed.error.why}, {failed.error.problem == Problem.NO_SERVICE}")
+    fi
+
+    let long = (await proxy.send("echo", body_of(100_000, 1)))!
+
+    let first = (await long.next())!
+    long.cancel()
+
+    do
+        let part = await long.next()
+
+        if let failed: Result.ERROR[LIST[ubyte]?, Proxies.Failure] = part then
+            write_line("cancelled: {failed.error.why}")
+            break
+        fi
+
+        let bytes = part!
+
+        if !bytes? then
+            write_line("cancelled: but it ended")
+            break
+        fi
+    od
+
+    write_line("after that: {if await send(proxy, 3_000, 9) then "right" else "wrong" fi}")
+    proxy.close()
+si

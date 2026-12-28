@@ -1,7 +1,7 @@
 // The shell. It reads one line or cell at a time from the console, and runs it.
 //
 // The system starts the first shell. `shell()` starts another one in a window. That one has the services "first-shell" and
-// "analyser" too, and these arguments:
+// "analyser" too, "proxy" if the first shell has it, and these arguments:
 // - the directory for its files, from `system`, with a / at the end
 // - its current directory
 // - the directories of its search path
@@ -56,7 +56,7 @@ class PARTS(
 /// Makes the parts of the first shell, which starts everything itself.
 first_shell(
     files: FileSystems.Directory, console: Messages.SERVICE, others: (name: string, service: Messages.SERVICE)[], display: Messages.SERVICE?,
-    search_path: Shell.SEARCH_PATH, beside: Shell.BESIDE_OUTPUT
+    for_proxy: (name: string, service: Messages.SERVICE)[], search_path: Shell.SEARCH_PATH, beside: Shell.BESIDE_OUTPUT
 ) -> Future[PARTS] is
     let starter = Shell.OWN_STARTER(files)
     let compiler = Shell.COMPILER(starter, Shell.CELL_BUILDS.SYSTEM)
@@ -73,7 +73,8 @@ first_shell(
     let builds = Shell.CELL_BUILDS(files, compiler, "starting/")
 
     await builds.make_directories()
-    tools.for_editors = [(name = "analyser", service = answers.service)]
+    tools.for_editors = [(name = "analyser", service = answers.service)] ++ for_proxy |> ARRAY()
+    tools.for_lines = for_proxy
 
     let started = Shell.STARTED_PROGRAMS(files, "system/started", beside)
     let terminals = Shell.TERMINALS(files, display, await largest_picture(display))
@@ -110,6 +111,9 @@ entry(args: string[]) -> Future is
     // This is null if the machine doesn't have a screen.
     let display = if Program.handle("display") != 0w then Program.service("display") else null fi
     let others = if display? then [(name = "display", service = display)] else [] fi
+
+    // This is empty if the system doesn't have a network card that it can use.
+    let for_proxy = if Program.handle("proxy") != 0w then [(name = "proxy", service = Program.service("proxy"))] else [] fi
     let beside = Shell.BESIDE_OUTPUT()
     let search_path = Shell.SEARCH_PATH(files)
     let is_first = Program.handle("first-shell") == 0w
@@ -119,11 +123,12 @@ entry(args: string[]) -> Future is
         search_path.directories = args |> skip(2) |> LIST()
     fi
 
-    let parts = if is_first then await first_shell(files, console, others, display, search_path, beside) else await other_shell(args[0], search_path) fi
+    let parts = if is_first then await first_shell(files, console, others, display, for_proxy, search_path, beside) else await other_shell(args[0], search_path) fi
     let tools = Shell.TOOLS(parts.starter, files, console, others)
     let builds = Shell.CELL_BUILDS(files, parts.compiler, parts.own)
 
     tools.for_editors = parts.for_editors
+    tools.for_lines = for_proxy
 
     if !is_first then
         await builds.make_directories()

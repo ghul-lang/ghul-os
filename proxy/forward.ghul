@@ -1,0 +1,77 @@
+use default
+use Concurrency.Future
+use Ghul.Result
+use Net.Http
+use Requests.Problem
+
+/// Passes a request on to a service, and its reply back as it arrives. Returns the status, or 0 if there wasn't a reply.
+forward(service: SERVICE, body: LIST[ubyte], reply: Requests.REPLY) -> Future[int] is
+    let request = Request(service.url)
+
+    request.method = "POST"
+    request.body = body |> ARRAY()
+    request.timeout_ms = service.silence * 1000
+    request.connect_timeout_ms = 10_000
+    request.follow_redirects = false
+    request.headers.set("Content-Type", "application/json")
+
+    for header in service.headers do
+        request.headers.set(header.name, header.value)
+    od
+
+    let opened = await open(request)
+
+    if let failed: Result.ERROR[IncomingResponse, IO.Error] = opened then
+        reply.fail(Problem.UNREACHABLE, "the proxy can't use {service.name}: {failed.error}")
+        return 0
+    fi
+
+    let response = opened!
+    let room = Concurrency.Channel[int]()
+
+    reply.on_change = () is
+        // This also ends a read that is waiting.
+        if reply.is_stopped then response.dispose() fi
+
+        room.send(0)
+    si
+
+    try
+        reply.start(Requests.Start(response.status, _retry_after(response)))
+
+        while !reply.is_stopped do
+            if !reply.has_room then
+                await room.receive()
+                continue
+            fi
+
+            let part = await response.read()
+
+            if let failed: Result.ERROR[ubyte[]?, IO.Error] = part then
+                reply.fail(Problem.FAILED, "{service.name} stopped before the end of its reply: {failed.error}")
+                break
+            fi
+
+            let bytes = part!
+
+            if !bytes? then
+                reply.end()
+                break
+            fi
+
+            reply.add(bytes |> LIST())
+        od
+    finally
+        response.dispose()
+    yrt
+
+    return response.status
+si
+
+// Returns the seconds in the header Retry-After, or -1. It can also have a date, which this doesn't read.
+_retry_after(response: IncomingResponse) -> int is
+    let text = response.headers["Retry-After"]
+    let seconds = if text? then (if text.length > 0 /\ text.length < 9 /\ text |> all(c => c >= '0' /\ c <= '9') then int.parse(text) else null fi) else null fi
+
+    seconds ?? -1
+si

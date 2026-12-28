@@ -1,0 +1,223 @@
+// The operations of the proxy service, and how a process sends requests with them. The service uses this file too. The proxy is
+// a program on another computer, which passes each request on to a service on the internet or in the local network.
+namespace Proxies is
+    use default
+    use Concurrency.Future
+    use Ghul.Result
+    use Requests.Problem
+
+    /// How many requests a connection can have at once.
+    MOST_REQUESTS: int => 4
+
+    /// The most bytes in one message to the service.
+    MOST_PIECE: int => 0x8000
+
+    /// Why a request failed. `problem` is for a program to test, and `why` is for the user to read.
+    struct Failure(problem: Problem public, why: string public): Ghul.Error is
+        message: string => why
+        to_string() -> string => why
+    si
+
+    /// Some bytes of a request. `is_last` is true if there aren't any more.
+    @reflected()
+    struct Piece(request: int public, bytes: LIST[ubyte] public, is_last: bool public);
+
+    /// What there is to read of a reply.
+    ///
+    /// - status, retry_after: the status, and how many seconds to wait before another request. `status` is 0 if the reply hasn't
+    ///   started
+    /// - bytes: the next bytes. This can be empty before the end
+    /// - is_end: whether the reply has ended
+    /// - problem, why: why there aren't any
+    @reflected()
+    struct Part(status: int public, retry_after: int? public, bytes: LIST[ubyte] public, is_end: bool public, problem: Problem public, why: string public);
+
+    /// A connection to the proxy service. All of its requests are cancelled when it is closed.
+    class REMOTE(connection: Connections.CONNECTION) is
+        /// Sends a request, and waits until the reply starts.
+        ///
+        /// - service: the name that the proxy knows the service by
+        /// - body: the request, of up to 4 MB
+        send(service: string, body: LIST[ubyte]) -> Future[Result[REPLY, Failure]] is
+            let started = await connection.call[string, int]("start", service)
+
+            if let failed: Result.ERROR[int, Connections.Error] = started then
+                return Result.ERROR(_failure(failed.error))
+            fi
+
+            let reply = REPLY(connection, started!)
+            let from mut = 0
+
+            do
+                let count = if body.count - from < MOST_PIECE then body.count - from else MOST_PIECE fi
+                let is_last = from + count == body.count
+                let added = await connection.call[Piece, int]("add", Piece(reply.request, body |> skip(from) |> take(count) |> LIST(), is_last))
+
+                if let failed: Result.ERROR[int, Connections.Error] = added then
+                    return Result.ERROR(_failure(failed.error))
+                fi
+
+                from = from + count
+
+                if is_last then break fi
+            od
+
+            return case await reply.begin()
+            when failed: Result.ERROR[int, Failure] then Result.ERROR[REPLY, Failure](failed.error)
+            when ok: Result.OK[int, Failure] then Result.OK[REPLY, Failure](reply)
+            esac
+        si
+
+        /// Does the same with text.
+        send(service: string, text: string) -> Future[Result[REPLY, Failure]] => send(service, Text.Encoding.utf8.get_bytes(text) |> LIST())
+
+        close() is connection.close() si
+    si
+
+    /// The error for a call that failed.
+    _failure(error: Connections.Error) -> Failure => Failure(Problem.FAILED, Connections.why(error))
+
+    /// A reply that has started.
+    class REPLY(connection: Connections.CONNECTION, request: int) is
+        /// The status from the service, such as 200. A reply with another status can still have a body that says more.
+        status: int
+
+        /// How many seconds the service asks you to wait before another request, or null.
+        retry_after: int?
+
+        // The first bytes, if they came with the status.
+        _first: LIST[ubyte]?
+        _has_ended: bool
+        _is_cancelled: bool
+
+        // Waits for the first part.
+        begin() -> Future[Result[int, Failure]] is
+            let part = await _next()
+
+            if let failed: Result.ERROR[Part, Failure] = part then
+                return Result.ERROR(failed.error)
+            fi
+
+            status = part!.status
+            retry_after = part!.retry_after
+            _first = part!.bytes
+            _has_ended = part!.is_end
+
+            return Result.OK(status)
+        si
+
+        _next() -> Future[Result[Part, Failure]] is
+            return case await connection.call[int, Part]("next", request)
+            when failed: Result.ERROR[Part, Connections.Error] then Result.ERROR[Part, Failure](_failure(failed.error))
+            when ok: Result.OK[Part, Connections.Error] then
+                if ok.value.problem != Problem.NONE then Result.ERROR[Part, Failure](Failure(ok.value.problem, ok.value.why)) else Result.OK[Part, Failure](ok.value) fi
+            esac
+        si
+
+        /// Returns the next bytes as soon as there are some, or null at the end.
+        next() -> Future[Result[LIST[ubyte]?, Failure]] is
+            if _is_cancelled then
+                return Result.ERROR(Failure(Problem.CANCELLED, "the request was cancelled"))
+            fi
+
+            if let first = _first then
+                _first = null
+
+                if first.count > 0 then
+                    return Result.OK[LIST[ubyte]?, Failure](first)
+                fi
+            fi
+
+            if _has_ended then
+                return Result.OK[LIST[ubyte]?, Failure](null)
+            fi
+
+            return case await _next()
+            when failed: Result.ERROR[Part, Failure] then Result.ERROR[LIST[ubyte]?, Failure](failed.error)
+            when ok: Result.OK[Part, Failure] then
+                _has_ended = ok.value.is_end
+                Result.OK[LIST[ubyte]?, Failure](if ok.value.is_end then null else ok.value.bytes fi)
+            esac
+        si
+
+        /// Stops the request. `next` then returns an ERROR, also to a call that is waiting.
+        cancel() is
+            if !_is_cancelled then
+                _is_cancelled = true
+                Concurrency.detach(connection.call[int, int]("cancel", request))
+            fi
+        si
+    si
+
+    /// Connects to the proxy service.
+    ///
+    /// - service: the service that the process was given as "proxy". The ERROR has NO_NETWORK if it wasn't given one
+    connect(service: Messages.SERVICE) -> Future[Result[REMOTE, Failure]] is
+        if service.handle.value == 0w then
+            return Result.ERROR(Failure(Problem.NO_NETWORK, "the computer doesn't have a network card that the system can use, or this program can't use the network"))
+        fi
+
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[string, int]("start")
+        operations.operation[Piece, int]("add")
+        operations.operation[int, Part]("next")
+        operations.operation[int, int]("cancel")
+
+        return case await Connections.connect(service, operations)
+        when failed: Result.ERROR[Connections.CONNECTION, Connections.Error] then Result.ERROR[REMOTE, Failure](_failure(failed.error))
+        when ok: Result.OK[Connections.CONNECTION, Connections.Error] then Result.OK[REMOTE, Failure](REMOTE(ok.value))
+        esac
+    si
+
+    /// Connects to the service that the process was given as "proxy".
+    connect() -> Future[Result[REMOTE, Failure]] => connect(Program.service("proxy"))
+
+    /// Returns how many of the bytes are whole characters. A character can be in two parts of a reply.
+    whole_characters(bytes: LIST[ubyte]) -> int is
+        // The first byte of a character says how many bytes it has.
+        for back in 1::3 do
+            if back > bytes.count then break fi
+
+            let value = bytes[bytes.count - back]
+
+            if value >= 0xC0ub then
+                let length = if value >= 0xF0ub then 4 elif value >= 0xE0ub then 3 else 2 fi
+
+                return if length > back then bytes.count - back else bytes.count fi
+            elif value < 0x80ub then
+                break
+            fi
+        od
+
+        bytes.count
+    si
+
+    /// Sends text to a service, and writes the reply as it arrives.
+    ask(service: string, text: string) is
+        let proxy = connect().result!
+
+        try
+            let reply = proxy.send(service, text).result!
+            let left = LIST[ubyte]()
+
+            if reply.status != 200 then
+                IO.Std.write_line("status {reply.status}")
+            fi
+
+            while let part = reply.next().result! do
+                left.add_range(part)
+
+                let count = whole_characters(left)
+
+                IO.Std.write(Text.Encoding.utf8.get_string(left |> take(count) |> ARRAY()))
+                IO.Std.out.flush()
+                left.remove_range(0, count)
+            od
+
+            IO.Std.write_line("")
+        finally
+            proxy.close()
+        yrt
+    si
+si

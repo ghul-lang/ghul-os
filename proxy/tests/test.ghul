@@ -1,0 +1,301 @@
+// Tests the proxy: a simulated service, the proxy, and the client are all in this program.
+use default
+use Concurrency.Future
+use Ghul.Result
+use Net
+use Requests.Kind
+use Requests.Problem
+use Requests.REQUEST
+
+KEY: string => "a-secret-key"
+LOOPBACK: uint => 0x7F00_0001u
+
+class FAILURES is
+    count: int public static
+si
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        write_line("failed: {what}")
+        FAILURES.count = FAILURES.count + 1
+    fi
+si
+
+/// A simulated service, which accepts one connection.
+class PRETEND(_listener: Tcp.Listener) is
+    _connection: Tcp.Connection?
+
+    /// The lines before the body of the request, and the body.
+    head: LIST[string]
+    body: string
+
+    port: int => _listener.endpoint.port
+
+    init(..) is
+        head = LIST[string]()
+        body = ""
+    si
+
+    /// Waits for a request.
+    accept() -> Future is
+        let connection = (await _listener.accept())!
+
+        _connection = connection
+
+        while let line = (await connection.receive_line())! do
+            if line.trim() =~ "" then break fi
+
+            head.add(line.trim())
+        od
+
+        let length = head |> find_map(l => if l.to_lower().starts_with("content-length:") then l.substring(15).trim() else null fi) ?? "0"
+
+        if int.parse(length) > 0 then
+            body = (await connection.receive_line())! ?? ""
+        fi
+    si
+
+    send(text: string) -> Future is (await _connection!.send(text.replace("\n", "\r\n")))! si
+
+    /// Returns once the proxy has closed the connection.
+    wait_for_close() -> Future is let _ = await _connection!.receive_line() si
+
+    close() is
+        _connection?.close()
+        _listener.close()
+    si
+si
+
+pretend() -> Future[PRETEND] => PRETEND((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!)
+
+/// The client, as on ghūl OS.
+class CLIENT(place: PLACE) is
+    _asker: Requests.ASKER
+    _changed: Concurrency.Channel[int]
+
+    init(..) is
+        let socket = SOCKET(PLACE(LOOPBACK, 0))
+        let watch = Time.Stopwatch.start_new()
+
+        _changed = Concurrency.Channel[int]()
+        _asker = Requests.ASKER(Requests.random_word(), bytes => socket.send(place, bytes), () => word(watch.elapsed_milliseconds))
+        Concurrency.detach(_receive(receive_all(socket)))
+        Concurrency.detach(_tick())
+    si
+
+    _receive(arrived: Concurrency.Channel[(from: PLACE, bytes: LIST[ubyte]?)]) -> Future is
+        do
+            if let bytes = (await arrived.receive()).bytes then _asker.arrived(bytes) fi
+        od
+    si
+
+    _tick() -> Future is
+        do
+            await Concurrency.sleep(20)
+            _asker.tick()
+        od
+    si
+
+    // The body ends with a line break, for `PRETEND` to find its end.
+    start(service: string, body: string) -> REQUEST =>
+        _asker.start(service, Requests.text_to_bytes("{body}\n"), () is _changed.send(0) si)
+
+    /// Returns the next text of the reply, or null at the end.
+    next(request: REQUEST) -> Future[string?] is
+        do
+            if let part = request.take() then return Requests.bytes_to_text(part) fi
+            if request.has_ended then return null fi
+
+            await _changed.receive()
+        od
+    si
+
+    /// Returns the rest of the reply.
+    rest(request: REQUEST) -> Future[string] is
+        let result = Text.StringBuilder()
+
+        while let part = await next(request) do
+            result.append(part)
+        od
+
+        return result.to_string()
+    si
+si
+
+/// Starts the proxy with these settings, and returns something to ask it with.
+start_proxy(lines: string[]) -> CLIENT is
+    let settings = SETTINGS.parse(["listen 127.0.0.1:0"] ++ lines, (_: string) => KEY)
+    let socket = SOCKET(settings.place)
+
+    Concurrency.detach(run(settings, socket))
+
+    CLIENT(PLACE(LOOPBACK, socket.port))
+si
+
+a_reply_arrives_in_parts() -> Future is
+    let service = await pretend()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/v1/messages", "  header version: 2023-06-01", "  secret x-key: somewhere"])
+    let request = client.start("model", "the-body-of-the-request")
+
+    await service.accept()
+    check("the request: {service.head[0]}", service.head[0] =~ "POST /v1/messages HTTP/1.1")
+    check("the headers", ["version: 2023-06-01", "x-key: {KEY}", "content-type: application/json"] |> all(h => service.head |> any(l => l.to_lower() =~ h)))
+    check("the body: {service.body}", service.body =~ "the-body-of-the-request")
+
+    await service.send("HTTP/1.1 200 OK\nConnection: close\n\n")
+    await service.send("the-body-of-the-reply")
+    check("the first part arrives before the next one is sent", (await client.next(request) ?? "") =~ "the-body-of-the-reply")
+    await service.send(", and more")
+    service.close()
+    check("the rest", (await client.rest(request)) =~ ", and more")
+    check("the status, without a problem: {request.why}", request.start!.status == 200 /\ request.start!.retry_after == -1 /\ request.problem == Problem.NONE)
+si
+
+an_error_of_the_service_is_a_reply() -> Future is
+    let service = await pretend()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
+    let request = client.start("model", "x")
+
+    await service.accept()
+    await service.send("HTTP/1.1 429 Too Many Requests\nRetry-After: 7\nContent-Length: 4\n\nslow")
+    check("the body of an error", (await client.rest(request)) =~ "slow")
+    check("the status and the time to wait", request.start!.status == 429 /\ request.start!.retry_after == 7)
+    service.close()
+si
+
+a_redirect_is_not_followed() -> Future is
+    let service = await pretend(), other = await pretend()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/", "secret x-key: somewhere"])
+    let request = client.start("model", "x")
+
+    await service.accept()
+    await service.send("HTTP/1.1 307 Temporary Redirect\nLocation: http://127.0.0.1:{other.port}/\nContent-Length: 0\n\n")
+
+    let text = await client.rest(request)
+
+    check("a redirect: {request.why}", text =~ "" /\ request.start!.status == 307)
+    service.close()
+    other.close()
+si
+
+what_cannot_be_reached() -> Future is
+    let service = await pretend()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
+
+    service.close()
+
+    let request = client.start("model", "x"), other = client.start("http://127.0.0.1/", "x")
+
+    await client.rest(request)
+    check("a service that isn't running: {request.why}", request.problem == Problem.UNREACHABLE)
+    await client.rest(other)
+    check("a service that isn't in the settings: {other.why}", other.problem == Problem.NO_SERVICE)
+si
+
+a_reply_that_stops_early() -> Future is
+    let service = await pretend()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
+    let request = client.start("model", "x")
+
+    await service.accept()
+    await service.send("HTTP/1.1 200 OK\nContent-Length: 100\n\nstart")
+    service.close()
+    check("what arrived", (await client.rest(request)) =~ "start")
+    check("a reply that stops early: {request.why}", request.problem == Problem.FAILED)
+si
+
+a_silent_service() -> Future is
+    let service = await pretend()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/", "silence 1"])
+    let request = client.start("model", "x")
+
+    await service.accept()
+    await service.send("HTTP/1.1 200 OK\nContent-Length: 100\n\nstart")
+    await client.rest(request)
+    check("a silent service: {request.why}", request.problem == Problem.FAILED)
+    service.close()
+si
+
+cancelling_closes_the_connection() -> Future is
+    let service = await pretend()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/"])
+    let request = client.start("model", "x")
+
+    await service.accept()
+    await service.send("HTTP/1.1 200 OK\nContent-Length: 100\n\nstart")
+    await client.next(request)
+
+    let watch = Time.Stopwatch.start_new()
+
+    request.cancel()
+    await service.wait_for_close()
+    check("cancelling took {watch.elapsed_milliseconds} ms", watch.elapsed_milliseconds < 3_000L)
+    service.close()
+si
+
+an_address_that_is_not_allowed() -> Future is
+    let client = start_proxy(["allow 127.0.0.2"])
+    let request = client.start("echo", "x")
+
+    await client.rest(request)
+    check("an address that isn't allowed: {request.why}", request.problem == Problem.SILENT)
+si
+
+/// Returns what the settings' error says.
+refused(lines: string[]) -> string is
+    try
+        SETTINGS.parse(lines, read_secret)
+        return ""
+    catch e: Ghul.Exception
+        return e.message
+    yrt
+si
+
+@extern("c", "chmod")
+c_chmod(path: string, permissions: int) -> int
+
+mistakes_in_the_settings(directory: string) is
+    let secret = "{directory}/secret"
+
+    IO.File.write_all_text(secret, "{KEY}\n")
+    c_chmod(secret, 0x1A4)
+
+    let cases = [
+        (["lisen 127.0.0.1:1"], "line 1 of the settings: lisen isn't a setting"),
+        (["# a comment", "", "allow 1.2.3"], "line 3 of the settings: 1.2.3 isn't an IPv4 address"),
+        (["listen 127.0.0.1"], "line 1 of the settings: 127.0.0.1 isn't an address and a port, such as 127.0.0.1:4680"),
+        (["header a: b"], "line 1 of the settings: this has to come after a service"),
+        (["service a file:///etc/passwd"], "line 1 of the settings: a service needs a name and an http or https address"),
+        (["service a http://b", "service a http://c"], "line 2 of the settings: there are two services called a"),
+        (["service a http://b", "secret x: {secret}"], "line 2 of the settings: other users can read {secret}. Make it private with chmod 600"),
+        (["service a http://b", "secret x: {secret}-not"], "line 2 of the settings: {secret}-not can't be read")
+    ]
+
+    for (lines, expected) in cases do
+        let why = refused(lines)
+
+        check("{why}, not {expected}", why =~ expected)
+    od
+
+    c_chmod(secret, 0x180)
+    check("a private secret", SETTINGS.parse(["service a http://b", "secret x: {secret}"], read_secret).services[0].headers[0].value =~ KEY)
+si
+
+entry(args: string[]) -> Future is
+    mistakes_in_the_settings(args[0])
+
+    let tests = [
+        a_reply_arrives_in_parts(), an_error_of_the_service_is_a_reply(), a_redirect_is_not_followed(), what_cannot_be_reached(),
+        a_reply_that_stops_early(), a_silent_service(), cancelling_closes_the_connection(), an_address_that_is_not_allowed()
+    ]
+
+    for test in tests do
+        await test
+    od
+
+    if FAILURES.count > 0 then
+        throw Ghul.Exception("{FAILURES.count} checks failed")
+    fi
+
+    write_line("all tests passed")
+si

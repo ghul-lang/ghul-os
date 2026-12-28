@@ -1,18 +1,18 @@
-// Drives a virtio network card, which virtual machines have.
+// Drives a virtio-net NIC, which virtual machines have.
 namespace Virtio is
     use default
 
-    /// A virtio network card. Making one starts it, and throws a `Network.CARD_EXCEPTION` if it can't.
+    /// A virtio-net NIC. Making one starts it, and throws a `Network.CARD_EXCEPTION` if it can't.
     ///
     /// - device: the process's handle for the card
     class CARD(device: word): Network.Card is
         /// The kind of device, as `SystemCalls.read_device` returns it.
         KIND: word static => 0x1041_1AF4w
 
-        // The feature that the card has its own hardware address, which is at the start of its settings.
+        // The feature that the card has its own MAC address, which is at the start of its settings.
         HAS_ADDRESS: word static => 0x20w
 
-        // The numbers of the queues, and how many entries each has. Each entry has its own memory for a frame.
+        // The numbers of the virtqueues, and how many descriptors each has. Each descriptor has its own memory for a frame.
         RECEIVE: int static => 0
         SEND: int static => 1
         MOST_RECEIVED: int static => 256
@@ -22,7 +22,7 @@ namespace Virtio is
         // The card has a header of this many bytes before each frame. This doesn't use any of what is in it.
         HEADER: int static => 12
 
-        // Offsets in the shared memory: the two queues, and the memory for the frames.
+        // Offsets in the DMA memory: the two virtqueues, and the memory for the frames.
         SEND_RING: int static => 0x2000
         RECEIVED: int static => 0x4000
         SENT: int static => RECEIVED + MOST_RECEIVED * BUFFER
@@ -33,13 +33,13 @@ namespace Virtio is
         _received: RING
         _sent: RING
 
-        // The address of the shared memory.
+        // The address of the DMA memory.
         _memory: word
 
-        // The entries of the send queue that aren't in use.
+        // The descriptors of the send virtqueue that aren't in use.
         _free: QUEUE[int]
 
-        // Whether each entry of the send queue is with the card.
+        // Whether each descriptor of the send virtqueue is with the card.
         _is_sending: LIST[bool]
 
         _arrived: ((LIST[ubyte]) -> void)?
@@ -83,7 +83,7 @@ namespace Virtio is
             _received.ring()
         si
 
-        // The address of the shared memory, for the card.
+        // The address of the DMA memory, for the card.
         _physical: word
 
         start(arrived: (LIST[ubyte]) -> void) is
@@ -114,7 +114,7 @@ namespace Virtio is
             return true
         si
 
-        // Takes back the entries whose frames were sent.
+        // Takes back the descriptors whose frames were sent.
         _take_back() is
             while let entry = _sent.take() do
                 if entry.index < uint(MOST_SENT) /\ _is_sending[int(entry.index)] then
@@ -124,7 +124,7 @@ namespace Virtio is
             od
         si
 
-        // Passes on the frames that have arrived. This runs when the card interrupts. The frames stay in the queue until there
+        // Passes on the frames that have arrived. This runs when the card interrupts. The frames stay in the virtqueue until there
         // is something to pass them to.
         _receive() is
             if let tell = _arrived then
@@ -134,7 +134,7 @@ namespace Virtio is
                         let length = if entry.length > uint(HEADER) /\ entry.length <= uint(HEADER + Network.MOST_FRAME) then int(entry.length) - HEADER else 0 fi
                         let frame = Network.read_frame(_memory + word(RECEIVED + index * BUFFER + HEADER), length)
 
-                        // The card can use the entry again, now that the frame is copied.
+                        // The card can use the descriptor again, now that the frame is copied.
                         _received.offer(index)
                         _received.ring()
 

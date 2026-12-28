@@ -36,7 +36,7 @@ cp "$built/terminal/program.elf" "$tree/terminal"
 cp "$built/explorer/program.elf" "$tree/explorer"
 mkdir -p "$tree"/{cells,os/shell,os/services}
 cp -r "$root"/{format,connection,library,windows} "$tree/os"
-cp "$root"/services/{files/files,console/terminal,display/areas,display/display,display/keys}.ghul "$tree/os/services"
+cp "$root"/services/{files/files,console/terminal,display/areas,display/display,display/keys,network/proxy}.ghul "$root/requests/problem.ghul" "$tree/os/services"
 
 # Add the libraries for images and windows, so that a line can show an image and a program can open a window. `options`
 # has the compiler's arguments for them.
