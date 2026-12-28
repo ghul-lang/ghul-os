@@ -1,0 +1,43 @@
+// Page flipping with the graphics card that `Intel` can set the size of the screen on. The card changes to the other framebuffer at
+// the next vertical blank, and says in a register which one is the front buffer.
+namespace Machine.X86_64.Intel is
+    // The card's own address of the front buffer.
+    PRIMARY_LIVE_SURFACE_ADDRESS: int => 0x701AC        // DSPSURFLIVE
+
+    /// The card's two framebuffers.
+    ///
+    /// - first: the card's own address of the first framebuffer
+    /// - other: the card's own address of the second framebuffer
+    /// - second: the physical address of the second framebuffer, for the processor to draw at
+    class FRAMEBUFFERS(card: Card, first: word, other: word, second: word public) is
+        /// Which framebuffer is the front buffer: 0 or 1. After `flip_to`, that doesn't change until the next vertical blank.
+        front_buffer: int => if card.get(PRIMARY_LIVE_SURFACE_ADDRESS) & 0xFFFF_F000w == other then 1 else 0 fi
+
+        /// Flips to a framebuffer at the next vertical blank. This is also called after a fault, so it doesn't allocate.
+        ///
+        /// - number: 0 for the first framebuffer, or 1 for the second
+        flip_to(number: int) is card.`set(PRIMARY_SURFACE_ADDRESS, if number == 1 then other else first fi) si
+
+        /// Flips to the second framebuffer, and then back to the first. Returns whether the card did both in time.
+        try_them() -> bool is
+            let result = _is_soon(1)
+
+            _is_soon(0) /\ result
+        si
+
+        // Flips to a framebuffer, and returns whether the card does that within a few frames.
+        _is_soon(number: int) -> bool is
+            flip_to(number)
+
+            for i in 0..1000 do
+                if card.get(PRIMARY_LIVE_SURFACE_ADDRESS) & 0xFFFF_F000w == (if number == 1 then other else first fi) then
+                    return true
+                fi
+
+                card.wait(100)
+            od
+
+            false
+        si
+    si
+si

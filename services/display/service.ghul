@@ -138,7 +138,7 @@ namespace Displays is
         si
     si
 
-    /// One of the pictures that the screen can show, and what draws on it.
+    /// One of the screen's framebuffers, and what draws in it.
     class TARGET(screen: Machine.Screen, font: Fonts.FONT) is
         frames: FRAMES
         pointer: POINTER
@@ -159,20 +159,19 @@ namespace Displays is
         // The minimum time between drawing twice, in milliseconds.
         BETWEEN: word static => 16w
 
-        // How long to wait for the graphics card to show the other picture, in milliseconds. If it takes longer, only one picture is
-        // used from then on.
+        // How long to wait for a page flip, in milliseconds. If it takes longer, only one framebuffer is used from then on.
         FLIP_TIMEOUT: word static => 200w
 
         _views: LIST[SHOWN]
         _windows: WINDOWS
 
-        // The pictures that the screen can show, and the one that is being drawn on.
+        // The framebuffers, and the one that is being drawn in.
         _targets: LIST[TARGET]
         _target: TARGET
-        _turns: TURNS
+        _back_buffer: BACK_BUFFER
 
-        // When the last picture was complete, in milliseconds.
-        _complete_at: word
+        // When the last flip was requested, in milliseconds.
+        _flip_at: word
 
         // The mouse's pointer. It appears when the user moves the mouse or presses a button, and disappears when they
         // press a key.
@@ -195,7 +194,7 @@ namespace Displays is
             _windows = WINDOWS(Size(screen.width, screen.height), area => _changes.add(area))
 
             let font = title_font(scale_for(screen.width))
-            let second = SystemCalls.second_picture(handle)
+            let second = SystemCalls.map_second_framebuffer(handle)
 
             _targets = LIST[TARGET]()
             _targets.add(TARGET(screen, font))
@@ -205,7 +204,7 @@ namespace Displays is
             fi
 
             _target = _targets[0]
-            _turns = TURNS(second != 0w)
+            _back_buffer = BACK_BUFFER(second != 0w)
             _is_on_card = _target.pointer.give_to_card(handle)
             _drawn = Future()
             _changes.add(Area(0, 0, screen.width, screen.height))
@@ -239,19 +238,18 @@ namespace Displays is
             fi
         si
 
-        // Whether the screen doesn't show the picture that is drawn on next. After the last one was drawn, the graphics card shows
-        // that from its next frame on.
-        _can_draw: bool => !_turns.is_double \/ SystemCalls.shown_picture(handle) != word(_turns.next)
+        // Whether the last flip has taken effect, so that the back buffer isn't on the screen any more. That is at the vertical blank.
+        _can_draw: bool => !_back_buffer.is_double_buffered \/ SystemCalls.front_buffer(handle) != word(_back_buffer.number)
 
         _draw_later(milliseconds: int) -> Future is
             await Concurrency.sleep(milliseconds)
 
             while !_can_draw do
-                if SystemCalls.milliseconds() - _complete_at > FLIP_TIMEOUT then
-                    let shown = SystemCalls.shown_picture(handle)
+                if SystemCalls.milliseconds() - _flip_at > FLIP_TIMEOUT then
+                    let front = SystemCalls.front_buffer(handle)
 
-                    SystemCalls.show_picture(handle, shown, 0w)
-                    _turns.use_one(int(shown))
+                    SystemCalls.flip_to(handle, front, 0w)
+                    _back_buffer.use_single_buffer(int(front))
                     _changes.add(Area(0, 0, screen.width, screen.height))
                 else
                     await Concurrency.sleep(1)
@@ -267,9 +265,9 @@ namespace Displays is
 
             _last = SystemCalls.milliseconds()
             _drawn = Future()
-            _target = _targets[_turns.next]
+            _target = _targets[_back_buffer.number]
 
-            let areas = _turns.take(_changes)
+            let areas = _back_buffer.take(_changes)
 
             for area in areas do
                 _windows.visible(area, (window, part) => _draw_part(window, part))
@@ -283,10 +281,10 @@ namespace Displays is
                 fi
             od
 
-            if _turns.is_double then
-                SystemCalls.show_picture(handle, word(_turns.next), word(areas |> map(a => a.width * a.height) |> sum()))
-                _turns.change()
-                _complete_at = SystemCalls.milliseconds()
+            if _back_buffer.is_double_buffered then
+                SystemCalls.flip_to(handle, word(_back_buffer.number), word(areas |> map(a => a.width * a.height) |> sum()))
+                _back_buffer.flip()
+                _flip_at = SystemCalls.milliseconds()
             fi
 
             drawn.state.complete()

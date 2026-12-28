@@ -16,7 +16,7 @@
 #                     port, no original timer, and nothing that lets the kernel end QEMU. The processor doesn't say that
 #                     it is virtual. This needs TYPE or SCREEN, and with TYPE:
 #                       the text to wait for is looked for on the screen, and text to type has to be keys
-#                       it prints the text on the screen each time it takes a picture, and stops after the last line
+#                       it prints the text on the screen each time it takes a screenshot, and stops after the last line
 #                       `log` prints the log that the kernel keeps in memory, and `restart` waits until it restarts
 #   PORT=1            with PC=1 and TYPE, add a serial port, and save what is written to it as out/port
 #   NETWORK=<...>     add a network card. The value says what it is connected to, and is for QEMU's -netdev option, such as
@@ -29,7 +29,7 @@
 #                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. The
 #                     second can be:
 #                       text to type, with \n and other escapes as in printf
-#                       @name, to take a picture of the screen, as out/name.ppm
+#                       @name, to take a screenshot, as out/name.ppm
 #                       !command, to give QEMU's monitor a command, such as !quit to turn the machine off at once
 #                       @ and a space, then keys to press, with their names in QEMU's sendkey command, such as
 #                       `@ a shift-b ctrl-c`. move:30:-5 there moves the mouse to the right and up. button:1 holds its
@@ -62,7 +62,7 @@ if [[ "${SCREEN:-}" == spice ]]; then
     display=(-display none -spice "port=${SPICE_PORT:-5930},addr=127.0.0.1,disable-ticketing=on")
 fi
 
-# Send commands to QEMU itself through a pipe, to press keys and take pictures of the screen.
+# Send commands to QEMU itself through a pipe, to press keys and take screenshots.
 serial=(-serial stdio -monitor none)
 if [[ -n "${TYPE:-}" ]]; then
     rm -f "$out"/monitor.{in,out}; mkfifo "$out"/monitor.{in,out}
@@ -110,13 +110,13 @@ machine() {
         ${NO_SCREEN:+-vga none} "${stopper[@]}" "${screen[@]}" "${disk[@]}" "${serial[@]}"
 }
 
-# take_picture <file>: saves a picture of the screen. The screen can still be changing after the text is on the serial
-# port, so this waits until two pictures in a row are the same.
-take_picture() {
+# take_screenshot <file>: saves a screenshot. The screen can still be changing after the text is on the serial
+# port, so this waits until two in a row are the same.
+take_screenshot() {
     local i
     rm -f "$1.before"
     for ((i = 0; i < 50; i++)); do
-        take_one_picture "$1" || return
+        take_one_screenshot "$1" || return
         cmp -s "$1" "$1.before" && break
         mv "$1" "$1.before"
         sleep 0.3
@@ -135,9 +135,9 @@ read_log() {
     "$here/kept-log.sh" "$out/log.memory"
 }
 
-# take_one_picture <file>: saves one picture. The start of the file has its width and height, and there are three
+# take_one_screenshot <file>: saves one screenshot. The start of the file has its width and height, and there are three
 # bytes for each pixel, so this can tell when the whole file is there.
-take_one_picture() {
+take_one_screenshot() {
     local kind width height most i
     rm -f "$1"
     echo "screendump $1" > "$out/monitor.in"
@@ -147,7 +147,7 @@ take_one_picture() {
         { read -r kind; read -r width height; read -r most; } < "$1"
         [[ "$(stat -c %s "$1")" == $((${#kind} + ${#width} + ${#height} + ${#most} + 4 + width * height * 3)) ]] && return
     done
-    echo "run: no picture of the screen" >&2
+    echo "run: no screenshot" >&2
     return 1
 }
 
@@ -167,7 +167,7 @@ press() {
 
 # wait_for_window <x> <y> <text>: waits until the text is in the terminal's window whose contents start there.
 wait_for_window() {
-    until { take_one_picture "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm" "$1" "$2"; } 2> /dev/null | grep -qF -- "$3"; do
+    until { take_one_screenshot "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm" "$1" "$2"; } 2> /dev/null | grep -qF -- "$3"; do
         [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the window had '$3'" >&2; return 1; }
         sleep 0.3
     done
@@ -192,7 +192,7 @@ type_from() {
             sleep 0.1
         done
         at=$((at + ${found%%:*} + ${#wait}))
-        if [[ "$text" == ![a-z]* ]]; then echo "${text#!}" > "$out/monitor.in"; elif [[ "$text" == "@ "* ]]; then press ${text#@ }; elif [[ "$text" == @* ]]; then take_picture "$out/${text#@}.ppm"; else printf "$text"; fi
+        if [[ "$text" == ![a-z]* ]]; then echo "${text#!}" > "$out/monitor.in"; elif [[ "$text" == "@ "* ]]; then press ${text#@ }; elif [[ "$text" == @* ]]; then take_screenshot "$out/${text#@}.ppm"; else printf "$text"; fi
     done < "$1"
 
     # Keep the input open until the machine stops, because a program could do something when its input ends.
@@ -205,7 +205,7 @@ act_on_screen() {
     local line wait text
     while IFS= read -r line; do
         wait="${line%%=>*}"; text="${line#*=>}"
-        while [[ -n "$wait" ]] && ! { take_one_picture "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm"; } 2> /dev/null | grep -qF -- "$wait"; do
+        while [[ -n "$wait" ]] && ! { take_one_screenshot "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm"; } 2> /dev/null | grep -qF -- "$wait"; do
             [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the screen had '$wait'" >&2; return; }
             sleep 0.3
         done
@@ -221,7 +221,7 @@ act_on_screen() {
             echo "restarted"
             return
         elif [[ "$text" == @* ]]; then
-            take_picture "$out/${text#@}.ppm"
+            take_screenshot "$out/${text#@}.ppm"
             "$here/fonts/read.sh" "$out/${text#@}.ppm"
         fi
     done < "$1"
@@ -251,7 +251,7 @@ watch_time() {
 if [[ -n "${TYPE:-}" ]]; then
     rm -f "$out/stuck"
     : > "$out/typing"; : > "$out/serial"
-    # QEMU stops if nothing reads what its monitor prints, which is a lot after many pictures.
+    # QEMU stops if nothing reads what its monitor prints, which is a lot after many screenshots.
     cat "$out/monitor.out" > "$out/monitor.log" &
     reader=$!
     watch_time &

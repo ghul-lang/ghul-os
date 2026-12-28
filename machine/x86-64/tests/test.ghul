@@ -12,7 +12,7 @@ check(is_right: bool, what: string) is
 si
 
 /// A graphics card that keeps what is written to it, and says when something is changed while it is in use. It uses a new
-/// picture of the pointer after the next wait, unless `has_no_pointer` is set.
+/// cursor image after the next wait, unless `has_no_pointer` is set.
 ///
 /// - pipe_sticks: whether the pipe never stops
 /// - output_sticks: whether the output never says that it has stopped
@@ -31,7 +31,7 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
     /// Whether the card never shows a pointer.
     has_no_pointer: bool public
 
-    /// Whether the card never shows another picture.
+    /// Whether the card never flips to another framebuffer.
     is_stuck: bool public
 
     // What was written for the pointer, and will be used when the next frame starts.
@@ -169,7 +169,7 @@ class PRETEND(pipe_sticks: bool, output_sticks: bool, dead_clock: word): Card is
     say(text: string) is said.add(text) si
 si
 
-// Returns the registers that differ from what a size has, apart from the address of the picture.
+// Returns the registers that differ from what a size has, apart from the address of the framebuffer.
 differences(card: PRETEND, mode: MODE) -> string =>
     card.values |> filter(v => v.key != PRIMARY_SURFACE_ADDRESS /\ v.key != PRIMARY_LIVE_SURFACE_ADDRESS /\ v.key < 0x71000 /\ v.value & \PIPE_ENABLED != mode.get(v.key) & \PIPE_ENABLED) |> map(v => "{v.key:X}") |> join(" ")
 
@@ -184,7 +184,7 @@ changes() is
     for mode in [LARGE, MEDIUM, first] do
         check(output.change(mode, 0x200_0000w), "{mode.width} doesn't work")
         check(differences(card, mode) =~ "", "{mode.width} differs at {differences(card, mode)}")
-        check(card.get(PRIMARY_SURFACE_ADDRESS) == 0x200_0000w, "{mode.width} has another picture")
+        check(card.get(PRIMARY_SURFACE_ADDRESS) == 0x200_0000w, "{mode.width} has another framebuffer")
         check(output.problem() == null, "{mode.width} can't be changed again")
     od
 
@@ -203,7 +203,7 @@ sizes() is
         let shown = hertz / double((across >> 16) + 1w) / double((down >> 16) + 1w)
 
         check(int(across & 0xFFFFw) + 1 == mode.width /\ int(down & 0xFFFFw) + 1 == mode.height, "the timings of {mode.width}")
-        check(mode.get(0x6001C) == (word(mode.width - 1) << 16) | word(mode.height - 1), "the picture of {mode.width}")
+        check(mode.get(0x6001C) == (word(mode.width - 1) << 16) | word(mode.height - 1), "the frame of {mode.width}")
         check(shown > rate - 0.01 /\ shown < rate + 0.01, "{mode.width} is shown {shown} times a second")
     od
 si
@@ -335,21 +335,21 @@ pointers() is
     check(other.waited < 200_000 /\ other.get(CURSOR_CONTROL) == 0w, "it waited for {other.waited} microseconds, or left the pointer on")
 si
 
-// Both pictures are tried before they are used. A change is only complete when the next frame starts.
-pictures() is
+// Both framebuffers are tried before they are used. A flip takes effect at the next vertical blank.
+framebuffers() is
     let card = PRETEND(false, false, 0w)
 
     OUTPUT_C(card).change(LARGE, 0x200_0000w)
 
-    let both = CARD_PICTURES(card, 0x200_0000w, 0x520_0000w, 0w)
+    let both = FRAMEBUFFERS(card, 0x200_0000w, 0x520_0000w, 0w)
 
-    check(both.try_them() /\ both.shown == 0, "the card doesn't change between two pictures")
+    check(both.try_them() /\ both.front_buffer == 0, "the card doesn't flip between two framebuffers")
 
     for number in [1, 0, 1] do
-        both.show(number)
-        check(both.shown == 1 - number, "picture {number} is shown before the next frame")
+        both.flip_to(number)
+        check(both.front_buffer == 1 - number, "framebuffer {number} is shown before the vertical blank")
         card.wait(100)
-        check(both.shown == number, "picture {number} isn't shown")
+        check(both.front_buffer == number, "framebuffer {number} isn't shown")
     od
 
     let other = PRETEND(false, false, 0w)
@@ -357,14 +357,14 @@ pictures() is
     OUTPUT_C(other).change(LARGE, 0x200_0000w)
     other.is_stuck = true
     other.waited = 0
-    check(!CARD_PICTURES(other, 0x200_0000w, 0x520_0000w, 0w).try_them(), "pictures that aren't shown are used")
-    check(other.waited < 500_000 /\ other.get(PRIMARY_SURFACE_ADDRESS) == 0x200_0000w, "it waited for {other.waited} microseconds, or left the second picture on")
+    check(!FRAMEBUFFERS(other, 0x200_0000w, 0x520_0000w, 0w).try_them(), "framebuffers that aren't shown are used")
+    check(other.waited < 500_000 /\ other.get(PRIMARY_SURFACE_ADDRESS) == 0x200_0000w, "it waited for {other.waited} microseconds, or left the second framebuffer on")
     check(card.broken.count == 0, card.broken |> join("; "))
 si
 
 changes()
 pointers()
-pictures()
+framebuffers()
 sizes()
 monitors()
 choices()

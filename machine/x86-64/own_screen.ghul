@@ -1,4 +1,4 @@
-// The Intel graphics card that `Intel` can set the size of the screen on, and the memory for the larger pictures.
+// The Intel graphics card that `Intel` can set the size of the screen on, and the memory for the larger framebuffers.
 namespace Machine.X86_64.Intel is
     use Ghul.Interop.read
     use Ghul.Interop.write
@@ -30,7 +30,7 @@ namespace Machine.X86_64.Intel is
         si
     si
 
-    /// The card, and a second picture beside the firmware's.
+    /// The card, and the kernel's own framebuffers beside the firmware's.
     ///
     /// - aperture: the physical address of a window on the memory that the card's own addresses are for
     class OWN_SCREEN(card: REGISTERS, aperture: word) is
@@ -39,16 +39,16 @@ namespace Machine.X86_64.Intel is
         GRAPHICS_FLUSH_CONTROL: int static => 0x10_1008 // GFX_FLSH_CNTL
         KIND: word static => 0x1626_8086w
 
-        // The card's own address of the second picture. The firmware's is at 0. The pages after a picture are also
+        // The card's own address of the kernel's first framebuffer. The firmware's is at 0. The pages after a framebuffer are also
         // read, so they repeat its last one.
-        SECOND: word static => 0x200_0000w
+        FIRST_FRAMEBUFFER: word static => 0x200_0000w
         SPARE_PAGES: int static => 256
 
-        // The card's own address of the pointer's picture, which is after the largest second picture.
+        // The card's own address of the cursor image, which is after the largest first framebuffer.
         POINTER: word static => 0x500_0000w
 
-        // The card's own address of another picture of the same size as the second one, so that the screen has two to show.
-        OTHER: word static => 0x520_0000w
+        // The card's own address of the kernel's second framebuffer, which has the same size, for page flipping.
+        SECOND_FRAMEBUFFER: word static => 0x520_0000w
 
         output: OUTPUT_C
         first: MODE
@@ -58,26 +58,27 @@ namespace Machine.X86_64.Intel is
             first = output.read()
         si
 
-        /// The physical address of the second picture, for the processor to draw at.
-        second: word => aperture + SECOND
+        /// The physical address of the first framebuffer, for the processor to draw at.
+        first_framebuffer: word => aperture + FIRST_FRAMEBUFFER
 
-        /// Gives the second picture its memory, and returns whether there was enough. The picture is black.
-        take_memory(length: word) -> bool => _take_memory(SECOND, length)
+        /// Allocates the first framebuffer, and returns whether there was enough memory. It is black.
+        allocate_framebuffer(length: word) -> bool => _allocate_mapped(FIRST_FRAMEBUFFER, length)
 
-        /// Returns the second picture and another one of the same size, or null if there isn't enough memory for that or the card
-        /// doesn't change between them.
-        take_pictures(length: word) -> CARD_PICTURES? is
-            if !_take_memory(OTHER, length) then
+        /// Allocates the second framebuffer, and returns both. Returns null if there isn't enough memory for that or the card doesn't
+        /// flip between them.
+        allocate_framebuffers(length: word) -> FRAMEBUFFERS? is
+            if !_allocate_mapped(SECOND_FRAMEBUFFER, length) then
                 return null
             fi
 
-            let result = CARD_PICTURES(card, SECOND, OTHER, aperture + OTHER)
+            let result = FRAMEBUFFERS(card, FIRST_FRAMEBUFFER, SECOND_FRAMEBUFFER, aperture + SECOND_FRAMEBUFFER)
 
             // If it doesn't work, the memory isn't freed, because the card might still read it.
             if result.try_them() then result else null fi
         si
 
-        _take_memory(address: word, length: word) -> bool is
+        // Allocates cleared memory that the card finds at one of its own addresses. Returns whether there was enough.
+        _allocate_mapped(address: word, length: word) -> bool is
             let memory = Memory.allocate_pages(length)
 
             if memory == 0w then
@@ -87,14 +88,14 @@ namespace Machine.X86_64.Intel is
             clear(memory, length)
 
             // From now on, only the card's window is used for this memory. If some of it stayed in the caches, it could be
-            // written over the picture later.
+            // written over the framebuffer later.
             _flush()
             _map(address, memory, length)
             true
         si
 
-        /// Returns the card's own pointer, or null if there isn't enough memory for its picture or it doesn't work.
-        take_pointer() -> OWN_POINTER? is
+        /// Returns the card's own pointer, or null if there isn't enough memory for its image or it doesn't work.
+        allocate_pointer() -> OWN_POINTER? is
             let memory = Memory.allocate_pages(POINTER_LENGTH)
 
             if memory == 0w then
@@ -127,11 +128,11 @@ namespace Machine.X86_64.Intel is
         si
     si
 
-    /// The card's own pointer, and the memory for its picture.
+    /// The card's own pointer, and the memory for its image.
     ///
     /// - memory: the physical address of the memory
     class OWN_POINTER(memory: word, plane: CARD_POINTER public) is
-        /// Changes the picture to the one at an address.
+        /// Changes the cursor image to the one at an address.
         draw(from: word) is
             copy(from, memory, POINTER_LENGTH)
             _flush()
@@ -144,11 +145,11 @@ namespace Machine.X86_64.Intel is
     /// Returns the card's own pointer, or null if it can't be used.
     pointer() -> OWN_POINTER? => _pointer
 
-    // The card's two pictures, if the kernel set the size of the screen and the card can change between them.
-    _pictures: CARD_PICTURES?
+    // The card's two framebuffers, if the kernel set the size of the screen and the card can flip between them.
+    _framebuffers: FRAMEBUFFERS?
 
-    /// Returns the card's two pictures, or null if they can't be used.
-    pictures() -> CARD_PICTURES? => _pictures
+    /// Returns the card's two framebuffers, or null if they can't be used.
+    framebuffers() -> FRAMEBUFFERS? => _framebuffers
 
     // Where the card is on the PCI bus.
     PLACE: word => 0x8000_1000w
@@ -176,7 +177,7 @@ namespace Machine.X86_64.Intel is
             card.say("not changed: {why}")
             return null
         elif Firmware.screen != aperture \/ card.get(PRIMARY_SURFACE_ADDRESS) != 0w then
-            card.say("not changed: the firmware's picture is at another address")
+            card.say("not changed: the firmware's framebuffer is at another address")
             return null
         elif result.first.width != Firmware.screen_width \/ result.first.height != Firmware.screen_height \/ result.first.line != Firmware.screen_line then
             card.say("not changed: the card has another size than the firmware says")
@@ -213,7 +214,7 @@ namespace Machine.X86_64.Intel is
 
         let length = word(modes[0].line) * word(modes[0].height)
 
-        if !own.take_memory(length) then
+        if !own.allocate_framebuffer(length) then
             own.card.say("not changed: there isn't enough memory")
             return
         fi
@@ -222,17 +223,17 @@ namespace Machine.X86_64.Intel is
             own.card.say("the PC can't restart by itself if this hangs")
         fi
 
-        if let mode = own.output.change_to_first(modes, OWN_SCREEN.SECOND) then
+        if let mode = own.output.change_to_first(modes, OWN_SCREEN.FIRST_FRAMEBUFFER) then
             KernelText.hide()
-            Firmware.set_screen(own.second, length, mode.width, mode.height, mode.line)
+            Firmware.set_screen(own.first_framebuffer, length, mode.width, mode.height, mode.line)
             Screen.map(tables)
             KernelText.open()
             own.card.say("{mode.width} by {mode.height} pixels")
-            _pointer = own.take_pointer()
+            _pointer = own.allocate_pointer()
             own.card.say(if _pointer? then "the card shows the mouse's pointer" else "the card can't show the mouse's pointer" fi)
 
-            _pictures = own.take_pictures(length)
-            own.card.say(if _pictures? then "the card can change between two pictures" else "the card can't change between two pictures" fi)
+            _framebuffers = own.allocate_framebuffers(length)
+            own.card.say(if _framebuffers? then "the card can flip between two framebuffers" else "the card can't flip between two framebuffers" fi)
         elif !own.output.change(own.first, 0w) then
             own.card.say("the firmware's size didn't come back")
             Watchdog.stop()
@@ -244,24 +245,24 @@ namespace Machine.X86_64.Intel is
 si
 
 namespace Machine is
-    /// How many bytes there are in a picture for `draw_pointer`. It has 64 rows of 64 pixels. A pixel's bytes are blue, green
+    /// How many bytes there are in a cursor image for `draw_pointer`. It has 64 rows of 64 pixels. A pixel's bytes are blue, green
     /// and red, and how opaque it is.
     POINTER_LENGTH: word => 0x4000w
 
-    /// Changes the picture of the pointer that the graphics card shows in front of the screen. Returns false if the kernel
+    /// Changes the image of the pointer that the graphics card shows in front of the screen. Returns false if the kernel
     /// can't use the card for that.
     ///
-    /// - picture: the address of POINTER_LENGTH bytes
-    draw_pointer(picture: word) -> bool is
+    /// - image: the address of POINTER_LENGTH bytes
+    draw_pointer(image: word) -> bool is
         if let pointer = X86_64.Intel.pointer() then
-            pointer.draw(picture)
+            pointer.draw(image)
             return true
         fi
 
         false
     si
 
-    /// Shows that pointer with the first pixel of its picture at a place, which has to be on the screen.
+    /// Shows that pointer with the first pixel of its image at a place, which has to be on the screen.
     move_pointer(x: int, y: int) is
         if let pointer = X86_64.Intel.pointer() then
             pointer.plane.move(x, y)

@@ -38,8 +38,8 @@
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
 # - image: a program reads the executables in the kernel's image
 # - modules: a program loads others into itself. They share its types, values and exceptions
-# - screen: processes assign the screen to each other and draw on it. A picture of the screen is compared with the right one
-# - shown: the console on the screen. Pictures of the screen are compared with the checksums of ones that were right
+# - screen: processes assign the screen to each other and draw on it. A screenshot is compared with the right one
+# - shown: the console on the screen. Screenshots are compared with the checksums of ones that were right
 # - windows: a program with ghul-gui's widgets in a window
 # - two-windows: moves, covers and closes the windows of a program that has two
 # - large-screen: the same on a screen of 3840 by 2160 pixels, where text, windows and the pointer are larger
@@ -184,7 +184,7 @@ take_apart() (
 )
 export -f take_apart
 
-# draw_quarters [second]: writes the first picture that tests/screen should draw, or the second one, which has the quarters in the opposite
+# draw_quarters [second]: writes what tests/screen should draw first, or the second one, which has the quarters in the opposite
 # order.
 draw_quarters() {
     local row
@@ -473,7 +473,7 @@ check() {
 
     if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && draw_quarters second > "$out/opposite.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm" &&
         cmp "$out/quarters.ppm" "$out/hidden.ppm" && cmp "$out/opposite.ppm" "$out/second.ppm" && cmp "$out/quarters.ppm" "$out/first.ppm"; }; then
-        echo "failed: $name: the picture isn't what was drawn"
+        echo "failed: $name: the screenshot isn't what was drawn"
         return 1
     fi
 
@@ -488,7 +488,7 @@ check() {
     fi
 
     if [[ -e "$here/tests/$name/pictures" ]] && ! (cd "$out" && sha256sum --check --quiet "$here/tests/$name/pictures"); then
-        echo "failed: $name: a picture has changed. Look at those in $out, and if they are right, put their sums in tests/$name/pictures"
+        echo "failed: $name: a screenshot has changed. Look at those in $out, and if they are right, put their sums in tests/$name/pictures"
         return 1
     fi
 
@@ -527,7 +527,7 @@ if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"'
 
     if [[ $# == 0 ]]; then
         echo "not run: compiler/test.sh and shell/test.sh, which need the compiler as a program for the system. shell/test.sh"
-        echo "compares pictures of the examples and the console, so run it too if you change what is on the screen"
+        echo "compares screenshots of the examples and the console, so run it too if you change what is on the screen"
     fi
 else
     echo "some tests failed" >&2

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the text in a picture of the screen, for a screen that is less than 1600 pixels wide.
+# Prints the text in a screenshot, for a screen that is less than 1600 pixels wide.
 #
 #   fonts/read.sh <picture>             a PPM picture, as run.sh takes
 #   fonts/read.sh <picture> <x> <y>     reads only a terminal's window, whose contents start there
