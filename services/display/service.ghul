@@ -578,6 +578,19 @@ namespace Displays is
             _point(true)
         si
 
+        /// Handles the place of a tablet's pointer.
+        place(state: Tablet) is
+            // QEMU rounds down when it makes these from the pixel that its pointer is on, so this rounds up.
+            let x = min((state.x * screen.width + Tablet.MAX - 1) / Tablet.MAX, screen.width - 1)
+            let y = min((state.y * screen.height + Tablet.MAX - 1) / Tablet.MAX, screen.height - 1)
+
+            if x != _windows.pointer_x \/ y != _windows.pointer_y then
+                _point(false)
+                _windows.move_to(x, y)
+                _point(true)
+            fi
+        si
+
         /// Handles a button that was pressed or released.
         press(button: int, is_down: bool) is
             _point(true)
@@ -613,6 +626,8 @@ namespace Displays is
 
             display.move(x, y)
         si)
+
+        let tablet_buttons = BUTTONS((button, is_down) => display.press(button, is_down))
 
         sent_mouse.byte(MOUSE.HAS_WHEEL)
         let page = SystemCalls.map_memory(Memory.PAGE)
@@ -661,6 +676,21 @@ namespace Displays is
 
         operations.operation[Sent, int]("keys", (client, sent) => take_sent(client, sent, value => keyboard.code(value)))
         operations.operation[Sent, int]("mouse", (client, sent) => take_sent(client, sent, value => sent_mouse.byte(value)))
+
+        operations.operation[Tablet, int]("tablet", (client, state) is
+            if client.opener != FOR_DRIVERS then
+                return await fail[int]("only a driver can send input")
+            fi
+
+            // The pointer has moved already when a button changes.
+            display.place(state)
+            tablet_buttons.hold(state.buttons)
+
+            if state.steps != 0 then display.turn(state.steps) fi
+
+            display.update()
+            return Ghul.Result.OK(0)
+        si)
 
         await Connections.SERVER(Program.port("port"), operations, (_: ubyte[]) is si).serve()
     si

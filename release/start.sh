@@ -41,6 +41,13 @@ if [[ -z "$screen" ]]; then
 fi
 
 display=(-display "$screen")
+
+# QEMU doesn't grab the keyboard for a click when there is a tablet, so Alt-F4 is for the window that QEMU is in. With X11, grab the
+# keyboard while the pointer is over the window. With Wayland, GNOME asks about each grab, again and again. So QEMU only ignores
+# requests to close its window there, and Ctrl-Alt-G grabs the keyboard.
+if [[ "$screen" == gtk ]]; then
+    [[ -n "${WAYLAND_DISPLAY:-}" && "${GDK_BACKEND:-}" != x11 ]] && display=(-display gtk,window-close=off) || display=(-display gtk,grab-on-hover=on)
+fi
 if [[ "$screen" == spice ]]; then
     # The same package has QEMU's spice-app display, which is in this list if the package is installed.
     qemu-system-x86_64 -display help | grep -x spice-app > /dev/null || {
@@ -56,6 +63,9 @@ fi
 # fits a terminal of 80 by 24 characters.
 graphics=()
 [[ "$screen" == none ]] && graphics=(-vga none)
+
+# A tablet gives the system the place of the pointer, so that it follows yours and QEMU doesn't have to grab the mouse.
+[[ "$screen" == none ]] || graphics+=(-device qemu-xhci,msix=off,msi=on -device usb-tablet)
 
 [[ -s "$messages" || "$screen" == spice ]] && sleep 3
 

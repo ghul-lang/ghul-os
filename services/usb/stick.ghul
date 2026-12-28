@@ -415,6 +415,12 @@ namespace Usb is
         MIN_WAIT: word static => 1500w
         MAX_WAIT: word static => 15_000w
 
+        // The maximum length of the file with the network's settings.
+        MAX_SETTINGS: int static => 4096
+
+        // The network's settings from the first stick that had them, or why they can't be read.
+        _settings: Ghul.Result[StickSettings.FileText, Connections.Error]?
+
         // The last stick that had the file.
         _disk: STICK_DISK?
         _start: word
@@ -425,6 +431,9 @@ namespace Usb is
 
         /// Whether something that is plugged in is still being started.
         is_busy: () -> bool public
+
+        /// Whether the computer is one of QEMU's. Its ports notice what is plugged in immediately.
+        is_virtual: bool public
 
         init() is
             _start = SystemCalls.milliseconds()
@@ -437,6 +446,8 @@ namespace Usb is
             if let why = await stick.start() then
                 return "a disk that can't be used, because {why}"
             fi
+
+            await _read_settings(stick)
 
             let size = "a stick with {stick.sectors / 2048L} MB"
             let found: Fat.FILE_EXTENTS? mut = null
@@ -465,6 +476,38 @@ namespace Usb is
             _disk = STICK_DISK(stick, file)
 
             return "{size}, and its {NAME} is used for saved/"
+        si
+
+        _read_settings(stick: STICK) -> Future is
+            if _settings? then
+                return
+            fi
+
+            try
+                if let bytes = await Fat.read(stick, StickSettings.NAME, MAX_SETTINGS) then
+                    _settings = Ghul.Result.OK(StickSettings.FileText(true, Text.Encoding.utf8.get_string(bytes |> ARRAY())))
+                fi
+            catch e: Fat.FAT_EXCEPTION
+                _settings = Ghul.Result.ERROR(Connections.Error.FAILED(e.message))
+            yrt
+        si
+
+        /// Returns the text of the file with the network's settings. Waits until everything that is plugged in was looked at.
+        network_settings() -> Future[Ghul.Result[StickSettings.FileText, Connections.Error]] is
+            let asked = SystemCalls.milliseconds()
+
+            while !_settings? /\ !_has_looked(asked) do
+                await Concurrency.sleep(50)
+            od
+
+            return _settings ?? Ghul.Result.OK(StickSettings.FileText(false, ""))
+        si
+
+        // Whether everything that is plugged in was looked at, or a call that was made at `asked` has waited for too long.
+        _has_looked(asked: word) -> bool is
+            let now = SystemCalls.milliseconds()
+
+            now - asked > MAX_WAIT \/ ((is_virtual \/ now - _start > MIN_WAIT) /\ !is_busy())
         si
 
         _has_mark(stick: STICK, file: Fat.FILE_EXTENTS) -> Future[bool] is
@@ -506,9 +549,7 @@ namespace Usb is
                     return Ghul.Result.OK(found)
                 fi
 
-                let now = SystemCalls.milliseconds()
-
-                if now - asked > MAX_WAIT \/ (now - _start > MIN_WAIT /\ !is_busy()) then
+                if _has_looked(asked) then
                     return Ghul.Result.ERROR(Connections.Error.FAILED(_disk?.why_gone ?? "there isn't a stick with {NAME}"))
                 fi
 

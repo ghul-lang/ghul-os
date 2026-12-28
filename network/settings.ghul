@@ -1,0 +1,126 @@
+// The network's settings, and the file that people write them in.
+namespace Network is
+    use default
+    use Ghul.Result
+
+    /// The settings of a network interface.
+    ///
+    /// - address: its own IPv4 address
+    /// - prefix_length: how many bits at the start of the address are the same for every computer on the local network
+    /// - gateway: the router's address, or 0 if there isn't one
+    struct InterfaceSettings(address: uint, prefix_length: int, gateway: uint) is
+        mask: uint => if prefix_length <= 0 then 0u else 0xFFFF_FFFFu << (32 - prefix_length) fi
+
+        /// Whether the address is on the local network, so that packets don't go through the router.
+        is_local(other: uint) -> bool => (other & mask) == (address & mask)
+
+        /// Whether this is a broadcast address, so that packets to it are for every computer on the local network.
+        is_broadcast(other: uint) -> bool => other == 0xFFFF_FFFFu \/ (prefix_length < 31 /\ is_local(other) /\ (other | mask) == 0xFFFF_FFFFu)
+
+        /// Whether another computer on the local network could have this address.
+        is_neighbor(other: uint) -> bool => is_local(other) /\ other != address /\ !is_broadcast(other) /\ (other & \mask) != 0u
+    si
+
+    /// What a settings file has.
+    ///
+    /// - proxy: the address of the computer that runs the proxy, and `port` is its UDP port
+    struct Settings(interface: InterfaceSettings public, proxy: uint public, port: int public) is
+        /// The arguments for the network service.
+        arguments: string[] => ["{address_text(interface.address)}/{interface.prefix_length}", address_text(interface.gateway), "{address_text(proxy)}:{port}"]
+    si
+
+    // Returns the address and the number in a text such as `192.0.2.10/24`, or null if it doesn't have both.
+    _address_and_number(text: string, separator: char, max: int) -> (address: uint, number: int)? is
+        let parts = text.split([separator])
+
+        if parts.count != 2 \/ parts[1].length == 0 \/ parts[1].length > 5 \/ parts[1] |> any(c => c < '0' \/ c > '9') then
+            return null
+        fi
+
+        let number = int.parse(parts[1])
+
+        if let address = parse_address(parts[0]) /\ number >= 1 /\ number <= max then
+            return (address, number)
+        fi
+
+        return null
+    si
+
+    /// Reads the text of a settings file, or returns what is wrong with it. Each line has a name and a value:
+    ///
+    /// - `address`: this computer's address and prefix length, such as `192.0.2.10/24`
+    /// - `gateway`: the router's address. It is only needed if the proxy isn't on the local network
+    /// - `proxy`: the proxy's address and port, such as `192.0.2.2:4680`
+    ///
+    /// Empty lines, and lines that start with `#`, are ignored.
+    parse_settings(text: string) -> Result[Settings, string] is
+        let own: (address: uint, number: int)? mut = null
+        let gateway: uint? mut = null
+        let proxy: (address: uint, number: int)? mut = null
+        let names = SET[string]()
+        let number mut = 0
+
+        for line in text.split(['\n']) do
+            // Some editors on Windows put U+FEFF at the start.
+            let words = line.split([' ', '\t', '\r', '\uFEFF']) |> filter(w => w.length > 0) |> LIST()
+
+            number = number + 1
+
+            if words.count == 0 \/ words[0].starts_with('#') then
+                continue
+            fi
+
+            if words.count != 2 then
+                return Result.ERROR("line {number} doesn't have a name and a value")
+            fi
+
+            let (name, value) = (words[0], words[1])
+
+            if !names.add(name) then
+                return Result.ERROR("line {number} is a second {name}")
+            fi
+
+            let is_right mut = false
+
+            case name
+            when "address" then
+                own = _address_and_number(value, '/', 30)
+                is_right = own?
+            when "gateway" then
+                gateway = parse_address(value)
+                is_right = gateway?
+            when "proxy" then
+                proxy = _address_and_number(value, ':', 65535)
+                is_right = proxy?
+            else
+                return Result.ERROR("line {number} has {name}, and the names are address, gateway and proxy")
+            esac
+
+            if !is_right then
+                let example = case name when "address" then "192.0.2.10/24" when "gateway" then "192.0.2.1" else "192.0.2.2:4680" esac
+
+                return Result.ERROR("line {number} has {name} {value}, and it has to be like {example}")
+            fi
+        od
+
+        if !own? then
+            return Result.ERROR("it doesn't have an address")
+        elif !proxy? then
+            return Result.ERROR("it doesn't have a proxy")
+        fi
+
+        let interface = InterfaceSettings(own.address, own.number, gateway ?? 0u)
+
+        if own.address & \interface.mask == 0u \/ interface.is_broadcast(own.address) then
+            return Result.ERROR("{address_text(own.address)}/{own.number} is the address of a whole network, and not of a computer")
+        elif gateway? /\ !interface.is_neighbor(gateway) then
+            return Result.ERROR("the gateway isn't another computer on the local network")
+        elif interface.is_local(proxy.address) /\ !interface.is_neighbor(proxy.address) then
+            return Result.ERROR("the proxy's address isn't another computer's")
+        elif !gateway? /\ !interface.is_local(proxy.address) then
+            return Result.ERROR("the proxy isn't on the local network, so it needs a gateway")
+        fi
+
+        return Result.OK(Settings(interface, proxy.address, proxy.number))
+    si
+si

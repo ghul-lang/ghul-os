@@ -19,7 +19,7 @@ tar -C "$work" -xf "$1"
 INTEREST=4 "$root/shell/rosetta.sh" "$work/rosetta"
 FREE=14 "$root/shell/system.sh" "$work/disk.img" "$root/tests/shell/notes.txt" "$work/rosetta"
 
-SMP="${SMP:-all}" OUT="$work/kernel" SERVICES="first display console disk files usb" PROGRAM="$root/src" RTTI=1 DISK="$work/disk.img" "$root/build.sh"
+SMP="${SMP:-all}" OUT="$work/kernel" SERVICES="first display console disk files usb network" PROGRAM="$root/src" RTTI=1 DISK="$work/disk.img" "$root/build.sh"
 
 to="$work/ghul-os-pc"
 mkdir -p "$to/EFI/BOOT"

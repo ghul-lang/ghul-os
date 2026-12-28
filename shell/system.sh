@@ -8,7 +8,7 @@
 #
 # If the compiler isn't in $BUILT (default: out/compiler), this builds it first. That takes minutes, and 5 GB of
 # memory. To start the system afterwards:
-#   SERVICES="first display console disk files" PROGRAM=src RTTI=1 ./build.sh
+#   SERVICES="first display console disk files usb" PROGRAM=src RTTI=1 ./build.sh
 #   DISK=<image> MEMORY=3072 KEYBOARD=1 ./run.sh
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

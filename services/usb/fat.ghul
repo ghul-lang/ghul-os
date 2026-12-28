@@ -1,5 +1,5 @@
-// Finds a file on a disk that has a FAT32 file system, as USB sticks do, and works out which of the disk's sectors have its
-// bytes. This only reads. It doesn't use the kernel, so its tests run on Linux.
+// Finds a file on a disk that has a FAT32 file system, as USB sticks do. Reads it, or works out which of the disk's sectors
+// have its bytes. This doesn't write. It doesn't use the kernel, so its tests run on Linux.
 namespace Fat is
     use default
     use Concurrency.Future
@@ -120,9 +120,9 @@ namespace Fat is
         // How many entries a directory can have. A damaged one could go round for ever.
         MAX_CLUSTERS: int static => 65536
 
-        /// Returns where a file in the top directory is, or null if it isn't there. Its name has to be one that needs a
-        /// long name, because this doesn't look at the short ones.
-        find(name: string) -> Future[FILE_EXTENTS?] is
+        /// Returns the first cluster and the length of a file in the top directory, or null if it isn't there. Its name has to
+        /// be one that needs a long name, because this doesn't look at the short ones.
+        find(name: string) -> Future[(cluster: long, length: long)?] is
             let cluster mut = root
             let long_name = LONG_NAME()
 
@@ -140,7 +140,7 @@ namespace Fat is
                         if bytes[at] == 0ub then
                             return null
                         elif long_name.take(bytes, at, name) then
-                            return await _extents_of(_number(bytes, at + 26, 2) | (_number(bytes, at + 20, 2) << 16), _number(bytes, at + 28, 4))
+                            return (cluster = _number(bytes, at + 26, 2) | (_number(bytes, at + 20, 2) << 16), length = _number(bytes, at + 28, 4))
                         fi
                     od
                 od
@@ -155,8 +155,30 @@ namespace Fat is
             return null
         si
 
-        // Follows a file's clusters.
-        _extents_of(start: long, length: long) -> Future[FILE_EXTENTS] is
+        /// Returns the bytes of a file.
+        read(start: long, length: int) -> Future[LIST[ubyte]] is
+            let result = LIST[ubyte]()
+            let cluster mut = start
+
+            while result.count < length do
+                let first = _sector(cluster)
+                let part mut = 0
+
+                while part < size /\ result.count < length do
+                    result.add_range(await disk.read_sectors(first + long(part), min(IN_BLOCK, size - part)))
+                    part = part + IN_BLOCK
+                od
+
+                if result.count < length then
+                    cluster = await _next(cluster)
+                fi
+            od
+
+            return result.get_range(0, length)
+        si
+
+        /// Follows a file's clusters, and returns where its blocks are.
+        extents_of(start: long, length: long) -> Future[FILE_EXTENTS] is
             if size < IN_BLOCK then
                 throw FAT_EXCEPTION("its allocation units are smaller than 4 KB")
             fi
@@ -335,16 +357,39 @@ namespace Fat is
         od
     si
 
-    /// Returns where a file is that is in the top directory of a FAT32 file system on the disk, or null if there isn't
-    /// one. Throws a FAT_EXCEPTION if the file is there but can't be used.
-    find(disk: Sectors, name: string) -> Future[FILE_EXTENTS?] is
+    // Returns a file in the top directory of a FAT32 file system on the disk, and that file system, or null if there isn't one.
+    _find(disk: Sectors, name: string) -> Future[(files: FILE_SYSTEM, cluster: long, length: long)?] is
         for start in await _starts(disk) do
             if let files = await _open(disk, start) then
                 if let file = await files.find(name) then
-                    return file
+                    return (files, file.cluster, file.length)
                 fi
             fi
         od
+
+        return null
+    si
+
+    /// Returns where a file is that is in the top directory of a FAT32 file system on the disk, or null if there isn't
+    /// one. Throws a FAT_EXCEPTION if the file is there but can't be used.
+    find(disk: Sectors, name: string) -> Future[FILE_EXTENTS?] is
+        if let (files, cluster, length) = await _find(disk, name) then
+            return await files.extents_of(cluster, length)
+        fi
+
+        return null
+    si
+
+    /// Returns the bytes of a file that is in the same place, or null if there isn't one. Throws a FAT_EXCEPTION if it has more than
+    /// `max` bytes, or the file system is damaged.
+    read(disk: Sectors, name: string, max: int) -> Future[LIST[ubyte]?] is
+        if let (files, cluster, length) = await _find(disk, name) then
+            if length > long(max) then
+                throw FAT_EXCEPTION("it has more than {max} bytes")
+            fi
+
+            return await files.read(cluster, int(length))
+        fi
 
         return null
     si
