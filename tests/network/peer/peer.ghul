@@ -1,0 +1,157 @@
+// The computer that tests/network sends messages to. This runs on Linux, and uses a UDP socket there. It prints the number
+// of the socket's port first.
+//
+//   peer messages    answers the messages that arrive at the socket. QEMU's own network passes them on
+//   peer frames      is a whole computer itself. QEMU sends each frame from the virtual machine to the socket. This also
+//                    sends many damaged frames
+use default
+use Ghul.Interop.read
+use Ghul.Interop.write
+
+@extern("c", "socket")
+c_socket(family: int, kind: int, protocol: int) -> int
+
+@extern("c", "bind")
+c_bind(socket: int, address: word, length: int) -> int
+
+@extern("c", "getsockname")
+c_getsockname(socket: int, address: word, length: word) -> int
+
+@extern("c", "recvfrom")
+c_recvfrom(socket: int, to: word, length: word, flags: int, address: word, address_length: word) -> long
+
+@extern("c", "sendto")
+c_sendto(socket: int, from: word, length: word, flags: int, address: word, address_length: int) -> long
+
+@extern("c", "calloc")
+c_calloc(count: word, size: word) -> word
+
+/// A UDP socket on this computer that only programs here can send to. It answers whoever sent the last message.
+class SOCKET is
+    BUFFER: int static => 4096
+    ADDRESS: int static => 16
+
+    port: int
+
+    _socket: int
+    _buffer: word
+    _address: word
+    _length: word
+
+    init() is
+        _buffer = c_calloc(1w, word(BUFFER))
+        _address = c_calloc(1w, word(ADDRESS))
+        _length = c_calloc(1w, 8w)
+        _socket = c_socket(2, 2, 0)
+        write(_address, 0, 2us)
+
+        // 127.0.0.1, with port 0 to let Linux choose one.
+        write(_address, 4, 0x0100_007Fu)
+        write(_length, 0, ADDRESS)
+
+        assert c_bind(_socket, _address, ADDRESS) == 0 else "can't bind a socket"
+        assert c_getsockname(_socket, _address, _length) == 0 else "a socket doesn't have an address"
+        port = (int(read[ubyte](_address, 2)) << 8) | int(read[ubyte](_address, 3))
+    si
+
+    receive() -> LIST[ubyte] is
+        write(_length, 0, ADDRESS)
+
+        let length = int(c_recvfrom(_socket, _buffer, word(BUFFER), 0, _address, _length))
+
+        assert length >= 0 else "can't receive"
+
+        return [read[ubyte](_buffer, i) for i in 0..length] |> LIST()
+    si
+
+    send(bytes: LIST[ubyte]) is
+        for i in 0..bytes.count do
+            write(_buffer, i, bytes[i])
+        od
+
+        c_sendto(_socket, _buffer, word(bytes.count), 0, _address, ADDRESS)
+    si
+si
+
+answer_to(message: LIST[ubyte]) -> LIST[ubyte] =>
+    if Text.Encoding.utf8.get_string(message |> ARRAY()).starts_with("hello from") then
+        Text.Encoding.utf8.get_bytes("hello from Linux") |> LIST()
+    else
+        message
+    fi
+
+/// The card of the pretend computer.
+class SOCKET_CARD(socket: SOCKET): Network.Card is
+    address: LIST[ubyte] => [2ub, 0ub, 0ub, 0ub, 0ub, 9ub] |> LIST()
+
+    /// The last frame that was sent, to damage copies of it.
+    last: LIST[ubyte]
+
+    _arrived: ((LIST[ubyte]) -> void)?
+
+    init(..) is last = LIST[ubyte]() si
+
+    start(arrived: (LIST[ubyte]) -> void) is _arrived = arrived si
+
+    send(frame: LIST[ubyte]) -> bool is
+        last = LIST[ubyte](frame)
+        socket.send(frame)
+
+        return true
+    si
+
+    run() is
+        do
+            _arrived!(socket.receive())
+        od
+    si
+si
+
+messages(socket: SOCKET) is
+    do
+        socket.send(answer_to(socket.receive()))
+    od
+si
+
+/// Chooses how much of a frame of `count` bytes to send. This never cuts it in the UDP checksum, which is at 40. QEMU fills
+/// up short frames with zeros for some cards, and a checksum of 0 means that there isn't one.
+short_length(random: Ghul.Random, count: int) -> int =>
+    if count <= 42 \/ random.next(2) == 0 then 1 + random.next(39) else 42 + random.next(count - 42) fi
+
+frames(socket: SOCKET) is
+    let random = Ghul.Random(20261228)
+    let card = SOCKET_CARD(socket)
+    let network = Network.NETWORK(card, Network.Settings(Network.parse_address("10.0.2.2")!, 24, 0u), () => 0w)
+    let udp = Network.UDP(network)
+
+    let port = udp.open(socket.port, datagram is
+        // Send the answer, then copies that are too short or have a wrong byte that a checksum is for, then the answer again.
+        udp.send(socket.port, datagram.from, datagram.port, answer_to(datagram.bytes))
+
+        let good = card.last
+
+        for i in 0..4 do
+            let damaged = LIST[ubyte](good)
+            let at = 14 + random.next(good.count - 14)
+
+            damaged[at] = damaged[at] ^ ubyte(1 + random.next(255))
+            socket.send(damaged)
+            socket.send(good |> take(short_length(random, good.count)) |> LIST())
+        od
+
+        udp.send(socket.port, datagram.from, datagram.port, answer_to(datagram.bytes))
+    si)
+
+    card.run()
+si
+
+let socket = SOCKET()
+
+write_line("{socket.port}")
+IO.Std.out.flush()
+
+case args[0]
+when "messages" then messages(socket)
+when "frames" then frames(socket)
+else throw Ghul.ArgumentException("peer: messages or frames")
+esac

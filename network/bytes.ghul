@@ -1,0 +1,105 @@
+// Reads and writes the parts of a packet. Numbers in packets have their highest byte first.
+namespace Network is
+    use default
+
+    /// Some of the bytes of a packet that has arrived. Whoever reads from it has to check `count` first.
+    ///
+    /// - bytes: the whole packet
+    /// - start: where the part starts in it
+    /// - count: how many bytes the part has
+    class PART(bytes: LIST[ubyte], start: int, count: int) is
+        byte(at: int) -> int => int(bytes[start + at])
+
+        short(at: int) -> int => (byte(at) << 8) | byte(at + 1)
+
+        long(at: int) -> uint => (uint(short(at)) << 16) | uint(short(at + 2))
+
+        /// Returns `length` bytes of this part, from `from`.
+        part(from: int, length: int) -> PART => PART(bytes, start + from, length)
+
+        to_list() -> LIST[ubyte] is
+            let result = LIST[ubyte](count)
+
+            for i in 0..count do
+                result.add(bytes[start + i])
+            od
+
+            result
+        si
+    si
+
+    /// Returns all of a packet as a PART.
+    whole(bytes: LIST[ubyte]) -> PART => PART(bytes, 0, bytes.count)
+
+    put_short(to: LIST[ubyte], value: int) is
+        to.add(ubyte((value >> 8) & 0xFF))
+        to.add(ubyte(value & 0xFF))
+    si
+
+    put_long(to: LIST[ubyte], value: uint) is
+        put_short(to, int(value >> 16))
+        put_short(to, int(value & 0xFFFFu))
+    si
+
+    /// Overwrites the two bytes at `at`.
+    set_short(to: LIST[ubyte], at: int, value: int) is
+        to[at] = ubyte((value >> 8) & 0xFF)
+        to[at + 1] = ubyte(value & 0xFF)
+    si
+
+    /// Adds the two-byte numbers in a part to `sum`, as the checksums of IPv4, UDP and TCP do. If the part has an odd number of
+    /// bytes, a 0 follows the last one.
+    add_up(part: PART, sum: long) -> long is
+        let result mut = sum
+
+        for i in 0..part.count / 2 do
+            result = result + long(part.short(i * 2))
+        od
+
+        if part.count % 2 == 1 then
+            result = result + long(part.byte(part.count - 1) << 8)
+        fi
+
+        result
+    si
+
+    /// Returns the checksum for a sum from `add_up`. If the sum included a correct checksum, the result is 0.
+    checksum(sum: long) -> int is
+        let result mut = sum
+
+        while result > 0xFFFFL do
+            result = (result & 0xFFFFL) + (result >> 16)
+        od
+
+        int(result ^ 0xFFFFL)
+    si
+
+    /// Returns an IPv4 address as text, such as `10.0.2.15`.
+    address_text(address: uint) -> string => [24, 16, 8, 0] |> map(by => "{(address >> by) & 0xFFu}") |> join(".")
+
+    /// Returns the IPv4 address that a text has, or null if it isn't one.
+    parse_address(text: string) -> uint? is
+        let parts = text.split(['.'])
+        let result mut = 0u
+
+        if parts.count != 4 then
+            return null
+        fi
+
+        for part in parts do
+            let number = _number(part)
+
+            if number < 0 \/ number > 255 then
+                return null
+            fi
+
+            result = (result << 8) | uint(number)
+        od
+
+        return result
+    si
+
+    // Returns the number that a text of one to three digits has, or -1.
+    _number(text: string) -> int =>
+        if text.length == 0 \/ text.length > 3 \/ text |> any(c => c < '0' \/ c > '9') then -1 else int.parse(text) fi
+si

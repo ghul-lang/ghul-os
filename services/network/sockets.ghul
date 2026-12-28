@@ -1,0 +1,75 @@
+// The operations of the network service, and how a process calls them. The service uses this file too.
+namespace Sockets is
+    use default
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// A datagram to send.
+    ///
+    /// - from: the port on this computer that it is from, which has to be open
+    /// - to, port: the address and port to send it to
+    @reflected()
+    struct Outgoing(from: int public, to: uint public, port: int public, bytes: LIST[ubyte] public);
+
+    /// Which port to receive a datagram for, and how many milliseconds to wait for one.
+    @reflected()
+    struct Wanted(port: int public, milliseconds: int public);
+
+    /// A datagram that has arrived, with the address and port that it was sent from.
+    @reflected()
+    struct Incoming(from: uint public, port: int public, bytes: LIST[ubyte] public);
+
+    /// The next datagram, or null if none arrived in time.
+    @reflected()
+    struct Received(datagram: Incoming? public);
+
+    /// A connection to the network service. All of its ports are closed when it is.
+    class REMOTE(connection: Connections.CONNECTION) is
+        /// Returns this computer's IPv4 address.
+        address() -> Future[Result[uint, Error]] => connection.call[int, uint]("address", 0)
+
+        /// Opens a port for UDP.
+        ///
+        /// - port: the port, or 0 for one that isn't in use
+        open_udp(port: int) -> Future[Result[UDP_SOCKET, Error]] is
+            return case await connection.call[int, int]("open-udp", port)
+            when ok: Result.OK[int, Error] then Result.OK[UDP_SOCKET, Error](UDP_SOCKET(connection, ok.value))
+            when failed: Result.ERROR[int, Error] then Result.ERROR[UDP_SOCKET, Error](failed.error)
+            esac
+        si
+
+        close() is connection.close() si
+    si
+
+    /// An open UDP port. Datagrams can be lost, arrive twice, or arrive in another order.
+    class UDP_SOCKET(connection: Connections.CONNECTION, port: int) is
+        /// Sends a datagram of up to 1,472 bytes. An `OK` result doesn't mean that it arrives.
+        ///
+        /// - to, port: the address and port to send it to. `Network.parse_address` makes an address from text
+        send(to: uint, port: int, bytes: LIST[ubyte]) -> Future[Result[int, Error]] =>
+            connection.call[Outgoing, int]("send-udp", Outgoing(self.port, to, port, bytes))
+
+        /// Returns the next datagram, or null if none arrives in time.
+        receive(milliseconds: int) -> Future[Result[Incoming?, Error]] is
+            return case await connection.call[Wanted, Received]("receive-udp", Wanted(port, milliseconds))
+            when ok: Result.OK[Received, Error] then Result.OK[Incoming?, Error](ok.value.datagram)
+            when failed: Result.ERROR[Received, Error] then Result.ERROR[Incoming?, Error](failed.error)
+            esac
+        si
+
+        close() -> Future[Result[int, Error]] => connection.call[int, int]("close-udp", port)
+    si
+
+    connect(service: Messages.SERVICE) -> Future[Result[REMOTE, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, uint]("address")
+        operations.operation[int, int]("open-udp")
+        operations.operation[Outgoing, int]("send-udp")
+        operations.operation[Wanted, Received]("receive-udp")
+        operations.operation[int, int]("close-udp")
+
+        return Result.OK(REMOTE(await Connections.connect(service, operations)!))
+    si
+si

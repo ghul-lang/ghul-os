@@ -1,0 +1,196 @@
+// Sends messages to a program on another computer, which is `peer/`, and compares the answers.
+use default
+use Concurrency.Future
+
+bytes(text: string) -> LIST[ubyte] => Text.Encoding.utf8.get_bytes(text) |> LIST()
+
+/// Reads a number that is typed at the serial port, up to the end of the line.
+read_number() -> Future[int] is
+    let page = Memory.take_page()
+    let number mut = 0
+
+    do
+        if SystemCalls.take_bytes(Program.handle("serial"), page, 1w) == 1w then
+            let typed = Ghul.Interop.read[ubyte](page, 0)
+
+            if typed < 48ub \/ typed > 57ub then
+                return number
+            fi
+
+            number = number * 10 + int(typed) - 48
+        else
+            await Concurrency.sleep(10)
+        fi
+    od
+
+    return number
+si
+
+/// Sends messages until each has had its answer. Returns how many had to be sent again, and how many answers had bytes that
+/// the other computer didn't send.
+exchange(socket: Sockets.UDP_SOCKET, port: int, count: int) -> Future[(again: int, wrong: int)] is
+    let again mut = 0
+    let wrong mut = 0
+    let last mut = LIST[ubyte]()
+
+    // Skip what is left from before, because each answer can arrive twice.
+    while let left = (await socket.receive(100))! do
+    od
+
+    for i in 0..count do
+        let message = 0..(i * 37 % 1473) |> map(at => ubyte((at + i) & 0xFF)) |> LIST()
+        let is_answered mut = false
+
+        while !is_answered do
+            if again > 20 then
+                throw Ghul.Exception("too many messages are lost")
+            fi
+
+            (await socket.send(PEER, port, message))!
+
+            // Another answer to the last message can still arrive.
+            while let answer = (await socket.receive(2_000))! do
+                if answer.bytes =~ message then
+                    is_answered = true
+                    break
+                fi
+
+                if answer.bytes !~ last then
+                    wrong = wrong + 1
+                fi
+            od
+
+            if !is_answered then
+                again = again + 1
+            fi
+        od
+
+        last = message
+    od
+
+    return (again = again, wrong = wrong)
+si
+
+/// Describes a result that should be an error.
+why[T](result: Ghul.Result[T, Connections.Error]) -> string =>
+    case result
+    when ok: Ghul.Result.OK[T, Connections.Error] then "it worked"
+    when failed: Ghul.Result.ERROR[T, Connections.Error] then Connections.why(failed.error)
+    esac
+
+/// Lets so many answers arrive, on 48 ports that don't receive them, that the service can't keep them all. Another port
+/// has to work all the same.
+fill(network: Sockets.REMOTE, name: string, port: int) -> Future is
+    let others = LIST[Sockets.REMOTE]()
+    let full = LIST[Sockets.UDP_SOCKET]()
+
+    for i in 0..3 do
+        let other = (await Sockets.connect(Program.service("network")))!
+
+        others.add(other)
+
+        for j in 0..16 do
+            full.add((await other.open_udp(0))!)
+        od
+    od
+
+    let message = repeat(1ub, 1400) |> LIST()
+
+    // With an Intel card, QEMU's own network can take half a second to pass on the first answer to a port. The answers to
+    // everything sent before that then arrive at once, which is more than the card has room for.
+    for socket in full do
+        (await socket.send(PEER, port, message))!
+    od
+
+    for socket in full do
+        await socket.receive(2_000)
+    od
+
+    for i in 0..64 do
+        for socket in full do
+            (await socket.send(PEER, port, message))!
+        od
+    od
+
+    let socket = (await network.open_udp(0))!
+    let (again, wrong) = await exchange(socket, port, 20)
+
+    write_line("{name}: while the other ports are full: {if again < 5 then "few" else "{again}" fi} lost, {wrong} wrong")
+
+    let kept mut = 0
+
+    for socket in full do
+        while let datagram = (await socket.receive(0))! do
+            kept = kept + 1
+        od
+    od
+
+    // It keeps 4 MB, and one datagram for each port.
+    write_line("{name}: kept as much as it can: {if kept > 1000 /\ kept <= 4 * 1024 * 1024 / 1400 + 48 then "true" else "{kept}" fi}")
+
+    for other in others do
+        other.close()
+    od
+si
+
+PEER: uint => Network.parse_address("10.0.2.2")!
+
+entry() -> Future is
+    let name = Program.arguments[0]
+
+    write_line("{name}: which port?")
+
+    let port = await read_number()
+    let network = (await Sockets.connect(Program.service("network")))!
+    let socket = (await network.open_udp(7))!
+
+    write_line("{name}: this is {Network.address_text((await network.address())!)}")
+    (await socket.send(PEER, port, bytes("hello from ghūl OS")))!
+
+    if let answer = (await socket.receive(5_000))! then
+        write_line("{name}: {Network.address_text(answer.from)} says: {Text.Encoding.utf8.get_string(answer.bytes |> ARRAY())}")
+        write_line("{name}: from the same port: {answer.port == port}")
+    else
+        write_line("{name}: no answer")
+        return
+    fi
+
+    // More than the queues of the card have entries for.
+    let (again, wrong) = await exchange(socket, port, 600)
+
+    write_line("{name}: 600 answers, {if again < 5 then "few" else "{again}" fi} lost, {wrong} wrong")
+
+    // Two at once, on a port each.
+    let other = (await network.open_udp(0))!
+    let first = exchange(socket, port, 50)
+    let second = exchange(other, port, 50)
+
+    write_line("{name}: two ports at once: {(await first).wrong + (await second).wrong} wrong")
+
+    let elsewhere = (await Sockets.connect(Program.service("network")))!
+
+    write_line("{name}: another connection: {why(await elsewhere.open_udp(7))}")
+    write_line("{name}: too long: {why(await socket.send(PEER, port, repeat(0ub, 1473) |> LIST()))}")
+
+
+    let quiet = (await network.open_udp(0))!
+    let late = (await quiet.receive(50))!
+
+    write_line("{name}: nothing in time: {!late?}")
+    (await other.close())!
+    write_line("{name}: closed: {why(await other.receive(50))}")
+    await fill(network, name, port)
+    network.close()
+
+    // The service finds out that the connection is closed a little later.
+    for i in 0..100 do
+        if let opened: Ghul.Result.OK[Sockets.UDP_SOCKET, Connections.Error] = await elsewhere.open_udp(7) then
+            write_line("{name}: the port is free again")
+            break
+        fi
+
+        await Concurrency.sleep(10)
+    od
+
+    elsewhere.close()
+si

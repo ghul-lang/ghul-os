@@ -1,0 +1,38 @@
+// Runs the network service, and a process that sends messages to a program on another computer.
+namespace Kernel is
+    use default
+    use Messages.PORT
+    use Messages.SERVICE
+
+    // The device numbers of a virtio network card and an Intel 82576.
+    VIRTIO: word => 0x1041_1AF4w
+    INTEL: word => 0x10C9_8086w
+
+    run() is
+        let held = Memory.free + Memory.used
+
+        together("first")
+
+        // Start another service that drives the same card.
+        together("second")
+
+        // The kernel keeps the memory that the card was given.
+        Console.write_line("kernel: {if Memory.free + Memory.used >= held - Devices.MOST_MEMORY then "has all its memory" else "lost memory" fi}")
+        Console.write_line("kernel: works")
+    si
+
+    together(name: string) is
+        let port = PORT()
+        let port_thing: Messages.Thing = port
+        let card: Messages.Thing = (Devices.find(VIRTIO) ?? Devices.find(INTEL)!)
+        let network = Processes.start(Processes.file("network"), ["10.0.2.15/24", "10.0.2.2"], limits(), [("device", card), ("port", port_thing)])
+        let serial: Messages.Thing = Serial.DEVICE(true)
+        let service: Messages.Thing = SERVICE(port, 1w)
+
+        Processes.wait_for(Processes.start(Processes.file("program"), [name], limits(), [("serial", serial), ("network", service)]))
+        Console.write_line("kernel: the service uses {if network.used < 0x180_0000w then "less than 24 MB" else "{network.used} bytes" fi}")
+        Processes.terminate(network)
+    si
+
+    limits() -> Processes.LIMITS => Processes.LIMITS(0x200_0000w, 0w)
+si

@@ -27,6 +27,10 @@
 # - shares: programs share memory, and what happens to it when each one ends
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
+# - network: a process sends messages to a program on this computer through a network card, and compares the answers
+# - network-frames: the same, but the program is a whole computer, which also sends many damaged frames
+# - network-intel, network-intel-frames: the same two with an Intel card
+# - network-protocols: the protocols on their own, on Linux
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, on Linux
 # - image: a program reads the executables in the kernel's image
@@ -147,6 +151,25 @@ put_editor() (
 )
 export -f put_editor
 
+# start_peer <directory> <messages or frames>: builds and starts the program on this computer that tests/network sends
+# messages to. Its process ID is then in `peer`, and `connected` says what to connect the network card to.
+start_peer() {
+    local port
+    (set -e; source "$here/tools.sh"; build_linux "$1/peer" "$here/tests/network/peer") > "$1/peer.log" 2>&1 || return 1
+    rm -f "$1/port"
+    "$1/peer" "$2" > "$1/port" 2>> "$1/peer.log" &
+    peer=$!
+    until [[ -s "$1/port" ]]; do
+        kill -0 "$peer" 2> /dev/null || return 1
+        sleep 0.1
+    done
+    port="$(< "$1/port")"
+    connected=user
+    [[ "$2" == frames ]] && connected="dgram,local.type=inet,local.host=127.0.0.1,local.port=0,remote.type=inet,remote.host=127.0.0.1,remote.port=$port"
+    printf '%s: which port?=>%s\\r\n' first "$port" second "$port" > "$1/typed"
+}
+export -f start_peer
+
 # take_apart <directory>: runs the tests of the shell's source that can run on Linux.
 take_apart() (
     set -e
@@ -172,12 +195,12 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= additions= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols ]]; then
         mkdir -p "$out"
-        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
+        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/; s/^network-protocols$/network/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
             return 1
         fi
@@ -244,6 +267,10 @@ check() {
         assigns) file="$here/tests/kernels/assigns"; rtti=1; services="console disk files"; disk="$out/disk.img"; type="$here/tests/assigns/typed"
                  run="$here/tests/assigns"
                  mapfile -t expected < "$here/tests/assigns/expected" ;;
+        network|network-frames|network-intel|network-intel-frames) file="$here/tests/kernels/network"; rtti=1; services=network; type="$out/typed"
+                 run="$here/tests/network"
+                 [[ "$name" == *intel* ]] && network_card=igb
+                 mapfile -t expected < "$here/tests/network/expected" ;;
         image)   file="$here/tests/kernels/image"; run="$here/tests/image"
                  mapfile -t expected < "$here/tests/image/expected" ;;
         screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
@@ -376,8 +403,14 @@ check() {
         check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, behind a hub: $(cat "$out/check" "$out/behind-hub")"; return 1; }
     fi
 
+    if [[ "$name" == network* ]] && ! start_peer "$out" "$([[ "$name" == *-frames ]] && echo frames || echo messages)"; then
+        echo "failed: $name:"; tail -5 "$out/peer.log"
+        return 1
+    fi
+
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    [[ -n "$peer" ]] && kill "$peer"
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
     [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
@@ -462,7 +495,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols image screen shown windows two-windows large-screen resizes pictures additions system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
