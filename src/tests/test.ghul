@@ -154,4 +154,55 @@ for range in ranges do
     od
 od
 
-write_line("the kernel's memory: all passed")
+// The scheduler's times. Times here are in milliseconds, and the kernel's are in microseconds.
+use Processes.PROCESS
+
+at(time: int) is Clock.microseconds = word(time) * 1000w si
+
+schedule(others: PROCESS[], has_run: bool) is SchedulerTimes.count(others, has_run, Clock.microseconds) si
+
+let a = PROCESS(0w, 0w), b = PROCESS(0w, 0w), asleep = PROCESS(9_000_000w, 0w)
+
+Console.lines = LIST[string]()
+at(1000)
+SchedulerTimes.open()
+
+// For a second, nothing can run. b sleeps until 1500, but the kernel only notices at 2000.
+b.ready_at = 1500w
+SchedulerTimes.change(SchedulerTimes.IDLE)
+at(2000)
+SchedulerTimes.change(SchedulerTimes.SWITCHING)
+schedule([b, asleep], false)
+SchedulerTimes.chosen(b, Clock.microseconds)
+
+// b runs for 10 seconds, and a becomes ready after 4 of them. b spends 1 second on a message, and half of that copying.
+SchedulerTimes.change(SchedulerTimes.PROGRAM)
+a.ready_since = 6_000_000w
+at(11_000)
+SchedulerTimes.change(SchedulerTimes.MESSAGES)
+at(11_200)
+SchedulerTimes.copy(0w, 0w, PAGE)
+SchedulerTimes.change(SchedulerTimes.COPYING)
+at(11_700)
+SchedulerTimes.change(SchedulerTimes.MESSAGES)
+at(12_000)
+SchedulerTimes.change(SchedulerTimes.SWITCHING)
+schedule([a, b, asleep], true)
+SchedulerTimes.chosen(a, Clock.microseconds)
+
+// a runs until the report. b has been ready since its time slice ended.
+SchedulerTimes.change(SchedulerTimes.PROGRAM)
+at(61_000)
+SchedulerTimes.change(SchedulerTimes.SWITCHING)
+schedule([b, asleep], true)
+
+let report = [
+    "scheduler: in 60000 ms, 0 processes could run for 500 ms, 1 for 4500, 2 for 55000, 3 for 0, 4 for 0, and 5 or more for 0",
+    "scheduler: ready processes waited 6500 ms in total, and at most 6000 ms at once",
+    "scheduler: processes ran for 58000 ms, and the kernel for 1000 ms: 500 for messages, 0 for switches, 500 for clearing and copying, and 0 for the rest"]
+
+for line in report do
+    assert Console.lines.contains(line) else "the scheduler didn't report: {line}"
+od
+
+write_line("the kernel's memory and the scheduler's times: all passed")

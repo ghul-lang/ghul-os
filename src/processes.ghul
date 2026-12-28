@@ -119,6 +119,9 @@ namespace Processes is
         /// The earliest time that it can next run, as `Clock.milliseconds` measures it.
         ready_at: word public
 
+        /// When it became ready to run, in microseconds since the kernel started, or 0 if it isn't or that isn't known yet.
+        ready_since: word public
+
         /// How many microseconds it has run for.
         time: word public
 
@@ -295,6 +298,10 @@ namespace Processes is
 
             if buffer != 0w then
                 ready_at = 0w
+
+                if ready_since == 0w then
+                    ready_since = Clock.microseconds
+                fi
             fi
         si
 
@@ -564,6 +571,9 @@ namespace Processes is
     // When it last started to wait, in microseconds since the kernel started, or 0 if a process has run since.
     _idle_from: word
 
+    // Whether a process ran the last time that `_run_next` was called.
+    _has_run: bool
+
     /// How many milliseconds the machine has waited, since the kernel started, because no process could run.
     idle: word => _idle / 1000w
 
@@ -574,6 +584,7 @@ namespace Processes is
         kernel_tables = tables
         _started = Collections.LIST[PROCESS]()
         _terminating = Collections.QUEUE[PROCESS]()
+        SchedulerTimes.open()
         Machine.calls_on()
     si
 
@@ -629,7 +640,10 @@ namespace Processes is
     si
 
     /// Adds a process from `load` to those that the scheduler runs.
-    begin(process: PROCESS) is _started.add(process) si
+    begin(process: PROCESS) is
+        process.ready_since = Clock.microseconds
+        _started.add(process)
+    si
 
     /// Makes a process from an executable. It doesn't run until it is passed to `begin`. Throws an
     /// `Executable.EXCEPTION` if it can't be run.
@@ -671,7 +685,7 @@ namespace Processes is
                 fi
 
                 process.next = at + (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
-                Machine.copy(arguments, held, length)
+                SchedulerTimes.copy(arguments, held, length)
             fi
 
             process.state = Memory.allocate_page()
@@ -755,11 +769,16 @@ namespace Processes is
             _idle_from = 0w
         fi
 
+        SchedulerTimes.count(_started, _has_run, time)
+        _has_run = false
+
         for i in 0.._started.count do
             let process = _started[i]
 
             if process.ready_at <= now then
                 _started.remove_at(i)
+                SchedulerTimes.chosen(process, time)
+                _has_run = true
                 _run(process)
 
                 if process.exit_status? then
@@ -773,7 +792,9 @@ namespace Processes is
         od
 
         _idle_from = time
+        SchedulerTimes.change(SchedulerTimes.IDLE)
         Machine.wait()
+        SchedulerTimes.change(SchedulerTimes.SWITCHING)
     si
 
     // Runs a process until its time slice is over, or until it stops for another reason.
@@ -786,11 +807,17 @@ namespace Processes is
         process.tables.activate()
 
         if process.buffer != 0w then
+            SchedulerTimes.change(SchedulerTimes.MESSAGES)
+
             let has_event = Messages.receive(process, process.buffer)
+
+            SchedulerTimes.change(SchedulerTimes.SWITCHING)
 
             process.buffer = 0w
             Machine.set_system_call_result(process.state, if has_event then 1w else 0w fi)
         fi
+
+        SchedulerTimes.change(SchedulerTimes.PROGRAM)
 
         // Start the time slice while the processor doesn't accept interrupts. If interrupts used it up before the process
         // ran, `enter_user_mode` would clear the request to stop the process, and nothing would stop it later.
@@ -798,6 +825,7 @@ namespace Processes is
         _slice_left = TIME_SLICE
         Machine.enter_user_mode(process.state)
         Machine.interrupts_on()
+        SchedulerTimes.change(SchedulerTimes.SWITCHING)
         kernel_tables.activate()
         _slice_left = 0w
         Checkpoints.running = null

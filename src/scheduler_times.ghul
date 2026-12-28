@@ -1,0 +1,161 @@
+// What the processor does with its time, for the log: how many processes could run at once, how long they waited, and what the
+// kernel itself does. It says how much a second processor could do.
+namespace SchedulerTimes is
+    use Processes.PROCESS
+    use Ghul.Pipes.repeat
+
+    // The minimum time between two reports, and the minimum time that the processor wasn't idle, in microseconds.
+    BETWEEN: word => 60_000_000w
+    MIN_BUSY: word => 3_000_000w
+
+    // What the processor can be doing. Interrupts and page faults count as part of what they interrupt.
+    IDLE: int => 0
+    PROGRAM: int => 1
+    MESSAGES: int => 2
+    SWITCHING: int => 3
+    COPYING: int => 4
+    OTHER: int => 5
+    KINDS: int => 6
+
+    // The last count is for this many processes or more.
+    MAX_COUNTED: int => 5
+
+    _is_open: bool
+
+    // What the processor is doing, since when, and for how long it has done each kind since the last report.
+    _kind: int
+    _since: word
+    _times: Collections.VECTOR[word]
+
+    // For how long each number of processes could run at once, and up to when that has been counted.
+    _runnable: Collections.VECTOR[word]
+    _counted_to: word
+
+    _waited: word
+    _max_wait: word
+    _reported_at: word
+
+    /// Starts to measure. Call this when the clock runs.
+    open() is
+        _times = repeat(0w) |> Collections.VECTOR(KINDS)
+        _runnable = repeat(0w) |> Collections.VECTOR(MAX_COUNTED + 1)
+        _is_open = true
+        _start(Clock.microseconds)
+    si
+
+    _start(now: word) is
+        for i in 0..KINDS do _times[i] = 0w od
+        for i in 0..MAX_COUNTED + 1 do _runnable[i] = 0w od
+
+        _kind = SWITCHING
+        _since = now
+        _counted_to = now
+        _reported_at = now
+        _waited = 0w
+        _max_wait = 0w
+    si
+
+    /// Says that the processor starts to do something else, and returns what it did until now.
+    ///
+    /// - kind: one of the constants above
+    change(kind: int) -> int is
+        let now = Clock.microseconds, before = _kind
+
+        _times[before] = _times[before] + now - _since
+        _since = now
+        _kind = kind
+        before
+    si
+
+    /// Copies memory, and measures that if it is a page or more.
+    copy(from: word, to: word, length: word) is
+        if !_is_open \/ length < Memory.PAGE then
+            Machine.copy(from, to, length)
+        else
+            let before = change(COPYING)
+
+            Machine.copy(from, to, length)
+            change(before)
+        fi
+    si
+
+    /// Sets memory to zero, and measures that if it is a page or more.
+    clear(address: word, length: word) is
+        if !_is_open \/ length < Memory.PAGE then
+            Machine.clear(address, length)
+        else
+            let before = change(COPYING)
+
+            Machine.clear(address, length)
+            change(before)
+        fi
+    si
+
+    /// Counts how many processes could run, from the last call until now. The scheduler calls this before it chooses a process.
+    ///
+    /// - others: the processes that aren't running
+    /// - has_run: whether a process ran since the last call. It isn't in `others`, or it was only added now
+    count(others: Collections.List[PROCESS], has_run: bool, now: word) is
+        for process in others do
+            if process.ready_since == 0w /\ process.ready_at <= now / 1000w then
+                // It slept until `ready_at`, or its time slice has just ended.
+                process.ready_since = if process.ready_at > 0w then process.ready_at * 1000w else now fi
+            fi
+        od
+
+        // The number only grows between two calls, when a process becomes ready.
+        while _counted_to < now do
+            let runnable mut = if has_run then 1 else 0 fi
+            let next mut = now
+
+            for process in others do
+                if process.ready_since != 0w then
+                    if process.ready_since <= _counted_to then
+                        runnable = runnable + 1
+                    elif process.ready_since < next then
+                        next = process.ready_since
+                    fi
+                fi
+            od
+
+            if runnable > MAX_COUNTED then
+                runnable = MAX_COUNTED
+            fi
+
+            _runnable[runnable] = _runnable[runnable] + next - _counted_to
+            _counted_to = next
+        od
+
+        if now - _reported_at >= BETWEEN /\ now - _reported_at - _times[IDLE] >= MIN_BUSY then
+            _report(now)
+        fi
+    si
+
+    /// Says that the scheduler has chosen a process, after `count`.
+    chosen(process: PROCESS, now: word) is
+        let wait = now - process.ready_since
+
+        _waited = _waited + wait
+
+        if wait > _max_wait then
+            _max_wait = wait
+        fi
+
+        process.ready_since = 0w
+        process.ready_at = 0w
+    si
+
+    // Writes the times to the log, and starts again.
+    _report(now: word) is
+        change(_kind)
+
+        let ms = (time: word) => time / 1000w
+        let kernel = _times[MESSAGES] + _times[SWITCHING] + _times[COPYING] + _times[OTHER]
+
+        Console.write_line("scheduler: in {ms(now - _reported_at)} ms, 0 processes could run for {ms(_runnable[0])} ms, 1 for {ms(_runnable[1])}, 2 for {ms(_runnable[2])}, 3 for {ms(_runnable[3])}, 4 for {ms(_runnable[4])}, and 5 or more for {ms(_runnable[5])}")
+        Console.write_line("scheduler: ready processes waited {ms(_waited)} ms in total, and at most {ms(_max_wait)} ms at once")
+        Console.write_line("scheduler: processes ran for {ms(_times[PROGRAM])} ms, and the kernel for {ms(kernel)} ms: {ms(_times[MESSAGES])} for messages, {ms(_times[SWITCHING])} for switches, {ms(_times[COPYING])} for clearing and copying, and {ms(_times[OTHER])} for the rest")
+
+        _start(Clock.microseconds)
+    si
+si
