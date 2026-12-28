@@ -78,6 +78,61 @@ why[T](result: Ghul.Result[T, Connections.Error]) -> string =>
     when failed: Ghul.Result.ERROR[T, Connections.Error] then Connections.why(failed.error)
     esac
 
+/// Lets so many answers arrive, on 48 ports that don't receive them, that the service can't keep them all. Another port
+/// has to work all the same.
+fill(network: Sockets.REMOTE, name: string, port: int) -> Future is
+    let others = LIST[Sockets.REMOTE]()
+    let full = LIST[Sockets.UDP_SOCKET]()
+
+    for i in 0..3 do
+        let other = (await Sockets.connect(Program.service("network")))!
+
+        others.add(other)
+
+        for j in 0..16 do
+            full.add((await other.open_udp(0))!)
+        od
+    od
+
+    let message = repeat(1ub, 1400) |> LIST()
+
+    // With an Intel card, QEMU's own network can take half a second to pass on the first answer to a port. The answers to
+    // everything sent before that then arrive at once, which is more than the card has room for.
+    for socket in full do
+        (await socket.send(PEER, port, message))!
+    od
+
+    for socket in full do
+        await socket.receive(2_000)
+    od
+
+    for i in 0..64 do
+        for socket in full do
+            (await socket.send(PEER, port, message))!
+        od
+    od
+
+    let socket = (await network.open_udp(0))!
+    let (again, wrong) = await exchange(socket, port, 20)
+
+    write_line("{name}: while the other ports are full: {if again < 5 then "few" else "{again}" fi} lost, {wrong} wrong")
+
+    let kept mut = 0
+
+    for socket in full do
+        while let datagram = (await socket.receive(0))! do
+            kept = kept + 1
+        od
+    od
+
+    // It keeps 4 MB, and one datagram for each port.
+    write_line("{name}: kept as much as it can: {if kept > 1000 /\ kept <= 4 * 1024 * 1024 / 1400 + 48 then "true" else "{kept}" fi}")
+
+    for other in others do
+        other.close()
+    od
+si
+
 PEER: uint => Network.parse_address("10.0.2.2")!
 
 entry() -> Future is
@@ -124,6 +179,7 @@ entry() -> Future is
     write_line("{name}: nothing in time: {!late?}")
     (await other.close())!
     write_line("{name}: closed: {why(await other.receive(50))}")
+    await fill(network, name, port)
     network.close()
 
     // The service finds out that the connection is closed a little later.

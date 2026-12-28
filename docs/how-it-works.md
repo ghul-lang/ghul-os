@@ -183,6 +183,10 @@ start it. The kernel assigns the card to it, and gives it the computer's address
 A process that has a handle for the service can open UDP ports, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its ports.
 
+The service keeps datagrams until they are received: up to 64 for each port, and 4 MB for all the ports together. It drops any others that arrive. When the ports
+have 4 MB, each of them can still keep one datagram, so a process that doesn't receive its datagrams can't stop the others. With that much, the service uses about
+15 MB of memory. Start it with a limit of 32 MB, and reserve all of it.
+
 `network/` has the protocols: ARP, IPv4 and UDP. This code doesn't use the kernel, so `network/tests` can test it on Linux. It uses the card
 through the trait `Card`, which each driver implements. The service ignores packets that are too short, have a wrong checksum, or are split
 into fragments.
