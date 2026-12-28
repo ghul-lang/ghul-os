@@ -174,6 +174,18 @@ The file system caches writes. It commits them to the disk when a process calls 
 atomic: if the machine loses power, the disk has everything as it was at one commit, and never only part of a commit. Every block has a
 checksum, so if the disk returns corrupt data, the process gets an error. [files/FORMAT.md](../files/FORMAT.md) describes the format.
 
+## the network
+
+The network service (`services/network`) is the driver for a virtio network card, which QEMU and other virtual machines provide. It isn't part of
+the system yet: only the test `network` starts it. The kernel assigns the card to it, and gives it the computer's address as an argument.
+
+A process that has a handle for the service can open UDP ports, and send and receive datagrams (`services/network/sockets.ghul`). When the
+process closes its connection or exits, the service closes its ports.
+
+`network/` has the protocols: ARP, IPv4 and UDP. This code doesn't use the kernel, so `network/tests` can test it on Linux. It uses the card
+through the trait `Card`, which each driver implements. The service ignores packets that are too short, have a wrong checksum, or are split
+into fragments.
+
 ## booting
 
 The kernel starts one process, `services/first` (`src/system/system.ghul`), which is the system's init process. The kernel gives it the

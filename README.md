@@ -29,7 +29,8 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The system has also run on one real PC. It doesn't support networking or multiprocessing (SMP).
+The system has also run on one real PC. It doesn't support multiprocessing (SMP). Programs can't use a network yet: there is a driver for a virtual
+network card, but only its test starts it.
 
 ## running a release
 
@@ -337,7 +338,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh                      # build and boot the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
-files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, src/ and services/console/ have one too
+files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
 ```
@@ -356,7 +357,7 @@ it. Set `KVM=1` to make any of them faster.
 | `machine/x86-64/` | what depends on the processor: booting, page tables, interrupts, and `sin`, `pow` and the like |
 | `program/` | what every program is built with: how it starts, allocates memory and makes calls |
 | `common/` | what the kernel and programs share: exceptions, fault reports and text |
-| `services/` | the display server, the console, terminal windows, the disk and USB drivers, the file system, and `first`, the init process that starts them |
+| `services/` | the display server, the console, terminal windows, the disk, USB and network card drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `explorer/` | the file explorer |
 | `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
@@ -365,6 +366,7 @@ it. Set `KVM=1` to make any of them faster.
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |
 | `connection/`, `format/` | calls between processes (IPC), and the serialization format |
 | `files/` | the on-disk format of the file system, described in [files/FORMAT.md](files/FORMAT.md), and a tool that makes disk images |
+| `network/` | network protocols: ARP, IPv4 and UDP |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |

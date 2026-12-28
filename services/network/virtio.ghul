@@ -1,0 +1,234 @@
+// What every device that follows version 1 of the virtio standard has: groups of registers, and queues in memory that the
+// process shares with the device. The process offers entries of a queue to the device. The device uses them, writes in the
+// queue which it is done with, and interrupts.
+namespace Virtio is
+    use default
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Machine.Registers
+
+    /// Thrown if a device can't be started.
+    class VIRTIO_EXCEPTION(message: string): Ghul.Exception is
+        super(message)
+    si
+
+    /// A queue that the process shares with a device.
+    ///
+    /// - memory, physical: the address of the queue, for the process and for the device. It takes up `size_for(count)` bytes
+    /// - count: how many entries it has, which is a power of 2
+    /// - bell: the register that tells the device about new entries
+    /// - number: the queue's number
+    class RING(memory: word, physical: word, count: int, bell: Registers, number: int) is
+        // The flag of an entry whose memory the device writes to.
+        IS_WRITTEN_TO: ushort static => 2us
+
+        /// The offsets of the lists of entries that were offered, and of those that the device is done with.
+        offered_at: int => count * 16
+        done_at: int => count * 20
+
+        // How many were offered, and how many of those that the device is done with were taken. These roll back to 0 after
+        // 65535.
+        _offered: int
+        _taken: int
+
+        /// How many bytes a queue needs. It has to start at a multiple of 16.
+        size_for(count: int) -> int static => count * 32
+
+        /// Sets the memory of an entry.
+        ///
+        /// - at: the memory's address, for the device
+        /// - is_written_to: whether the device writes there, and doesn't read
+        `set(index: int, at: word, length: int, is_written_to: bool) is
+            write(memory, index * 16, at)
+            write(memory, index * 16 + 8, uint(length))
+            write(memory, index * 16 + 12, if is_written_to then IS_WRITTEN_TO else 0us fi)
+            write(memory, index * 16 + 14, 0us)
+        si
+
+        /// Asks the device not to interrupt when it is done with an entry. It can still do so.
+        silence() is write(memory, offered_at, 1us) si
+
+        /// Offers an entry to the device. The device might not notice before `ring`.
+        offer(index: int) is
+            write(memory, offered_at + 4 + _offered % count * 2, ushort(index))
+            _offered = (_offered + 1) & 0xFFFF
+
+            // The device can read the queue at any time, so this count has to be written last.
+            Registers(memory).`set(offered_at + 2, 2, word(_offered))
+        si
+
+        /// Tells the device that there are new entries.
+        ring() is bell.`set(0, 2, word(number)) si
+
+        /// Returns an entry that the device is done with and how many bytes it wrote there, or null if there isn't one. The
+        /// device chose both numbers, so the caller has to check them.
+        take() -> (index: uint, length: uint)? is
+            if word(_taken) == Registers(memory).get(done_at + 2, 2) then
+                return null
+            fi
+
+            let at = done_at + 4 + _taken % count * 8
+
+            _taken = (_taken + 1) & 0xFFFF
+
+            return (index = read[uint](memory, at), length = read[uint](memory, at + 4))
+        si
+    si
+
+    /// A device. Making one finds its registers and resets it. Then call `agree`, `open_ring` for each queue, and `run`. Each
+    /// throws a VIRTIO_EXCEPTION if that isn't possible.
+    ///
+    /// - device: the process's handle for the device
+    class DEVICE(device: word) is
+        // The groups of registers. The device's capabilities have the group's number and where its registers are.
+        COMMON: int static => 1
+        NOTIFY: int static => 2
+        SETTINGS: int static => 4
+
+        // Offsets in the COMMON group.
+        FEATURES_FROM: int static => 0
+        FEATURES: int static => 4
+        CHOSEN_FROM: int static => 8
+        CHOSEN: int static => 12
+        STATUS: int static => 20
+        QUEUE_NUMBER: int static => 22
+        QUEUE_SIZE: int static => 24
+        QUEUE_INTERRUPT: int static => 26
+        QUEUE_ON: int static => 28
+        QUEUE_NOTIFY: int static => 30
+        QUEUE_ENTRIES: int static => 32
+        QUEUE_OFFERED: int static => 40
+        QUEUE_DONE: int static => 48
+
+        // Bits of the STATUS register, which the methods set one after another.
+        FOUND: word static => 1w
+        HAS_DRIVER: word static => 2w
+        IS_RUNNING: word static => 4w
+        AGREED: word static => 8w
+
+        // The bit in the second half of the features for version 1 of the standard.
+        IS_VERSION_1: word static => 1w
+
+        /// The registers that only this kind of device has.
+        settings: Registers
+
+        _common: Registers
+
+        // Where the registers start that tell the device about new entries, and how far apart they are.
+        _bells: Registers
+        _factor: word
+
+        init(..) is
+            _find_registers()
+
+            // This stops anything that the firmware or an earlier process started.
+            _common.`set(STATUS, 1, 0w)
+
+            while _common.get(STATUS, 1) != 0w do
+                SystemCalls.sleep(1w)
+            od
+
+            _common.`set(STATUS, 1, FOUND | HAS_DRIVER)
+        si
+
+        // Reads from the device's configuration.
+        _config(offset: int) -> word => SystemCalls.read_device(device, word(offset))
+
+        _find_registers() is
+            let at mut = int(_config(0x34) & 0xFCw)
+            let ranges = MAP[int, word]()
+            let found = MAP[int, Registers]()
+
+            for i in 0..48 do
+                if at == 0 then
+                    break
+                fi
+
+                let capability = _config(at)
+
+                // Type 9 is for the maker's own use. Virtio uses it to say where a group of registers is.
+                if capability & 0xFFw == 9w then
+                    let part = int(capability >> 24)
+                    let range = int(_config(at + 4) & 0xFFw)
+
+                    if (part == COMMON \/ part == NOTIFY \/ part == SETTINGS) /\ !found.contains_key(part) then
+                        if !ranges.contains_key(range) then
+                            ranges[range] = SystemCalls.map_device(device, word(range))
+                        fi
+
+                        if ranges[range] != 0w then
+                            found[part] = Registers(ranges[range] + _config(at + 8))
+                        fi
+
+                        if part == NOTIFY then
+                            _factor = _config(at + 16)
+                        fi
+                    fi
+                fi
+
+                at = int((capability >> 8) & 0xFCw)
+            od
+
+            if found.count < 3 then
+                throw VIRTIO_EXCEPTION("it isn't a virtio device that this program knows")
+            fi
+
+            _common = found[COMMON]
+            _bells = found[NOTIFY]
+            settings = found[SETTINGS]
+        si
+
+        /// Agrees with the device which features to use. Returns those of `wanted` that it has, which are bits in the first
+        /// half of the features.
+        agree(wanted: word) -> word is
+            _common.`set(FEATURES_FROM, 4, 1w)
+
+            if _common.get(FEATURES, 4) & IS_VERSION_1 == 0w then
+                throw VIRTIO_EXCEPTION("it follows an older standard")
+            fi
+
+            _common.`set(FEATURES_FROM, 4, 0w)
+
+            let chosen = _common.get(FEATURES, 4) & wanted
+
+            _common.`set(CHOSEN_FROM, 4, 0w)
+            _common.`set(CHOSEN, 4, chosen)
+            _common.`set(CHOSEN_FROM, 4, 1w)
+            _common.`set(CHOSEN, 4, IS_VERSION_1)
+            _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED)
+
+            if _common.get(STATUS, 1) & AGREED == 0w then
+                throw VIRTIO_EXCEPTION("it needs something that this program doesn't have")
+            fi
+
+            return chosen
+        si
+
+        /// Starts to use a queue.
+        ///
+        /// - number: which queue
+        /// - count: how many entries to use, which is a power of 2
+        /// - memory, physical: the address of zeroed memory for the queue, for the process and for the device
+        open_ring(number: int, count: int, memory: word, physical: word) -> RING is
+            _common.`set(QUEUE_NUMBER, 2, word(number))
+
+            if _common.get(QUEUE_SIZE, 2) < word(count) then
+                throw VIRTIO_EXCEPTION("its queue is too small")
+            fi
+
+            let ring = RING(memory, physical, count, Registers(_bells.address + _common.get(QUEUE_NOTIFY, 2) * _factor), number)
+
+            _common.`set(QUEUE_SIZE, 2, word(count))
+            _common.`set(QUEUE_INTERRUPT, 2, 0w)
+            _common.set_long(QUEUE_ENTRIES, physical)
+            _common.set_long(QUEUE_OFFERED, physical + word(ring.offered_at))
+            _common.set_long(QUEUE_DONE, physical + word(ring.done_at))
+            _common.`set(QUEUE_ON, 2, 1w)
+
+            return ring
+        si
+
+        /// Starts the device.
+        run() is _common.`set(STATUS, 1, FOUND | HAS_DRIVER | AGREED | IS_RUNNING) si
+    si
+si

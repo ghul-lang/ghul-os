@@ -19,6 +19,8 @@
 #                       it prints the text on the screen each time it takes a picture, and stops after the last line
 #                       `log` prints the log that the kernel keeps in memory, and `restart` waits until it restarts
 #   PORT=1            with PC=1 and TYPE, add a serial port, and save what is written to it as out/port
+#   NETWORK=<...>     add a network card. The value says what it is connected to, and is for QEMU's -netdev option, such as
+#                     user for a network that QEMU makes
 #   USB=<devices>     add a USB controller and these of QEMU's devices, such as "usb-kbd usb-mouse"
 #   USB_OPTIONS=<...> more options for the controller, such as p3=0 to leave out the ports for the fastest devices
 #   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
@@ -80,6 +82,8 @@ if [[ "${PC:-}" == 1 ]]; then
     stopper=()
     serial=(-serial "$([[ "${PORT:-}" == 1 ]] && echo "file:$out/port" || echo none)" "${serial[@]:2}")
 fi
+
+[[ -n "${NETWORK:-}" ]] && disk+=(-netdev "$NETWORK,id=network" -device virtio-net-pci,netdev=network,disable-legacy=on,romfile=)
 
 # The controller interrupts in the way that real ones do (MSI). The machine has no other keyboard or mouse.
 if [[ -n "${STICK:-}" ]]; then

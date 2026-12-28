@@ -1,0 +1,115 @@
+// UDP, which sends separate messages (datagrams). A datagram can be lost, arrive twice, or arrive after a later one.
+namespace Network is
+    use default
+
+    /// A datagram that has arrived.
+    ///
+    /// - from, port: the address and port that it was sent from
+    class DATAGRAM(from: uint, port: int, bytes: LIST[ubyte])
+
+    /// Sends datagrams through a network, and passes on those that arrive.
+    class UDP(network: NETWORK) is
+        // UDP's number in the IPv4 header, and the length of its own header.
+        PROTOCOL: int static => 17
+        HEADER: int static => 8
+
+        /// The most bytes that a datagram can have.
+        MOST_BYTES: int static => NETWORK.MOST_BODY - HEADER
+
+        // The ports that `open` chooses from.
+        FIRST_FREE: int static => 49152
+        LAST_FREE: int static => 65535
+
+        // What to call with the datagrams for each open port.
+        _ports: MAP[int, (DATAGRAM) -> void]
+
+        // The port that `open` chose last.
+        _last: int
+
+        init(..) is
+            _ports = MAP[int, (DATAGRAM) -> void]()
+            _last = LAST_FREE
+            network.add_protocol(PROTOCOL, packet => _arrived(packet))
+        si
+
+        /// Starts to pass the datagrams for a port to `receive`. Returns the port, or 0 if it is already open or isn't a port.
+        ///
+        /// - port: the port, or 0 to choose one that isn't open
+        open(port: int, receive: (DATAGRAM) -> void) -> int is
+            let chosen = if port == 0 then _choose() else port fi
+
+            if chosen <= 0 \/ chosen > 65535 \/ _ports.contains_key(chosen) then
+                return 0
+            fi
+
+            _ports[chosen] = receive
+
+            return chosen
+        si
+
+        // Returns a port that isn't open, or 0 if all of them are.
+        _choose() -> int is
+            for i in FIRST_FREE::LAST_FREE do
+                _last = if _last == LAST_FREE then FIRST_FREE else _last + 1 fi
+
+                if !_ports.contains_key(_last) then
+                    return _last
+                fi
+            od
+
+            return 0
+        si
+
+        close(port: int) is _ports.remove(port) si
+
+        /// Sends a datagram. Returns false if it is too long, there is no way to that address, or the card is busy.
+        ///
+        /// - from: the port on this computer that answers go to
+        /// - to, port: the address and port to send it to
+        send(from: int, to: uint, port: int, bytes: LIST[ubyte]) -> bool is
+            if bytes.count > MOST_BYTES \/ port <= 0 \/ port > 65535 then
+                return false
+            fi
+
+            let length = HEADER + bytes.count
+            let body = LIST[ubyte](length)
+
+            put_short(body, from)
+            put_short(body, port)
+            put_short(body, length)
+            put_short(body, 0)
+            body.add_range(bytes)
+
+            let sum = checksum(add_up(whole(body), NETWORK.sum_for(network.settings.address, to, PROTOCOL, length)))
+
+            // A checksum of 0 means that there isn't one, so this has the other form of the same value.
+            set_short(body, 6, if sum == 0 then 0xFFFF else sum fi)
+
+            return network.send(to, PROTOCOL, body)
+        si
+
+        _arrived(packet: PACKET) is
+            let body = packet.body
+
+            if body.count < HEADER then
+                return
+            fi
+
+            let length = body.short(4)
+
+            if length < HEADER \/ length > body.count then
+                return
+            fi
+
+            if body.short(6) != 0 /\ checksum(add_up(body.part(0, length), NETWORK.sum_for(packet.from, packet.to, PROTOCOL, length))) != 0 then
+                return
+            fi
+
+            let port = body.short(2)
+
+            if _ports.contains_key(port) then
+                _ports[port](DATAGRAM(packet.from, body.short(0), body.part(HEADER, length - HEADER).to_list()))
+            fi
+        si
+    si
+si
