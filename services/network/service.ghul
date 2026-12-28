@@ -6,21 +6,21 @@ namespace Sockets is
     use Connections.Error
     use Ghul.Result
 
-    /// How many ports a connection can have open.
-    MOST_PORTS: int => 16
+    /// The maximum number of sockets that a connection can have open.
+    MAX_SOCKETS: int => 16
 
     /// The length of each port's receive queue, in datagrams. The service drops any others that arrive.
-    MOST_KEPT: int => 64
+    MAX_QUEUED_DATAGRAMS: int => 64
 
     /// The maximum number of bytes in all the receive queues together. The service would end if it reached its memory limit, so this is far below
     /// that. When the queues have this much, each of them can still have one datagram.
-    MOST_BYTES_KEPT: int => 0x40_0000
+    MAX_QUEUED_BYTES: int => 0x40_0000
 
     /// The maximum time that one `receive-udp` waits, in milliseconds.
-    LONGEST_WAIT: int => 60_000
+    MAX_TIMEOUT: int => 60_000
 
     /// Counts the bytes in the receive queues.
-    class KEPT is
+    class QUEUED_BYTES is
         // What a datagram uses besides its bytes, roughly.
         _EACH: int static => 256
 
@@ -28,56 +28,56 @@ namespace Sockets is
 
         init() is si
 
-        has_room: bool => _bytes < MOST_BYTES_KEPT
+        has_room: bool => _bytes < MAX_QUEUED_BYTES
 
-        add(datagram: Incoming) is _bytes = _bytes + datagram.bytes.count + _EACH si
-        remove(datagram: Incoming) is _bytes = _bytes - datagram.bytes.count - _EACH si
+        add(datagram: IncomingDatagram) is _bytes = _bytes + datagram.bytes.count + _EACH si
+        remove(datagram: IncomingDatagram) is _bytes = _bytes - datagram.bytes.count - _EACH si
     si
 
-    /// An open port and its receive queue.
+    /// A UDP socket: an open port and its receive queue.
     ///
     /// - owner: the number of the connection that opened it
     /// - total: what is in all the receive queues
-    class OPEN_PORT(owner: word, total: KEPT) is
-        kept: QUEUE[Incoming]
+    class SOCKET(owner: word, total: QUEUED_BYTES) is
+        receive_queue: QUEUE[IncomingDatagram]
 
         /// The tags of the events that the calls of `receive-udp` await.
-        waiting: QUEUE[word]
+        waiters: QUEUE[word]
 
         is_closed: bool public
 
         init(..) is
-            kept = QUEUE[Incoming]()
-            waiting = QUEUE[word]()
+            receive_queue = QUEUE[IncomingDatagram]()
+            waiters = QUEUE[word]()
         si
 
         arrived(datagram: Network.DATAGRAM) is
-            if kept.count == 0 \/ (kept.count < MOST_KEPT /\ total.has_room) then
-                let incoming = Incoming(datagram.from, datagram.port, datagram.bytes)
+            if receive_queue.count == 0 \/ (receive_queue.count < MAX_QUEUED_DATAGRAMS /\ total.has_room) then
+                let incoming = IncomingDatagram(datagram.from, datagram.port, datagram.bytes)
 
-                kept.enqueue(incoming)
+                receive_queue.enqueue(incoming)
                 total.add(incoming)
                 wake()
             fi
         si
 
         /// Returns the oldest datagram, or null.
-        take() -> Incoming? is
-            if kept.count == 0 then
+        take() -> IncomingDatagram? is
+            if receive_queue.count == 0 then
                 return null
             fi
 
-            let result = kept.dequeue()
+            let result = receive_queue.dequeue()
 
             total.remove(result)
 
             result
         si
 
-        /// Wakes the call that has waited longest.
+        /// Wakes the call that has waited for the longest time.
         wake() is
-            if waiting.count > 0 then
-                Events.finish(waiting.dequeue(), Events.EVENT(Events.ANSWERED, 0w, 0w, Messages.MESSAGE([], [])))
+            if waiters.count > 0 then
+                Events.finish(waiters.dequeue(), Events.EVENT(Events.ANSWERED, 0w, 0w, Messages.MESSAGE([], [])))
             fi
         si
 
@@ -87,7 +87,7 @@ namespace Sockets is
             while take()? do
             od
 
-            while waiting.count > 0 do
+            while waiters.count > 0 do
                 wake()
             od
         si
@@ -95,42 +95,42 @@ namespace Sockets is
 
     /// Runs the operations.
     class SOCKETS(network: Network.NETWORK, udp: Network.UDP) is
-        _ports: MAP[int, OPEN_PORT]
-        _kept: KEPT
+        _sockets: MAP[int, SOCKET]
+        _queued_bytes: QUEUED_BYTES
 
         // Whether `_tick` is running.
         _is_ticking: bool
 
         init(..) is
-            _ports = MAP[int, OPEN_PORT]()
-            _kept = KEPT()
+            _sockets = MAP[int, SOCKET]()
+            _queued_bytes = QUEUED_BYTES()
         si
 
-        // Returns a port that the connection opened, or null.
-        _find(client: CLIENT, port: int) -> OPEN_PORT? =>
-            if _ports.contains_key(port) /\ _ports[port].owner == client.number then _ports[port] else null fi
+        // Returns the socket for a port that the connection opened, or null.
+        _find(client: CLIENT, port: int) -> SOCKET? =>
+            if _sockets.contains_key(port) /\ _sockets[port].owner == client.number then _sockets[port] else null fi
 
         _not_open[T](port: int) -> Result[T, Error] => Result.ERROR(Error.FAILED("port {port} isn't open"))
 
         open_udp(client: CLIENT, port: int) -> Future[Result[int, Error]] is
-            if _ports |> count(p => p.value.owner == client.number) >= MOST_PORTS then
-                return Result.ERROR(Error.FAILED("the connection already has {MOST_PORTS} ports, which is the maximum"))
+            if _sockets |> count(p => p.value.owner == client.number) >= MAX_SOCKETS then
+                return Result.ERROR(Error.FAILED("the connection already has {MAX_SOCKETS} ports, which is the maximum"))
             fi
 
-            let entry = OPEN_PORT(client.number, _kept)
-            let opened = udp.open(port, datagram => entry.arrived(datagram))
+            let socket = SOCKET(client.number, _queued_bytes)
+            let opened = udp.open(port, datagram => socket.arrived(datagram))
 
             if opened == 0 then
                 return Result.ERROR(Error.FAILED(if port == 0 then "every port is in use" else "port {port} is in use, or isn't a port" fi))
             fi
 
-            _ports[opened] = entry
+            _sockets[opened] = socket
             client.on_closed = () is _close_all(client) si
 
             return Result.OK(opened)
         si
 
-        send_udp(client: CLIENT, datagram: Outgoing) -> Future[Result[int, Error]] is
+        send_udp(client: CLIENT, datagram: OutgoingDatagram) -> Future[Result[int, Error]] is
             if !_find(client, datagram.from)? then
                 return _not_open(datagram.from)
             fi
@@ -154,35 +154,35 @@ namespace Sockets is
             return Result.OK(datagram.bytes.count)
         si
 
-        receive_udp(client: CLIENT, wanted: Wanted) -> Future[Result[Received, Error]] is
-            let port = _find(client, wanted.port)
+        receive_udp(client: CLIENT, arguments: ReceiveArguments) -> Future[Result[ReceiveResult, Error]] is
+            let socket = _find(client, arguments.port)
 
-            if !port? then
-                return _not_open(wanted.port)
+            if !socket? then
+                return _not_open(arguments.port)
             fi
 
-            if port.kept.count == 0 /\ wanted.milliseconds > 0 then
-                let (tag, arrival) = Events.expect(if wanted.milliseconds < LONGEST_WAIT then wanted.milliseconds else LONGEST_WAIT fi)
+            if socket.receive_queue.count == 0 /\ arguments.timeout > 0 then
+                let (tag, arrival) = Events.expect(if arguments.timeout < MAX_TIMEOUT then arguments.timeout else MAX_TIMEOUT fi)
 
-                port.waiting.enqueue(tag)
+                socket.waiters.enqueue(tag)
                 await arrival
-                _forget(port, tag)
+                _forget(socket, tag)
             fi
 
-            if port.is_closed then
-                return _not_open(wanted.port)
+            if socket.is_closed then
+                return _not_open(arguments.port)
             fi
 
-            return Result.OK(Received(port.take()))
+            return Result.OK(ReceiveResult(socket.take()))
         si
 
         // Removes the tag of a call that has stopped waiting, so that a datagram doesn't wake it instead of another call.
-        _forget(port: OPEN_PORT, tag: word) is
-            for i in 0..port.waiting.count do
-                let other = port.waiting.dequeue()
+        _forget(socket: SOCKET, tag: word) is
+            for i in 0..socket.waiters.count do
+                let other = socket.waiters.dequeue()
 
                 if other != tag then
-                    port.waiting.enqueue(other)
+                    socket.waiters.enqueue(other)
                 fi
             od
         si
@@ -199,12 +199,12 @@ namespace Sockets is
 
         _close(port: int) is
             udp.close(port)
-            _ports[port].close()
-            _ports.remove(port)
+            _sockets[port].close()
+            _sockets.remove(port)
         si
 
         _close_all(client: CLIENT) is
-            for port in _ports |> filter(p => p.value.owner == client.number) |> map(p => p.key) |> LIST() do
+            for port in _sockets |> filter(p => p.value.owner == client.number) |> map(p => p.key) |> LIST() do
                 _close(port)
             od
         si
@@ -229,8 +229,8 @@ namespace Sockets is
 
         operations.operation[int, uint]("address", (client: CLIENT, _: int) -> Future[Result[uint, Error]] is return Result.OK(network.settings.address) si)
         operations.operation[int, int]("open-udp", (client, port) => sockets.open_udp(client, port))
-        operations.operation[Outgoing, int]("send-udp", (client, datagram) => sockets.send_udp(client, datagram))
-        operations.operation[Wanted, Received]("receive-udp", (client, wanted) => sockets.receive_udp(client, wanted))
+        operations.operation[OutgoingDatagram, int]("send-udp", (client, datagram) => sockets.send_udp(client, datagram))
+        operations.operation[ReceiveArguments, ReceiveResult]("receive-udp", (client, arguments) => sockets.receive_udp(client, arguments))
         operations.operation[int, int]("close-udp", (client, port) => sockets.close_udp(client, port))
 
         await Connections.SERVER(port, operations, (text: ubyte[]) is si).serve()

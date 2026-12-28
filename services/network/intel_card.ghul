@@ -12,7 +12,7 @@ namespace Intel is
     /// The kinds of card that this drives, as `SystemCalls.read_device` returns them: the 82576 and the I211.
     KINDS: word[] => [0x10C9_8086w, 0x1539_8086w]
 
-    /// A card. Making one starts it, and waits for up to 5 seconds for the cable. It throws a `Network.CARD_EXCEPTION` if the
+    /// A card. Making one starts it, and waits for up to 5 seconds for the link. It throws a `Network.CARD_EXCEPTION` if the
     /// card can't be started.
     ///
     /// - device: the process's handle for the card
@@ -118,17 +118,17 @@ namespace Intel is
         // What to do with a descriptor of the send ring: it has a whole frame, add the checksum, and say when it is sent.
         SENDS: uint static => 0x2B30_0000u
 
-        MOST_RECEIVED: int static => 256
-        MOST_SENT: int static => 128
+        RECEIVE_DESCRIPTORS: int static => 256
+        SEND_DESCRIPTORS: int static => 128
         BUFFER: int static => 2048
 
         // Offsets in the DMA memory: the two rings, and the memory for the frames.
         SEND_ENTRIES: int static => 0x1000
-        RECEIVED: int static => 0x4000
-        SENT: int static => RECEIVED + MOST_RECEIVED * BUFFER
-        SIZE: int static => SENT + MOST_SENT * BUFFER
+        RECEIVE_BUFFERS: int static => 0x4000
+        SEND_BUFFERS: int static => RECEIVE_BUFFERS + RECEIVE_DESCRIPTORS * BUFFER
+        SIZE: int static => SEND_BUFFERS + SEND_DESCRIPTORS * BUFFER
 
-        LONGEST_WAIT: int static => 5_000
+        LINK_TIMEOUT: int static => 5_000
 
         mac_address: LIST[ubyte]
         has_link: bool => _registers.get(STATUS, 4) & HAS_CABLE != 0w
@@ -172,7 +172,7 @@ namespace Intel is
             _start_receiving()
             _start_sending()
 
-            for i in 0..LONGEST_WAIT / 10 do
+            for i in 0..LINK_TIMEOUT / 10 do
                 if has_link then
                     break
                 fi
@@ -181,9 +181,9 @@ namespace Intel is
             od
         si
 
-        // Waits for bits of a register for up to `limit` milliseconds. Returns whether they became `wanted`.
-        _wait_for(register: int, bits: word, wanted: word, limit: int) -> bool is
-            for i in 0..limit do
+        // Waits for bits of a register for up to `timeout` milliseconds. Returns whether they became `wanted`.
+        _wait_for(register: int, bits: word, wanted: word, timeout: int) -> bool is
+            for i in 0..timeout do
                 if _registers.get(register, 4) & bits == wanted then
                     return true
                 fi
@@ -299,26 +299,26 @@ namespace Intel is
                 _registers.`set(GROUPS + i * 4, 4, 0w)
             od
 
-            for i in 0..MOST_RECEIVED do
+            for i in 0..RECEIVE_DESCRIPTORS do
                 _offer(i)
             od
 
             _registers.`set(RECEIVE_RING + RING_BUFFERS, 4, ONE_BUFFER)
-            _start_ring(RECEIVE_RING, 0, MOST_RECEIVED, RECEIVE_THRESHOLDS)
+            _start_ring(RECEIVE_RING, 0, RECEIVE_DESCRIPTORS, RECEIVE_THRESHOLDS)
             _registers.`set(RECEIVE, 4, IS_ON | FOR_EVERYONE | WITHOUT_CHECKSUM)
 
             // The card can't have every descriptor, because the ring would then look empty.
-            _registers.`set(RECEIVE_RING + RING_LAST, 4, word(MOST_RECEIVED - 1))
+            _registers.`set(RECEIVE_RING + RING_LAST, 4, word(RECEIVE_DESCRIPTORS - 1))
         si
 
         _start_sending() is
-            _start_ring(SEND_RING, SEND_ENTRIES, MOST_SENT, SEND_THRESHOLDS)
+            _start_ring(SEND_RING, SEND_ENTRIES, SEND_DESCRIPTORS, SEND_THRESHOLDS)
             _change(SEND, ALL_TRIES, IS_ON | FILLS | TRIES)
         si
 
         // Fills in a descriptor of the receive ring. The card wrote over it when it was last used.
         _offer(index: int) is
-            write(_memory, index * ENTRY, _physical + word(RECEIVED + index * BUFFER))
+            write(_memory, index * ENTRY, _physical + word(RECEIVE_BUFFERS + index * BUFFER))
             write(_memory, index * ENTRY + STATE, 0w)
         si
 
@@ -332,16 +332,16 @@ namespace Intel is
                 return false
             fi
 
-            _take_back()
+            _reclaim_descriptors()
 
-            let next = (_next_sent + 1) % MOST_SENT
+            let next = (_next_sent + 1) % SEND_DESCRIPTORS
 
             if next == _oldest then
                 return false
             fi
 
             let at = SEND_ENTRIES + _next_sent * ENTRY
-            let buffer = SENT + _next_sent * BUFFER
+            let buffer = SEND_BUFFERS + _next_sent * BUFFER
 
             Network.write_frame(_memory + word(buffer), frame)
             write(_memory, at, _physical + word(buffer))
@@ -355,10 +355,10 @@ namespace Intel is
             return true
         si
 
-        // Takes back the descriptors whose frames were sent.
-        _take_back() is
+        // Reclaims the descriptors whose frames were sent.
+        _reclaim_descriptors() is
             while _oldest != _next_sent /\ Registers(_memory).get(SEND_ENTRIES + _oldest * ENTRY + SENT_STATE, 4) & IS_DONE != 0w do
-                _oldest = (_oldest + 1) % MOST_SENT
+                _oldest = (_oldest + 1) % SEND_DESCRIPTORS
             od
         si
 
@@ -380,12 +380,12 @@ namespace Intel is
 
                     let length = int(Registers(_memory).get(_next * ENTRY + STATE + 4, 2))
                     let is_whole = state & IS_LAST != 0w /\ length <= Network.MAX_FRAME_LENGTH
-                    let frame = if is_whole then Network.read_frame(_memory + word(RECEIVED + _next * BUFFER), length) else LIST[ubyte]() fi
+                    let frame = if is_whole then Network.read_frame(_memory + word(RECEIVE_BUFFERS + _next * BUFFER), length) else LIST[ubyte]() fi
 
                     // Give the descriptor back to the card, now that the frame is copied.
                     _offer(_next)
                     _registers.`set(RECEIVE_RING + RING_LAST, 4, word(_next))
-                    _next = (_next + 1) % MOST_RECEIVED
+                    _next = (_next + 1) % RECEIVE_DESCRIPTORS
 
                     if frame.count > 0 then
                         tell(frame)

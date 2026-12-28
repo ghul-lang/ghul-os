@@ -1,6 +1,6 @@
 // What every device that follows version 1 of the virtio standard has: groups of registers, and virtqueues in memory that the
-// process shares with the device. The process offers descriptors of a virtqueue to the device. The device uses them, writes in the
-// virtqueue which it is done with, and interrupts.
+// process shares with the device. The process adds descriptors to a virtqueue's available ring. The device uses them, adds them to
+// the used ring when it is done with them, and interrupts.
 namespace Virtio is
     use default
     use Ghul.Interop.read
@@ -13,19 +13,19 @@ namespace Virtio is
     /// - count: how many descriptors it has, which is a power of 2
     /// - bell: the doorbell register, which tells the device about new descriptors
     /// - number: the virtqueue's number
-    class RING(memory: word, physical: word, count: int, bell: Registers, number: int) is
+    class VIRTQUEUE(memory: word, physical: word, count: int, doorbell: Registers, number: int) is
         // The flag of a descriptor whose memory the device writes to.
         IS_WRITTEN_TO: ushort static => 2us
 
-        /// The offsets of the available ring, which has the descriptors that were offered, and of the used ring, which has those that
-        /// the device is done with.
-        offered_at: int => count * 16
-        done_at: int => count * 20
+        /// The offsets of the available ring, which has the descriptors that the device can use, and of the used ring, which has those
+        /// that the device is done with.
+        available_at: int => count * 16
+        used_at: int => count * 20
 
-        // How many were offered, and how many of those that the device is done with were taken. These roll back to 0 after
-        // 65535.
-        _offered: int
-        _taken: int
+        // How many descriptors were added to the available ring, and how many were taken from the used ring. These roll back to 0
+        // after 65535.
+        _available: int
+        _used: int
 
         /// How many bytes a virtqueue needs. It has to start at a multiple of 16.
         size_for(count: int) -> int static => count * 32
@@ -42,37 +42,37 @@ namespace Virtio is
         si
 
         /// Asks the device not to interrupt when it is done with a descriptor. It can still do so.
-        silence() is write(memory, offered_at, 1us) si
+        suppress_interrupts() is write(memory, available_at, 1us) si
 
-        /// Offers a descriptor to the device. The device might not notice before `ring`.
-        offer(index: int) is
-            write(memory, offered_at + 4 + _offered % count * 2, ushort(index))
-            _offered = (_offered + 1) & 0xFFFF
+        /// Adds a descriptor to the available ring. The device might not notice before `notify`.
+        make_available(index: int) is
+            write(memory, available_at + 4 + _available % count * 2, ushort(index))
+            _available = (_available + 1) & 0xFFFF
 
             // The device can read the virtqueue at any time, so this count has to be written last.
-            Registers(memory).`set(offered_at + 2, 2, word(_offered))
+            Registers(memory).`set(available_at + 2, 2, word(_available))
         si
 
         /// Tells the device that there are new descriptors.
-        ring() is bell.`set(0, 2, word(number)) si
+        notify() is doorbell.`set(0, 2, word(number)) si
 
         /// Returns a descriptor that the device is done with and how many bytes it wrote there, or null if there isn't one. The
         /// device chose both numbers, so the caller has to check them.
         take() -> (index: uint, length: uint)? is
-            if word(_taken) == Registers(memory).get(done_at + 2, 2) then
+            if word(_used) == Registers(memory).get(used_at + 2, 2) then
                 return null
             fi
 
-            let at = done_at + 4 + _taken % count * 8
+            let at = used_at + 4 + _used % count * 8
 
-            _taken = (_taken + 1) & 0xFFFF
+            _used = (_used + 1) & 0xFFFF
 
             return (index = read[uint](memory, at), length = read[uint](memory, at + 4))
         si
     si
 
-    /// A device. Making one finds its registers and resets it. Then call `agree`, `open_ring` for each virtqueue, and `run`. Each
-    /// throws a `Network.CARD_EXCEPTION` if that isn't possible.
+    /// A device. Making one finds its registers and resets it. Then call `negotiate_features`, `set_up_queue` for each virtqueue, and
+    /// `run`. Each throws a `Network.CARD_EXCEPTION` if that isn't possible.
     ///
     /// - device: the process's handle for the device
     class DEVICE(device: word) is
@@ -111,7 +111,7 @@ namespace Virtio is
         _common: Registers
 
         // Where the registers start that tell the device about new descriptors, and how far apart they are.
-        _bells: Registers
+        _doorbells: Registers
         _factor: word
 
         init(..) is
@@ -170,13 +170,13 @@ namespace Virtio is
             fi
 
             _common = found[COMMON]
-            _bells = found[NOTIFY]
+            _doorbells = found[NOTIFY]
             settings = found[SETTINGS]
         si
 
         /// Negotiates the features with the device. Returns those of `wanted` that it has, which are bits in the first
         /// half of the features.
-        agree(wanted: word) -> word is
+        negotiate_features(wanted: word) -> word is
             _common.`set(FEATURES_FROM, 4, 1w)
 
             if _common.get(FEATURES, 4) & IS_VERSION_1 == 0w then
@@ -200,28 +200,28 @@ namespace Virtio is
             return chosen
         si
 
-        /// Starts to use a virtqueue.
+        /// Sets up a virtqueue.
         ///
         /// - number: which virtqueue
         /// - count: how many descriptors to use, which is a power of 2
         /// - memory, physical: the address of zeroed memory for the virtqueue, for the process and for the device
-        open_ring(number: int, count: int, memory: word, physical: word) -> RING is
+        set_up_queue(number: int, count: int, memory: word, physical: word) -> VIRTQUEUE is
             _common.`set(QUEUE_NUMBER, 2, word(number))
 
             if _common.get(QUEUE_SIZE, 2) < word(count) then
                 throw Network.CARD_EXCEPTION("its queue is too small")
             fi
 
-            let ring = RING(memory, physical, count, Registers(_bells.address + _common.get(QUEUE_NOTIFY, 2) * _factor), number)
+            let queue = VIRTQUEUE(memory, physical, count, Registers(_doorbells.address + _common.get(QUEUE_NOTIFY, 2) * _factor), number)
 
             _common.`set(QUEUE_SIZE, 2, word(count))
             _common.`set(QUEUE_INTERRUPT, 2, 0w)
             _common.set_long(QUEUE_ENTRIES, physical)
-            _common.set_long(QUEUE_OFFERED, physical + word(ring.offered_at))
-            _common.set_long(QUEUE_DONE, physical + word(ring.done_at))
+            _common.set_long(QUEUE_OFFERED, physical + word(queue.available_at))
+            _common.set_long(QUEUE_DONE, physical + word(queue.used_at))
             _common.`set(QUEUE_ON, 2, 1w)
 
-            return ring
+            return queue
         si
 
         /// Starts the device.
