@@ -7,9 +7,9 @@ namespace SystemCalls is
     // The number of each call. The low 8 bits say which call it is, and the rest is the version of the calls. A
     // change that would break processes that are already built needs a new version.
     EXIT: word => 0x202w
-    TAKE_MEMORY: word => 0x203w
-    GIVE_BACK_MEMORY: word => 0x204w
-    THROW_FOR_NULL: word => 0x205w
+    MAP_MEMORY: word => 0x203w
+    UNMAP_MEMORY: word => 0x204w
+    SET_NULL_REFERENCE_HANDLER: word => 0x205w
     SLEEP: word => 0x206w
     MILLISECONDS: word => 0x207w
     WAIT: word => 0x208w
@@ -19,11 +19,11 @@ namespace SystemCalls is
     MAKE_SERVICE: word => 0x20Cw
     CLOSE: word => 0x20Dw
     GIVEN: word => 0x20Ew
-    PUT_BYTES: word => 0x20Fw
-    TAKE_BYTES: word => 0x210w
+    WRITE_BYTES: word => 0x20Fw
+    READ_BYTES: word => 0x210w
     READ_DEVICE: word => 0x211w
     MAP_DEVICE: word => 0x212w
-    TAKE_DEVICE_MEMORY: word => 0x213w
+    MAP_DEVICE_MEMORY: word => 0x213w
     MEMORY_ALLOWED: word => 0x214w
     EXIT_STATUS: word => 0x216w
     TERMINATE: word => 0x217w
@@ -69,8 +69,8 @@ namespace SystemCalls is
 
         if number == EXIT then
             Processes.end(int(a))
-        elif number == TAKE_MEMORY then
-            // Gives the process `a` bytes of zeroed memory, rounded up to whole pages. Returns the address, or 0 if
+        elif number == MAP_MEMORY then
+            // Maps `a` bytes of zeroed memory, rounded up to whole pages. Returns the address, or 0 if
             // there isn't enough memory.
             let address = process.next
 
@@ -81,11 +81,11 @@ namespace SystemCalls is
             process.next = address + (a + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
             return address
-        elif number == GIVE_BACK_MEMORY then
-            // Frees memory from TAKE_MEMORY, MAKE_SHARED or MAP_SHARED. `a` is the address and `b` is the length,
+        elif number == UNMAP_MEMORY then
+            // Unmaps memory from MAP_MEMORY, MAKE_SHARED or MAP_SHARED. `a` is the address and `b` is the length,
             // which has to be all of it. Returns 1, or 0 if the process doesn't have memory like that.
             return if a >= Processes.HEAP_START /\ a < process.next /\ process.remove(a, b) then 1w else 0w fi
-        elif number == THROW_FOR_NULL then
+        elif number == SET_NULL_REFERENCE_HANDLER then
             // Sets the address of the code that runs when the process uses a null reference. It runs as if the code
             // that used the reference had called it.
             if !_allows(a, 1w, false, place) then
@@ -199,16 +199,16 @@ namespace SystemCalls is
             od
 
             return 1w
-        elif number == PUT_BYTES then
+        elif number == WRITE_BYTES then
             // Writes the `c` bytes at `b` to the serial port, which `a` is a handle for. Returns how many it accepted
             // without waiting, or -1 if the process can't use the handle.
             if !_allows(b, c, false, place) then
                 return 0w
             fi
 
-            return if _serial(process, a)? then Serial.put(b, c) else -1w fi
-        elif number == TAKE_BYTES then
-            // Takes bytes that have arrived from the serial port, the keyboard or the mouse, which `a` is a handle
+            return if _serial(process, a)? then Serial.write(b, c) else -1w fi
+        elif number == READ_BYTES then
+            // Reads bytes that have arrived from the serial port, the keyboard or the mouse, which `a` is a handle
             // for. Writes at most `c` of them at `b`. Returns how many it wrote, or -1 if the process can't use the
             // handle. If that is less than `c`, the process gets an INPUT_READY event when more bytes arrive.
             if !_allows(b, c, true, place) then
@@ -222,15 +222,15 @@ namespace SystemCalls is
         elif number == MAP_DEVICE then
             // Lets the process use range `b` of the registers of the device `a`. Returns the address, or 0.
             return if let device = _device(process, a) then device.map_registers(process, b) else 0w fi
-        elif number == TAKE_DEVICE_MEMORY then
-            // Gives the process `b` bytes of zeroed memory that the device `a` can use too. Returns the address in
+        elif number == MAP_DEVICE_MEMORY then
+            // Maps `b` bytes of zeroed memory that the device `a` can use too. Returns the address in
             // the process, or 0, and writes the address that the device uses at `c`. A device only gets one block of
             // memory, and keeps it.
             if !_allows(c, 8w, true, place) then
                 return 0w
             fi
 
-            return if let device = _device(process, a) then device.take_memory(process, b, c) else 0w fi
+            return if let device = _device(process, a) then device.map_memory(process, b, c) else 0w fi
         elif number == MEMORY_ALLOWED then
             // Returns how many more bytes of memory the process is allowed to have. If `a` is 1, this is by its own limit
             // only, and not by those of the processes above it. If `a` is 2, this is how many bytes there are for another

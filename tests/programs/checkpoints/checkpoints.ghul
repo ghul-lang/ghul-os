@@ -32,7 +32,7 @@ LENGTH: word => word(PAGES) * Memory.PAGE
 
 class STATE is
     block: word public
-    given_back: word public
+    unmapped: word public
     port: word public
     service: word public
     objects: LIST[string] public
@@ -40,8 +40,8 @@ class STATE is
     changed: int public
 
     init() is
-        block = SystemCalls.take_memory(LENGTH)
-        given_back = SystemCalls.take_memory(0x1_0000w)
+        block = SystemCalls.map_memory(LENGTH)
+        unmapped = SystemCalls.map_memory(0x1_0000w)
         port = SystemCalls.open_port()
         service = SystemCalls.make_service(port, 1w)
         objects = ["one", "two", "three"] |> LIST()
@@ -50,7 +50,7 @@ class STATE is
             write(block + word(i) * Memory.PAGE, 8, i)
         od
 
-        write(given_back, 0x8000, 77)
+        write(unmapped, 0x8000, 77)
         allowed = SystemCalls.any(0x214w, 0w, 0w, 0w)
     si
 
@@ -62,11 +62,11 @@ class STATE is
             fi
         od
 
-        let more = SystemCalls.take_memory(0x2_0000w)
+        let more = SystemCalls.map_memory(0x2_0000w)
 
         write(more, 0x1_8000, seed)
-        write(given_back, 0x8000, seed)
-        SystemCalls.give_back_memory(given_back, 0x1_0000w)
+        write(unmapped, 0x8000, seed)
+        SystemCalls.unmap_memory(unmapped, 0x1_0000w)
         SystemCalls.make_service(SystemCalls.open_port(), 2w)
         SystemCalls.close(service)
         objects.add("{seed}")
@@ -76,20 +76,20 @@ class STATE is
 
     // Whether anything is different from when this was made.
     is_wrong: bool =>
-        0..PAGES |> any(i => read[int](block + word(i) * Memory.PAGE, 8) != i) \/ read[int](given_back, 0x8000) != 77 \/
+        0..PAGES |> any(i => read[int](block + word(i) * Memory.PAGE, 8) != i) \/ read[int](unmapped, 0x8000) != 77 \/
         !(objects |> join() =~ "one, two, three") \/ changed != 0 \/ SystemCalls.any(0x214w, 0w, 0w, 0w) != allowed \/
         !_has_service
 
     // Whether the process can still make a call to its own service, and receive it.
     _has_service: bool is
-        let words = SystemCalls.take_memory(Memory.PAGE)
+        let words = SystemCalls.map_memory(Memory.PAGE)
         let why = SystemCalls.call(service, words)
-        let buffer = SystemCalls.take_memory(0x1_1000w)
+        let buffer = SystemCalls.map_memory(0x1_1000w)
         let is_told = SystemCalls.wait(buffer, 0w) /\ read[word](buffer, 0) == 1w
 
         SystemCalls.close(read[word](buffer, 16))
-        SystemCalls.give_back_memory(buffer, 0x1_1000w)
-        SystemCalls.give_back_memory(words, Memory.PAGE)
+        SystemCalls.unmap_memory(buffer, 0x1_1000w)
+        SystemCalls.unmap_memory(words, Memory.PAGE)
 
         return why == 0w /\ is_told
     si
@@ -124,7 +124,7 @@ entry() is
     try_it("too much", 0w, state, () is
         // Take all the memory that the process can have, and then write to pages that need a copy.
         for size in [0x10_0000w, Memory.PAGE] do
-            while SystemCalls.take_memory(size) != 0w do od
+            while SystemCalls.map_memory(size) != 0w do od
         od
 
         for i in 0..PAGES do
@@ -146,7 +146,7 @@ entry() is
 
     // The process hasn't been told yet that its service was closed. It has to be told before it rolls back, and again
     // afterwards.
-    let buffer = SystemCalls.take_memory(0x1_1000w)
+    let buffer = SystemCalls.map_memory(0x1_1000w)
     let closed = Checkpoints.create(0w)
     let is_told = SystemCalls.wait(buffer, 0w) /\ read[word](buffer, 0) == 4w
 

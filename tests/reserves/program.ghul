@@ -13,7 +13,7 @@ MB: word => 0x10_0000w
 
 // What a process can be asked to do. The number after it says how many megabytes, if it is for memory.
 TAKE: ubyte => 1ub
-GIVE_BACK: ubyte => 2ub
+UNMAP: ubyte => 2ub
 SHARE: ubyte => 3ub
 CLOSE: ubyte => 4ub
 // These write to all of the memory from the last TAKE, after a checkpoint. The answer says whether there was enough memory.
@@ -96,7 +96,7 @@ first() -> Future is
 
     write_line("refused: {why(start(file, 8, 60, null))}, {why(start(file, 8, 9, null))}, {why(start(file, 8, -1, null))}")
     await charged(file)
-    await given_back(file)
+    await unmaps(file)
     await generations(file)
     await full(file)
 si
@@ -125,14 +125,14 @@ charged(file: Processes.FILE) -> Future is
     let b_used = await b.used()
 
     write_line("charged for more than the reservation: {before - allowed() == b_used}, {b_used > 8w * MB}")
-    await b.ask(GIVE_BACK)
+    await b.ask(UNMAP)
     write_line("back to the reservation: {before - allowed() == 8w * MB}")
     await b.stop()
     write_line("nothing after the second ended: {before == allowed()}")
 si
 
 /// Each way of giving memory back stops the parent being charged for it.
-given_back(file: Processes.FILE) -> Future is
+unmaps(file: Processes.FILE) -> Future is
     let before = allowed()
     let a = start(file, 32, 0, null)!
 
@@ -146,7 +146,7 @@ given_back(file: Processes.FILE) -> Future is
     for i in 0..3 do
         results.add(await a.ask(TAKE, 3))
         results.add(usual - allowed() == 3w * MB)
-        results.add(await a.ask(GIVE_BACK))
+        results.add(await a.ask(UNMAP))
         results.add(usual == allowed())
         results.add(await a.ask(SHARE, 5))
         results.add(usual - allowed() == 5w * MB)
@@ -158,7 +158,7 @@ given_back(file: Processes.FILE) -> Future is
         results.add(usual == allowed())
     od
 
-    write_line("given back: {results |> all(r => r)}")
+    write_line("unmapped: {results |> all(r => r)}")
 
     // Its memory and what it shares go back when it ends.
     await a.ask(SHARE, 5)
@@ -186,8 +186,8 @@ generations(file: Processes.FILE) -> Future is
 
     write_line("charged to both: {used - b_used == 11w * MB}, {before - allowed() == used}")
     write_line("over its own limit: {await c.ask(TAKE, 16)}")
-    await c.ask(GIVE_BACK)
-    write_line("given back by the last one: {await b.used() - b_used == 3w * MB}, {before - allowed() == 24w * MB}")
+    await c.ask(UNMAP)
+    write_line("unmapped by the last one: {await b.used() - b_used == 3w * MB}, {before - allowed() == 24w * MB}")
     write_line("the child stopped it: {await b.ask(STOP)}, {await b.used() < b_used}, {before - allowed() == 24w * MB}")
     await b.stop()
 
@@ -215,18 +215,18 @@ full(file: Processes.FILE) -> Future is
 
     // This leaves less than 4 MB, which is less than the copies of 8 MB need.
     while await a.ask(TAKE, 4) do od
-    await a.ask(GIVE_BACK)
-    await a.ask(GIVE_BACK)
+    await a.ask(UNMAP)
+    await a.ask(UNMAP)
     await a.ask(TAKE, 8)
 
     write_line("full before its limit: {await a.used() < 40w * MB}, {await a.ask(TAKE, 4)}")
     write_line("no memory for a copy: {await a.ask(COMMIT)}")
     write_line("the reservation: {await b.ask(TAKE, 4)}, and no more: {await b.ask(TAKE, 16)}")
 
-    let own = SystemCalls.take_memory(4w * MB)
+    let own = SystemCalls.map_memory(4w * MB)
 
     write_line("what this process keeps: {own != 0w}, {why(start(file, 8, 1, null))}")
-    SystemCalls.give_back_memory(own, 4w * MB)
+    SystemCalls.unmap_memory(own, 4w * MB)
 
     // It ends, and the report says why.
     write_line("it filled the memory: {!(await a.ask_to_fill())}, {await a.process.wait()}")
@@ -273,17 +273,17 @@ child() -> Future is
         let worked mut = true
 
         if what == TAKE then
-            let address = SystemCalls.take_memory(length)
+            let address = SystemCalls.map_memory(length)
 
             worked = address != 0w
 
             if worked then
                 taken.add((address, length))
             fi
-        elif what == GIVE_BACK then
+        elif what == UNMAP then
             let last = taken[taken.count - 1]
 
-            worked = SystemCalls.give_back_memory(last.address, last.length)
+            worked = SystemCalls.unmap_memory(last.address, last.length)
             taken.remove_at(taken.count - 1)
         elif what == SHARE then
             region = Shared.make(length)

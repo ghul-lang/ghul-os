@@ -46,8 +46,8 @@ namespace Terminals is
         _told: LIST[CLIENT]
         _ended: LIST[READING]
 
-        // The process that has taken the keyboard, if there is one. It gets all the keys.
-        _taken: TAKEN_KEYS?
+        // The process that has grabbed the keyboard, if there is one. It gets all the keys.
+        _grabbed: GRABBED_KEYS?
 
         // The keys that were typed when no process was reading.
         _ahead: QUEUE[ubyte]
@@ -91,13 +91,13 @@ namespace Terminals is
         /// Writes text from the process whose service handle has the number `opener`. While a process has the
         /// keyboard, only its own text goes to the screen, and the text of the others is kept for later.
         write(bytes: ubyte[], opener: word) is
-            if let taken = _taken then
-                if taken.client.opener == opener then
-                    let was_on_other_screen = taken.is_on_other_screen
+            if let grabbed = _grabbed then
+                if grabbed.client.opener == opener then
+                    let was_on_other_screen = grabbed.is_on_other_screen
 
-                    taken.wrote(bytes)
+                    grabbed.wrote(bytes)
 
-                    if was_on_other_screen \/ taken.is_on_other_screen then
+                    if was_on_other_screen \/ grabbed.is_on_other_screen then
                         _put(bytes)
                     else
                         _put_written(bytes)
@@ -105,7 +105,7 @@ namespace Terminals is
 
                     _flush()
                 else
-                    taken.hold(bytes)
+                    grabbed.hold(bytes)
                 fi
             else
                 _write(bytes)
@@ -179,7 +179,7 @@ namespace Terminals is
                 return why
             fi
 
-            if _taken? then
+            if _grabbed? then
                 write(Text.Encoding.utf8.get_bytes(in_words(picture)), client.opener)
                 return null
             fi
@@ -240,7 +240,7 @@ namespace Terminals is
             client.on_closed = () is _forget(client) si
             _readers.add(reading)
 
-            if _readers.count == 1 /\ !_taken? then
+            if _readers.count == 1 /\ !_grabbed? then
                 _begin()
             fi
 
@@ -284,7 +284,7 @@ namespace Terminals is
         ///
         /// - change: changes the size
         resize(change: () -> void) is
-            if _taken? then
+            if _grabbed? then
                 change()
             else
                 _make_way()
@@ -301,66 +301,66 @@ namespace Terminals is
                 Ghul.Result.ERROR(Error.FAILED("the size of the terminal isn't known"))
             fi
 
-        take_keys(client: CLIENT, keeps_control_c: bool) -> Ghul.Result[int, Error] is
-            if let taken = _taken then
-                return if taken.client == client then Ghul.Result.OK(0) else Ghul.Result.ERROR(Error.FAILED("another process has the keyboard")) fi
+        grab_keys(client: CLIENT, keeps_control_c: bool) -> Ghul.Result[int, Error] is
+            if let grabbed = _grabbed then
+                return if grabbed.client == client then Ghul.Result.OK(0) else Ghul.Result.ERROR(Error.FAILED("another process has the keyboard")) fi
             fi
 
             client.on_closed = () is _forget(client) si
             _clear_left()
             _flush()
 
-            let taken = TAKEN_KEYS(client, keeps_control_c)
+            let grabbed = GRABBED_KEYS(client, keeps_control_c)
 
             while _ahead.count > 0 do
-                taken.add(_ahead.dequeue())
+                grabbed.add(_ahead.dequeue())
             od
 
-            _taken = taken
+            _grabbed = grabbed
 
             return Ghul.Result.OK(0)
         si
 
         read_keys(client: CLIENT, milliseconds: int) -> Future[Ghul.Result[TypedKeys, Error]] is
-            if let taken = _taken /\ taken.client == client then
-                return Ghul.Result.OK(TypedKeys(await taken.read(milliseconds)!))
+            if let grabbed = _grabbed /\ grabbed.client == client then
+                return Ghul.Result.OK(TypedKeys(await grabbed.read(milliseconds)!))
             fi
 
             return Ghul.Result.ERROR(Error.FAILED("the process doesn't have the keyboard"))
         si
 
-        /// Whether a process has taken the keyboard, and reads the keys.
-        is_giving_keys: bool => if let taken = _taken then !taken.is_stuck else false fi
+        /// Whether a process has grabbed the keyboard, and reads the keys.
+        is_giving_keys: bool => if let grabbed = _grabbed then !grabbed.is_stuck else false fi
 
-        give_back_keys(client: CLIENT) -> Ghul.Result[int, Error] is
-            if let taken = _taken /\ taken.client == client then
-                _give_back(taken)
+        release_keys(client: CLIENT) -> Ghul.Result[int, Error] is
+            if let grabbed = _grabbed /\ grabbed.client == client then
+                _release(grabbed)
             fi
 
             return Ghul.Result.OK(0)
         si
 
-        // Takes the keyboard back from a process. The process might have exited at any point, so this sets the terminal
+        // Releases the keyboard. The process might have exited at any point, so this sets the terminal
         // back to its usual state.
-        _give_back(taken: TAKEN_KEYS) is
-            _taken = null
-            taken.close()
+        _release(grabbed: GRABBED_KEYS) is
+            _grabbed = null
+            grabbed.close()
 
             // Finish any control sequence that isn't complete, and roll back to the usual screen, cursor and colors.
             _put("\u001b\\")
 
-            if taken.is_on_other_screen then
+            if grabbed.is_on_other_screen then
                 _put("\u001b[?1049l")
             fi
 
             _put("\u001b[m\u001b[?25h")
-            _put_written(taken.held)
+            _put_written(grabbed.held)
 
-            if let loss = taken.loss then
+            if let loss = grabbed.loss then
                 _put_written(Text.Encoding.utf8.get_bytes(loss))
             fi
 
-            for value in taken.take() do
+            for value in grabbed.take() do
                 _ahead.enqueue(value)
             od
 
@@ -374,8 +374,8 @@ namespace Terminals is
 
         // Removes everything that belongs to a process that has exited.
         _forget(client: CLIENT) is
-            if let taken = _taken /\ taken.client == client then
-                _give_back(taken)
+            if let grabbed = _grabbed /\ grabbed.client == client then
+                _release(grabbed)
             fi
 
             let had = _readers.count > 0 /\ _readers[0].client == client
@@ -473,18 +473,18 @@ namespace Terminals is
                 _typed_one(value)
             od
 
-            _taken?.give()
+            _grabbed?.give()
             _flush()
         si
 
         _typed_one(value: ubyte) is
-            if let taken = _taken then
-                if value != 3ub \/ !taken.is_stuck then
-                    taken.add(value)
+            if let grabbed = _grabbed then
+                if value != 3ub \/ !grabbed.is_stuck then
+                    grabbed.add(value)
                     return
                 fi
 
-                _give_back(taken)
+                _release(grabbed)
             fi
 
             if value == 3ub then
@@ -597,9 +597,9 @@ namespace Terminals is
         operations.operation[string, string]("read_input", (client, prompt) => terminal.read_input(client, prompt))
         operations.operation[Draft, Typed]("edit_line", (client, draft) => terminal.edit_line(client, draft))
         operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
-        operations.operation[bool, int]("take_keys", (client, keeps_control_c) => Future.from_result(terminal.take_keys(client, keeps_control_c)))
+        operations.operation[bool, int]("grab_keys", (client, keeps_control_c) => Future.from_result(terminal.grab_keys(client, keeps_control_c)))
         operations.operation[int, TypedKeys]("read_keys", (client, milliseconds) => terminal.read_keys(client, milliseconds))
-        operations.operation[int, int]("give_back_keys", (client, _) => Future.from_result(terminal.give_back_keys(client)))
+        operations.operation[int, int]("release_keys", (client, _) => Future.from_result(terminal.release_keys(client)))
         operations.operation[int, Size]("size", (client, _) => Future.from_result(terminal.size()))
 
         operations

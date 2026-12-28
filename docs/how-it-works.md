@@ -332,7 +332,7 @@ it. In other programs, Tab doesn't do anything.
 
 A line that is wider than the terminal can be drawn wrongly while you edit it.
 
-A process can put the console in raw mode, as an editor does (`take_keys` in `services/console/terminal.ghul`). It then gets every key,
+A process can put the console in raw mode, as an editor does (`grab_keys` in `services/console/terminal.ghul`). It then gets every key,
 Ctrl-C included, and the console doesn't echo what you type. The console buffers what other processes write until the process leaves raw mode
 or exits. It also resets the cursor and colors, and leaves the alternate screen. If the process hasn't read a key for 2 seconds, Ctrl-C ends
 raw mode. The shell asks for Ctrl-C to always be a key.
