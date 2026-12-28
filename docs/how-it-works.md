@@ -281,11 +281,15 @@ The dock is a strip along the bottom of the screen, which windows can't cover. I
 order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
 
-A minimized window keeps its surface and its size, and its process keeps running. The process isn't told. Each call to `show` waits for a second, so a program
+Each entry has a small picture of its window, at most 64 by 40 pixels, which the display makes from the window's surface. When a process shows
+a change, the display makes the picture again, but at most once a second for each window. Each pixel of the picture is the average of up to 16 pixels
+of the surface. The code is in `services/display/small_picture.ghul`.
+
+A minimized window keeps its surface and its size, and its process keeps running. The process isn't told. Each call to `show` waits until the picture in the dock changes, so a program
 that waits for `show` before it draws the next picture draws only one picture a second and uses less CPU time. If a window is only
 covered by others, `show` waits for 16 milliseconds.
 
-Frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
+Except for the small pictures, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The

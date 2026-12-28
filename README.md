@@ -212,7 +212,7 @@ start("examples/pendulums")
 
 When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
-The dock at the bottom of the screen lists the console and the windows. Click a name to go to that window, or to restore it if you minimized it. If you
+The dock at the bottom of the screen lists the console and the windows, with a small picture of each. Click a name to go to that window, or to restore it if you minimized it. If you
 can already type in the window, a click on its name minimizes it.
 
 If a program that you start writes text or reads a line, it gets a terminal window for that. Press Ctrl-C in that window to stop the program.
