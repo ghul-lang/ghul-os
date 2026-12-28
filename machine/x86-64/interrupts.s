@@ -16,6 +16,7 @@
 .set USER_DATA, 24
 .set USER_CODE, 32
 .set TASK, 40
+.set NMI, 2
 .set FAULTS, 32
 .set HANDLERS, 64
 .set SPURIOUS, 255
@@ -85,11 +86,13 @@ faults_on:
     lea     stack_top(%rip), %rax
     mov     %rax, CPU_STACK_END(%rdi)
     movb    $1, CPU_HAS_LOCK(%rdi)
+    movq    $1, CPU_STARTED_AT(%rdi)
     movl    $1, lock_next(%rip)
     lea     fault_stack_top(%rip), %rsi
 
 # processor_on(data, fault_stack): makes this processor use its own data, segments and fault stack, and the kernel's
 # handlers. The data already has the addresses of the processor's stack.
+.globl processor_on
 processor_on:
     movw    $104, CPU_TASK + 102(%rdi)      # no table of ports
     mov     %rsi, CPU_TASK + 36(%rdi)       # the first interrupt stack
@@ -171,7 +174,9 @@ stubs:
     push    $0
     .endif
     push    $vector
-    .if vector < FAULTS
+    .if vector == NMI
+    jmp     nmi
+    .elseif vector < FAULTS
     jmp     save
     .else
     jmp     interrupt
@@ -179,6 +184,15 @@ stubs:
     .set vector, vector + 1
 .endr
 .balign 16
+
+# A processor that stops the kernel sends this interrupt to the others, because they can't turn it off. They never
+# continue, so it doesn't matter what this one interrupted.
+nmi:
+    cmpq    $0, processor_that_stops(%rip)
+    je      save
+1:  cli
+    hlt
+    jmp     1b
 
 # Saves the registers in the order that the unwinder uses, with room for the stack pointer and the address in the
 # code.
@@ -327,6 +341,20 @@ interrupts_wait:
     sti
     hlt
     cli
+    call    kernel_lock
+    add     $48, %rsp
+    sti
+    ret
+
+# processor_yield(): does the same without halting. The processors that wait for the kernel lock get it first.
+.globl processor_yield
+processor_yield:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
     call    kernel_lock
     add     $48, %rsp
     sti
@@ -569,6 +597,7 @@ segments:
     .quad   0
 segments_end:
 
+.globl default_mode
 default_mode:
     .long   0x1F80                          # no floating point operation is a fault
 

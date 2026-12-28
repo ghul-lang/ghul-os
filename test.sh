@@ -11,6 +11,8 @@
 # - tests/programs/: each runs a program, with any assembly beside it. The output must have each `// expect:` line,
 #   and the kernel must go on running afterwards
 # - program-: a test from tests/works/, run in a program instead of the kernel
+# - processors-1 to processors-4: the kernel starts the other processors of a machine with that many, and works without one
+#   that doesn't start
 # - several: several programs run at once, each with its own registers and memory
 # - messages: programs call each other, and some of them do it wrongly
 # - console: programs write and read through the console service. One of them was built with different versions of its
@@ -198,7 +200,7 @@ draw_quarters() {
 export -f draw_quarters
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
+    local name="$1" out="$here/out/tests/$1" file expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services ]]; then
@@ -242,6 +244,13 @@ check() {
                  [[ ${#expected[@]} != 0 ]] && expected+=('kernel: has all its memory' 'kernel: works') ;;
         damaged) file="$here/tests/kernels/damaged"; run="$here/tests/programs/hello"
                  expected=('loaded *' 'kernel: has all its memory' 'kernel: works') ;;
+        processors-*) file="$here/tests/kernels/processors"; run="$here/tests/programs/hello"
+                 local count="${name#processors-}" cores=$(( (${name#processors-} + 1) / 2 )) i
+                 processors="$count"; ((count % 2 == 0)) && processors="$count,cores=$cores,threads=2"
+                 ((count == 3)) && processors=3,maxcpus=4,cores=2,threads=2
+                 expected=("starting: found $count processor*, in $cores core*" "starting: processor $count (number 200, core *) didn't start"
+                     "kernel: $((count - 1)) have halted" 'hello from a program' 'kernel: works')
+                 for ((i = 1; i < count; i++)); do expected+=("starting: processor $i (number $i, core $((i / 2))) started after * µs, and halted"); done ;;
         several) file="$here/tests/kernels/several"; run="$here/tests/several"
                  expected=('1: 0 registers changed' '2: 0 registers changed' '3: 0 registers changed'
                      '1: kept 399800' '2: kept 399800' '1: had 1? MB' '1: slept 4' '  writing 0x100000'
@@ -422,7 +431,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
@@ -508,7 +517,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

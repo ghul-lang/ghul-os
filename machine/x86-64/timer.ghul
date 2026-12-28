@@ -16,7 +16,8 @@ namespace Machine.X86_64 is
     @extern("", "model_register_set")
     _set_model_register(number: int, value: word)
 
-    /// The processor's own interrupt controller (the local APIC).
+    /// The interrupt controller that each processor has of its own (the local APIC). They are all at the same address, and a
+    /// processor finds its own one there. So one object is enough for all of them.
     class INTERRUPT_CONTROLLER is
         // The model-specific register that has the controller's address, and two of its bits: whether the controller
         // is on, and whether its registers are used as model-specific registers instead of memory.
@@ -27,11 +28,17 @@ namespace Machine.X86_64 is
         // The offsets of the controller's registers.
         ID: int static => 0x20
         FINISHED: int static => 0xB0
+        COMMAND: int static => 0x300
+        COMMAND_TO: int static => 0x310
         SPURIOUS: int static => 0xF0
         TIMER: int static => 0x320
         TIMER_START: int static => 0x380
         TIMER_LEFT: int static => 0x390
         TIMER_DIVIDER: int static => 0x3E0
+
+        // The bit of COMMAND that is set until the command has been sent, and how many times to check that.
+        IS_SENDING: word static => 0x1000w
+        MAX_TRIES: int static => 100_000
 
         _address: word
         _uses_model_registers: bool
@@ -47,8 +54,38 @@ namespace Machine.X86_64 is
                 tables.map(_address, _address, Memory.PAGE, Access.DEVICE)
             fi
 
-            // This turns the controller on, and makes 255 the number of the interrupt to ignore.
+            open()
+        si
+
+        /// Turns on the controller of the processor that calls this, and makes 255 the number of the interrupt to ignore.
+        open() is
+            _set_model_register(BASE, _model_register(BASE) | IS_ON | (if _uses_model_registers then USES_MODEL_REGISTERS else 0w fi))
             set(SPURIOUS, 0x1FFw)
+        si
+
+        /// The address of the controller's registers, or 0 if they are model-specific registers.
+        memory: word => if _uses_model_registers then 0w else _address fi
+
+        /// Whether this can send something to the processor with a number. Without model-specific registers, a number only
+        /// has 8 bits, and 255 means every processor.
+        can_send_to(id: word) -> bool => _uses_model_registers \/ id < 255w
+
+        /// Sends a command to another processor.
+        ///
+        /// - id: the processor's number
+        send(id: word, command: word) is
+            if _uses_model_registers then
+                _set_model_register(0x800 + COMMAND / 16, (id << 32) | command)
+            else
+                set(COMMAND_TO, id << 24)
+                set(COMMAND, command)
+
+                for i in 0..MAX_TRIES do
+                    if get(COMMAND) & IS_SENDING == 0w then
+                        return
+                    fi
+                od
+            fi
         si
 
         /// Reads one of the controller's registers.

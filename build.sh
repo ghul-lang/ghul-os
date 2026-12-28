@@ -43,7 +43,7 @@ read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 # text won't throw an exception.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.allocate Memory.free Memory.allowed Kernel.write Kernel.is_restarting Checkpoints._allow" \
 NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out port_out_word machine_clear machine_copy page_tables_forget model_register model_register_set \
-    processor_object machine_font machine_kept_text machine_time_limit machine_stop processor_id" \
+    processor_object processors_stop machine_font machine_kept_text machine_time_limit machine_stop processor_id" \
     compile_object "$out" "${sources[@]}"
 
 objects=("$out/program.o")

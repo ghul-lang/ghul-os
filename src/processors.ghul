@@ -1,4 +1,5 @@
-// What the kernel keeps for each processor. It uses only the first one so far.
+// Starts the processors, and has what the kernel keeps for each one. Only the first one runs processes so far. The others
+// halt once they have started.
 //
 // The kernel has one lock. A processor takes it when it enters the kernel, and releases it when it returns to a process or
 // halts, so the kernel's code only runs on one processor at a time. The handler for interrupts doesn't take the lock.
@@ -7,8 +8,17 @@ namespace Processors is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    /// What one processor is doing.
-    class PROCESSOR is
+    /// A processor, and what it is doing. Two of these can be the threads of one core.
+    ///
+    /// - number: its place in the kernel's list, from 0
+    /// - id: the number that interrupts are sent to it with
+    class PROCESSOR(number: int, id: word) is
+        /// Which core it is in.
+        core: word => Machine.core_of(id)
+
+        /// Whether it has started, and has nothing to do.
+        is_halted: bool public
+
         /// The process that it is running, or null.
         process: Processes.PROCESS? public
 
@@ -30,8 +40,6 @@ namespace Processors is
 
         /// Whether it ran a process the last time that it could choose one.
         has_run: bool public
-
-        init() is si
     si
 
     // All of them. The collector doesn't look for references in the words that `Machine.processor_object` returns.
@@ -39,11 +47,105 @@ namespace Processors is
 
     /// Gets ready to run processes. Call this once.
     open() is
-        let processor = PROCESSOR()
+        let processor = PROCESSOR(0, Machine.own_processor_id())
 
         _all = Collections.LIST[PROCESSOR]()
         _all.add(processor)
         write(Machine.processor_object(), 0, processor)
+    si
+
+    /// How many have started and have nothing to do.
+    halted: int => _all |> Ghul.Pipes.count(p => p.is_halted)
+
+    /// Starts processors, and waits until each one has halted. It writes what it finds. If one doesn't start, the kernel
+    /// works without it. Call this with interrupts on.
+    ///
+    /// - ids: the numbers that interrupts are sent to them with. This ignores the numbers of those that it already knows
+    /// - tables: the kernel's page tables, which must be in use
+    start_others(ids: Collections.Iterable[word], tables: Machine.PageTables) is
+        let others = Collections.LIST[(processor: PROCESSOR, data: word)]()
+
+        for id in ids do
+            if !(_all |> Ghul.Pipes.any(p => p.id == id)) then
+                let memory = if Memory.free_bytes < Processes.RESERVE * 2w then 0w else Memory.allocate_pages(Machine.PROCESSOR_MEMORY) fi
+
+                if memory == 0w then
+                    Console.write_line("starting: there isn't enough memory for more processors")
+                    break
+                fi
+
+                let processor = PROCESSOR(_all.count, id)
+                let data = Machine.new_processor(memory, id)
+
+                tables.unmap(memory)
+                write(data, 0, processor)
+                _all.add(processor)
+                others.add((processor, data))
+            fi
+        od
+
+        let cores = Collections.SET[word](_all |> Ghul.Pipes.map(p => p.core)).count
+
+        Console.write_line("starting: found {_all.count} {if _all.count == 1 then "processor" else "processors" fi}, in {cores} {if cores == 1 then "core" else "cores" fi}")
+
+        if others.count == 0 then
+            return
+        fi
+
+        if !Machine.prepare_to_start(tables) then
+            Console.write_line("starting: the other processors can't start, because there isn't any memory below 1 MB for them")
+            return
+        fi
+
+        for (processor, data) in others do
+            _start(processor, data)
+        od
+
+        Machine.finish_starting(tables)
+    si
+
+    // Starts one processor and writes how that went.
+    _start(processor: PROCESSOR, data: word) is
+        let from = Clock.microseconds, cycles = Machine.cycles()
+        let name = "processor {processor.number} (number {processor.id}, core {processor.core})"
+
+        if !Machine.start_processor(data, processor.id) then
+            Console.write_line("starting: {name} didn't start")
+            return
+        fi
+
+        let time = Clock.microseconds - from
+        let has_same_time = Machine.started_at(data) >= cycles /\ Machine.started_at(data) <= Machine.cycles()
+
+        while !processor.is_halted do
+            if Clock.microseconds - from > MAX_TIME then
+                Console.write_line("starting: {name} started, but it didn't halt")
+                return
+            fi
+
+            Machine.let_others_run()
+        od
+
+        Console.write_line("starting: {name} started after {time} µs, and halted")
+
+        if !has_same_time then
+            Console.write_line("starting: warning: its count of cycles isn't the same as the first processor's")
+        fi
+    si
+
+    // How long to wait for a processor to halt, in microseconds.
+    MAX_TIME: word => 1_000_000w
+
+    /// Where each processor but the first starts to run the kernel's code, once it has the kernel lock. The assembly in
+    /// `start_processor.s` calls this. It never returns.
+    @export("processor_main")
+    begin() is
+        Machine.accept_interrupts()
+        this.is_halted = true
+
+        while true do
+            Machine.wait()
+        od
     si
 
     /// The processor that runs this. The handlers for interrupts and faults use it, so it must not allocate.

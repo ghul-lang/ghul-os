@@ -20,9 +20,16 @@
 .set CPU_PROCESS_STATE, 128                 # the page for the registers of the process that runs
 .set CPU_IS_TO_LEAVE, 136                   # whether that process has to stop running
 .set CPU_HAS_LOCK, 137                      # whether this processor has the kernel lock
+.set CPU_ID, 140                            # the number that interrupts are sent to it with
 .set CPU_TASK, 144                          # the task segment, 104 bytes long
+.set CPU_STARTED_AT, 248                    # its count of cycles when it started, or 0 before that
 .set CPU_SEGMENTS, 256                      # the segment table
 .set CPU_SIZE, 320
+
+# What `Processors` allocates for each processor but the first: the page below its stack, its stack, the stack for faults,
+# and a page for its data. MEMORY in processors.ghul is the sum.
+.set STACK_LENGTH, 262144
+.set FAULT_STACK_LENGTH, 16384
 
 # Releases the kernel lock. This only changes the flags. Interrupts must be off, and CPU_STACK must be right.
 .macro unlock_kernel

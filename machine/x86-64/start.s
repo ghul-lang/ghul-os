@@ -3,6 +3,8 @@
 # it was loaded (its relocations), changes to the kernel's own stack, and calls kernel_main(image, system_table),
 # which is `Kernel.main`.
 
+.include "machine/x86-64/processor.inc"
+
 .section .text
 .globl start
 start:
@@ -187,6 +189,9 @@ port_in_long:
 # that it is virtual. A real PC restarts after RESTART_SECONDS, so that there is time to read the screen.
 .globl machine_stop
 machine_stop:
+    push    %rdi
+    call    processors_stop
+    pop     %rdi
     mov     $1, %r12d
     jmp     stop
 
@@ -287,7 +292,7 @@ workspace:
 .globl stack_guard
 stack_guard:
     .skip   4096
-    .skip   262144
+    .skip   STACK_LENGTH
 .globl stack_top
 stack_top:
 
