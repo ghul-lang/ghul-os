@@ -163,11 +163,11 @@ namespace Usb is
         KEPT: word static => 0x0E00_C3E0w
 
         // How long to wait for the controller, in milliseconds.
-        LONGEST: int static => 1000
-        LONGEST_COMMAND: int static => 5000
+        TIMEOUT: int static => 1000
+        COMMAND_TIMEOUT: int static => 5000
 
         PAGE: int static => 4096
-        MOST_MEMORY: int static => 0x10_0000
+        MEMORY_SIZE: int static => 0x10_0000
 
         /// How many ports the controller has. The first is number 1.
         ports: int
@@ -222,7 +222,7 @@ namespace Usb is
             ports = int(_limits.get(LIMITS, 4) >> 24)
             context_size = if _limits.get(ABILITIES, 4) & 4w != 0w then 64 else 32 fi
 
-            (_memory, _physical) = SystemCalls.map_device_memory(device, word(MOST_MEMORY))
+            (_memory, _physical) = SystemCalls.map_device_memory(device, word(MEMORY_SIZE))
 
             if _memory == 0w then
                 throw USB_EXCEPTION("there isn't enough memory")
@@ -234,7 +234,7 @@ namespace Usb is
 
         // Waits until `is_done` returns true.
         _wait(what: string, is_done: () -> bool) is
-            for i in 0..LONGEST do
+            for i in 0..TIMEOUT do
                 if is_done() then
                     return
                 fi
@@ -261,7 +261,7 @@ namespace Usb is
                     _limits.`set(at, 4, ability | 0x100_0000w)
 
                     // If the firmware doesn't answer, carry on without it.
-                    for j in 0..LONGEST do
+                    for j in 0..TIMEOUT do
                         if _limits.get(at, 4) & 0x1_0000w != 0w then
                             SystemCalls.sleep(1w)
                         fi
@@ -292,7 +292,7 @@ namespace Usb is
                 return result
             fi
 
-            if _used + PAGE > MOST_MEMORY then
+            if _used + PAGE > MEMORY_SIZE then
                 throw USB_EXCEPTION("there are too many devices")
             fi
 
@@ -445,7 +445,7 @@ namespace Usb is
             // If an earlier command was cancelled, this one has only just started.
             while is_waiting() /\ cancelled != _cancelled do
                 cancelled = _cancelled
-                await Concurrency.sleep(LONGEST_COMMAND)
+                await Concurrency.sleep(COMMAND_TIMEOUT)
             od
 
             if !is_waiting() then
@@ -459,7 +459,7 @@ namespace Usb is
                 // The controller can take the address too, if the commands stop while this writes it.
                 _registers.set_long(COMMAND_RING, _commands.after(entry) | CANCEL)
 
-                for i in 0..LONGEST / 10 do
+                for i in 0..TIMEOUT / 10 do
                     if _registers.get(COMMAND_RING, 4) & IS_RUNNING != 0w then
                         await Concurrency.sleep(10)
                     fi
@@ -525,7 +525,7 @@ namespace Usb is
             await Concurrency.sleep(100)
 
             // The controller can be resetting a fast port already.
-            for i in 0..LONGEST / 10 do
+            for i in 0..TIMEOUT / 10 do
                 if _port(port) & IS_RESETTING != 0w then
                     await Concurrency.sleep(10)
                 fi

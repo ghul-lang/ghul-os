@@ -48,11 +48,11 @@ namespace Usb is
 
         // How often to try a command, and how long to wait for a stick that isn't ready and for one transfer, in milliseconds.
         TRIES: int static => 3
-        LONGEST_START: word static => 5000w
-        LONGEST_TRANSFER: word static => 20_000w
+        START_TIMEOUT: word static => 5000w
+        TRANSFER_TIMEOUT: word static => 20_000w
 
-        // The most sectors in one command, and the pages for their bytes.
-        MOST_SECTORS: int static => 64
+        // The maximum number of sectors in one command, and the pages for their bytes.
+        MAX_SECTORS: int static => 64
         DATA_PAGES: int static => 8
         PAGE: int static => 4096
 
@@ -94,7 +94,7 @@ namespace Usb is
             while !device.is_gone do
                 await Concurrency.sleep(1000)
 
-                if _started != 0w /\ SystemCalls.milliseconds() - _started > LONGEST_TRANSFER then
+                if _started != 0w /\ SystemCalls.milliseconds() - _started > TRANSFER_TIMEOUT then
                     write_line("usb: {device.port_path.name}: {device.name} stopped answering")
                     device.give_up()
                 fi
@@ -214,7 +214,7 @@ namespace Usb is
                     if _more == IS_ANOTHER /\ _file? \/ _more == IS_MISSING then
                         device.give_up()
                         throw USB_EXCEPTION(if _more == IS_MISSING then "there isn't a card in it" else "the card in it was changed" fi)
-                    elif _why == NOT_READY /\ SystemCalls.milliseconds() - start < LONGEST_START then
+                    elif _why == NOT_READY /\ SystemCalls.milliseconds() - start < START_TIMEOUT then
                         await Concurrency.sleep(100)
                         tries = 0
                     elif _why != HAS_CHANGED /\ _why != NOT_READY then
@@ -314,7 +314,7 @@ namespace Usb is
                 throw USB_EXCEPTION("it was unplugged")
             fi
 
-            assert start >= 0L /\ count > 0 /\ count <= MOST_SECTORS /\ start + long(count) <= sectors else "the stick doesn't have these sectors"
+            assert start >= 0L /\ count > 0 /\ count <= MAX_SECTORS /\ start + long(count) <= sectors else "the stick doesn't have these sectors"
         si
 
         /// Writes sectors of the file that `allow` was given. This is the only function that sends the command to write.
@@ -412,8 +412,8 @@ namespace Usb is
 
         // How long to wait for a stick: at least this long for the ports to notice what is plugged in, and at most this long
         // for all of it to start, in milliseconds.
-        LEAST_WAIT: word static => 1500w
-        MOST_WAIT: word static => 15_000w
+        MIN_WAIT: word static => 1500w
+        MAX_WAIT: word static => 15_000w
 
         // The last stick that had the file.
         _disk: STICK_DISK?
@@ -508,7 +508,7 @@ namespace Usb is
 
                 let now = SystemCalls.milliseconds()
 
-                if now - asked > MOST_WAIT \/ (now - _start > LEAST_WAIT /\ !is_busy()) then
+                if now - asked > MAX_WAIT \/ (now - _start > MIN_WAIT /\ !is_busy()) then
                     return Ghul.Result.ERROR(Connections.Error.FAILED(_disk?.why_gone ?? "there isn't a stick with {NAME}"))
                 fi
 

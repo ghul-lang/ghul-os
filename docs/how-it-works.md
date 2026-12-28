@@ -99,7 +99,7 @@ A process calls another by IPC, through a handle that it was given when it was s
 different versions of a type can still call each other. The kernel copies the bytes of a message and doesn't read them. The kernel's part is
 in `src/messages.ghul`. The user-mode part is in `program/messages.ghul`. Calls are asynchronous: it returns the reply as a future.
 
-A client can have 32 connections to a service (`Connections.MOST_CONNECTIONS`), unless the service sets another limit, so one client
+A client can have 32 connections to a service (`Connections.MAX_CONNECTIONS`), unless the service sets another limit, so one client
 can't use up the connections that others need. The service counts connections by the handle that they were made through. If a process
 passes its own handle on, the two share its 32.
 

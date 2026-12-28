@@ -9,10 +9,10 @@ namespace Displays is
 
     /// How many views there can be. Each takes as much memory as its picture, so if they are large, there is only
     /// enough memory for fewer.
-    MOST_VIEWS: int => 8
+    MAX_VIEWS: int => 8
 
     /// How many inputs to keep for a process that doesn't ask for them. Later ones are dropped.
-    MOST_INPUTS: int => 256
+    MAX_INPUTS: int => 256
 
     /// Returns a result that is ready.
     done[T](value: T) -> Future[Ghul.Result[T, Error]] is
@@ -35,9 +35,9 @@ namespace Displays is
     /// - client: the connection that opened it
     /// - region: the memory that its picture is in
     /// - size: how large its picture is on the screen
-    /// - smallest: the smallest that the user can make its picture on the screen, or null if they can't resize the window
+    /// - min_size: the minimum size that the user can give its picture on the screen, or null if they can't resize the window
     /// - scale: how many times larger than usual the window is
-    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, smallest: Size?, scale: int) is
+    class SHOWN(client: CLIENT, region: Shared.REGION, title: string, size: Size, is_background: bool, is_full_size: bool, min_size: Size?, scale: int) is
         window: WINDOW
 
         // Pictures of other sizes that the client hasn't shown yet, and the number of the last one. There are
@@ -53,7 +53,7 @@ namespace Displays is
         init(..) is
             _inputs = LIST[Input]()
             _others = LIST[PICTURE]()
-            window = WINDOW(title, size, is_background, is_full_size, smallest, region.address, scale, input => add(input))
+            window = WINDOW(title, size, is_background, is_full_size, min_size, region.address, scale, input => add(input))
         si
 
         /// Keeps a picture of another size, until the client shows it. Returns its number.
@@ -105,7 +105,7 @@ namespace Displays is
             // If the pointer moves several times, only its last position matters. The same is true of the window's size.
             if is_same(i => isa Input.POINTER_MOVE(i)) \/ is_same(i => isa Input.RESIZED(i)) then
                 _inputs[_inputs.count - 1] = input
-            elif _inputs.count < MOST_INPUTS then
+            elif _inputs.count < MAX_INPUTS then
                 _inputs.add(input)
             fi
 
@@ -156,12 +156,12 @@ namespace Displays is
         // What a window's title bar says when there isn't enough memory to make it another size.
         NO_ROOM: string static => "not enough memory to resize"
 
-        // The least time between drawing twice, in milliseconds.
+        // The minimum time between drawing twice, in milliseconds.
         BETWEEN: word static => 16w
 
         // How long to wait for the graphics card to show the other picture, in milliseconds. If it takes longer, only one picture is
         // used from then on.
-        LONGEST_CHANGE: word static => 200w
+        FLIP_TIMEOUT: word static => 200w
 
         _views: LIST[SHOWN]
         _windows: WINDOWS
@@ -247,7 +247,7 @@ namespace Displays is
             await Concurrency.sleep(milliseconds)
 
             while !_can_draw do
-                if SystemCalls.milliseconds() - _complete_at > LONGEST_CHANGE then
+                if SystemCalls.milliseconds() - _complete_at > FLIP_TIMEOUT then
                     let shown = SystemCalls.shown_picture(handle)
 
                     SystemCalls.show_picture(handle, shown, 0w)
@@ -360,9 +360,9 @@ namespace Displays is
         room() -> Future[Ghul.Result[Room, Error]] is
             let scale = scale_for(screen.width)
 
-            let largest = (border: int) => Size(screen.width - border * scale * 2, screen.height - (TITLE + border) * scale)
+            let max_size = (border: int) => Size(screen.width - border * scale * 2, screen.height - (TITLE + border) * scale)
 
-            return Ghul.Result.OK(Room(largest(BORDER), largest(WIDE_BORDER), scale))
+            return Ghul.Result.OK(Room(max_size(BORDER), max_size(WIDE_BORDER), scale))
         si
 
         // Returns the view that a connection opened, or null.
@@ -380,8 +380,8 @@ namespace Displays is
                 return await fail[Opened]("there is a background already")
             elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
                 return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")
-            elif _views.count == MOST_VIEWS then
-                return await fail[Opened]("there are {MOST_VIEWS} views, which is the most there can be")
+            elif _views.count == MAX_VIEWS then
+                return await fail[Opened]("there are {MAX_VIEWS} views, which is the maximum")
             fi
 
             let region = Shared.make(word(size.height) * word(size.width * 4))
@@ -392,7 +392,7 @@ namespace Displays is
 
             let view = SHOWN(
                 client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, wanted.is_full_size,
-                if wanted.is_resizable /\ !wanted.is_background then _smallest(wanted, zoom) else null fi, scale)
+                if wanted.is_resizable /\ !wanted.is_background then _min_size(wanted, zoom) else null fi, scale)
 
             client.on_closed = () is _close(view) si
             _views.add(view)
@@ -402,9 +402,9 @@ namespace Displays is
             return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, scale, Messages.SERVICE(region.handle), 0))
         si
 
-        // Returns the smallest size on the screen for a window that the user can resize. It isn't larger than the window.
-        _smallest(wanted: Wanted, zoom: int) -> Size =>
-            Size(max(1, min(wanted.smallest.width, wanted.size.width)) * zoom, max(1, min(wanted.smallest.height, wanted.size.height)) * zoom)
+        // Returns the minimum size on the screen for a window that the user can resize. It isn't larger than the window.
+        _min_size(wanted: Wanted, zoom: int) -> Size =>
+            Size(max(1, min(wanted.min_size.width, wanted.size.width)) * zoom, max(1, min(wanted.min_size.height, wanted.size.height)) * zoom)
 
         /// Makes a picture of another size for a view, for the "resize" operation. The screen doesn't change until the
         /// process shows it.
@@ -417,7 +417,7 @@ namespace Displays is
 
             let window = view.window, zoom = view.window.zoom, size = wanted.size
 
-            if !window.smallest? then
+            if !window.min_size? then
                 return await fail[Opened]("the window can't be resized")
             elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
                 return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")

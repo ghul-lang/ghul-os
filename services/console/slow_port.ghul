@@ -5,11 +5,11 @@ namespace Terminals is
     /// Text for a port that can be slower than what is written to it. The port gets what it can take at once, and the rest
     /// later. If too much is waiting, new text is left out, and a line in the port's text says so.
     ///
-    /// - most: the most bytes that can wait. This is a whole number of pages
+    /// - max_bytes: the maximum number of bytes that can wait. This is a whole number of pages
     /// - send: gives the port bytes at an address, and returns how many it took. If the port can't be used any more, the
     ///   result is more than that many
     /// - later: calls a function after a short time
-    class SLOW_PORT(most: int, send: (word, word) -> word, later: (() -> void) -> void) is
+    class SLOW_PORT(max_bytes: int, send: (word, word) -> word, later: (() -> void) -> void) is
         LEFT_OUT: string static => "\r\n[the text here is only on the screen]\r\n"
 
         // The bytes that are waiting are in a ring.
@@ -20,7 +20,7 @@ namespace Terminals is
         _has_left_out: bool
         _is_waiting: bool
 
-        init(..) is _ring = SystemCalls.map_memory(word(most)) si
+        init(..) is _ring = SystemCalls.map_memory(word(max_bytes)) si
 
         /// Sends bytes, in order after those that are waiting.
         put(address: word, length: int) is
@@ -30,7 +30,7 @@ namespace Terminals is
                 sent = _send(address, length)
             fi
 
-            if _has_left_out \/ length - sent > most - _count - LEFT_OUT.length then
+            if _has_left_out \/ length - sent > max_bytes - _count - LEFT_OUT.length then
                 _has_left_out = _has_left_out \/ length > sent
             else
                 _add(length - sent, i => Ghul.Interop.read[ubyte](address, sent + i))
@@ -41,7 +41,7 @@ namespace Terminals is
 
         _add(length: int, byte: (int) -> ubyte) is
             for i in 0..length do
-                Ghul.Interop.write(_ring, (_first + _count) % most, byte(i))
+                Ghul.Interop.write(_ring, (_first + _count) % max_bytes, byte(i))
                 _count = _count + 1
             od
         si
@@ -76,10 +76,10 @@ namespace Terminals is
             _is_waiting = false
 
             while _count > 0 do
-                let length = min(_count, most - _first)
+                let length = min(_count, max_bytes - _first)
                 let sent = _send(_ring + word(_first), length)
 
-                _first = (_first + sent) % most
+                _first = (_first + sent) % max_bytes
                 _count = _count - sent
 
                 if sent < length then
@@ -88,7 +88,7 @@ namespace Terminals is
             od
 
             // Start again when half of the room is free.
-            if _has_left_out /\ _count <= most / 2 then
+            if _has_left_out /\ _count <= max_bytes / 2 then
                 _has_left_out = false
                 _add(LEFT_OUT.length, i => ubyte(LEFT_OUT[i]))
             fi
