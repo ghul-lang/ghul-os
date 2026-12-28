@@ -11,7 +11,7 @@ namespace Shell is
     use Text.Encoding
 
     // What one editor has sent, and the reply that it is reading.
-    class ASKER is
+    class CLIENT_STATE is
         request: LIST[ubyte]
         reply: ubyte[] public
         next: int public
@@ -33,7 +33,7 @@ namespace Shell is
         // The reply to a request that doesn't make sense.
         ERROR: string static => "{{\"kind\":\"error\"}}"
 
-        _askers: MAP[word, ASKER]
+        _clients: MAP[word, CLIENT_STATE]
 
         /// The service to give to an editor, with the name "analyser".
         service: Messages.SERVICE
@@ -42,44 +42,44 @@ namespace Shell is
             let port = Messages.PORT.open()
             let operations = Connections.OPERATIONS()
 
-            _askers = MAP[word, ASKER]()
+            _clients = MAP[word, CLIENT_STATE]()
             operations.operation[Part, Part]("ask", (client, part) => _take(_asker(client), part))
             operations.operation[int, Part]("more", (client, _) => _more(_asker(client)))
             service = port.service(1w)
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
         si
 
-        _asker(client: CLIENT) -> ASKER is
-            if !_askers.contains_key(client.number) then
-                _askers[client.number] = ASKER()
-                client.on_closed = () is _askers.remove(client.number) si
+        _asker(client: CLIENT) -> CLIENT_STATE is
+            if !_clients.contains_key(client.number) then
+                _clients[client.number] = CLIENT_STATE()
+                client.on_closed = () is _clients.remove(client.number) si
             fi
 
-            _askers[client.number]
+            _clients[client.number]
         si
 
-        _take(asker: ASKER, part: Part) -> Future[Result[Part, Error]] is
-            if asker.request.count + part.bytes.count > MAX_BYTES then
-                asker.request.clear()
+        _take(state: CLIENT_STATE, part: Part) -> Future[Result[Part, Error]] is
+            if state.request.count + part.bytes.count > MAX_BYTES then
+                state.request.clear()
                 return Result.ERROR(Error.FAILED("the file is too long to check"))
             fi
 
-            asker.request.add_range(part.bytes)
+            state.request.add_range(part.bytes)
 
             if !part.is_last then
                 return Result.OK(Part(LIST[ubyte](), false))
             fi
 
-            let request = Encoding.utf8.get_string(asker.request |> ARRAY())
+            let request = Encoding.utf8.get_string(state.request |> ARRAY())
 
-            asker.request.clear()
+            state.request.clear()
 
-            let reply = await _answer(asker, request)
+            let reply = await _answer(state, request)
 
-            asker.reply = Encoding.utf8.get_bytes(reply ?? _not_now(asker.files?.has_failed ?? false))
-            asker.next = 0
+            state.reply = Encoding.utf8.get_bytes(reply ?? _not_now(state.files?.has_failed ?? false))
+            state.next = 0
 
-            return await _more(asker)
+            return await _more(state)
         si
 
         // The reply if there isn't an answer now, but there can be one later. The editor shows why, and asks again.
@@ -95,10 +95,10 @@ namespace Shell is
             "{{\"kind\":\"unavailable\",\"message\":\"{why}\"}}"
         si
 
-        _more(asker: ASKER) -> Future[Result[Part, Error]] is
-            let part = Analysis.part_of(asker.reply, asker.next)
+        _more(state: CLIENT_STATE) -> Future[Result[Part, Error]] is
+            let part = Analysis.part_of(state.reply, state.next)
 
-            asker.next = asker.next + part.bytes.count
+            state.next = state.next + part.bytes.count
 
             return Result.OK(part)
         si
@@ -115,22 +115,22 @@ namespace Shell is
         si
 
         // Returns the compiler's reply, or null if there isn't one.
-        _answer(asker: ASKER, request: string) -> Future[string?] is
+        _answer(state: CLIENT_STATE, request: string) -> Future[string?] is
             let value = ANALYSIS_MESSAGES.parse(request)
             let kind = ANALYSIS_MESSAGES.kind_of(request) ?? ""
 
             if kind =~ "edit" then
-                let old = asker.files
+                let old = state.files
                 let changed = _changed(old, [
                     (path = ANALYSIS_MESSAGES.text(f, "path") ?? "", source = ANALYSIS_MESSAGES.text(f, "source") ?? "")
                     for f in ANALYSIS_MESSAGES.items(value, "files")
                 ])
 
                 // If these are the files that the compiler stopped at, keep the old ones, which say so.
-                asker.files = if old? /\ old.is_same(changed) then old else changed fi
+                state.files = if old? /\ old.is_same(changed) then old else changed fi
             fi
 
-            let files = asker.files
+            let files = state.files
 
             if !files? then
                 return ERROR
