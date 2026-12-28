@@ -11,29 +11,54 @@ POINTS: int => 60
 /// What the machine says about itself at one moment.
 ///
 /// - uptime: how many milliseconds it has been running
-/// - idle: for how many of those the processor had nothing to do
+/// - idle: for how many of those a processor had nothing to do, which is the average if there are several
+/// - processors: `idle` for each processor
 /// - memory: how many megabytes of memory it has
 /// - free_memory: how many of those are free
-struct READING(uptime: long public, idle: long public, memory: long public, free_memory: long public)
+struct READING(uptime: long public, idle: long public, processors: long[] public, memory: long public, free_memory: long public)
+
+/// The colors of the lines for the processors. If the machine has more processors than this, one line shows their average.
+PROCESSOR_COLORS: (red: ubyte, green: ubyte, blue: ubyte)[] =>
+    [(80ub, 180ub, 250ub), (76ub, 192ub, 140ub), (224ub, 163ub, 60ub), (225ub, 120ub, 200ub)]
+
+// The color of the text, and of the line for all the processors together.
+TEXT_COLOR: (red: ubyte, green: ubyte, blue: ubyte) => (210ub, 215ub, 225ub)
 
 /// The last minute, as the parts of the processor's time and of the memory that were in use. They go from 0 to 1.
 class HISTORY is
-    processor: LIST[double]
+    /// One for each line of the graph for the processors.
+    processors: LIST[LIST[double]]
+
+    /// The average of all the processors.
+    total: LIST[double]
+
     memory: LIST[double]
     last: READING?
 
     init() is
-        processor = LIST[double]()
+        processors = [LIST[double]()] |> LIST()
+        total = LIST[double]()
         memory = LIST[double]()
     si
 
-    /// Adds a reading. The processor's part is for the time since the reading before, so it starts with the second one.
+    /// Adds a reading. A processor's part is for the time since the reading before, so it starts with the second one.
     add(reading: READING) is
         if let before = last /\ reading.uptime > before.uptime then
             let passed = double(reading.uptime - before.uptime)
-            let idle = double(reading.idle - before.idle)
+            let count = reading.processors.count
+            let average = 1.0 - double(reading.idle - before.idle) / passed
 
-            _add(processor, 1.0 - idle / passed)
+            _add(total, average)
+
+            if count > 1 /\ count <= PROCESSOR_COLORS.count /\ before.processors.count == count then
+                while processors.count < count do processors.add(LIST[double]()) od
+
+                for i in 0..count do
+                    _add(processors[i], 1.0 - double(reading.processors[i] - before.processors[i]) / passed)
+                od
+            else
+                _add(processors[0], average)
+            fi
         fi
 
         _add(memory, 1.0 - double(reading.free_memory) / double(reading.memory))
@@ -50,7 +75,7 @@ class HISTORY is
     si
 si
 
-/// Draws a graph for the processor, and below it one for the memory. They fill the image.
+/// Draws a graph for the processors, and below it one for the memory. They fill the image.
 ///
 /// - scale: how many times larger than usual to draw the text and the lines, which is 1 or 2
 draw_graphs(image: Raster.IMAGE, history: HISTORY, scale: int) is
@@ -59,30 +84,65 @@ draw_graphs(image: Raster.IMAGE, history: HISTORY, scale: int) is
 
     image.clear(18ub, 22ub, 34ub)
 
-    let busy = history.processor |> last_or_zero()
     let in_use = if let last = history.last then "{last.memory - last.free_memory} of {last.memory} MB" else "" fi
 
-    _draw_graph(image, 30 * scale, height, scale, "Processor", "{int(busy * 100.0 + 0.5)}%", history.processor, (80ub, 180ub, 250ub))
-    _draw_graph(image, 70 * scale + height, height, scale, "Memory", in_use, history.memory, (250ub, 140ub, 60ub))
+    _draw_axes(image, 30 * scale, height, scale, if history.processors.count > 1 then "CPU" else "Processor" fi)
+    _draw_percentages(image, 22 * scale, scale, history)
+
+    // Behind the others, so that it doesn't hide them when they are all at the bottom.
+    if history.processors.count > 1 then
+        _draw_line(image, 30 * scale, height, scale, history.total, TEXT_COLOR, 4)
+    fi
+
+    for (i, parts) in history.processors |> index() do
+        _draw_line(image, 30 * scale, height, scale, parts, PROCESSOR_COLORS[i], 2)
+    od
+
+    _draw_axes(image, 70 * scale + height, height, scale, "Memory")
+    image.color(210ub, 215ub, 225ub)
+    image.mono_text(double(image.width - 12 * scale), double(62 * scale + height), 20 * scale, in_use, Raster.Anchor.RIGHT)
+    _draw_line(image, 70 * scale + height, height, scale, history.memory, (250ub, 140ub, 60ub), 2)
 si
+
+// Writes how busy each processor is now, and all of them together before that. Each number has the color of its line, unless
+// there is only one.
+_draw_percentages(image: Raster.IMAGE, bottom: int, scale: int, history: HISTORY) is
+    let processors = history.processors
+
+    // Every character is half as wide as it is high in this font, so the text doesn't move when a number changes.
+    let size = if processors.count > 1 then 16 * scale else 20 * scale fi
+    let width = double(size * 2 + 8 * scale)
+
+    for (i, parts) in processors |> index() do
+        let color = if processors.count > 1 then PROCESSOR_COLORS[i] else TEXT_COLOR fi
+
+        image.color(color.red, color.green, color.blue)
+        image.mono_text(
+            double(image.width - 12 * scale) - width * double(processors.count - 1 - i), double(bottom), size,
+            percentage(parts), Raster.Anchor.RIGHT)
+    od
+
+    if processors.count > 1 then
+        let right = double(image.width - 12 * scale) - width * double(processors.count)
+
+        image.color(TEXT_COLOR.red, TEXT_COLOR.green, TEXT_COLOR.blue)
+        image.mono_text(right, double(bottom), size, percentage(history.total), Raster.Anchor.RIGHT)
+        image.sans_text(right - width, double(bottom), size, "Total", Raster.Anchor.RIGHT)
+    fi
+si
+
+percentage(parts: LIST[double]) -> string => "{int((parts |> last_or_zero()) * 100.0 + 0.5)}%"
 
 last_or_zero(parts: LIST[double]) -> double => if parts.count > 0 then parts[parts.count - 1] else 0.0 fi
 
-// Draws one graph with its title above it. `top` is where the graph starts. The newest point is at the right.
-_draw_graph(
-    image: Raster.IMAGE, top: int, height: int, scale: int, title: string, now: string, parts: LIST[double],
-    color: (red: ubyte, green: ubyte, blue: ubyte)
-) is
+// Draws an empty graph with its title above it. `top` is where the graph starts.
+_draw_axes(image: Raster.IMAGE, top: int, height: int, scale: int, title: string) is
     let left = double(12 * scale)
     let right = double(image.width) - left
     let bottom = double(top + height)
-    let text_bottom = double(top - 8 * scale)
-    let step = (right - left) / double(POINTS - 1)
 
     image.color(210ub, 215ub, 225ub)
-    image.sans_text(left, text_bottom, 20 * scale, title)
-    // The digits all have the same width in this font, so the text doesn't move when a number changes.
-    image.mono_text(right, text_bottom, 20 * scale, now, Raster.Anchor.RIGHT)
+    image.sans_text(left, double(top - 8 * scale), 20 * scale, title)
 
     // Lines at nothing, a half and all of it.
     image.stroke(double(scale))
@@ -93,8 +153,18 @@ _draw_graph(
 
         image.line(left, y, right, y)
     od
+si
 
-    image.stroke(2.0 * scale)
+// Draws the line of a graph, which is `thickness` pixels wide. The newest point is at the right.
+_draw_line(
+    image: Raster.IMAGE, top: int, height: int, scale: int, parts: LIST[double], color: (red: ubyte, green: ubyte, blue: ubyte),
+    thickness: int
+) is
+    let right = double(image.width - 12 * scale)
+    let bottom = double(top + height)
+    let step = double(image.width - 24 * scale) / double(POINTS - 1)
+
+    image.stroke(double(thickness * scale))
     image.color(color.red, color.green, color.blue)
 
     for i in 1..parts.count do

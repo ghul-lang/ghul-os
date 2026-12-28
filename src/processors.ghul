@@ -1,5 +1,5 @@
-// Starts the processors, and has what the kernel keeps for each one. Only the first one runs processes so far. The others
-// halt once they have started.
+// Starts the processors, and has what the kernel keeps for each one. A build setting says which of them run processes. The
+// others halt once they have started.
 //
 // The kernel has one lock. A processor takes it when it enters the kernel, and releases it when it returns to a process or
 // halts, so the kernel's code only runs on one processor at a time. The handler for interrupts doesn't take the lock.
@@ -16,8 +16,30 @@ namespace Processors is
         /// Which core it is in.
         core: word => Machine.core_of(id)
 
-        /// Whether it has started, and has nothing to do.
+        /// Whether it has started, and has reached its loop in the kernel.
         is_halted: bool public
+
+        /// The address of its version of the word that `Machine.processor_object` returns.
+        data: word public
+
+        /// Whether its count of cycles is the same as the first processor's. If it isn't, it can't measure time.
+        has_same_time: bool public
+
+        /// Whether it runs processes.
+        is_used: bool public
+
+        /// Whether it waits because no process could run.
+        is_idle: bool public
+
+        /// When it next looks for a process if nothing wakes it, in milliseconds since the kernel started. This only matters
+        /// while it is idle.
+        wakes_at: word public
+
+        /// How many microseconds it has waited because no process could run, up to `idle_from`.
+        idle: word public
+
+        /// What it does with its time, for the log.
+        times: SchedulerTimes.TIMES
 
         /// The process that it is running, or null.
         process: Processes.PROCESS? public
@@ -40,6 +62,19 @@ namespace Processors is
 
         /// Whether it ran a process the last time that it could choose one.
         has_run: bool public
+
+        init(..) is times = SchedulerTimes.TIMES() si
+
+        /// Makes it look for another process after a number of microseconds, or not until something else interrupts it if that
+        /// is 0. Only the processor itself can call this. The first one looks at every interrupt of its timer.
+        interrupt_after(microseconds: word) is
+            if number != 0 then
+                Machine.leave_user_mode_after(microseconds)
+            fi
+        si
+
+        /// How many microseconds it has waited because no process could run.
+        idle_until(now: word) -> word => idle + (if idle_from == 0w then 0w else now - idle_from fi)
     si
 
     // All of them. The collector doesn't look for references in the words that `Machine.processor_object` returns.
@@ -51,7 +86,130 @@ namespace Processors is
 
         _all = Collections.LIST[PROCESSOR]()
         _all.add(processor)
-        write(Machine.processor_object(), 0, processor)
+        processor.data = Machine.processor_object()
+        processor.is_used = true
+        write(processor.data, 0, processor)
+    si
+
+    /// Those that run processes.
+    used: Collections.Iterable[PROCESSOR] => _all |> Ghul.Pipes.filter(p => p.is_used)
+
+    /// How many are running a process.
+    running_count: int => _all |> Ghul.Pipes.count(p => p.process?)
+
+    /// How many milliseconds the machine's processors have waited because no process could run, since the kernel started. With
+    /// several, this is their average, so it is never more than the time since then.
+    idle: word is
+        let now = Clock.microseconds
+        let total mut = 0w
+
+        for processor in used do
+            total = total + processor.idle_until(now)
+        od
+
+        total / word(used |> Ghul.Pipes.count()) / 1000w
+    si
+
+    /// Whether any processor is idle.
+    has_idle: bool
+
+    /// Says whether a processor is idle.
+    set_idle(processor: PROCESSOR, is_idle: bool) is
+        if processor.is_idle != is_idle then
+            processor.is_idle = is_idle
+
+            let chosen = _best_idle(null)
+
+            has_idle = chosen?
+            Machine.set_idle_processor(if chosen? then chosen.id else -1w fi)
+        fi
+    si
+
+    /// Wakes an idle processor. It stops counting as idle now, so that nothing else wakes it for another process.
+    wake(processor: PROCESSOR) is
+        set_idle(processor, false)
+        Machine.interrupt_processor(processor.id)
+    si
+
+    /// Returns the idle processor that a process should run on, or null if none is idle.
+    idle_for(process: Processes.PROCESS) -> PROCESSOR? => _best_idle(process.last_processor)
+
+    // Returns an idle processor, or null. It is in a core where no other processor is busy if there is one, and it is `last` if
+    // that is as good.
+    _best_idle(last: PROCESSOR?) -> PROCESSOR? is
+        let result: PROCESSOR? mut = null
+        let best mut = 0
+
+        for processor in _all do
+            if processor.is_idle then
+                let score = (if _has_free_core(processor) then 2 else 0 fi) + (if processor == last then 2 else 1 fi)
+
+                if score > best then
+                    result = processor
+                    best = score
+                fi
+            fi
+        od
+
+        result
+    si
+
+    // Whether the other processors in its core are idle or unused.
+    _has_free_core(processor: PROCESSOR) -> bool =>
+        _all |> Ghul.Pipes.all(p => p == processor \/ p.core != processor.core \/ p.is_idle \/ !p.is_used)
+
+    /// Returns an idle processor in a free core, if `processor` shares its core with one that is busy. Otherwise returns null.
+    better_than(processor: PROCESSOR) -> PROCESSOR? is
+        if !has_idle \/ _has_free_core(processor) then
+            return null
+        fi
+
+        if let other = _best_idle(null) /\ _has_free_core(other) then
+            return other
+        fi
+
+        return null
+    si
+
+    /// The idle processor that next looks for a process, or null if none is idle.
+    first_to_wake: PROCESSOR? is
+        let result: PROCESSOR? mut = null
+
+        for processor in _all do
+            // The first one looks at every interrupt of its timer.
+            if processor.is_idle /\ processor.number == 0 then
+                return null
+            fi
+
+            if processor.is_idle /\ (!result? \/ processor.wakes_at < result.wakes_at) then
+                result = processor
+            fi
+        od
+
+        result
+    si
+
+    /// Lets processors run processes, as the kernel's build setting says. Call this once, when everything else is ready.
+    use_others() is
+        let setting = Machine.multiprocessing()
+
+        if setting == Machine.FIRST_PROCESSOR then
+            return
+        fi
+
+        for processor in _all do
+            if
+                processor.is_halted /\ processor.has_same_time /\
+                (setting == Machine.ALL_PROCESSORS \/ !(used |> Ghul.Pipes.any(p => p.core == processor.core)))
+            then
+                processor.is_used = true
+                processor.idle_from = Clock.microseconds
+                processor.times.start(processor.idle_from)
+                Machine.interrupt_processor(processor.id)
+            fi
+        od
+
+        Console.write_line("starting: processes run on {used |> Ghul.Pipes.count()} of the processors: {used |> Ghul.Pipes.map(p => p.number) |> Ghul.Pipes.join(", ")}")
     si
 
     /// How many have started and have nothing to do.
@@ -78,6 +236,7 @@ namespace Processors is
                 let data = Machine.new_processor(memory, id)
 
                 tables.unmap(memory)
+                processor.data = data
                 write(data, 0, processor)
                 _all.add(processor)
                 others.add((processor, data))
@@ -115,7 +274,7 @@ namespace Processors is
         fi
 
         let time = Clock.microseconds - from
-        let has_same_time = Machine.started_at(data) >= cycles /\ Machine.started_at(data) <= Machine.cycles()
+        processor.has_same_time = Machine.started_at(data) >= cycles /\ Machine.started_at(data) <= Machine.cycles()
 
         while !processor.is_halted do
             if Clock.microseconds - from > MAX_TIME then
@@ -128,8 +287,8 @@ namespace Processors is
 
         Console.write_line("starting: {name} started after {time} µs, and halted")
 
-        if !has_same_time then
-            Console.write_line("starting: warning: its count of cycles isn't the same as the first processor's")
+        if !processor.has_same_time then
+            Console.write_line("starting: warning: its count of cycles isn't the same as the first processor's, so it can't run processes")
         fi
     si
 
@@ -140,12 +299,24 @@ namespace Processors is
     /// `start_processor.s` calls this. It never returns.
     @export("processor_main")
     begin() is
-        Machine.accept_interrupts()
-        this.is_halted = true
+        let processor = this
 
-        while true do
+        Machine.accept_interrupts()
+        processor.is_halted = true
+
+        while !processor.is_used do
             Machine.wait()
         od
+
+        try
+            Processes.kernel_tables.activate()
+
+            while true do
+                Processes.run_next()
+            od
+        catch e: Ghul.Exception
+            Exceptions.report(e)
+        yrt
     si
 
     /// The processor that runs this. The handlers for interrupts and faults use it, so it must not allocate.

@@ -29,7 +29,11 @@
 //   started. It then waits for the kernel lock, and calls `Processors.begin`
 // - started_at(processor: word) -> word, cycles() -> word: the counts of cycles of a processor when it started, and of this
 //   one now
-// - accept_interrupts(): makes this processor's interrupt controller work
+// - accept_interrupts(): makes this processor's interrupt controller and timer work
+// - leave_user_mode_after(microseconds: word): makes this processor's timer call `leave_user_mode` once, or never for 0. Only
+//   for processors other than the first
+// - lock_waits(processor: word) -> (time: word, count: word): how many microseconds a processor has waited for the kernel
+//   lock, and how many times. `processor` is what `processor_object` returned there
 namespace Machine is
     /// What a page of memory can be used for. Only the kernel can use pages of the first four kinds.
     enum Access is
@@ -179,6 +183,15 @@ namespace Machine is
     @extern("", "user_mode_leave")
     leave_user_mode()
 
+    /// Forgets that `leave_user_mode` was called. A call while no process runs makes the next `wait` return at once, so call
+    /// this before looking for something to do.
+    @extern("", "user_mode_stay")
+    stay_in_user_mode()
+
+    /// Returns 1 if `leave_user_mode` was called since then, or 0.
+    @extern("", "user_mode_is_leaving")
+    is_leaving_user_mode() -> int
+
     /// Sets the result of the system call that a process is waiting in. `state` is the page that has its registers.
     set_system_call_result(state: word, value: word) is Ghul.Interop.write(state, RESULT * 8, value) si
 
@@ -238,6 +251,29 @@ namespace Machine is
     /// Lets the processors that wait for the kernel lock have it first.
     @extern("", "processor_yield")
     let_others_run()
+
+    /// Makes `leave_user_mode` run on another processor. That also wakes it if it is halted.
+    ///
+    /// - id: the number that interrupts are sent to it with
+    @extern("", "processor_interrupt")
+    interrupt_processor(id: word)
+
+    /// Says which processor `wake_idle` interrupts, or -1 for none.
+    @extern("", "processor_set_idle")
+    set_idle_processor(id: word)
+
+    /// Interrupts that processor and returns 1, or returns 0 if there isn't one. Interrupt handlers call this, so it doesn't
+    /// need the kernel lock.
+    @extern("", "processor_wake_idle")
+    wake_idle() -> int
+
+    /// Returns which processors run processes: FIRST_PROCESSOR, ONE_OF_EACH_CORE or ALL_PROCESSORS.
+    @extern("", "machine_multiprocessing")
+    multiprocessing() -> int
+
+    FIRST_PROCESSOR: int => 0
+    ONE_OF_EACH_CORE: int => 1
+    ALL_PROCESSORS: int => 2
 
     /// Stops the other processors for good. It doesn't wait for the kernel lock, and it must not allocate.
     @extern("", "processors_stop")

@@ -13,6 +13,8 @@
 # - program-: a test from tests/works/, run in a program instead of the kernel
 # - processors-1 to processors-4: the kernel starts the other processors of a machine with that many, and works without one
 #   that doesn't start
+# - multiprocessor: processes run on all the processors, and some are stopped while they run on another one
+# - smp-: a test with 2, 3 or 4 processors that all run processes, or with 4 of which one in each core does (smp-cores-)
 # - several: several programs run at once, each with its own registers and memory
 # - messages: programs call each other, and some of them do it wrongly
 # - console: programs write and read through the console service. One of them was built with different versions of its
@@ -233,7 +235,18 @@ check() {
         return
     fi
 
-    local WITHOUT_LLVM=
+    local WITHOUT_LLVM= SMP=
+    if [[ "$name" == smp-* ]]; then
+        name="${name#smp-}"
+        export SMP=all
+        case "$name" in
+            2-*) processors=2,cores=1,threads=2 ;;
+            3-*) processors=3,cores=3,threads=1 ;;
+            4-*) processors=4,cores=2,threads=2 ;;
+            cores-*) processors=4,cores=2,threads=2; SMP=cores ;;
+        esac
+        name="${name#*-}"
+    fi
     [[ "$name" == without-llvm-* ]] && { export WITHOUT_LLVM=1; name="${name#without-llvm-}"; }
 
     case "$name" in
@@ -251,6 +264,10 @@ check() {
                  expected=("starting: found $count processor*, in $cores core*" "starting: processor $count (number 200, core *) didn't start"
                      "kernel: $((count - 1)) have halted" 'hello from a program' 'kernel: works')
                  for ((i = 1; i < count; i++)); do expected+=("starting: processor $i (number $i, core $((i / 2))) started after * µs, and halted"); done ;;
+        multiprocessor) file="$here/tests/kernels/multiprocessor"; run="$here/tests/multiprocessor"
+                 expected=('kernel: ran at the same time: true' 'kernel: 9 processes checked their results, and 0 failed' 'kernel: terminated 200 processes'
+                     'kernel: rolled back 100 times' 'kernel: rolled back while it committed: true' 'kernel: every processor ran: true' 'kernel: idle at most as long as it ran: true'
+                     'kernel: has all its memory' 'kernel: works') ;;
         several) file="$here/tests/kernels/several"; run="$here/tests/several"
                  expected=('1: 0 registers changed' '2: 0 registers changed' '3: 0 registers changed'
                      '1: kept 399800' '2: kept 399800' '1: had 1? MB' '1: slept 4' '  writing 0x100000'
@@ -517,7 +534,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

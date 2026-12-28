@@ -115,6 +115,15 @@ namespace Machine.X86_64 is
     // The controller, or null before `start_timer`. The interrupt handler uses this.
     _controller: INTERRUPT_CONTROLLER?
 
+    // The timer, or null before then.
+    _timer: TIMER?
+
+    /// The number that devices send their interrupts to: the first processor's.
+    interrupts_to: word
+
+    // The number of the interrupt from `Machine.interrupt_processor`.
+    WAKE: int => 65
+
     /// The controller's timer, and the time from the count of cycles.
     class TIMER: Timer is
         // The number of the timer's interrupt.
@@ -129,8 +138,17 @@ namespace Machine.X86_64 is
         MEASURED_MILLISECONDS: int static => 10
         MEASUREMENTS: int static => 5
 
+        // The number of the interrupt of another processor's timer. Those only interrupt when `start_once` says.
+        OTHER_VECTOR: int static => 64
+
+        // The longest time that `start_once` can use, in microseconds. The timer only counts 32 bits.
+        MAX_ONCE: word static => 1_000_000w
+
         _started: word
         _cycles_per_millisecond: word
+
+        // How often the controller's timer counts. It is the same on every processor.
+        _counts_per_millisecond: word
 
         init(controller: INTERRUPT_CONTROLLER) is
             controller.set(INTERRUPT_CONTROLLER.TIMER_DIVIDER, 3w)              // by 16
@@ -184,16 +202,31 @@ namespace Machine.X86_64 is
 
             controller.set(INTERRUPT_CONTROLLER.TIMER, PERIODIC | word(VECTOR))
             controller.set(INTERRUPT_CONTROLLER.TIMER_START, counted * 1000w / word(MEASURED_MILLISECONDS * Clock.RATE))
+            _counts_per_millisecond = counted / word(MEASURED_MILLISECONDS)
         si
 
-        microseconds: word is
-            let cycles = _timestamp() - _started
+        /// Gets this processor's own timer ready for `start_once`. Don't call this on the first processor.
+        open_other(controller: INTERRUPT_CONTROLLER) is
+            controller.set(INTERRUPT_CONTROLLER.TIMER_DIVIDER, 3w)
+            controller.set(INTERRUPT_CONTROLLER.TIMER, word(OTHER_VECTOR))
+        si
 
+        /// Makes this processor's own timer interrupt once, or never if `microseconds` is 0. Don't call this on the first
+        /// processor.
+        start_once(controller: INTERRUPT_CONTROLLER, microseconds: word) is
+            let time = if microseconds > MAX_ONCE then MAX_ONCE else microseconds fi
+            let count = time * _counts_per_millisecond / 1000w
+
+            controller.set(INTERRUPT_CONTROLLER.TIMER_START, if time > 0w /\ count == 0w then 1w else count fi)
+        si
+
+        /// Returns how many microseconds a number of cycles take.
+        to_microseconds(cycles: word) -> word =>
             // This is in two parts so that the multiplication can't overflow.
-            return
-                cycles / _cycles_per_millisecond * 1000w +
-                cycles % _cycles_per_millisecond * 1000w / _cycles_per_millisecond
-        si
+            cycles / _cycles_per_millisecond * 1000w +
+            cycles % _cycles_per_millisecond * 1000w / _cycles_per_millisecond
+
+        microseconds: word => to_microseconds(_timestamp() - _started)
     si
 
     /// The PC's programmable interval timer, which counts at a known rate. The kernel uses it to measure the others.
@@ -262,6 +295,10 @@ namespace Machine.X86_64 is
             Keyboard.poll()
             Processes.tick()
             _controller?.finish()
+        elif vector == TIMER.OTHER_VECTOR \/ vector == WAKE then
+            // The scheduler finds out why.
+            Machine.leave_user_mode()
+            _controller?.finish()
         elif vector >= FIRST_DEVICE then
             Devices.interrupted(vector - FIRST_DEVICE)
             _controller?.finish()
@@ -274,8 +311,12 @@ namespace Machine.X86_64 is
         let controller = INTERRUPT_CONTROLLER(tables)
 
         _controller = controller
+        interrupts_to = controller.id
 
-        TIMER(controller)
+        let timer = TIMER(controller)
+
+        _timer = timer
+        timer
     si
 si
 

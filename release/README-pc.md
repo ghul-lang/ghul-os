@@ -24,7 +24,10 @@ To start the system:
 
 Then type ghūl at the prompt. `:help` lists the commands, and `version()` shows the version of the system.
 
-To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off. The system doesn't support networking, and it uses one processor core.
+To stop the system, type `exit()`. The PC restarts a minute later, or you can turn it off. The system doesn't support networking.
+
+The system runs programs on all of the PC's processors. If you want it to use only one, get
+[the source](https://github.com/ghul-lang/ghul-os) and set `SMP=off` for `release/pc.sh`, which builds this archive.
 
 ## things to try
 

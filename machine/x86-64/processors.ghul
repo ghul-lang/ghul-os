@@ -9,6 +9,12 @@ namespace Machine.X86_64 is
     @extern("", "processor_offer")
     _offer(processor: word) -> word
 
+    @extern("", "processor_lock_waited")
+    _lock_waited(processor: word) -> word
+
+    @extern("", "processor_lock_waits")
+    _lock_waits(processor: word) -> word
+
     // Commands for the interrupt controller to send to another processor: reset it, and start it at a page.
     INIT: word => 0x4500w
     START: word => 0x4600w
@@ -32,6 +38,9 @@ namespace Machine.X86_64 is
 
     /// This processor's interrupt controller. Call this only after `start_timer`.
     controller: INTERRUPT_CONTROLLER => _controller!
+
+    /// The timer. Call this only after `start_timer`.
+    timer: TIMER => _timer!
 
     // The first of the two pages below 1 MB that `prepare_to_start` uses.
     low_pages: word public
@@ -134,6 +143,18 @@ namespace Machine is
         false
     si
 
-    /// Makes this processor's interrupt controller work.
-    accept_interrupts() is X86_64.controller.open() si
+    /// Makes this processor's interrupt controller and its timer work. The first processor's already do.
+    accept_interrupts() is
+        X86_64.controller.open()
+        X86_64.timer.open_other(X86_64.controller)
+    si
+
+    /// Makes `leave_user_mode` run on this processor after a number of microseconds, or never if that is 0. Don't call this on
+    /// the first processor, whose timer interrupts all the time.
+    leave_user_mode_after(microseconds: word) is X86_64.timer.start_once(X86_64.controller, microseconds) si
+
+    /// Returns how many microseconds a processor has waited for the kernel lock, and how many times it had to. `processor`
+    /// is what `processor_object` returned on that processor.
+    lock_waits(processor: word) -> (time: word, count: word) =>
+        (time = X86_64.timer.to_microseconds(X86_64._lock_waited(processor)), count = X86_64._lock_waits(processor))
 si

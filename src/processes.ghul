@@ -1,9 +1,14 @@
 // Runs processes. Each one has its own address space, and runs without the kernel's privileges. It gets everything
 // else that it needs through system calls.
 //
-// The scheduler is preemptive and round-robin. It runs while the kernel waits for a process to exit. The kernel only
-// switches processes when it isn't doing anything for the one that was running. So a function in the kernel is never
-// interrupted half way through by another process, and the kernel only needs one stack for each processor.
+// The scheduler is preemptive and round-robin. On the first processor, it runs while the kernel waits for a process to
+// exit. Other processors only run the scheduler. The kernel only switches processes when it isn't doing anything for the
+// one that was running. So a function in the kernel is never interrupted half way through by another process, and the
+// kernel only needs one stack for each processor.
+//
+// While a process runs, its processor doesn't have the kernel lock, so another processor can be in the kernel. That one must
+// not change the memory, page tables or registers of the running process. If it has to stop the process, it records why and
+// interrupts the processor, which does the rest once the process isn't running. It never waits for that.
 namespace Processes is
     use Ghul.Interop.read
 
@@ -124,6 +129,18 @@ namespace Processes is
 
         /// When it became ready to run, in microseconds since the kernel started, or 0 if it isn't or that isn't known yet.
         ready_since: word public
+
+        /// The processor that is running it, or null.
+        processor: Processors.PROCESSOR? public
+
+        /// The processor that last ran it, or null. Its caches could still have the process's memory.
+        last_processor: Processors.PROCESSOR? public
+
+        /// Whether another processor has to terminate it, once it isn't running there.
+        is_to_end: bool public
+
+        /// Whether it has to stop for something that another process did. It can't make any more system calls.
+        is_stopping: bool => is_to_end \/ rolls_back_for != 0w
 
         /// How many microseconds it has run for.
         time: word public
@@ -301,6 +318,7 @@ namespace Processes is
 
             if buffer != 0w then
                 ready_at = 0w
+                _has_new = true
 
                 if ready_since == 0w then
                     ready_since = Clock.microseconds
@@ -463,7 +481,8 @@ namespace Processes is
             address
         si
 
-        /// Removes a mapping that `map` made. The process must be the running one.
+        /// Removes a mapping that `map` made. If another processor is running the process, that one can use the mapping until
+        /// it gets the interrupt that this sends, so don't free the memory.
         unmap(address: word, length: word) is
             let at mut = 0w
 
@@ -471,6 +490,10 @@ namespace Processes is
                 tables.unmap(address + at)
                 at = at + Memory.PAGE
             od
+
+            if let other = processor /\ other != Processors.this then
+                Machine.interrupt_processor(other.id)
+            fi
         si
 
         /// Frees memory that it asked for, or stops it using a shared region. Returns false if it doesn't have a
@@ -561,11 +584,11 @@ namespace Processes is
     // The processes that are to be terminated before any process next runs.
     _terminating: Collections.QUEUE[PROCESS]
 
-    // How many microseconds the machine has waited because no process could run.
-    _idle: word
+    // Whether a process has become ready to run since a processor last looked for one.
+    _has_new: bool
 
-    /// How many milliseconds the machine has waited, since the kernel started, because no process could run.
-    idle: word => _idle / 1000w
+    // When a process that waits forever is ready to run, in milliseconds.
+    NEVER: word => 0x7FFF_FFFF_FFFF_FFFFw
 
     /// Prepares to run processes. Call this once.
     ///
@@ -636,6 +659,7 @@ namespace Processes is
         process.number = _last_number
         process.ready_since = Clock.microseconds
         _started.add(process)
+        _has_new = true
     si
 
     /// Makes a process from an executable. It doesn't run until it is passed to `begin`. Throws an
@@ -698,7 +722,7 @@ namespace Processes is
     /// Runs processes until `process` has exited, and returns its exit status.
     wait_for(process: PROCESS) -> ExitStatus is
         while !process.exit_status? do
-            _run_next()
+            run_next()
         od
 
         _terminate_those()
@@ -711,24 +735,56 @@ namespace Processes is
         let end = Clock.milliseconds + milliseconds
 
         while Clock.milliseconds < end do
-            _run_next()
+            run_next()
         od
     si
 
-    /// Terminates a process at once, if it hasn't already exited. Call this only while no process is running.
+    /// Terminates a process, if it hasn't already exited, and waits until it has. Call this only while this processor isn't
+    /// running a process.
     terminate(process: PROCESS) is
         terminate_soon(process)
         _terminate_those()
+
+        while !process.exit_status? do
+            Machine.let_others_run()
+        od
     si
 
     /// Queues a process to be terminated before any process next runs. If it has already exited, this doesn't do
     /// anything. It isn't terminated at once, because that closes its handles, which can terminate the processes that
     /// it started, and those that they started. Calling into each one could overflow the kernel's stack, so they wait in
-    /// a queue.
+    /// a queue. If another processor is running it, that one terminates it instead.
     terminate_soon(process: PROCESS) is
-        if !process.exit_status? then
+        if process.exit_status? then
+            return
+        fi
+
+        if let processor = process.processor /\ processor != Processors.this then
+            process.is_to_end = true
+            Machine.interrupt_processor(processor.id)
+        else
             _terminating.enqueue(process)
         fi
+    si
+
+    /// Makes a process roll back to its checkpoint. If another processor is running it, that one does this once the process
+    /// isn't running. Returns false, and doesn't change anything, if it doesn't have a checkpoint to roll back to. That includes
+    /// when it is about to roll back, because it can only do that once.
+    ///
+    /// - reason: what the system call that made the checkpoint returns
+    roll_back_other(process: PROCESS, reason: word) -> bool is
+        if process.exit_status? \/ process.is_stopping \/ !(process.checkpoint? /\ process.checkpoint.is_active) then
+            return false
+        fi
+
+        if let processor = process.processor then
+            process.rolls_back_for = reason
+            Machine.interrupt_processor(processor.id)
+        else
+            process.checkpoint!.roll_back(reason)
+        fi
+
+        true
     si
 
     // The number of the last process that started.
@@ -747,57 +803,127 @@ namespace Processes is
         od
     si
 
-    // Sends the events for bytes and interrupts that have arrived, then runs the next process that can run for one
-    // time slice. If no process can run, it waits for an interrupt.
-    _run_next() is
+    /// Sends the events for bytes and interrupts that have arrived, then runs the next process that can run for one
+    /// time slice. If no process can run, it waits for an interrupt.
+    run_next() is
+        let processor = Processors.this
+
+        // This comes first, so that an interrupt from here on is either seen below or makes the wait at the end return.
+        Machine.stay_in_user_mode()
+        Processors.set_idle(processor, false)
         _terminate_those()
         Serial.notify()
         Keyboard.notify()
         Mouse.notify()
         Devices.notify()
 
-        let processor = Processors.this
         let time = Clock.microseconds
-        let now = time / 1000w
 
         // End the last wait with this reading of the timer, because each one takes time.
         if processor.idle_from != 0w then
-            _idle = _idle + time - processor.idle_from
+            processor.idle = processor.idle + time - processor.idle_from
             processor.idle_from = 0w
         fi
 
-        SchedulerTimes.count(_started, processor.has_run, time)
+        SchedulerTimes.count(_started, Processors.running_count + (if processor.has_run then 1 else 0 fi), processor.has_run, time)
         processor.has_run = false
+        _has_new = false
 
+        if let process = _choose(processor, time / 1000w) then
+            SchedulerTimes.chosen(process, time)
+            processor.has_run = true
+            _wake_others(time / 1000w)
+            _run(processor, process)
+
+            if process.exit_status? then
+                process.release()
+            else
+                _started.add(process)
+            fi
+        else
+            processor.idle_from = time
+            processor.wakes_at = _next_time(time / 1000w)
+            Processors.set_idle(processor, true)
+            processor.interrupt_after(if processor.wakes_at == NEVER then 0w else processor.wakes_at * 1000w - time fi)
+            SchedulerTimes.change(SchedulerTimes.IDLE)
+            Machine.wait()
+            SchedulerTimes.change(SchedulerTimes.SWITCHING)
+        fi
+    si
+
+    // Takes the process that a processor runs next out of the list, and returns it. Returns null if no process can run, or if
+    // this left the only one to a better processor.
+    //
+    // - now: the time in milliseconds
+    _choose(processor: Processors.PROCESSOR, now: word) -> PROCESS? is
         for i in 0.._started.count do
             let process = _started[i]
 
             if process.ready_at <= now then
-                _started.remove_at(i)
-                SchedulerTimes.chosen(process, time)
-                processor.has_run = true
-                _run(processor, process)
-
-                if process.exit_status? then
-                    process.release()
-                else
-                    _started.add(process)
+                // A process gets more done on a core that it has to itself.
+                if let better = Processors.better_than(processor) /\ !(_started |> Ghul.Pipes.skip(i + 1) |> Ghul.Pipes.any(p => p.ready_at <= now)) then
+                    Processors.wake(better)
+                    return null
                 fi
 
-                return
+                _started.remove_at(i)
+                return process
             fi
         od
 
-        processor.idle_from = time
-        SchedulerTimes.change(SchedulerTimes.IDLE)
-        Machine.wait()
-        SchedulerTimes.change(SchedulerTimes.SWITCHING)
+        return null
+    si
+
+    // Returns the earliest time after `now` that a process stops sleeping, in milliseconds, or NEVER.
+    _next_time(now: word) -> word is
+        let result mut = NEVER
+
+        for process in _started do
+            if process.ready_at > now /\ process.ready_at < result then
+                result = process.ready_at
+            fi
+        od
+
+        result
+    si
+
+    // Wakes idle processors for the processes that could run now. If a process stops sleeping before any idle processor
+    // looks again, this wakes one so that it finds out when that is.
+    //
+    // - now: the time in milliseconds
+    _wake_others(now: word) is
+        if !Processors.has_idle then
+            return
+        fi
+
+        for process in _started do
+            if process.ready_at <= now then
+                if let processor = Processors.idle_for(process) then
+                    Processors.wake(processor)
+                fi
+            fi
+        od
+
+        if let processor = Processors.first_to_wake /\ processor.wakes_at > _next_time(now) then
+            Processors.wake(processor)
+        fi
+    si
+
+    /// Wakes idle processors for the processes that have become ready to run since a processor last looked for one. Call this
+    /// when the running process continues after a system call.
+    wake_for_new() is
+        if _has_new then
+            _has_new = false
+            _wake_others(Clock.milliseconds)
+        fi
     si
 
     // Runs a process until its time slice is over, or until it stops for another reason.
     _run(processor: Processors.PROCESSOR, process: PROCESS) is
         let from = Clock.microseconds
 
+        process.processor = processor
+        process.last_processor = processor
         processor.process = process
         processor.null_handler = process.null_handler
         processor.checkpoint = process.checkpoint
@@ -820,6 +946,7 @@ namespace Processes is
         // ran, `enter_user_mode` would clear the request to stop the process, and nothing would stop it later.
         Machine.interrupts_off()
         processor.slice_left = TIME_SLICE
+        processor.interrupt_after(TIME_SLICE * 1000w)
         Machine.enter_user_mode(process.state)
         Machine.interrupts_on()
         SchedulerTimes.change(SchedulerTimes.SWITCHING)
@@ -830,7 +957,9 @@ namespace Processes is
         process.slices = process.slices + 1w
         process.time = process.time + Clock.microseconds - from
 
-        if !process.exit_status? /\ process.limits.time != 0w /\ process.time > process.limits.time * 1000w then
+        if !process.exit_status? /\ process.is_to_end then
+            process.exit_status = ExitStatus.TERMINATED
+        elif !process.exit_status? /\ process.limits.time != 0w /\ process.time > process.limits.time * 1000w then
             _report("terminated", "it used more CPU time than its limit", Machine.process_place(process.state))
             Screen.leave_failed(process)
             _end(ExitStatus.TERMINATED)
@@ -840,6 +969,7 @@ namespace Processes is
         fi
 
         processor.process = null
+        process.processor = null
 
         if !process.exit_status? then
             _finish(process)
@@ -876,12 +1006,12 @@ namespace Processes is
         fi
     si
 
-    /// Ends the running process's time slice, if there is one, so that a process that has something to do can
-    /// run. Interrupts call this, so it must not allocate.
+    /// Lets a process that has something to do run soon. If a processor is idle, this wakes it. Otherwise, it ends the
+    /// running process's time slice, if there is one. Interrupts call this, so it must not allocate.
     preempt() is
         let processor = Processors.this
 
-        if processor.slice_left > 0w then
+        if processor.slice_left > 0w /\ Machine.wake_idle() == 0 then
             processor.slice_left = 0w
             Machine.leave_user_mode()
         fi
@@ -955,12 +1085,12 @@ namespace Processes is
         let now = Clock.milliseconds
         let until = now + milliseconds
 
-        current.ready_at = if milliseconds >= 0w /\ until >= now then until else 0x7FFF_FFFF_FFFF_FFFFw fi
+        current.ready_at = if milliseconds >= 0w /\ until >= now then until else NEVER fi
         Machine.leave_user_mode()
     si
 
-    /// How many processes haven't exited. This doesn't include the one that is running.
-    count: int => _started.count
+    /// How many processes haven't exited. This doesn't include the one that this processor is running.
+    count: int => _started.count + Processors.running_count - (if Processors.this.process? then 1 else 0 fi)
 
     /// The process that this processor is running. There has to be one.
     current: PROCESS => Processors.this.process!

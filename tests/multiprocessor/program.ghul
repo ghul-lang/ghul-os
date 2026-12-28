@@ -1,0 +1,120 @@
+// One of the processes that tests/kernels/multiprocessor runs at once. The argument says what to do.
+use default
+use Checkpoints.Return
+use Concurrency.Future
+
+/// Sets every register to a value that depends on `seed`, and runs for a while. Returns how many of them changed.
+@extern("", "check_all_registers")
+check_all_registers(seed: word, count: int) -> int
+
+/// Answers each call with the bytes in it, in the opposite order.
+answer() -> Future is
+    let port = Program.port("port")
+
+    while let call = await port.receive() do
+        let bytes = call.message.bytes
+
+        call.reply([bytes[bytes.count - 1 - i] for i in 0..bytes.count])
+    od
+si
+
+/// Calls that process, and checks every answer.
+ask(seed: int) -> Future is
+    let service = Program.service("answers")
+
+    for i in 0..300 do
+        let sent = [ubyte((n * 7 + i + seed) % 251) for n in 0..(i * 37 % 5000)]
+        let back = (await service.call(sent))!.bytes
+
+        assert back.count == sent.count /\ (0..sent.count |> all(n => back[n] == sent[sent.count - 1 - n])) else "a wrong answer"
+    od
+si
+
+/// Computes the same numbers again and again, with memory that is collected meanwhile.
+compute(seed: int) is
+    let expected = checksum(seed)
+
+    for i in 0..20 do
+        assert checksum(seed) == expected else "a wrong checksum"
+    od
+si
+
+checksum(seed: int) -> long is
+    let numbers = [long(i * seed) for i in 0..20_000] |> ARRAY()
+
+    return numbers |> map(n => n * n % 1009L) |> sum()
+si
+
+entry(args: string[]) -> int is
+    let argument = int.parse(Program.arguments[0])
+
+    case argument
+    when 1 then
+        // Runs for a while, and never makes a system call.
+        do od
+    when 2 then
+        // Makes system calls all the time.
+        do SystemCalls.milliseconds() od
+    when 3 then
+        // Allocates memory and frees it all the time.
+        do
+            let block = SystemCalls.map_memory(0x1_0000w)
+
+            Ghul.Interop.write(block, 0x8000, 1)
+            SystemCalls.unmap_memory(block, 0x1_0000w)
+        od
+    when 4 then
+        // Sleeps for a short time, again and again.
+        do Concurrency.run(Concurrency.sleep(1)) od
+    when 5 then
+        // Makes a checkpoint, and changes memory until the kernel makes it roll back.
+        let block = SystemCalls.map_memory(0x10_0000w)
+
+        do
+            // This returns again after the process rolls back. It needs a new checkpoint then.
+            while !(Checkpoints.create(0w) =~ Return.CREATED) do od
+
+            for i in 0..256 do
+                assert Ghul.Interop.read[int](block + word(i) * Memory.PAGE, 0) == 0 else "a page still has what was written before"
+            od
+
+            do
+                for i in 0..256 do Ghul.Interop.write(block + word(i) * Memory.PAGE, 0, i + 1) od
+            od
+        od
+    when 6 then
+        // Exits at once.
+    when 7 then
+        Concurrency.run(answer())
+    when 8, 9, 10 then
+        Concurrency.run(ask(argument))
+    when 11, 12, 13 then
+        compute(argument)
+    when 17 then
+        // Makes checkpoints and commits them all the time. If the kernel says that this rolls back, it must not commit first.
+        let block = SystemCalls.map_memory(Memory.PAGE)
+
+        do
+            Ghul.Interop.write(block, 0, 0)
+
+            if Checkpoints.create(0w) =~ Return.CREATED then
+                Ghul.Interop.write(block, 0, 1)
+
+                // The kernel is likely to ask while this runs, and the commit then waits for the kernel lock.
+                assert check_all_registers(17w, 100_000) == 0 else "a register changed"
+                Checkpoints.commit()
+            else
+                assert Ghul.Interop.read[int](block, 0) == 0 else "it rolled back after it committed"
+            fi
+        od
+    when 14, 15, 16 then
+        assert check_all_registers(word(argument), 100_000_000) == 0 else "a register changed"
+    else
+        // Runs for about as long as it is told to, in milliseconds.
+        let end = SystemCalls.milliseconds() + word(argument)
+
+        while SystemCalls.milliseconds() < end do od
+    esac
+
+    return 0
+si

@@ -23,10 +23,40 @@ namespace SchedulerTimes is
 
     _is_open: bool
 
-    // What the processor is doing, since when, and for how long it has done each kind since the last report.
-    _kind: int
-    _since: word
-    _times: Collections.VECTOR[word]
+    /// What one processor does with its time.
+    class TIMES is
+        // What it is doing, since when, and for how long it has done each kind since the last report.
+        _kind: int
+        _since: word
+        _times: Collections.VECTOR[word]
+
+        // What `Machine.lock_waits` returned at the last report.
+        waited: (time: word, count: word) public
+
+        init() is _times = repeat(0w) |> Collections.VECTOR(KINDS) si
+
+        start(now: word) is
+            for i in 0..KINDS do _times[i] = 0w od
+
+            _since = now
+        si
+
+        /// Says that it starts to do something else, and returns what it did until now.
+        change(kind: int, now: word) -> int is
+            let before = _kind
+
+            _times[before] = _times[before] + now - _since
+            _since = now
+            _kind = kind
+            before
+        si
+
+        /// For how long it has done one kind of thing since the last report. Call `count_to` first.
+        time(kind: int) -> word => _times[kind]
+
+        /// Counts what it is doing up to now.
+        count_to(now: word) is change(_kind, now) si
+    si
 
     // For how long each number of processes could run at once, and up to when that has been counted.
     _runnable: Collections.VECTOR[word]
@@ -42,18 +72,16 @@ namespace SchedulerTimes is
 
     /// Starts to measure. Call this when the clock runs.
     open() is
-        _times = repeat(0w) |> Collections.VECTOR(KINDS)
         _runnable = repeat(0w) |> Collections.VECTOR(MAX_COUNTED + 1)
         _is_open = true
         _start(Clock.microseconds)
+        change(SWITCHING)
     si
 
     _start(now: word) is
-        for i in 0..KINDS do _times[i] = 0w od
         for i in 0..MAX_COUNTED + 1 do _runnable[i] = 0w od
+        for processor in Processors.used do processor.times.start(now) od
 
-        _kind = SWITCHING
-        _since = now
         _counted_to = now
         _reported_at = now
         _waited = 0w
@@ -64,14 +92,7 @@ namespace SchedulerTimes is
     /// Says that the processor starts to do something else, and returns what it did until now.
     ///
     /// - kind: one of the constants above
-    change(kind: int) -> int is
-        let now = Clock.microseconds, before = _kind
-
-        _times[before] = _times[before] + now - _since
-        _since = now
-        _kind = kind
-        before
-    si
+    change(kind: int) -> int => Processors.this.times.change(kind, Clock.microseconds)
 
     /// Copies memory, and measures that if it is a page or more.
     copy(from: word, to: word, length: word) is
@@ -100,19 +121,20 @@ namespace SchedulerTimes is
     /// Counts how many processes could run, from the last call until now. The scheduler calls this before it chooses a process.
     ///
     /// - others: the processes that aren't running
-    /// - has_run: whether a process ran since the last call. It isn't in `others`, or it was only added now
-    count(others: Collections.List[PROCESS], has_run: bool, now: word) is
+    /// - running: how many processes ran since the last call. They aren't in `others`, or were only added now
+    /// - was_busy: whether one of them ran on this processor
+    count(others: Collections.List[PROCESS], running: int, was_busy: bool, now: word) is
         for process in others do
             if process.ready_since == 0w /\ process.ready_at <= now / 1000w then
                 // It slept until `ready_at`, or its time slice has just ended. If the processor was idle, it only finds out at the
                 // next interrupt, so the process didn't wait for another one until then.
-                process.ready_since = if process.ready_at > 0w /\ has_run then process.ready_at * 1000w else now fi
+                process.ready_since = if process.ready_at > 0w /\ was_busy then process.ready_at * 1000w else now fi
             fi
         od
 
         // The number only grows between two calls, when a process becomes ready.
         while _counted_to < now do
-            let runnable mut = if has_run then 1 else 0 fi
+            let runnable mut = running
             let next mut = now
 
             for process in others do
@@ -133,8 +155,12 @@ namespace SchedulerTimes is
             _counted_to = next
         od
 
-        if now - _reported_at >= BETWEEN /\ now - _reported_at - _times[IDLE] >= MIN_BUSY then
-            _report(now)
+        if now - _reported_at >= BETWEEN then
+            for processor in Processors.used do processor.times.count_to(now) od
+
+            if (now - _reported_at) * word(Processors.used |> Ghul.Pipes.count()) - _total(IDLE) >= MIN_BUSY then
+                _report(now)
+            fi
         fi
     si
 
@@ -153,16 +179,41 @@ namespace SchedulerTimes is
         process.ready_at = 0w
     si
 
+    // For how long the processors have done one kind of thing since the last report.
+    _total(kind: int) -> word is
+        let result mut = 0w
+
+        for processor in Processors.used do result = result + processor.times.time(kind) od
+
+        result
+    si
+
+    /// Writes a report now, if anything ran since the last one.
+    report() is
+        let now = Clock.microseconds
+
+        for processor in Processors.used do processor.times.count_to(now) od
+
+        _report(now)
+    si
+
     // Writes the times to the log, and starts again.
     _report(now: word) is
-        change(_kind)
-
         let ms = (time: word) => time / 1000w
-        let kernel = _times[MESSAGES] + _times[SWITCHING] + _times[COPYING] + _times[OTHER]
+        let kernel = _total(MESSAGES) + _total(SWITCHING) + _total(COPYING) + _total(OTHER)
 
         _log("scheduler: in {ms(now - _reported_at)} ms, 0 processes could run for {ms(_runnable[0])} ms, 1 for {ms(_runnable[1])}, 2 for {ms(_runnable[2])}, 3 for {ms(_runnable[3])}, 4 for {ms(_runnable[4])}, and 5 or more for {ms(_runnable[5])}")
         _log("scheduler: ready processes waited {ms(_waited)} ms in total, and at most {ms(_max_wait)} ms at once, which was process {_max_waiter}")
-        _log("scheduler: processes ran for {ms(_times[PROGRAM])} ms, and the kernel for {ms(kernel)} ms: {ms(_times[MESSAGES])} for messages, {ms(_times[SWITCHING])} for switches, {ms(_times[COPYING])} for clearing and copying, and {ms(_times[OTHER])} for the rest")
+        _log("scheduler: processes ran for {ms(_total(PROGRAM))} ms, and the kernel for {ms(kernel)} ms: {ms(_total(MESSAGES))} for messages, {ms(_total(SWITCHING))} for switches, {ms(_total(COPYING))} for clearing and copying, and {ms(_total(OTHER))} for the rest")
+
+        if (Processors.used |> Ghul.Pipes.count()) > 1 then
+            for processor in Processors.used do
+                let waited = Machine.lock_waits(processor.data)
+
+                _log("scheduler: processor {processor.number}: processes ran for {ms(processor.times.time(PROGRAM))} ms, it was idle for {ms(processor.times.time(IDLE))} ms, and it waited {waited.count - processor.times.waited.count} times for the kernel lock, for {ms(waited.time - processor.times.waited.time)} ms")
+                processor.times.waited = waited
+            od
+        fi
 
         _start(Clock.microseconds)
     si
