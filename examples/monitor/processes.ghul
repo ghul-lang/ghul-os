@@ -1,0 +1,126 @@
+// The monitor's second page: a table of the processes, with the busiest first, and where all the memory is.
+use default
+
+/// A line of the table.
+///
+/// - name: what it is
+/// - kind: "service" or "program", or empty for the lines about the whole machine
+/// - busy: which part of the time of all the processors it used, from 0 to 1, or null if that doesn't apply
+/// - memory: how much memory it uses, in megabytes
+/// - time: for how many seconds it has run since it started, or null if that doesn't apply
+struct ROW(name: string public, kind: string public, busy: double? public, memory: long public, time: long? public);
+
+/// What the page shows.
+///
+/// - processes: the busiest first
+/// - totals: the lines about the whole machine
+/// - note: what to show instead of the table, or empty
+class TABLE(processes: ROW[] public, totals: ROW[] public, note: string public);
+
+/// The height of the names of the pages, at the bottom of the window.
+TABS_HEIGHT: int => 26
+
+// The height of the text and of a line, and the width of a character.
+TEXT: int => 16
+LINE: int => 18
+CHARACTER: int => 8
+
+// The columns at the right, from the last one: the title, and how many characters wide it is. If the window is too narrow, it
+// doesn't have the time.
+COLUMNS: (title: string, width: int)[] => [("time", 8), ("memory", 8), ("CPU", 6), ("kind", 7)]
+WIDTH_FOR_TIME: int => 440
+
+/// Returns how many processes the page has room for.
+rows_that_fit(image_height: int, totals: int, scale: int) -> int =>
+    max(0, (image_height / scale - TABS_HEIGHT - 16) / LINE - totals - 1)
+
+/// Draws the table.
+///
+/// - first: how many processes to leave out at the top, because the user scrolled down
+draw_table(image: Raster.IMAGE, table: TABLE, first: int, scale: int) is
+    image.clear(18ub, 22ub, 34ub)
+
+    let baseline mut = (8 + TEXT) * scale
+
+    if table.note.length > 0 then
+        image.color(210ub, 215ub, 225ub)
+        image.sans_text(double(12 * scale), double(baseline), TEXT * scale, table.note)
+        return
+    fi
+
+    _draw_cells(image, baseline, scale, "", ["time", "memory", "CPU", "kind"], (130ub, 140ub, 160ub))
+
+    let room = rows_that_fit(image.height, table.totals.count, scale)
+    let left_out = table.processes.count - first - room
+
+    for row in table.processes |> skip(first) |> take(room) do
+        baseline = baseline + LINE * scale
+        _draw_row(image, baseline, scale, row, if row.kind =~ "service" then (120ub, 190ub, 235ub) else (210ub, 215ub, 225ub) fi)
+    od
+
+    // The totals are at the bottom.
+    baseline = image.height - (TABS_HEIGHT + 4 + LINE * (table.totals.count - 1)) * scale
+    image.stroke(double(scale))
+    image.color(50ub, 58ub, 78ub)
+    image.line(double(12 * scale), double(baseline - LINE * scale + 4 * scale), double(image.width - 12 * scale), double(baseline - LINE * scale + 4 * scale))
+
+    if left_out > 0 then
+        image.color(130ub, 140ub, 160ub)
+        image.sans_text(double(12 * scale), double((8 + TEXT) * scale), TEXT * scale, "{left_out} more below")
+    fi
+
+    for row in table.totals do
+        _draw_row(image, baseline, scale, row, (170ub, 178ub, 195ub))
+        baseline = baseline + LINE * scale
+    od
+si
+
+_draw_row(image: Raster.IMAGE, baseline: int, scale: int, row: ROW, color: (red: ubyte, green: ubyte, blue: ubyte)) is
+    let time = if let seconds = row.time then "{seconds} s" else "" fi
+    let busy = if let part = row.busy then tenths(part) else "" fi
+
+    _draw_cells(image, baseline, scale, row.name, [time, "{row.memory} MB", busy, row.kind], color)
+si
+
+tenths(part: double) -> string is
+    let result = int(part * 1000.0 + 0.5)
+
+    return "{result / 10}.{result % 10}%"
+si
+
+// Draws the text of the columns at the right, from the last one, and the name in what is left. If the name is too long, it only has
+// the end of it, because the end of a path says more.
+_draw_cells(image: Raster.IMAGE, baseline: int, scale: int, name: string, cells: string[], color: (red: ubyte, green: ubyte, blue: ubyte)) is
+    let right mut = image.width - 12 * scale
+    let has_time = image.width >= WIDTH_FOR_TIME * scale
+
+    image.color(color.red, color.green, color.blue)
+
+    for (i, cell) in cells |> index() do
+        if i > 0 \/ has_time then
+            image.mono_text(double(right), double(baseline), TEXT * scale, cell, Raster.Anchor.RIGHT)
+            right = right - (COLUMNS[i].width + 1) * CHARACTER * scale
+        fi
+    od
+
+    let characters = max(4, (right - 12 * scale) / (CHARACTER * scale))
+    let shown = if name.length > characters then "...{name.substring(name.length - characters + 3)}" else name fi
+
+    image.mono_text(double(12 * scale), double(baseline), TEXT * scale, shown)
+si
+
+/// Draws the names of the two pages at the bottom of the window.
+draw_tabs(image: Raster.IMAGE, shows_processes: bool, scale: int) is
+    let baseline = double(image.height - 8 * scale)
+    let middle = double(image.width) / 2.0
+
+    for (is_shown, x, name) in [(!shows_processes, middle / 2.0, "Graphs"), (shows_processes, middle * 1.5, "Processes")] do
+        if is_shown then
+            image.color(210ub, 215ub, 225ub)
+        else
+            image.color(110ub, 120ub, 140ub)
+        fi
+
+        image.sans_text(x, baseline, 16 * scale, name, Raster.Anchor.CENTER)
+    od
+si

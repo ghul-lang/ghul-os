@@ -28,7 +28,7 @@ namespace ProcessList is
     /// - parent: the number of the process that started it, or 0
     /// - name: what the process that started it called it. This is empty if that didn't give it a name
     /// - processor: the number of the processor that is running it, if one is
-    /// - is_service: whether it is part of the system and other processes call it
+    /// - is_service: whether it is a part of the system that other processes call, or the first process, which starts those
     /// - time: for how long it has run, and the kernel for it
     /// - slices: how many time slices it has had
     /// - memory: how much memory only it uses
@@ -78,6 +78,39 @@ namespace ProcessList is
             if let all = machine then uptime * long(all.processors) - all.idle - all.ran else 0L fi
     si
 
+    /// How busy a process was between two listings.
+    ///
+    /// - process: the process, from the second listing
+    /// - share: which part of the time of all the processors it ran for, from 0 to 1. This doesn't include processes below it
+    struct USE(process: PROCESS public, share: double public);
+
+    /// How busy everything was between two listings. All the parts add up to 1 if the first process sees all the others.
+    ///
+    /// - processes: the processes, with the busiest first
+    /// - kernel: which part of the time the kernel ran for no process in particular, and for processes that have ended
+    /// - idle: which part of the time the processors had nothing to do
+    class USES(processes: Collections.List[USE] public, kernel: double public, idle: double public);
+
+    /// Compares two listings.
+    compare(before: LISTING, after: LISTING) -> USES is
+        let processors = if let all = after.machine then all.processors else Totals.read().processors.count fi
+        let passed = double(after.uptime - before.uptime) * double(processors)
+        let part = (time: long) => if passed > 0.0 /\ time > 0L then double(time) / passed else 0.0 fi
+
+        let time_before = (number: int) =>
+            if let found = before.processes |> Ghul.Pipes.find(p => p.number == number) then found.time else 0L fi
+
+        let uses = after.processes |> Ghul.Pipes.map(p => USE(p, part(p.time - time_before(p.number)))) |> LIST()
+
+        // Keep the order of the numbers if two are as busy.
+        uses.sort((a: USE, b: USE) => if a.share > b.share then -1 elif a.share < b.share then 1 else a.process.number - b.process.number fi)
+
+        let idle = part((after.machine?.idle ?? 0L) - (before.machine?.idle ?? 0L))
+        let known = (uses |> Ghul.Pipes.map(u => u.share) |> Ghul.Pipes.reduce(0.0, (a, b) => a + b)) + idle
+
+        return USES(uses, (if after.machine? /\ known < 1.0 then 1.0 - known else 0.0 fi), idle)
+    si
+
     /// Asks the kernel. To see how busy each process is, call this twice, and compare the times.
     read_all() -> LISTING is
         let view = Program.handle(HANDLE)
@@ -125,9 +158,9 @@ namespace ProcessList is
             else State.WAITING
             esac
 
-        // The first process only starts the parts of the system, and the shell. The shell isn't called by others when it starts.
+        // The first process starts the parts of the system and the shell. It gives a port to each of them but the shell.
         return PROCESS(
-            int(at(0)), int(at(1)), name, state, int(at(3)), at(4) != 0L /\ at(1) == 1L, at(5), at(6), at(7), at(8), at(9), at(11), at(12),
+            int(at(0)), int(at(1)), name, state, int(at(3)), at(0) == 1L \/ (at(4) != 0L /\ at(1) == 1L), at(5), at(6), at(7), at(8), at(9), at(11), at(12),
             int(at(13)), int(at(14)), at(15))
     si
 si

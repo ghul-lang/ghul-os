@@ -1,56 +1,114 @@
 // Shows how busy the processors are and how much memory is in use, over the last minute. Press Alt-F4, or close the window,
-// to end it.
+// to end it. On ghūl OS, press Tab, or click a name at the bottom, for a list of the processes.
 //
 // Give it a number to show that many seconds of made-up readings, and a second number to say for how many processors.
 use default
 use Gui
 
-/// Shows the graphs for a second, and draws them again if the user resizes the window. Returns whether the user hasn't asked to
-/// close it.
-shows_for_a_second(window: Window, history: HISTORY) -> bool is
-    let watch = Time.Stopwatch.start_new()
+/// The window, and which of the two pages it shows.
+class MONITOR(window: Window, history: HISTORY, processes: PROCESS_READER) is
+    _table: TABLE?
+    _shows_processes: bool
 
-    show(window, history)
+    // How many processes the user has scrolled past.
+    _first: int
 
-    do
-        let left = 1000 - int(watch.elapsed_milliseconds)
+    init(..) is si
 
-        if left <= 0 then
-            return true
+    /// Shows the page for a second, and draws it again if the user resizes the window or asks for the other page. Returns whether
+    /// the user hasn't asked to close it.
+    shows_for_a_second() -> bool is
+        let watch = Time.Stopwatch.start_new()
+
+        _table = processes.read()
+        show()
+
+        do
+            let left = 1000 - int(watch.elapsed_milliseconds)
+
+            if left <= 0 then
+                return true
+            fi
+
+            if let event = window.next_event(left) then
+                case event
+                when Event.CLOSE then return false
+                when _: Event.RESIZED then show()
+                when k: Event.KEY_DOWN then _press(k.key)
+                when p: Event.POINTER_DOWN then _click(p.x, p.y, p.button)
+                else
+                esac
+            fi
+        od
+
+        true
+    si
+
+    _press(key: IO.Key) is
+        case key.code
+        when IO.KeyCode.TAB then _turn_to(!_shows_processes)
+        when IO.KeyCode.DOWN then _scroll(1)
+        when IO.KeyCode.UP then _scroll(-1)
+        else
+        esac
+    si
+
+    _click(x: int, y: int, button: int) is
+        if button == 4 then
+            _scroll(-3)
+        elif button == 5 then
+            _scroll(3)
+        elif button == 1 /\ y >= window.height - TABS_HEIGHT * window.scale then
+            _turn_to(x >= window.width / 2)
         fi
+    si
 
-        if let event = window.next_event(left) then
-            case event
-            when Event.CLOSE then return false
-            when _: Event.RESIZED then show(window, history)
+    _turn_to(shows_processes: bool) is
+        _shows_processes = shows_processes
+        show()
+    si
+
+    _scroll(lines: int) is
+        _first = _first + lines
+        show()
+    si
+
+    show() is
+        let image = Raster.IMAGE(window.width, window.height)
+
+        if let table = _table then
+            if _shows_processes then
+                let last = table.processes.count - rows_that_fit(image.height, table.totals.count, window.scale)
+
+                _first = max(0, min(_first, last))
+                draw_table(image, table, _first, window.scale)
             else
-            esac
+                draw_graphs(image, history, window.scale, TABS_HEIGHT * window.scale)
+            fi
+
+            draw_tabs(image, _shows_processes, window.scale)
+        else
+            draw_graphs(image, history, window.scale, 0)
         fi
-    od
 
-    true
-si
-
-show(window: Window, history: HISTORY) is
-    let image = Raster.IMAGE(window.width, window.height)
-
-    draw_graphs(image, history, window.scale)
-    window.present(image)
+        window.present(image)
+    si
 si
 
 entry(args: string[]) is
     let window = use open_window("Monitor", GRAPHS_WIDTH, GRAPHS_HEIGHT, [WindowFeature.SHARP, WindowFeature.RESIZABLE])!
     let history = HISTORY()
+    let monitor = MONITOR(window, history, PROCESS_READER())
 
     if args.count > 0 then
         for i in 0..int.parse(args[0]) do
             history.add(made_up(i, if args.count > 1 then int.parse(args[1]) else 1 fi))
         od
 
-        show(window, history)
+        monitor.show()
         write_line("showing {args[0]} seconds")
 
-        while shows_for_a_second(window, history) do od
+        while monitor.shows_for_a_second() do od
 
         return
     fi
@@ -58,7 +116,7 @@ entry(args: string[]) is
     do
         history.add(read_machine())
 
-        if !shows_for_a_second(window, history) then
+        if !monitor.shows_for_a_second() then
             break
         fi
     od
