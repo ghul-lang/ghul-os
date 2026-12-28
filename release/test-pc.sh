@@ -23,7 +23,7 @@ puzzle:=>
 the first process exited with status 0=>@end
 TYPED
 
-if ! OUT="$work" PC=1 KVM="${KVM:-1}" STICK="$work/stick.img" TYPE="$work/typed" USB="usb-hub,port=1 usb-kbd,port=1.2" MEMORY=4096 TIMEOUT="${TIMEOUT:-300}" "$root/run.sh" > "$work/log" 2>&1 ||
+if ! OUT="$work" PC=1 PROCESSORS="${PROCESSORS:-4,cores=2,threads=2}" KVM="${KVM:-1}" STICK="$work/stick.img" TYPE="$work/typed" USB="usb-hub,port=1 usb-kbd,port=1.2" MEMORY=4096 TIMEOUT="${TIMEOUT:-300}" "$root/run.sh" > "$work/log" 2>&1 ||
     ! grep -q "the first process exited with status 0" "$work/log"; then
     tail -n 40 "$work/log" >&2
     [[ ! -s "$work/now.ppm" ]] || "$root/fonts/read.sh" "$work/now.ppm" >&2

@@ -13,7 +13,7 @@ round-robin, with a time slice of 10 ms.
 The kernel starts every processor that the firmware lists in its ACPI tables. By default, only the first one runs processes, and the
 others halt. The build setting `SMP` changes that (`build.sh`). The kernel has one lock, the big kernel lock: a processor takes it when it
 enters the kernel, and releases it when it returns to a process or halts. The scheduler has one list of processes for all the processors. When
-a process becomes ready, the scheduler wakes an idle processor, if possible one in a core that isn't busy.
+a process becomes ready, the scheduler wakes an idle processor. If possible, it picks one in a core that isn't busy.
 
 If a process causes a fault, makes an invalid system call or uses more CPU time than its limit, the kernel terminates it, reports why, and
 carries on. The executables of the first processes are in the kernel's image. Processes can start others from files.

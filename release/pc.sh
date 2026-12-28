@@ -6,6 +6,7 @@
 #   release/pc.sh <ghul-os-x86-64.tar.xz> <archive.tar.xz>
 #
 #   BUILT   as for pack.sh
+#   SMP     as for build.sh, but the default is "all"
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
@@ -18,7 +19,7 @@ tar -C "$work" -xf "$1"
 INTEREST=4 "$root/shell/rosetta.sh" "$work/rosetta"
 FREE=14 "$root/shell/system.sh" "$work/disk.img" "$root/tests/shell/notes.txt" "$work/rosetta"
 
-OUT="$work/kernel" SERVICES="first display console disk files usb" PROGRAM="$root/src" RTTI=1 DISK="$work/disk.img" "$root/build.sh"
+SMP="${SMP:-all}" OUT="$work/kernel" SERVICES="first display console disk files usb" PROGRAM="$root/src" RTTI=1 DISK="$work/disk.img" "$root/build.sh"
 
 to="$work/ghul-os-pc"
 mkdir -p "$to/EFI/BOOT"

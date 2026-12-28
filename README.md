@@ -29,8 +29,8 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The system has also run on one real PC. It runs processes on one processor unless you set `SMP` for
-`build.sh`, because support for multiprocessing (SMP) is new. In QEMU, you can [send requests](#sending-requests-to-an-http-service) from
+The system has also run on one real PC. The release for a real PC runs processes on all the processors. The one for QEMU uses one processor,
+because support for multiprocessing (SMP) is new. In QEMU, you can [send requests](#sending-requests-to-an-http-service) from
 the prompt to HTTP services through a UDP proxy. The system doesn't have TCP yet.
 
 ## running a release
@@ -113,8 +113,8 @@ print. You can read the log from Linux after the restart, as `kept-log.sh` expla
 On a real PC that has a screen, the system doesn't use the serial port. If you connect to that port from another computer, set `SERIAL_PORT=1`
 for `build.sh`.
 
-To run processes on all of the machine's processors, set `SMP=all` for `build.sh`. With `SMP=cores`, the kernel uses one hardware thread of each
-core. In QEMU, you also need `PROCESSORS=4,cores=2,threads=2` for `run.sh`.
+To run processes on all of the machine's processors, set `SMP=all` for `build.sh`. This is the default for `release/pc.sh`. With
+`SMP=cores`, the kernel uses one hardware thread of each core. In QEMU, you also need `PROCESSORS=4,cores=2,threads=2` for `run.sh`.
 
 To use a USB keyboard and mouse, add `usb` to `SERVICES`. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
 
