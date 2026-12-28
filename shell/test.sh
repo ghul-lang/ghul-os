@@ -23,9 +23,12 @@ OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files
 
 # run.sh writes the whole output to `serial`. Compare only the lines that are left on the terminal, not each step of
 # the typing.
-OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log" 2>&1 || true
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 NETWORK=user TYPE="$root/tests/shell/lines-typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log" 2>&1 || true
 
 tr -d '\r' < "$out/log" | grep -xF "starting: ghūl OS $SYSTEM_VERSION" > /dev/null || { echo "failed: shell/test.sh: the kernel didn't show its version"; exit 1; }
+
+# A line in the last shell's window sends a request.
+grep -x '.* echo: 13 bytes' "$out/port" > /dev/null || { echo "failed: shell/test.sh: the shell in a window can't use the proxy"; exit 1; }
 
 # check_lines <log> <expected>: compares the lines that are left on the terminal. It leaves out the reports of compilers that
 # ran out of memory because of other programs, because there can be one or two of them each time.
@@ -42,8 +45,7 @@ check_lines "$out/log" lines-expected
 }
 "$root/files/image.sh" "$out/disk.img" check
 
-# Without a screen, a program that runs beside the shell writes above the line that is being typed. This
-# machine also has a network card.
+# Without a screen, a program that runs beside the shell writes above the line that is being typed.
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 NETWORK=user TYPE="$root/tests/shell/lines-typed-without-screen" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log-without-screen" 2>&1 || true
 check_lines "$out/log-without-screen" lines-expected-without-screen
 "$root/files/image.sh" "$out/disk.img" check
