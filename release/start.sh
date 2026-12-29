@@ -26,6 +26,8 @@ if [[ -n "${SIZE:-}" ]]; then
         echo "SIZE is '$SIZE', but it has to be a width from 1280 to 1920 and a height from 720 to 1440, such as 1600x900" >&2
         exit 1
     }
+    # QEMU rounds a width down to a multiple of 8, but the firmware doesn't, and the picture is then skewed.
+    width=$((width / 8 * 8))
 fi
 
 # The firmware clears the terminal when it starts. So wait after a message, to leave time to read it, and show all of the

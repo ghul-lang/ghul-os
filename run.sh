@@ -14,7 +14,7 @@
 #   SCREEN_MEMORY=<n> how many megabytes of memory the screen has. A screen of 3840 by 2160 pixels needs 64
 #   SIZE=<width>x<height>
 #                     the size of the screen in pixels, such as 1600x900. The kernel only keeps a width from 1280 to 1920. The
-#                     default is QEMU's, which is 1280x800
+#                     default is QEMU's, which is 1280x800. A width that isn't a multiple of 8 is rounded down
 #   NO_SCREEN=1       run it on a machine that doesn't have a screen
 #   PC=1              run it on a machine that is more like a real PC: it has a screen and a keyboard, but no serial
 #                     port, no original timer, and nothing that lets the kernel end QEMU. The processor doesn't say that
@@ -67,6 +67,8 @@ if [[ -n "${SIZE:-}" ]]; then
         echo "run: SIZE is '$SIZE', but it has to be a width from 1280 to 1920 and a height, such as 1600x900" >&2
         exit 1
     }
+    # QEMU rounds a width down to a multiple of 8, but the firmware doesn't, and the picture is then skewed.
+    SIZE="$((BASH_REMATCH[1] / 8 * 8))x${BASH_REMATCH[2]}"
 fi
 [[ -n "${SCREEN_MEMORY:-}${SIZE:-}" ]] && screen=(-vga none -device "VGA${SCREEN_MEMORY:+,vgamem_mb=$SCREEN_MEMORY}${SIZE:+,xres=${SIZE%x*},yres=${SIZE#*x}}")
 [[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,aio=$way,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
