@@ -25,8 +25,10 @@ namespace Network is
     ///
     /// - proxy: the address of the computer that runs the proxy, and `port` is its UDP port
     /// - file_server: the address and the UDP port of a file server, and its key, or null if there isn't one
+    /// - ignored: the numbers of the lines that have a name that this version doesn't know
     struct Settings(
-        interface: InterfaceSettings public, proxy: uint public, port: int public, file_server: (address: uint, port: int, key: LIST[ubyte])? public
+        interface: InterfaceSettings public, proxy: uint public, port: int public, file_server: (address: uint, port: int, key: LIST[ubyte])? public,
+        ignored: LIST[int] public
     ) is
         /// The arguments for the network service.
         arguments: string[] => ["{address_text(interface.address)}/{interface.prefix_length}", address_text(interface.gateway), "{address_text(proxy)}:{port}"]
@@ -49,6 +51,12 @@ namespace Network is
         return null
     si
 
+    _NAMES: string[] => ["address", "gateway", "proxy", "file-server", "file-server-key"]
+
+    // Part of a message about something that is missing, because its name could be misspelled. It doesn't have the text of the line, which
+    // could be a key.
+    _unknown(lines: LIST[int]) -> string => if lines.count == 0 then "" else ", and line {lines[0]} has an unknown name" fi
+
     /// Reads the text of a settings file, or returns what is wrong with it. Each line has a name and a value:
     ///
     /// - `address`: this computer's address and prefix length, such as `192.0.2.10/24`
@@ -57,7 +65,8 @@ namespace Network is
     /// - `file-server`: the address and port of a file server, such as `192.0.2.2:4681`. This is optional
     /// - `file-server-key`: the file server's key, as 64 hexadecimal digits
     ///
-    /// Empty lines, and lines that start with `#`, are ignored.
+    /// Empty lines, and lines that start with `#`, are ignored. So are lines with any other name, which could be for a newer version, but
+    /// `ignored` has their numbers.
     parse_settings(text: string) -> Result[Settings, string] is
         let own: (address: uint, number: int)? mut = null
         let gateway: uint? mut = null
@@ -65,6 +74,7 @@ namespace Network is
         let file_server: (address: uint, number: int)? mut = null
         let key: LIST[ubyte]? mut = null
         let names = SET[string]()
+        let ignored = LIST[int]()
         let number mut = 0
 
         for line in text.split(['\n']) do
@@ -74,6 +84,11 @@ namespace Network is
             number = number + 1
 
             if words.count == 0 \/ words[0].starts_with('#') then
+                continue
+            fi
+
+            if !(_NAMES |> any(n => n =~ words[0])) then
+                ignored.add(number)
                 continue
             fi
 
@@ -102,7 +117,7 @@ namespace Network is
             when "file-server" then
                 file_server = _address_and_number(value, ':', 65535)
                 is_right = file_server?
-            when "file-server-key" then
+            else
                 key = Requests.AUTHENTICATOR.parse_key(value)
 
                 // The message doesn't have the value, because it could be nearly right.
@@ -111,8 +126,6 @@ namespace Network is
                 fi
 
                 is_right = true
-            else
-                return Result.ERROR("line {number} has {name}, and the names are address, gateway, proxy, file-server and file-server-key")
             esac
 
             if !is_right then
@@ -123,11 +136,11 @@ namespace Network is
         od
 
         if !own? then
-            return Result.ERROR("it doesn't have an address")
+            return Result.ERROR("it doesn't have an address{_unknown(ignored)}")
         elif !proxy? then
-            return Result.ERROR("it doesn't have a proxy")
+            return Result.ERROR("it doesn't have a proxy{_unknown(ignored)}")
         elif file_server? != key? then
-            return Result.ERROR("it needs both file-server and file-server-key, or neither")
+            return Result.ERROR("it needs both file-server and file-server-key, or neither{_unknown(ignored)}")
         fi
 
         let interface = InterfaceSettings(own.address, own.number, gateway ?? 0u)
@@ -148,6 +161,6 @@ namespace Network is
             return Result.ERROR("the file server isn't on the local network, so it needs a gateway")
         fi
 
-        return Result.OK(Settings(interface, proxy.address, proxy.number, if file_server? /\ key? then (address = file_server.address, port = file_server.number, key = key) else null fi))
+        return Result.OK(Settings(interface, proxy.address, proxy.number, if file_server? /\ key? then (address = file_server.address, port = file_server.number, key = key) else null fi, ignored))
     si
 si

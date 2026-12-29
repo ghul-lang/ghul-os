@@ -43,7 +43,9 @@ run("/dev-box/hello.ghul")
 ```
 
 - **ghul-os keeps what it reads in memory,** and doesn't notice when you change a file on your computer. Call `remount()` to read the files again.
-- **If a file has changed on your computer since ghul-os read it, saving it from ghul-os fails,** and doesn't overwrite it. Call `remount()`, and open the file again.
+- **If a file has changed on your computer since ghul-os read it, saving it from ghul-os fails,** and doesn't overwrite it. Your text is still in the editor.
+  To keep it, call `remount()`, and save again: the editor asks whether to save over the other version. To use the other version instead, call
+  `remount()`, quit the editor without saving, and open the file again.
 - **The server replaces a file in one step.** If the server stops in the middle of a save, the file has either the old text or the new text.
 - **If the server doesn't respond, reading or saving a file fails after about 3 seconds.** You can use the files again within a few seconds of the server coming back.
 - **A file that you save can have up to 4 MB.** The server is meant for source code.

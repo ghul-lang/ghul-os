@@ -218,7 +218,8 @@ The first process also uses those addresses if the file isn't there, because the
 
 If the disk is in the kernel's image, as it is on a real PC, the first process gets the settings from the file `ghul-os.network` in the top
 folder of a USB stick instead. The USB service reads the file when it finds the stick, and the first process asks each USB service for it. If a
-stick doesn't have the file, or the settings are wrong, the first process writes the reason to the console and doesn't start the network service.
+stick doesn't have the file, or the settings are wrong, the first process writes the reason to the console and doesn't start the network service. If the only thing wrong is a name that it doesn't know,
+it ignores that line and writes a warning, so a file with settings for a newer version of the system still works.
 
 A process that has a handle for the service can open UDP sockets, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its sockets.

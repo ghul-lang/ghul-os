@@ -491,11 +491,14 @@ check() {
         echo "address 10.0.2.15" > "$out/wrong.txt"
         {
             "$here/files/image.sh" "$out/before.img" make 1024
-            for file in none wrong network; do
+            # A setting that only a newer version would know.
+            { cat "$out/network.txt"; echo "newer 1"; } > "$out/newer.txt"
+
+            for file in none wrong newer; do
                 settings=(); [[ "$file" == none ]] || settings=("$out/$file.txt")
                 OUT="$out/tool" "$here/services/usb/test.sh" make "$out/$file-stick.img" "$out/before.img" "${settings[@]}"
             done
-            cp "$out/network-stick.img" "$stick"
+            cp "$out/newer-stick.img" "$stick"
         } > "$out/stick.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/stick.log"; kill "$peer"; return 1; }
 
         for file in none wrong; do
