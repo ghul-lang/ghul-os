@@ -343,15 +343,20 @@ order that they were opened. If you click an entry, its window comes to the fron
 If you click the console's entry, the display minimizes all windows. If they are all minimized already, it restores the ones that it minimized the last time.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
 
-Each entry has a small picture of its window, which the display makes from the window's surface. It is at most 64 by 40 pixels, or twice that on a screen that is at least 2560 pixels wide. When a process shows
+Each entry has a thumbnail of its window, which the display makes from the window's surface. It is at most 64 by 40 pixels, or twice that on a screen that is at least 2560 pixels wide. When a process shows
 a change, the display makes the picture again, but at most once a second for each window. Each pixel of the picture is the average of up to 16 pixels
 of the surface. The code is in `services/display/small_picture.ghul`.
 
-A minimized window keeps its surface and its size, and its process keeps running. The process isn't told. Each call to `show` waits until the picture in the dock changes, so a program
+A program can draw the thumbnail itself, as the clock and the monitor do. It opens its window with `WindowFeature.THUMBNAIL`, and gets the event
+`THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size and calls `present_thumbnail`. The display copies the image
+to the dock without scaling it, whether or not the window is minimized. It still changes the thumbnail at most once a second.
+
+A minimized window keeps its surface and its size, and its process keeps running. If the program draws its own thumbnail, it gets the event `MINIMIZED`, and later
+`RESTORED`. It can stop drawing the window's contents in between. Each call to `show` waits until the picture in the dock changes, so a program
 that waits for `show` before it draws the next picture draws only one picture a second and uses less CPU time. If a window is only
 covered by others, `show` waits for 16 milliseconds.
 
-Except for the small pictures, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
+Except for the thumbnails, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
