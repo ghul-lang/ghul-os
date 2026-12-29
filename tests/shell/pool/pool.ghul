@@ -203,6 +203,54 @@ check("one that is in use isn't taken", chosen([USE(1, 99_000L, false, false), U
 check("a busy one is only stopped last", to_stop([USE(1, 1L, false, true), USE(2, 90_000L, true, false)])!.number == 2)
 check("a busy one is stopped if it is the only one", to_stop([USE(1, 1L, false, true)])!.number == 1)
 
+// A shell's edit that has its session checked before the user asks about it.
+ahead(s: SYSTEM, number: word, text: string) -> string is
+    let edit = ANALYSIS_MESSAGES.parse(ANALYSIS_MESSAGES.edit([(path = "input.ghul", source = text)]))!
+
+    Json.set(edit, "is_ahead", Json.of(true))
+    s.ask(number, Json.write(edit))
+si
+
+checks_ahead() is
+    let s = SYSTEM(2, true)
+
+    s.session(1w)
+    s.pool.prepare().wait()
+    check("a session isn't checked ahead if there is little memory", kind(ahead(s, 1w, "declares x")) =~ "unavailable")
+
+    s.pool.checks_ahead = true
+    check("a session is checked ahead with the spare analyser", kind(ahead(s, 1w, "declares x")) =~ "diagnostics" /\ s.workers[0].requests.count == 1)
+
+    s.hover(1w, "input.ghul")
+    check("the question after that doesn't check it again", s.workers[0].requests.count == 2)
+
+    s.editor(2w, "a")
+    s.edit(2w, "/one.ghul", "one")
+    s.session(3w)
+    s.pass(60_000L)
+    check("a check ahead doesn't take an analyser", kind(ahead(s, 3w, "declares y")) =~ "unavailable" /\ s.workers |> count(w => w.is_running) == 2)
+    check("nor does that lose what the others have", s.workers[0].has =~ "input.ghul" /\ s.workers[1].has =~ "a/one.ghul")
+si
+
+shells_and_editors() is
+    let s = SYSTEM(2, true)
+
+    s.session(1w)
+    s.editor(2w, "a")
+    s.editor(3w, "b")
+    s.pool.prepare().wait()
+    s.edit(1w, "input.ghul", "one")
+    s.edit(2w, "/one.ghul", "one")
+    s.pass(60_000L)
+    s.edit(1w, "input.ghul", "two")
+    s.pass(10_000L)
+    s.edit(3w, "/one.ghul", "one")
+    check("an editor gets the analyser of the editor that wasn't used for longer, and not the shell's", s.workers[0].has =~ "input.ghul" /\ s.workers[1].has =~ "b/one.ghul")
+
+    s.pool.free_one().wait()
+    check("a shell's analyser is stopped if it wasn't used for longest", !s.workers[0].is_running /\ s.workers[1].is_running)
+si
+
 two_projects() is
     let s = SYSTEM(2, false)
 
@@ -471,6 +519,8 @@ sessions() is
     check("a request that doesn't make sense is an error", kind(s.ask(3w, "x")) =~ "error" /\ kind(s.ask(9w, "{{\"kind\":\"compile\"}}")) =~ "error")
 si
 
+checks_ahead()
+shells_and_editors()
 two_projects()
 taking()
 memory()

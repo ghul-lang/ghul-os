@@ -52,14 +52,19 @@ si
 /// - is_any_in_background: whether programs are running that might write to `background_output`
 /// - can_end: whether the shell can end now. If not, this writes why
 /// - end: ends what the shell started
+/// - ready: completes when the compiler and the analysers have started
 class PARTS(
     starter: Shell.Starter, compiler: Shell.Compiler, analyser: Shell.SESSION_ANALYSER, own: string, calls: Shell.SharedCalls,
     for_editors: (name: string, service: Messages.SERVICE)[], analyser_for: ((string) -> Messages.SERVICE)?, runs_for: ((string) -> Messages.SERVICE)?,
-    is_any_in_background: () -> bool, can_end: () -> bool, end: () -> Future
+    is_any_in_background: () -> bool, can_end: () -> bool, end: () -> Future,
+    ready: Future
 ) is si
 
 /// With this much memory, an analyser for shells and one for editors start before anybody asks something.
 MEMORY_FOR_SPARE: word => 0x1_C000_0000w
+
+/// With at least this much memory, a shell's session is checked before the user asks about it. A computer with 4 GB has this much for programs.
+MEMORY_TO_CHECK_AHEAD: word => 0xD000_0000w
 
 /// Returns the maximum number of analysers.
 ///
@@ -104,9 +109,12 @@ first_shell(
         () => Shell.OWN_STARTER.left >= Shell.ANALYSER_PROCESS.MEMORY, () => clock.elapsed_milliseconds, memory >= MEMORY_FOR_SPARE)
 
     starter.free_memory = () => analysers.free_one()
+    analysers.checks_ahead = memory >= MEMORY_TO_CHECK_AHEAD
 
     // The compiler takes a while before it can compile the first line, so it starts at once.
-    Concurrency.detach(start_compilers(compiler, analysers))
+    let ready = start_compilers(compiler, analysers)
+
+    Concurrency.detach(ready)
 
     let answers = Shell.ANSWERS(Analysers.PROJECTS(Shell.SOURCES(files), analysers))
     let tools = Shell.TOOLS(starter, files, console, others)
@@ -146,7 +154,7 @@ first_shell(
 
     return PARTS(
         starter, compiler, Shell.SESSION_ANALYSER(connection), "", Shell.FIRST_CALLS(calls, search_path), tools.for_editors, tools.analyser_for, tools.runs_for,
-        () => started.is_any, () => editors.can_end(), () => started.stop_all())
+        () => started.is_any, () => editors.can_end(), () => started.stop_all(), ready)
 si
 
 /// Makes the parts of another shell, which uses the first one.
@@ -158,7 +166,7 @@ other_shell(own: string, search_path: Shell.SEARCH_PATH) -> Future[PARTS] is
     // The first shell ends the processes that this one started.
     return PARTS(
         Shell.REMOTE_STARTER(connection), Shell.REMOTE_COMPILER(connection, texts), Shell.SESSION_ANALYSER(analyser), own,
-        Shell.REMOTE_CALLS(connection, texts, search_path), [], null, null, () => false, () => true, () => Concurrency.sleep(0))
+        Shell.REMOTE_CALLS(connection, texts, search_path), [], null, null, () => false, () => true, () => Concurrency.sleep(0), Concurrency.sleep(0))
 si
 
 entry(args: string[]) -> Future is
@@ -209,6 +217,8 @@ entry(args: string[]) -> Future is
     if is_first then
         programs.write_problems()
     fi
+
+    Concurrency.detach(session.check_ahead(parts.ready))
 
     do
         let source = typing.read(session.next_number, session.chosen)

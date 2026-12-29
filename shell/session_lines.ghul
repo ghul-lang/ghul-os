@@ -36,6 +36,9 @@ namespace Shell is
         // How many names to list, at most, that still use an earlier version of a type.
         MAX_USERS: int static => 5
 
+        // How long the user has to have stopped entering lines before the analyser checks the session, in milliseconds.
+        QUIET: int static => 500
+
         _session: Ghul.Repl.SESSION
         _process: SESSION_PROCESS
         _output: OUTPUT
@@ -60,6 +63,10 @@ namespace Shell is
 
         // The number of the cell that the next text replaces, or null.
         _editing: int?
+
+        // Whether a line is running, and how many times the session was to be checked.
+        _is_running: bool
+        _checks: int
 
         /// Handles the commands of the session, such as `:type`.
         commands: Ghul.Repl.CELL_COMMANDS
@@ -230,8 +237,47 @@ namespace Shell is
             return if reply? then Ghul.Repl.ANALYSIS_MESSAGES.called(reply) else null fi
         si
 
+        /// Has the analyser check the session once the user has stopped entering lines, so that completing a name doesn't have to wait for that.
+        ///
+        /// - ready: completes when the system can start to do that
+        check_ahead(ready: Future) -> Future is
+            _checks = _checks + 1
+
+            let number = _checks
+
+            await ready
+            await Concurrency.sleep(QUIET)
+
+            if number != _checks \/ _is_running then
+                return
+            fi
+
+            let request = _session.prepare("")
+
+            if let files = await _files_for(request) then
+                await analyser.check_ahead(files, ANALYSIS_REQUESTS.complete(ANALYSER_PROCESS.PATH, request, 1, 1))
+            fi
+        si
+
         // Asks the analyser about some text. The text can use everything that the session has.
         _ask(request: CELL_REQUEST, question: string) -> Future[string?] is
+            let files = await _files_for(request)
+
+            if !files? then
+                return null
+            fi
+
+            let reply = await analyser.ask(files, question)
+
+            if let problem = analyser.take_problem() then
+                write_line(problem)
+            fi
+
+            return reply
+        si
+
+        // Returns the session's files and some text, or null if they can't be read.
+        _files_for(request: CELL_REQUEST) -> Future[QUESTION_FILES?] is
             if !_sources.contains_key(CELL_BUILDS.START) then
                 case await builds.read("{CELL_BUILDS.FIRST_CELL}.ghul")
                 when ok: Result.OK[string, string] then _sources[CELL_BUILDS.START] = ok.value
@@ -247,13 +293,7 @@ namespace Shell is
 
             texts.add((path = ANALYSER_PROCESS.PATH, source = request.source))
 
-            let reply = await analyser.ask(QUESTION_FILES(texts), question)
-
-            if let problem = analyser.take_problem() then
-                write_line(problem)
-            fi
-
-            return reply
+            return QUESTION_FILES(texts)
         si
 
         read_file(path: string) -> Future[Result[string, string]] => builds.read(path_of(path))
@@ -263,10 +303,13 @@ namespace Shell is
         // Runs source as the cell with that number. Shows its value, or what went wrong.
         _run_as(number: int, source: string) -> Future[CellOutcome] is
             _is_interrupted = false
+            _is_running = true
 
             let status = await _run(source, number)
 
+            _is_running = false
             _notebook.record(number, source, status)
+            Concurrency.detach(check_ahead(Concurrency.sleep(0)))
 
             return if status == CellStatus.OK then CellOutcome.COMPLETED else CellOutcome.STOPPED fi
         si
