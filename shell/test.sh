@@ -95,6 +95,13 @@ printf 'use IO.Std.write_line\n\nwrite_line("hello from Linux")\n' > "$out/serve
 files="$("$root/file-server/start.sh" "$out")" || { tail -5 "$out/file-server.log"; exit 1; }
 trap 'kill "$proxy" "$files"' EXIT
 "$root/files/image.sh" "$out/disk.img" put network "$out/network.txt"
+# After the editor saves the file for the first time, this changes it too, so the editor's next save has to be refused.
+{
+    until grep -q "from ghul-os" "$out/served/greets/greets.ghul"; do sleep 0.1; done
+    echo 'write_line("and again from Linux")' >> "$out/served/greets/greets.ghul"
+} &
+change=$!
+trap 'kill "$proxy" "$files" "$change" 2> /dev/null' EXIT
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 NETWORK=user TYPE="$root/tests/shell/dev-box-typed" TIMEOUT="${TIMEOUT:-300}" "$root/run.sh" > "$out/log-dev-box" 2>&1 || true
 check_lines "$out/log-dev-box" dev-box-expected
 diff "$root/tests/shell/dev-box-saved" "$out/served/greets/greets.ghul" || { echo "failed: shell/test.sh: the editor didn't save the file on this computer"; exit 1; }
