@@ -499,7 +499,8 @@ check() {
         } > "$out/stick.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/stick.log"; kill "$peer"; return 1; }
 
         for file in none wrong; do
-            OUT="$out" STICK="$out/$file-stick.img" NETWORK=user NETWORK_CARD=igb MEMORY=512 TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/$file" 2>&1
+            # One of them is also without a screen.
+            OUT="$out" NO_SCREEN="$([[ "$file" != wrong ]] || echo 1)" STICK="$out/$file-stick.img" NETWORK=user NETWORK_CARD=igb MEMORY=512 TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/$file" 2>&1
         done
     fi
 

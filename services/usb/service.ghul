@@ -14,9 +14,9 @@ namespace Usb is
     /// - controller: the controller that all the devices are on
     /// - ports: its own ports, or a hub's
     /// - starting: lets one device start at a time, because every device has the same address until it is given one
-    /// - input: the display service
+    /// - input: the display service, or null on a machine without a screen. Keyboards and mice then do nothing
     /// - storage: what to do with a stick
-    class BUS(controller: CONTROLLER, ports: Ports, starting: WORK_QUEUE, input: Displays.INPUT, storage: STORAGE) is
+    class BUS(controller: CONTROLLER, ports: Ports, starting: WORK_QUEUE, input: Displays.INPUT?, storage: STORAGE) is
         // How many hubs can be between a device and the controller.
         MAX_HUBS: int static => 5
 
@@ -208,7 +208,7 @@ namespace Usb is
                 return
             fi
 
-            let keyboard = KEYBOARD(bytes is input.keys(bytes) si)
+            let keyboard = KEYBOARD(bytes is if input? then input.keys(bytes) fi si)
 
             _plugged_in[port] = () -> Future is
                 keyboard.release()
@@ -219,11 +219,11 @@ namespace Usb is
                 if endpoint.protocol == IS_KEYBOARD then
                     keyboard.take(bytes)
                 elif endpoint.protocol == IS_MOUSE then
-                    if let moved = mouse_bytes(bytes) then
+                    if let moved = mouse_bytes(bytes) /\ input? then
                         input.mouse(moved)
                     fi
                 elif endpoint.protocol == IS_TABLET then
-                    if let placed = tablet_state(bytes) then
+                    if let placed = tablet_state(bytes) /\ input? then
                         input.tablet(placed)
                     fi
                 fi
@@ -263,7 +263,7 @@ namespace Usb is
             // The controller interrupts for everything that it does. Awaiting an event tells the scheduler that this process
             // isn't stuck when it only waits for interrupts. This event never comes.
             let (_, never) = Events.expect()
-            let input = (await Displays.connect_input(Program.service("display")))!
+            let input = if Program.handle("display") != 0w then (await Displays.connect_input(Program.service("display")))! else null fi
             let bus: BUS? mut = null
             let storage = STORAGE()
 
