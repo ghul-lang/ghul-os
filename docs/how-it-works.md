@@ -479,7 +479,7 @@ it above the line that you are typing (`shell/background.ghul`). They can't read
 ## the console on the screen
 
 If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/`
-that leaves room for 160 columns, up to 16x32, or the smallest if no font does. It has a scrollback buffer of 1000 lines.
+that leaves room for 160 columns, up to 16x32, or the smallest if every font is too wide for 160 columns. It has a scrollback buffer of 1000 lines.
 
 The console is a terminal emulator. It accepts ANSI escape sequences that move the cursor, clear part of the screen, and set colors. It also
 has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
@@ -755,7 +755,7 @@ program with the libraries in `system/reference`, so the source that the model r
 data. If the project has a folder with the name `reference`, the model gets that one instead.
 
 The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
-That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the proxy. The runner
+That program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
 
 For the agent's tool `evaluate`, the runner compiles the program's files with one more file, which has the code in a function with the pragma `@entry`. That function runs
