@@ -48,8 +48,8 @@ export -f check_project owned_by read_manifest
 folders=()
 while read -r manifest; do
     folder="$(dirname "${manifest#./}")"
-    # This one is wrong on purpose, to test what the shell shows for it.
-    [[ "$folder" != tests/shell/programs/unclear ]] || continue
+    # These are wrong on purpose, to test what the shell shows for one, and to give the agent something to correct.
+    [[ "$folder" != tests/shell/programs/unclear && "$folder" != tests/shell/agent/counts ]] || continue
     is_collection "$folder" || folders+=("$folder")
 done < <(find . \( -name out -o -name '.?*' \) -prune -o -name ghul-project.json -print | sort)
 

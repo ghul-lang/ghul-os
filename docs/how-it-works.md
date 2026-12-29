@@ -668,7 +668,7 @@ same text again. When you change the text, the pool starts another analyser.
 ### the coding agent
 
 The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in a process of its own (`tools/agent`, `shell/agents.ghul`). Its memory limit is
-96 MB, and all of it is reserved. It only has these handles:
+64 MB, and all of it is reserved. It only has these handles:
 
 | service | what the agent uses it for |
 |---|---|
