@@ -204,13 +204,32 @@ draw_quarters() {
 }
 export -f draw_quarters
 
+# put_dev_box <out>: makes the files that the file server has.
+put_dev_box() {
+    rm -rf "${1:?}/served"
+    mkdir -p "$1/served/directory"
+    echo "hello from Linux" > "$1/served/hello.txt"
+    echo "at first" > "$1/served/changes.txt"
+    echo old > "$1/served/directory/old.txt"
+    { head -c 199992 /dev/zero | tr '\0' x; echo "the end"; } > "$1/served/directory/long.txt"
+}
+export -f put_dev_box
+
+# check_dev_box <out>: checks the files after the program has changed them.
+check_dev_box() {
+    diff <(printf '%s\n' changes.txt directory directory/long.txt hello.txt later.txt "long copy.txt" made made/moved.txt) <(cd "$1/served" && find . -mindepth 1 | sed 's/^..//' | LC_ALL=C sort) &&
+        diff <(printf 'at first\nfrom this computer\n') "$1/served/changes.txt" && diff <(echo later) "$1/served/later.txt" &&
+        diff <(printf 'one\ntwo\n') "$1/served/made/moved.txt" && cmp "$1/served/directory/long.txt" "$1/served/long copy.txt"
+}
+export -f check_dev_box
+
 check() {
     local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == file-server || "$name" == mount ]]; then
         mkdir -p "$out"
-        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/; s/^network-protocols$/network/; s/^proxy-services$/proxy/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
+        if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/; s/^network-protocols$/network/; s/^proxy-services$/proxy/; s/^mount$/services\/mount/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
             return 1
         fi
@@ -306,6 +325,9 @@ check() {
         proxy)   file="$here/src"; rtti=1; services="first display console disk files network"; disk="$out/disk.img"; memory=512
                  run="$here/tests/proxy"
                  mapfile -t expected < "$here/tests/proxy/expected" ;;
+        dev-box) file="$here/src"; rtti=1; services="first display console disk files network mount"; disk="$out/disk.img"; memory=768
+                 run="$here/tests/dev-box"
+                 mapfile -t expected < "$here/tests/dev-box/expected" ;;
         proxy-stick) file="$here/src"; rtti=1; services="first display console disk files usb network"; in_kernel="$out/disk.img"; stick="$out/stick.img"; memory=512
                  network_card=igb; type="$here/tests/proxy/typed-stick"
                  mapfile -t expected < <(cat "$here/tests/proxy/expected" "$here/tests/proxy/expected-stick") ;;
@@ -410,6 +432,13 @@ check() {
                 "$here/files/image.sh" "$disk" put "$(basename "$file")" "$([[ "$file" == network ]] && echo "$out/network.txt" || echo "$file")" || return 1
             done
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
+        elif [[ "$name" == dev-box ]]; then
+            put_dev_box "$out"
+            printf 'address 10.0.2.15/24\ngateway 10.0.2.2\nproxy 10.0.2.2:4680\n' > "$out/network.txt"
+            peer="$("$here/file-server/start.sh" "$out")" || { echo "failed: $name:"; tail -5 "$out/file-server.log"; return 1; }
+            connected=user
+            "$here/files/image.sh" "$disk" put network "$out/network.txt" && "$here/files/image.sh" "$disk" put start "$here/tests/dev-box/start" &&
+                "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == saved ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/saved/start" &&
                 "$here/files/image.sh" "$disk2" make 1024 || return 1
@@ -515,6 +544,11 @@ check() {
         fi
     done
 
+    if [[ "$name" == dev-box ]] && ! check_dev_box "$out" > "$out/check" 2>&1; then
+        echo "failed: $name: the files on this computer aren't right:"; cat "$out/check"
+        return 1
+    fi
+
     if [[ -n "$disk" ]] && ! "$here/files/image.sh" "$disk" check > "$out/check" 2>&1; then
         echo "failed: $name: $(cat "$out/check")"
         return 1
@@ -568,7 +602,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb tablet keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb tablet keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

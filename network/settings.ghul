@@ -24,7 +24,10 @@ namespace Network is
     /// What a settings file has.
     ///
     /// - proxy: the address of the computer that runs the proxy, and `port` is its UDP port
-    struct Settings(interface: InterfaceSettings public, proxy: uint public, port: int public) is
+    /// - file_server: the address and the UDP port of a file server, and its key, or null if there isn't one
+    struct Settings(
+        interface: InterfaceSettings public, proxy: uint public, port: int public, file_server: (address: uint, port: int, key: LIST[ubyte])? public
+    ) is
         /// The arguments for the network service.
         arguments: string[] => ["{address_text(interface.address)}/{interface.prefix_length}", address_text(interface.gateway), "{address_text(proxy)}:{port}"]
     si
@@ -51,12 +54,16 @@ namespace Network is
     /// - `address`: this computer's address and prefix length, such as `192.0.2.10/24`
     /// - `gateway`: the router's address. It is only needed if the proxy isn't on the local network
     /// - `proxy`: the proxy's address and port, such as `192.0.2.2:4680`
+    /// - `file-server`: the address and port of a file server, such as `192.0.2.2:4681`. This is optional
+    /// - `file-server-key`: the file server's key, as 64 hexadecimal digits
     ///
     /// Empty lines, and lines that start with `#`, are ignored.
     parse_settings(text: string) -> Result[Settings, string] is
         let own: (address: uint, number: int)? mut = null
         let gateway: uint? mut = null
         let proxy: (address: uint, number: int)? mut = null
+        let file_server: (address: uint, number: int)? mut = null
+        let key: LIST[ubyte]? mut = null
         let names = SET[string]()
         let number mut = 0
 
@@ -92,12 +99,24 @@ namespace Network is
             when "proxy" then
                 proxy = _address_and_number(value, ':', 65535)
                 is_right = proxy?
+            when "file-server" then
+                file_server = _address_and_number(value, ':', 65535)
+                is_right = file_server?
+            when "file-server-key" then
+                key = Requests.AUTHENTICATOR.parse_key(value)
+
+                // The message doesn't have the value, because it could be nearly right.
+                if !key? then
+                    return Result.ERROR("line {number} doesn't have a key of 64 hexadecimal digits")
+                fi
+
+                is_right = true
             else
-                return Result.ERROR("line {number} has {name}, and the names are address, gateway and proxy")
+                return Result.ERROR("line {number} has {name}, and the names are address, gateway, proxy, file-server and file-server-key")
             esac
 
             if !is_right then
-                let example = case name when "address" then "192.0.2.10/24" when "gateway" then "192.0.2.1" else "192.0.2.2:4680" esac
+                let example = case name when "address" then "192.0.2.10/24" when "gateway" then "192.0.2.1" when "proxy" then "192.0.2.2:4680" else "192.0.2.2:4681" esac
 
                 return Result.ERROR("line {number} has {name} {value}, and it has to be like {example}")
             fi
@@ -107,6 +126,8 @@ namespace Network is
             return Result.ERROR("it doesn't have an address")
         elif !proxy? then
             return Result.ERROR("it doesn't have a proxy")
+        elif file_server? != key? then
+            return Result.ERROR("it needs both file-server and file-server-key, or neither")
         fi
 
         let interface = InterfaceSettings(own.address, own.number, gateway ?? 0u)
@@ -121,6 +142,12 @@ namespace Network is
             return Result.ERROR("the proxy isn't on the local network, so it needs a gateway")
         fi
 
-        return Result.OK(Settings(interface, proxy.address, proxy.number))
+        if file_server? /\ interface.is_local(file_server.address) /\ !interface.is_neighbor(file_server.address) then
+            return Result.ERROR("the file server's address isn't another computer's")
+        elif file_server? /\ !gateway? /\ !interface.is_local(file_server.address) then
+            return Result.ERROR("the file server isn't on the local network, so it needs a gateway")
+        fi
+
+        return Result.OK(Settings(interface, proxy.address, proxy.number, if file_server? /\ key? then (address = file_server.address, port = file_server.number, key = key) else null fi))
     si
 si

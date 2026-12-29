@@ -403,6 +403,15 @@ Type what you want it to do. The agent changes files without asking you first, a
   the shell terminates it after 10 seconds.
 - If a file has unsaved changes in the editor, the agent can't change it. Otherwise the editor loads the changed file again.
 
+### using files on your Linux computer
+
+[The file server](file-server/README.md) lets ghul-os use one directory on your Linux computer, as `/dev-box`. You can edit, compile and run the
+programs in it without copying them to the disk:
+
+```ghul
+run("/dev-box/hello.ghul")
+```
+
 ### Rosetta Code programs
 
 You can put about 1,700 of [ghūl's Rosetta Code solutions](https://github.com/ghul-lang/ghul-rosetta-code) on the disk. Run these commands
@@ -520,6 +529,7 @@ it. Set `KVM=1` to make any of them faster.
 | `network/` | the network stack: ARP, IPv4 and UDP |
 | `requests/` | a request and response protocol over UDP, with retransmission and streamed replies |
 | `proxy/` | [the proxy](proxy/README.md), a Linux program that forwards requests to HTTP services |
+| `file-server/` | [the file server](file-server/README.md), a Linux program that lets ghul-os use the files in one directory |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |

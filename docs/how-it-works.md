@@ -231,6 +231,20 @@ arrive. When the queues have 4 MB, each of them can still have one datagram, so 
 through the trait `Card`, which each driver implements. The stack ignores packets that are too short, have a wrong checksum, or are
 fragmented.
 
+### files on another computer
+
+[The file server](../file-server/README.md) is a Linux program that serves one directory. If the network settings have its address and key, the first
+process starts the mount service (`services/mount`). The file service then has another directory at the top, `/dev-box`, and passes the operations
+on paths in it to the mount service. A program can use the files there like any others.
+
+- **The first process sends the key to the mount service in a message.** It isn't one of the process's arguments, because any program can read those.
+- **Requests use the same protocol as the proxy's,** with an HMAC-SHA-256 authentication code on each packet. The server runs each request at most once.
+- **The mount service caches directories and files,** up to 32 MB of files, and doesn't check whether they have changed. `remount()` clears the cache.
+- **The mount service sends a whole file when a program closes it,** or about a second after a write if the program keeps it open. The request has the file version that the
+  change is based on. If the server's file has another version, the server refuses the request, and closing the file fails.
+- **The server writes a new file beside the old one and then renames it,** so a reader never gets part of a file.
+- **After a request times out, the mount service fails every operation at once,** and tries the server again each second. That way, programs don't wait for each file in turn.
+
 ### HTTP requests through a proxy
 
 The network service has a second port, `proxy`. A process with a handle for it can send requests to HTTP services through

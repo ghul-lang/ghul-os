@@ -1,6 +1,6 @@
 // The file service. It keeps files on a disk, in the format that files/FORMAT.md describes. A process can use the
 // directory that its handle is for, and everything in it. If the service has a second disk, that one's files are in the
-// directory `saved`.
+// directory `saved`. The first process can add a directory of another service, such as one with the files of another computer.
 namespace FileSystems is
     use default
     use Concurrency.Future
@@ -115,11 +115,19 @@ namespace FileSystems is
 
         _saved: DISK_FILES?
 
+        // The directory of another service in the first disk's top directory, and its name.
+        _mounted: Directory?
+        _mounted_as: string
+
+        // The number of the handle that only the first process has.
+        _FOR_FIRST: word static => 1w
+
         // Completes when the second disk was opened again, with the reason if it can't be used. Null if nothing is opening it.
         _opening: Future[string?]?
 
         init(..) is
             _saved = saved
+            _mounted_as = ""
             _rights = MAP[word, RIGHT]()
             _all = RIGHT(system, system.volume.root, true)
             _last = FIRST_SHARED
@@ -146,6 +154,52 @@ namespace FileSystems is
 
         // Whether the second disk is in this directory.
         _has_saved(directory: ENTRY) -> bool => _saved? /\ directory == system.volume.root
+
+        /// Adds a directory of another service to the top directory.
+        mount(client: CLIENT, what: Mount) -> Future[Result[int, Error]] is
+            if client.opener != _FOR_FIRST then
+                return Result.ERROR(Error.FAILED("only the first process can add a directory"))
+            fi
+
+            _mounted = await connect(what.service)!
+            _mounted_as = what.name
+
+            return Result.OK(0)
+        si
+
+        // Whether the other service's directory is in this one.
+        _has_mounted(directory: ENTRY) -> bool => _mounted? /\ directory == system.volume.root
+
+        // Returns the part of a path that is for the other service, or null if the path doesn't lead there.
+        _mounted_path(right: RIGHT, path: string) -> string? is
+            let from = path.trim_start(['/'])
+
+            if _has_mounted(right.directory) /\ (from =~ _mounted_as \/ from.starts_with("{_mounted_as}/")) then
+                return from.substring(_mounted_as.length).trim_start(['/'])
+            fi
+
+            return null
+        si
+
+        _refuse[T](why: Files.Error) -> Future[Result[T, Error]] static is return Result.ERROR(Error.FAILED(Files.words(why))) si
+        _nothing_to_do() -> Future[Result[int, Error]] static is return Result.OK(0) si
+
+        // Has the other service run an operation, if the path leads there. Otherwise, returns null.
+        _pass_on[T](client: CLIENT, path: string, will_change: bool, work: (Directory, string) -> Future[Result[T, Error]]) -> Future[Result[T, Error]]? is
+            let right = _right(client)
+
+            if !right? then
+                return null
+            elif let rest = _mounted_path(right, path), other = _mounted then
+                if will_change /\ !right.can_write then
+                    return _refuse[T](Files.Error.READ_ONLY("the process was only given files to read"))
+                fi
+
+                return work(other, rest)
+            fi
+
+            return null
+        si
 
         // Resolves a path from a process.
         _resolve(right: RIGHT, path: string) -> RESOLVED_PATH is
@@ -259,12 +313,17 @@ namespace FileSystems is
         _entry(entry: ENTRY) -> Entry =>
             Entry(if let disk = _saved /\ entry == disk.volume.root then SAVED else entry.name fi, entry.is_directory, entry.length)
 
+        _as_entries(result: Future[Result[LIST[Entry], Error]]) -> Future[Result[Entries, Error]] static is return Result.OK(Entries(await result!)) si
+        _as_bytes(result: Future[Result[LIST[ubyte], Error]]) -> Future[Result[Bytes, Error]] static is return Result.OK(Bytes(await result!)) si
+
         about(client: CLIENT, path: string) -> Future[Result[Entry, Error]] =>
+            _pass_on[Entry](client, path, false, (other, rest) => other.about(rest)) ??
             _do[Entry](client, path, false, (at: RESOLVED_PATH) -> Future[Result[Entry, Files.Error]] is
                 return Result.OK(_entry(VOLUME.find(at.directory, at.path)!))
             si)
 
         find(client: CLIENT, path: string) -> Future[Result[Entries, Error]] =>
+            _pass_on[Entries](client, path, false, (other, rest) => _as_entries(other.find(rest))) ??
             _do[Entries](client, path, false, (at: RESOLVED_PATH) -> Future[Result[Entries, Files.Error]] is
                 return case VOLUME.find(at.directory, at.path)
                 when ok: Result.OK[ENTRY, Files.Error] then Result.OK[Entries, Files.Error](Entries([_entry(ok.value)] |> LIST()))
@@ -278,6 +337,7 @@ namespace FileSystems is
             si)
 
         list(client: CLIENT, what: Listing) -> Future[Result[Entries, Error]] =>
+            _pass_on[Entries](client, what.path, false, (other, rest) => _as_entries(other.list(rest, what.after))) ??
             _do[Entries](client, what.path, false, (at: RESOLVED_PATH) -> Future[Result[Entries, Files.Error]] is
                 let directory = VOLUME.find(at.directory, at.path)!
 
@@ -286,7 +346,12 @@ namespace FileSystems is
                 fi
 
                 let is_with_saved = _has_saved(directory)
-                let names = directory.entries.keys |> filter(n => !(is_with_saved /\ n =~ SAVED)) |> LIST()
+                let is_with_mounted = _has_mounted(directory)
+                let names = directory.entries.keys |> filter(n => !(is_with_saved /\ n =~ SAVED) /\ !(is_with_mounted /\ n =~ _mounted_as)) |> LIST()
+
+                if is_with_mounted then
+                    names.add(_mounted_as)
+                fi
 
                 if is_with_saved then
                     names.add(SAVED)
@@ -304,6 +369,11 @@ namespace FileSystems is
                         break
                     fi
 
+                    if is_with_mounted /\ name =~ _mounted_as then
+                        result.add(Entry(name, true, 0L))
+                        continue
+                    fi
+
                     result.add(_entry(if is_with_saved /\ name =~ SAVED then _saved!.volume.root else directory.entries[name] fi))
                 od
 
@@ -311,6 +381,7 @@ namespace FileSystems is
             si)
 
         read(client: CLIENT, range: Range) -> Future[Result[Bytes, Error]] =>
+            _pass_on[Bytes](client, range.path, false, (other, rest) => _as_bytes(other.read(rest, range.start, range.count))) ??
             _do[Bytes](client, range.path, false, (at: RESOLVED_PATH) -> Future[Result[Bytes, Files.Error]] is
                 let count = if range.count > MAX_BYTES then MAX_BYTES else range.count fi
 
@@ -318,6 +389,7 @@ namespace FileSystems is
             si)
 
         write(client: CLIENT, piece: Piece) -> Future[Result[int, Error]] =>
+            _pass_on[int](client, piece.path, true, (other, rest) => other.write(rest, piece.start, piece.bytes)) ??
             _do[int](client, piece.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
                 let volume = at.disk.volume
                 let found = VOLUME.find(at.directory, at.path)
@@ -332,20 +404,51 @@ namespace FileSystems is
             si)
 
         set_length(client: CLIENT, what: Length) -> Future[Result[int, Error]] =>
+            _pass_on[int](client, what.path, true, (other, rest) => other.set_length(rest, what.length)) ??
             _do[int](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
                 return await at.disk.volume.set_length(VOLUME.find(at.directory, at.path)!, what.length)
             si)
 
         make_directory(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
+            _pass_on[int](client, path, true, (other, rest) => other.make_directory(rest)) ??
             _do[int](client, path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
                 at.disk.volume.make(at.directory, at.path, true)!
 
                 return Result.OK(0)
             si)
 
-        remove(client: CLIENT, path: string) -> Future[Result[int, Error]] => _do[int](client, path, true, at => at.disk.volume.remove(at.directory, at.path))
+        remove(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
+            _pass_on[int](client, path, true, (other, rest) => other.remove(rest)) ??
+            _do[int](client, path, true, at => at.disk.volume.remove(at.directory, at.path))
+
+        /// The disks have what a process writes already, so there is nothing to do for them.
+        finish(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
+            _pass_on[int](client, path, true, (other, rest) => other.finish(rest)) ?? _nothing_to_do()
+
+        remount(client: CLIENT) -> Future[Result[int, Error]] =>
+            _pass_on[int](client, _mounted_as, false, (other, _) => other.remount()) ?? _nothing_to_do()
+
+        // Moves something if one of the two paths leads to the other service. Otherwise, returns null.
+        _move_mounted(client: CLIENT, what: Move) -> Future[Result[int, Error]]? is
+            let right = _right(client)
+
+            if !right? then
+                return null
+            fi
+
+            let from = _mounted_path(right, what.path), to = _mounted_path(right, what.new_path)
+
+            if !from? /\ !to? then
+                return null
+            elif from? /\ to? then
+                return _pass_on[int](client, what.path, true, (other, rest) => other.move(rest, to))
+            fi
+
+            return _refuse[int](Files.Error.OTHER_DISK)
+        si
 
         move(client: CLIENT, what: Move) -> Future[Result[int, Error]] =>
+            _move_mounted(client, what) ??
             _do[int](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
                 let to = _resolve(_right(client)!, what.new_path)
 
@@ -356,7 +459,7 @@ namespace FileSystems is
                 return await at.disk.volume.move(at.directory, at.path, to.directory, to.path)
             si)
 
-        /// Saves every disk that the process can use.
+        /// Saves every disk that the process can use, and sends what was changed to the other service.
         save(client: CLIENT) -> Future[Result[int, Error]] is
             let right = _right(client)
 
@@ -364,7 +467,13 @@ namespace FileSystems is
                 return Result.ERROR(Error.FAILED(Files.words(Files.Error.NOT_FOUND("/"))))
             fi
 
-            let result = await _save(right.disk)
+            let result mut = await _save(right.disk)
+
+            if let other = _mounted /\ _has_mounted(right.directory) then
+                let sent = await other.save()
+
+                if result? then result = sent fi
+            fi
 
             // This doesn't open the disk again, so that it is an error if changes were lost with the old one.
             if let disk = _saved /\ _has_saved(right.directory) then
@@ -390,6 +499,7 @@ namespace FileSystems is
         si
 
         share(client: CLIENT, what: Share) -> Future[Result[Messages.SERVICE, Error]] =>
+            _pass_on[Messages.SERVICE](client, what.path, false, (other, rest) => other.share(rest, what.can_write)) ??
             _do[Messages.SERVICE](client, what.path, false, (at: RESOLVED_PATH) -> Future[Result[Messages.SERVICE, Files.Error]] is
                 let directory = VOLUME.find(at.directory, at.path)!
 
@@ -487,6 +597,9 @@ namespace FileSystems is
         operations.operation[Range, Bytes]("read", (client, range) => system.read(client, range))
         operations.operation[Piece, int]("write", (client, piece) => system.write(client, piece))
         operations.operation[Length, int]("set_length", (client, what) => system.set_length(client, what))
+        operations.operation[Mount, int]("mount", (client, what) => system.mount(client, what))
+        operations.operation[string, int]("finish", (client, path) => system.finish(client, path))
+        operations.operation[int, int]("remount", (client, _) => system.remount(client))
         operations.operation[string, int]("make_directory", (client, path) => system.make_directory(client, path))
         operations.operation[string, int]("remove", (client, path) => system.remove(client, path))
         operations.operation[Move, int]("move", (client, what) => system.move(client, what))

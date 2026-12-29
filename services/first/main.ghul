@@ -36,6 +36,7 @@ DISPLAY_MEMORY: word => 0x100_0000w
 DISK_MEMORY: word => 0x100_0000w
 USB_MEMORY: word => 0x100_0000w
 NETWORK_MEMORY: word => 0x400_0000w
+MOUNT_MEMORY: word => 0x800_0000w
 OWN_MEMORY: word => 0x80_0000w
 
 /// Returns how much memory the file service can use. If the machine has more memory, it gets more, because it keeps
@@ -98,9 +99,9 @@ settings_on_disk(files: FileSystems.Directory) -> Future[string] is
     esac
 si
 
-/// Starts the network service. It gets all the NICs that it can use, and uses the first that has a link. Returns the handle for
-/// the proxy, or why the service wasn't started.
-start_network(file: Processes.FILE, text: string) -> Result[SERVICE, string] is
+/// Starts the network service. It gets all the NICs that it can use, and uses the first that has a link. Returns its handle and the one for
+/// the proxy, with the settings, or why the service wasn't started.
+start_network(file: Processes.FILE, text: string) -> Result[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string] is
     let cards = devices() |> filter(d => NETWORK_CARDS |> any(k => k == SystemCalls.read_device(d, 0w))) |> LIST()
 
     if cards.count == 0 then
@@ -115,7 +116,7 @@ start_network(file: Processes.FILE, text: string) -> Result[SERVICE, string] is
 
     let port = PORT.open()
     let proxy = PORT.open()
-    let service = proxy.service(FOR_OTHERS)
+    let result = (network = port.service(FOR_OTHERS), proxy = proxy.service(FOR_OTHERS), settings = settings!)
 
     let started = Processes.start(
         file, settings!.arguments, Processes.LIMITS(NETWORK_MEMORY, 0w),
@@ -126,7 +127,31 @@ start_network(file: Processes.FILE, text: string) -> Result[SERVICE, string] is
         return Result.ERROR("the network service wasn't started: {failed.error.why}")
     fi
 
-    Result.OK(service)
+    Result.OK(result)
+si
+
+/// Starts the mount service for the file server in the settings, and adds its directory to the files. Returns why it can't, or null.
+///
+/// - files: this process's handle for the file service
+start_mount(image: Processes.IMAGE, console: SERVICE, network: SERVICE, files: SERVICE, settings: Network.Settings) -> Future[string?] is
+    let server = settings.file_server
+
+    if !server? then
+        return null
+    elif !image.file("mount")? then
+        return "the kernel's image doesn't have the mount service"
+    fi
+
+    let (own, others) = start_service(image, "mount", MOUNT_MEMORY, [(name = "console", service = console), (name = "network", service = network)], LIST[(name: string, handle: word)]())
+
+    // The key isn't one of the process's arguments, because a program can ask for those of any process.
+    if let failed: Result.ERROR[int, Connections.Error] = await Mounts.use_server(own, Mounts.Server(server.address, server.port, server.key)) then
+        return Connections.why(failed.error)
+    elif let failed: Result.ERROR[int, Connections.Error] = await FileSystems.mount(files, FileSystems.Mount(Mounts.NAME, others)) then
+        return Connections.why(failed.error)
+    fi
+
+    return null
 si
 
 /// Starts the disk service for the disk in the kernel's image, and returns the handle that this process has for it.
@@ -327,12 +352,17 @@ entry() -> Future is
 
             let started = case settings
             when text: Result.OK[string, string] then start_network(file, text.value)
-            when failed: Result.ERROR[string, string] then Result.ERROR[SERVICE, string](failed.error)
+            when failed: Result.ERROR[string, string] then Result.ERROR[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string](failed.error)
             esac
 
             case started
-            when ok: Result.OK[SERVICE, string] then for_others.add((name = "proxy", service = ok.value))
-            when failed: Result.ERROR[SERVICE, string] then
+            when ok: Result.OK[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string] then
+                for_others.add((name = "proxy", service = ok.value.proxy))
+
+                if let why = await start_mount(image, others_console, ok.value.network, own_files, ok.value.settings) then
+                    (await terminal.write(Terminals.Line("first: the files of the file server can't be used, because {why}", Terminals.Style.PLAIN, null)))!
+                fi
+            when failed: Result.ERROR[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string] then
                 (await terminal.write(Terminals.Line("first: programs can't use the network, because {failed.error}", Terminals.Style.PLAIN, null)))!
             esac
         fi
