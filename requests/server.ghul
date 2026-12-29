@@ -14,11 +14,20 @@ namespace Requests is
         /// How long a request can go without a message from its client before it times out.
         IDLE_TIMEOUT: word static => 30_000w
 
+        /// How long to keep a reply that was sent, if there are too many requests and its client doesn't poll any more. A client polls at
+        /// least once every CLIENT.MAX_RETRANSMIT_TIMEOUT until it has the reply.
+        LINGER_TIMEOUT: word static => 3_000w
+
         /// How long to remember a client that doesn't have any requests.
         CLIENT_TIMEOUT: word static => 3_600_000w
 
-        /// The maximum number of clients to remember.
+        /// The maximum number of clients to remember, unless `remembers_clients` is true.
         MAX_CLIENTS: int static => 256
+
+        /// Whether to keep the newest request number of every client for as long as the server runs. Then a request that somebody
+        /// recorded can't be run again by sending its packets again. Only set this if the packets are authenticated, because every
+        /// client that sends something takes up memory.
+        remembers_clients: bool public
 
         // The requests, by their client and number.
         _replies: MAP[(client_id: word, request_id: uint), REPLY]
@@ -77,6 +86,8 @@ namespace Requests is
                     return
                 fi
 
+                if _replies.count >= MAX_REQUESTS then _drop_sent() fi
+
                 if _replies.count >= MAX_REQUESTS then
                     // The client tries again, and fails if there isn't any room for a while.
                     return
@@ -109,10 +120,19 @@ namespace Requests is
             esac
         si
 
+        // Drops the replies that their clients probably have, although the last message that says so was lost.
+        _drop_sent() is
+            let time = now()
+
+            for reply in _replies |> map(r => r.value) |> filter(r => r.is_sent /\ time - r.last_message_at >= LINGER_TIMEOUT) |> LIST() do
+                reply.stop()
+            od
+        si
+
         // Whether a request can start. A duplicate packet can arrive after the request has ended, and mustn't start it again.
         _can_start(packet: Packet) -> bool is
             if !_clients.contains_key(packet.client_id) then
-                if _clients.count >= MAX_CLIENTS then
+                if _clients.count >= MAX_CLIENTS /\ !remembers_clients then
                     return false
                 fi
 
@@ -135,7 +155,7 @@ namespace Requests is
             od
 
             for client_id in _clients |> filter(a => time - a.value.last_message_at >= CLIENT_TIMEOUT) |> map(a => a.key) |> LIST() do
-                _clients.remove(client_id)
+                if remembers_clients then _clients[client_id].forget_older() else _clients.remove(client_id) fi
             od
         si
     si
@@ -149,11 +169,21 @@ namespace Requests is
         _started: SET[uint]
         _last: uint
 
+        // Every request up to this number counts as started.
+        _all_started_to: uint
+
         init(..) is
             _started = SET[uint]()
         si
 
-        has_started(request_id: uint) -> bool => _started.contains(request_id) \/ request_id + DUPLICATE_WINDOW <= _last
+        has_started(request_id: uint) -> bool =>
+            request_id <= _all_started_to \/ _started.contains(request_id) \/ request_id + DUPLICATE_WINDOW <= _last
+
+        /// Keeps only the newest number, and counts every request before it as started.
+        forget_older() is
+            _all_started_to = _last
+            _started.clear()
+        si
 
         start(request_id: uint) is
             _started.add(request_id)
@@ -185,6 +215,9 @@ namespace Requests is
 
         /// Whether nobody wants the reply any more. Adding to it then does nothing.
         is_stopped: bool
+
+        /// Whether the last part was sent.
+        is_sent: bool => _sent? /\ _sent.continuation != Continuation.MORE
 
         /// How many bytes were added.
         total: int
@@ -308,7 +341,7 @@ namespace Requests is
             if sequence + 1u == _next then
                 if let sent = _sent then _send(sent.to_bytes()) fi
             elif sequence == _next then
-                if _sent? /\ _sent.continuation != Continuation.MORE then
+                if is_sent then
                     // The client has it all.
                     is_stopped = true
                     owner.remove(key)

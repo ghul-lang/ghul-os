@@ -173,8 +173,12 @@ long as it does if you build it with `ghul build`.
 
 ### editing a file
 
-`edit` opens a file in a window of its own, so you can open several files and still type at the prompt. To save the file, press Ctrl-S. To close
-the editor, press Ctrl-Q or close its window. If the file doesn't exist, the editor creates it when you save.
+`edit` opens a file in a window, and you can still type at the prompt. To save the file, press Ctrl-S. To close the editor, press Ctrl-Q or
+close its window. If the file doesn't exist, the editor creates it when you save.
+
+There is one editor for each project. If you call `edit` with another file of the same project, the file opens in the window that you already
+have. To switch between files, press Ctrl-O, or start with the list of files by naming a directory, as in `edit("examples/clock")`. The
+project is the nearest directory above the file with a `ghul-project.json`. If you don't have one, it's the directory of the file.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, and the ghūl compiler checks it while you edit. The editor
 underlines errors and warnings, and shows the message for the line that the cursor is in at the bottom. These keys help you write ghūl:
@@ -185,16 +189,25 @@ underlines errors and warnings, and shows the message for the line that the curs
 | Enter or Tab | choose a name from that list |
 | Ctrl-E or F1 | show the declaration and documentation of the name at the cursor, or the whole message of an error |
 | Ctrl-P or F8 | go to the next error or warning |
+| Ctrl-D or F12 | go to the declaration of the name at the cursor, also if it's in another file |
+| Ctrl-B | go back to where you were before that |
+| Ctrl-O | list the files of the project, and open the one that you choose |
+| F5 | save, compile and run the program |
+| F6 | type the program's input |
 | Ctrl-K | list the editor's actions, each with a letter that chooses it |
 
 [The editor's README](https://github.com/ghul-lang/ghul-edit#keys) lists the other keys.
+
+F5 shows the program's output in a panel under the text. Escape stops the program or closes the panel. If the project has a file
+`run.in`, the program reads it as its input, and if it has `run.expected`, the editor compares the output with it. A program that reads
+single keys runs in its own window instead.
 
 The first check takes a few seconds. If the editor shows `there isn't enough memory to check this file`, close some programs, or start the system
 with more memory, as in `MEMORY=4096`. You can still edit the file, and the editor checks it when there is enough memory.
 
 The compiler checks a file together with the other `.ghul` files in its directory and the directories below. If a program has files in several
 directories, put a `ghul-project.json` in the top one, so that they are all checked together. The file can be empty. The errors are up to date
-while you type, also for files that you have open in other windows.
+while you type, also for the other files that you have open.
 
 How many programs can be checked at the same time depends on the memory. If the editor shows `other projects are using the memory`, stop typing in
 the others for a moment.
@@ -341,7 +354,7 @@ If the list doesn't fit, scroll it with the mouse wheel or the arrow keys, or ma
 directory to open it, or `../` to go up. Double-click a text file to open it in the editor.
 
 To compile and run a program, select its directory or its source file, and click Run. The program starts as it does with `start`. If there are
-errors, they appear above the prompt. To open the selected file in the editor, click Edit.
+errors, they appear above the prompt. To open the selected file in the editor, click Edit. If you select a directory, the editor lists its files.
 
 You can scroll the list with the mouse wheel or the arrow keys, and resize the window to see more of it. The list doesn't update by itself. To see new files, click Refresh.
 
@@ -389,6 +402,15 @@ Type what you want it to do. The agent changes files without asking you first, a
 - A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't open a window or use the network. It can use 64 MB of memory, and
   the shell terminates it after 10 seconds.
 - If a file has unsaved changes in the editor, the agent can't change it. Otherwise the editor loads the changed file again.
+
+### using files on your Linux computer
+
+[The file server](file-server/README.md) lets ghul-os use one directory on your Linux computer, as `/dev-box`. You can edit, compile and run the
+programs in it without copying them to the disk:
+
+```ghul
+run("/dev-box/hello.ghul")
+```
 
 ### Rosetta Code programs
 
@@ -507,6 +529,7 @@ it. Set `KVM=1` to make any of them faster.
 | `network/` | the network stack: ARP, IPv4 and UDP |
 | `requests/` | a request and response protocol over UDP, with retransmission and streamed replies |
 | `proxy/` | [the proxy](proxy/README.md), a Linux program that forwards requests to HTTP services |
+| `file-server/` | [the file server](file-server/README.md), a Linux program that lets ghul-os use the files in one directory |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |

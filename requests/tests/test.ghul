@@ -357,6 +357,88 @@ test_nonsense() is
     check("nonsense doesn't start a request", world.handled.count == 0 /\ world.server.count == 0)
 si
 
+text_of(bytes: Collections.List[ubyte]) -> string => bytes |> map(b => "{b:x2}") |> string()
+
+// Test case 2 of RFC 4231, with zeros after its key up to 32 bytes, which HMAC adds anyway. Then a changed bit in each byte.
+test_codes() is
+    let short_key = Requests.text_to_bytes("Jefe") |> cat(repeat(0ub, 28)) |> LIST()
+    let authenticator = Requests.AUTHENTICATOR(short_key)
+    let message = Requests.text_to_bytes("what do ya want for nothing?")
+
+    check("the code of a known message", text_of(authenticator.hash(message, message.count)) =~ "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+
+    let sealed = authenticator.seal(message)
+
+    check("a sealed packet is opened", (authenticator.open(sealed) ?? LIST[ubyte]()) =~ message)
+
+    for i in 0..sealed.count do
+        let changed = LIST[ubyte](sealed)
+
+        changed[i] = changed[i] ^ 1ub
+        check("a packet with byte {i} changed is refused", !authenticator.open(changed)?)
+    od
+
+    check("a short packet is refused", !authenticator.open(Requests.slice(sealed, 0, 15))? /\ !authenticator.open(LIST[ubyte]())?)
+
+    let other_key = LIST[ubyte](short_key)
+
+    other_key[31] = 1ub
+    check("another key doesn't open it", !Requests.AUTHENTICATOR(other_key).open(sealed)?)
+si
+
+// Sends every packet of a client again after the server has had time to forget it.
+test_replay(remembers: bool) is
+    let time mut = 1_000w
+    let handled mut = 0
+    let packets = LIST[LIST[ubyte]]()
+    let handle = (name: string, body: LIST[ubyte], reply: REPLY) is
+        handled = handled + 1
+        reply.start(Start(0, 0))
+        reply.end()
+    si
+    let server = SERVER(7w, handle, () => time)
+    let client = CLIENT(9w, (bytes: LIST[ubyte]) is packets.add(bytes) si, () => time)
+
+    // Sends a request and delivers its packets. Returns what the client sent.
+    run() -> LIST[LIST[ubyte]] is
+        let sent = LIST[LIST[ubyte]]()
+        let request = client.start("write", body_of(3_000, 1), ignore)
+
+        while packets.count > 0 do
+            let packet = packets[0]
+            let answers = LIST[LIST[ubyte]]()
+
+            packets.remove_at(0)
+            sent.add(packet)
+            server.arrived(packet, answer => answers.add(answer))
+            for answer in answers do client.arrived(answer) od
+        od
+
+        check("a request is run", request.has_ended /\ request.problem == Problem.NONE)
+
+        return sent
+    si
+
+    server.remembers_clients = remembers
+
+    let recorded = run()
+
+    check("it is run once", handled == 1)
+
+    for wait in [0w, SERVER.CLIENT_TIMEOUT, SERVER.CLIENT_TIMEOUT * 3w] do
+        time = time + wait
+        server.tick()
+        for packet in recorded do server.arrived(packet, _ is si) od
+    od
+
+    check("recorded packets {if remembers then "don't run" else "run" fi} it again", (handled == 1) == remembers)
+
+    let before = handled
+
+    run()
+    check("a new request is still run", handled == before + 1)
+si
+
 let packet = Packet(Requests.Kind.REPLY, Requests.Continuation.LAST, 0x0123_4567_89AB_CDEFw, 5w, 6u, 0xFFFF_FFFEu, body_of(3, 1))
 
 check("a packet is read as it was written", Packet.read(packet.to_bytes()) =~ packet)
@@ -373,6 +455,9 @@ test_no_proxy()
 test_slow_reader()
 test_refusals()
 test_nonsense()
+test_codes()
+test_replay(true)
+test_replay(false)
 
 if failed > 0 then
     throw Ghul.Exception("{failed} checks failed")

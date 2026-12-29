@@ -1,0 +1,718 @@
+// The files on a file server, as the programs on this computer see them. This doesn't use the kernel, so the tests run on Linux.
+//
+// Everything that is read stays in memory, and this doesn't look for changes on the server. What a program writes to a file is collected here,
+// and sent as one whole file when the program closes it. The server only writes the file if it hasn't changed since it was read.
+namespace Mounts is
+    use default
+    use Concurrency.Future
+    use FileServer.Failure
+    use FileServer.Item
+    use FileServer.Outcome
+    use FileServer.Version
+    use Ghul.Result
+    use Requests.Problem
+
+    /// What came back for a request: the status and the body, or the problem if there wasn't a reply.
+    struct Reply(problem: Problem public, status: int public, body: LIST[ubyte] public);
+
+    /// A file whose contents are in memory.
+    class CONTENTS(bytes: LIST[ubyte] public) is
+        /// Whether a program has written to it since it was sent to the server.
+        is_changed: bool public
+
+        /// What it had before that, or null if that isn't known.
+        before: LIST[ubyte]? public
+
+        /// The times of the last write and the last use.
+        written_at: word public
+        used_at: word public
+    si
+
+    /// The files of one server.
+    ///
+    /// - name: the directory that the programs have these files in, for error messages
+    /// - send: sends a request, and returns the reply
+    /// - now: returns the time in milliseconds
+    /// - max_cached: how many bytes of files to keep in memory. Files that were changed don't count
+    class MOUNTED(name: string, send: (string, LIST[ubyte]) -> Future[Reply], now: () -> word, max_cached: long) is
+        /// How long after the last write to send a file that no program has closed, in milliseconds.
+        DELAY: word static => 1_000w
+
+        // What is in each directory that was listed, by the directory's path.
+        _directories: MAP[string, MAP[string, Item]]
+
+        // The files that are in memory. Those that only exist here aren't in a directory.
+        _files: MAP[string, CONTENTS]
+
+        // What was sent to the server without a reply, by path. The server might have written it.
+        _sent: MAP[string, LIST[ubyte]]
+
+        // Why a file couldn't be sent when no program was waiting for that. The next write to the file, or the end of writing, returns this.
+        _failed: MAP[string, Failure]
+
+        // Only one operation runs at a time. These are the ones that are waiting.
+        _waiting: QUEUE[Future[int]]
+        _is_busy: bool
+
+        /// Whether the server didn't respond to the last request. Every request then fails at once, until `retry` gets a response.
+        is_down: bool
+
+        init(..) is
+            _directories = MAP[string, MAP[string, Item]]()
+            _files = MAP[string, CONTENTS]()
+            _sent = MAP[string, LIST[ubyte]]()
+            _failed = MAP[string, Failure]()
+            _waiting = QUEUE[Future[int]]()
+        si
+
+        // Runs an operation when no other is running.
+        _do[T](work: () -> Future[Result[T, Failure]]) -> Future[Result[T, Failure]] is
+            if _is_busy then
+                let turn = Future[int]()
+
+                _waiting.enqueue(turn)
+                await turn
+            fi
+
+            _is_busy = true
+
+            try
+                return await work()
+            finally
+                if _waiting.count > 0 then _waiting.dequeue().set_result(0) else _is_busy = false fi
+            yrt
+        si
+
+        // Returns a failure, with the sentence for it.
+        _failure(path: string, outcome: Outcome, why: string) -> Failure => Failure(outcome, "{_joined(name, path)} {why}")
+
+        _failure(path: string, outcome: Outcome) -> Failure => _failure(path, outcome, _why(outcome, ""))
+
+        // Sends a request, and returns the body of the reply.
+        //
+        // - path: the path to name if it fails
+        // - body: returns the body. Its argument is whether the request is sent again, after the server might already have done it
+        _ask(operation: string, path: string, body: (bool) -> LIST[ubyte]) -> Future[Result[FileServer.READER, Failure]] is
+            if is_down then
+                return Result.ERROR(_no_response())
+            fi
+
+            let reply mut = await send(operation, body(false))
+
+            if reply.problem == Problem.RESTARTED then
+                reply = await send(operation, body(true))
+            fi
+
+            if reply.problem == Problem.FAILED \/ reply.problem == Problem.NO_SERVICE then
+                return Result.ERROR(_failure(path, Outcome.FAILED, "can't be used, because the file server can't read the request. It could be another version"))
+            elif reply.problem == Problem.TOO_LONG then
+                return Result.ERROR(_failure(path, Outcome.FAILED, "is too long"))
+            elif reply.problem != Problem.NONE then
+                is_down = true
+                return Result.ERROR(_no_response())
+            fi
+
+            let outcome = FileServer.outcome_of(reply.status)
+
+            if outcome == Outcome.OK then
+                return Result.OK(FileServer.READER(reply.body))
+            fi
+
+            return Result.ERROR(_failure(path, outcome, _why(outcome, Requests.bytes_to_text(reply.body))))
+        si
+
+        _no_response() -> Failure => Failure(Outcome.FAILED, "the file server for {name} doesn't respond")
+
+        _why(outcome: Outcome, text: string) -> string =>
+            case outcome
+            when Outcome.NOT_FOUND then "isn't there"
+            when Outcome.EXISTS then "is already there"
+            when Outcome.NOT_A_DIRECTORY then "isn't a directory, or isn't in one"
+            when Outcome.IS_A_DIRECTORY then "is a directory"
+            when Outcome.NOT_EMPTY then "isn't empty"
+            when Outcome.BAD_NAME then "can't be used. The file server doesn't have names that start with a dot, or that are too long"
+            when Outcome.CHANGED then "has changed on the file server. Call remount() to see the new version"
+            when Outcome.IS_LINK then "can only be read, because it is a symbolic link, or in one"
+            else "can't be used: {text}"
+            esac
+
+        /// Asks the server for something, after it didn't respond. Call this about once a second while `is_down` is true.
+        retry() -> Future is
+            let to = FileServer.WRITER()
+
+            to.put("")
+
+            let reply = await send(FileServer.LIST_FILES, to.bytes)
+
+            is_down = reply.problem != Problem.NONE /\ reply.problem != Problem.RESTARTED
+        si
+
+        // Returns the path of the directory that a path is in, and the last name.
+        _split(path: string) -> (above: string, name: string) static is
+            let end = path.last_index_of('/')
+
+            return (above = if end < 0 then "" else path.substring(0, end) fi, name = path.substring(end + 1))
+        si
+
+        _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi
+
+        // Whether a file is only kept here: the copy that the editor makes beside a file while it saves it, such as `.name.edit-1`. The server
+        // replaces the file in one step, so nothing needs the copy.
+        _is_local(path: string) -> bool static is
+            let name = _split(path).name
+            let at = name.last_index_of(".edit-")
+
+            return at > 0 /\ name[0] == '.' /\ name.length > at + 6 /\ name.substring(at + 6) |> all(c => c >= '0' /\ c <= '9')
+        si
+
+        // Returns what is in a directory, by name.
+        _listed(path: string) -> Future[Result[MAP[string, Item], Failure]] is
+            if _directories.contains_key(path) then
+                return Result.OK(_directories[path])
+            fi
+
+            let from = await _ask(FileServer.LIST_FILES, path, _ => _start(path).bytes)!
+            let result = MAP[string, Item]()
+
+            while from.left > 0 do
+                let item = from.item()
+
+                result[item.name] = item
+            od
+
+            _directories[path] = result
+
+            return Result.OK(result)
+        si
+
+        // Starts a request about a path.
+        _start(path: string) -> FileServer.WRITER static is
+            let result = FileServer.WRITER()
+
+            result.put(path)
+
+            return result
+        si
+
+        // Returns what the server has at a path, or null if there isn't anything.
+        _find(path: string) -> Future[Result[Item?, Failure]] is
+            if path.length == 0 then
+                return Result.OK(Item(name, true, Version.MISSING))
+            fi
+
+            let (above, own) = _split(path)
+
+            if _is_local(path) then
+                return Result.OK(if _files.contains_key(path) then Item(own, false, Version.MISSING) else null fi)
+            fi
+
+            // The server doesn't have these, and there isn't one of them for each directory that a program looks in.
+            if own[0] == '.' then
+                return Result.OK(null)
+            fi
+
+            let directory = await _find(above)!
+
+            if !directory? \/ !directory.is_directory then
+                return Result.OK(null)
+            fi
+
+            let items = await _listed(above)!
+
+            return Result.OK(if items.contains_key(own) then items[own] else null fi)
+        si
+
+        // Changes what this knows about a path. `item` is null if nothing is there any more.
+        _set_item(path: string, item: Item?) is
+            let (above, own) = _split(path)
+
+            if _directories.contains_key(above) then
+                if item? then
+                    _directories[above][own] = Item(own, item.is_directory, item.version)
+                else
+                    let _ = _directories[above].remove(own)
+                fi
+            fi
+        si
+
+        // How long a file is, with what programs have written to it.
+        _length(path: string, item: Item) -> long => if _files.contains_key(path) then long(_files[path].bytes.count) else item.version.length fi
+
+        /// Returns what is at a path, or null. Its length includes what was written but not sent yet.
+        find(path: string) -> Future[Result[(name: string, is_directory: bool, length: long)?, Failure]] =>
+            _do[(name: string, is_directory: bool, length: long)?](() -> Future[Result[(name: string, is_directory: bool, length: long)?, Failure]] is
+                let item = await _find(path)!
+
+                return Result.OK(if item? then _shown(path, item) else null fi)
+            si)
+
+        _shown(path: string, item: Item) -> (name: string, is_directory: bool, length: long) =>
+            (name = item.name, is_directory = item.is_directory, length = if item.is_directory then 0L else _length(path, item) fi)
+
+        /// Returns what is in a directory, in the order of the names.
+        list(path: string) -> Future[Result[LIST[(name: string, is_directory: bool, length: long)], Failure]] =>
+            _do[LIST[(name: string, is_directory: bool, length: long)]](() -> Future[Result[LIST[(name: string, is_directory: bool, length: long)], Failure]] is
+                let directory = await _find(path)!
+
+                if !directory? then
+                    return Result.ERROR(_failure(path, Outcome.NOT_FOUND))
+                elif !directory.is_directory then
+                    return Result.ERROR(_failure(path, Outcome.NOT_A_DIRECTORY))
+                fi
+
+                let items = await _listed(path)!
+                let names = items.keys |> LIST()
+                let result = LIST[(name: string, is_directory: bool, length: long)]()
+
+                for file in _files.keys |> filter(f => _is_local(f) /\ _split(f).above =~ path) do
+                    names.add(_split(file).name)
+                od
+
+                names.sort()
+
+                for own in names do
+                    result.add(_shown(_joined(path, own), if items.contains_key(own) then items[own] else Item(own, false, Version.MISSING) fi))
+                od
+
+                return Result.OK(result)
+            si)
+
+        // Returns the contents of a file, and reads it from the server if it isn't in memory.
+        _contents(path: string) -> Future[Result[CONTENTS, Failure]] is
+            if !_files.contains_key(path) then
+                let item = await _find(path)!
+
+                if !item? then
+                    return Result.ERROR(_failure(path, Outcome.NOT_FOUND))
+                elif item.is_directory then
+                    return Result.ERROR(_failure(path, Outcome.IS_A_DIRECTORY))
+                fi
+
+                let from = await _ask(FileServer.GET, path, _ => _start(path).bytes)!
+
+                // It could be a newer version than the one in the list. What a program writes is then based on this one.
+                _set_item(path, Item(item.name, false, from.version()))
+                _files[path] = CONTENTS(from.rest())
+                _files[path].used_at = now()
+                _make_room(path)
+            fi
+
+            let result = _files[path]
+
+            result.used_at = now()
+
+            return Result.OK(result)
+        si
+
+        // Drops the files that were used longest ago, until the others fit. Keeps `path`.
+        _make_room(path: string) is
+            let can_go = _files |> filter(f => !f.value.is_changed /\ !_is_local(f.key)) |> LIST()
+            let length mut = can_go |> map(f => long(f.value.bytes.count)) |> sum()
+
+            for file in can_go |> sort((a, b) => a.value.used_at <> b.value.used_at) do
+                if length <= max_cached then break fi
+
+                if file.key !~ path then
+                    length = length - long(file.value.bytes.count)
+                    let _ = _files.remove(file.key)
+                fi
+            od
+        si
+
+        /// Reads up to `count` bytes of a file, from `start`.
+        read(path: string, start: long, count: int) -> Future[Result[LIST[ubyte], Failure]] =>
+            _do[LIST[ubyte]](() -> Future[Result[LIST[ubyte], Failure]] is
+                let bytes = (await _contents(path)!).bytes
+
+                if start < 0L \/ start >= long(bytes.count) then
+                    return Result.OK(LIST[ubyte]())
+                fi
+
+                let from = int(start)
+
+                return Result.OK(Requests.slice(bytes, from, min(count, bytes.count - from)))
+            si)
+
+        _take_failure(path: string) -> Failure? is
+            if !_failed.contains_key(path) then
+                return null
+            fi
+
+            let result = _failed[path]
+            let _ = _failed.remove(path)
+
+            return result
+        si
+
+        // Returns the contents of a file that a program is about to change. If the file doesn't exist, this makes it.
+        //
+        // - keeps: whether the program needs what is in the file
+        _to_change(path: string, keeps: bool) -> Future[Result[CONTENTS, Failure]] is
+            if let failed = _take_failure(path) then
+                return Result.ERROR(failed)
+            fi
+
+            let item = await _find(path)!
+
+            if item? /\ item.is_directory then
+                return Result.ERROR(_failure(path, Outcome.IS_A_DIRECTORY))
+            elif !item? then
+                let (above, own) = _split(path)
+                let directory = await _find(above)!
+
+                if !directory? \/ !directory.is_directory then
+                    return Result.ERROR(_failure(above, Outcome.NOT_FOUND))
+                elif own[0] == '.' /\ !_is_local(path) then
+                    return Result.ERROR(_failure(path, Outcome.BAD_NAME))
+                fi
+
+                if !_is_local(path) then _set_item(path, Item(own, false, Version.MISSING)) fi
+                _files[path] = CONTENTS(LIST[ubyte]())
+            elif !_files.contains_key(path) /\ !keeps then
+                _files[path] = CONTENTS(LIST[ubyte]())
+            else
+                let contents = await _contents(path)!
+
+                if !contents.is_changed then contents.before = LIST[ubyte](contents.bytes) fi
+            fi
+
+            let result = _files[path]
+
+            result.is_changed = !_is_local(path)
+            result.written_at = now()
+            result.used_at = now()
+
+            return Result.OK(result)
+        si
+
+        _too_long[T](path: string) -> Result[T, Failure] => Result.ERROR(_failure(path, Outcome.FAILED, "is too long. A file that you write there can have {FileServer.MAX_WRITTEN / 1000} KB"))
+
+        /// Writes to a file here, from `start`. Makes the file if it doesn't exist. Returns how many bytes it wrote.
+        write(path: string, start: long, bytes: LIST[ubyte]) -> Future[Result[int, Failure]] =>
+            _do[int](() -> Future[Result[int, Failure]] is
+                if start < 0L \/ start + long(bytes.count) > long(FileServer.MAX_WRITTEN) then
+                    return _too_long(path)
+                fi
+
+                let to = (await _to_change(path, true)!).bytes
+                let from = int(start)
+
+                while to.count < from + bytes.count do to.add(0ub) od
+
+                for i in 0..bytes.count do
+                    to[from + i] = bytes[i]
+                od
+
+                return Result.OK(bytes.count)
+            si)
+
+        /// Makes a file shorter here, or longer with zeros.
+        set_length(path: string, length: long) -> Future[Result[int, Failure]] =>
+            _do[int](() -> Future[Result[int, Failure]] is
+                if length < 0L \/ length > long(FileServer.MAX_WRITTEN) then
+                    return _too_long(path)
+                elif !(await _find(path)!)? then
+                    return Result.ERROR(_failure(path, Outcome.NOT_FOUND))
+                fi
+
+                let bytes = (await _to_change(path, length > 0L)!).bytes
+                let count = int(length)
+
+                if bytes.count > count then bytes.remove_range(count, bytes.count - count) fi
+                while bytes.count < count do bytes.add(0ub) od
+
+                return Result.OK(0)
+            si)
+
+        /// Sends a file to the server, if a program has written to it. If that fails, the file is again what it was before, so that a later write
+        /// doesn't replace a file that has changed on the server.
+        finish(path: string) -> Future[Result[int, Failure]] => _do[int](() => _finish(path))
+
+        _finish(path: string) -> Future[Result[int, Failure]] is
+            if let failed = _take_failure(path) then
+                return Result.ERROR(failed)
+            elif !_files.contains_key(path) then
+                return Result.OK(0)
+            fi
+
+            let contents = _files[path]
+
+            let result = await _put(path, contents)
+
+            if let failed: Result.ERROR[int, Failure] = result then _undo(path, contents) fi
+
+            return result
+        si
+
+        // Sends a file to the server if it was changed. If that works, it isn't changed any more.
+        _put(path: string, contents: CONTENTS) -> Future[Result[int, Failure]] is
+            if !contents.is_changed then
+                return Result.OK(0)
+            fi
+
+            let item = (await _find(path)!)!
+            let bytes = LIST[ubyte](contents.bytes)
+            let version = await _put_over(path, item.version, bytes)!
+
+            _set_item(path, Item(item.name, false, version))
+            let _ = _sent.remove(path)
+            contents.before = null
+            contents.is_changed = false
+            _make_room(path)
+
+            return Result.OK(0)
+        si
+
+        _put_over(path: string, base: Version, bytes: LIST[ubyte]) -> Future[Result[Version, Failure]] is
+            let send_over = (over: Version) =>
+                _ask(FileServer.PUT, path, (_: bool) -> LIST[ubyte] is
+                    let to = _start(path)
+
+                    to.put(over)
+                    to.bytes.add_range(bytes)
+
+                    return to.bytes
+                si)
+
+            let result = await send_over(base)
+
+            if let failed: Result.ERROR[FileServer.READER, Failure] = result then
+                if is_down then
+                    _sent[path] = bytes
+                elif failed.error.outcome == Outcome.CHANGED /\ _sent.contains_key(path) then
+                    // The server could have written what was sent before, although there wasn't a reply. That isn't somebody else's change.
+                    let from = await _ask(FileServer.GET, path, _ => _start(path).bytes)!
+                    let now_there = from.version()
+
+                    if from.rest() =~ _sent[path] then
+                        return Result.OK((await send_over(now_there)!).version())
+                    fi
+                fi
+
+                return Result.ERROR(failed.error)
+            fi
+
+            return Result.OK(result!.version())
+        si
+
+        // Gives a file back what it had before a program wrote to it. If that isn't in memory, the next read asks the server.
+        _undo(path: string, contents: CONTENTS) is
+            let (above, own) = _split(path)
+
+            contents.is_changed = false
+
+            if let before = contents.before then
+                contents.bytes = before
+                contents.before = null
+            else
+                let _ = _files.remove(path)
+
+                if _directories.contains_key(above) /\ _directories[above].contains_key(own) /\ _directories[above][own].version.is_missing then
+                    _set_item(path, null)
+                fi
+            fi
+        si
+
+        // Whether a path is `above`, or in it.
+        _is_in(path: string, above: string) -> bool static => above.length == 0 \/ path =~ above \/ path.starts_with("{above}/")
+
+        // Sends the files that were changed at a path and in it.
+        _put_all(path: string) -> Future[Result[int, Failure]] is
+            for file in _files |> filter(f => f.value.is_changed /\ _is_in(f.key, path)) |> LIST() do
+                let _ = await _finish(file.key)!
+            od
+
+            return Result.OK(0)
+        si
+
+        // Forgets what is at a path and in it.
+        _forget(path: string) is
+            for file in _files.keys |> filter(f => _is_in(f, path)) |> LIST() do
+                let _ = _files.remove(file)
+            od
+
+            for directory in _directories.keys |> filter(d => _is_in(d, path)) |> LIST() do
+                let _ = _directories.remove(directory)
+            od
+
+            for file in _failed.keys |> filter(f => _is_in(f, path)) |> LIST() do
+                let _ = _failed.remove(file)
+            od
+        si
+
+        /// Whether there are files that programs have written to and that weren't sent yet.
+        has_changes: bool => _files |> any(f => f.value.is_changed)
+
+        /// Sends all the files that programs have written to.
+        save() -> Future[Result[int, Failure]] => _do[int](() => _put_all(""))
+
+        /// Sends the files that no program has written to for a while. Call this about once a second. Returns why some of them can't be sent.
+        send_late() -> Future[LIST[Failure]] is
+            let result = LIST[Failure]()
+
+            let before = now() - DELAY
+
+            for path in _files |> filter(f => f.value.is_changed /\ f.value.written_at <= before) |> map(f => f.key) |> LIST() do
+                let sent = await _do[int](() -> Future[Result[int, Failure]] is
+                    // It could have been sent, or written to again, while this waited.
+                    if !_files.contains_key(path) \/ now() - _files[path].written_at < DELAY then
+                        return Result.OK(0)
+                    fi
+
+                    let sent = await _finish(path)
+
+                    if let failed: Result.ERROR[int, Failure] = sent then _failed[path] = failed.error fi
+
+                    return sent
+                si)
+
+                if let failed: Result.ERROR[int, Failure] = sent then result.add(failed.error) fi
+            od
+
+            return result
+        si
+
+        /// Forgets everything that was read, so that programs see what is on the server now. Sends what was changed first. If that fails, the
+        /// changes are lost, and the result says why.
+        remount() -> Future[Result[int, Failure]] =>
+            _do[int](() -> Future[Result[int, Failure]] is
+                if is_down then await retry() fi
+
+                let sent = await _put_all("")
+                let copies = _files |> filter(f => _is_local(f.key)) |> LIST()
+
+                _forget("")
+                _sent.clear()
+                for file in copies do _files[file.key] = file.value od
+
+                if let failed: Result.ERROR[int, Failure] = sent then
+                    return failed
+                fi
+
+                let _ = await _listed("")!
+
+                return Result.OK(0)
+            si)
+
+        make_directory(path: string) -> Future[Result[int, Failure]] =>
+            _do[int](() -> Future[Result[int, Failure]] is
+                if (await _find(path)!)? then
+                    return Result.ERROR(_failure(path, Outcome.EXISTS))
+                fi
+
+                let from = await _ask(FileServer.MAKE_DIRECTORY, path, (is_again: bool) -> LIST[ubyte] is
+                    let to = _start(path)
+
+                    to.put(is_again)
+
+                    return to.bytes
+                si)!
+
+                _set_item(path, Item(_split(path).name, true, from.version()))
+
+                return Result.OK(0)
+            si)
+
+        /// Removes a file, or an empty directory.
+        remove(path: string) -> Future[Result[int, Failure]] =>
+            _do[int](() -> Future[Result[int, Failure]] is
+                let item = await _find(path)!
+
+                if !item? then
+                    return Result.ERROR(_failure(path, Outcome.NOT_FOUND))
+                elif path.length == 0 then
+                    return Result.ERROR(_failure(path, Outcome.FAILED, "can't be removed"))
+                fi
+
+                // A file that doesn't have a version isn't on the server yet.
+                if item.is_directory \/ !item.version.is_missing then
+                    let _ = await _ask(FileServer.REMOVE, path, (is_again: bool) -> LIST[ubyte] is
+                        let to = _start(path)
+
+                        to.put(item.version)
+                        to.put(is_again)
+
+                        return to.bytes
+                    si)!
+                fi
+
+                _forget(path)
+                _set_item(path, null)
+
+                return Result.OK(0)
+            si)
+
+        /// Moves or renames a file or a directory. A file can replace another file.
+        move(path: string, new_path: string) -> Future[Result[int, Failure]] =>
+            _do[int](() -> Future[Result[int, Failure]] is
+                let item = await _find(path)!
+
+                if !item? then
+                    return Result.ERROR(_failure(path, Outcome.NOT_FOUND))
+                elif path =~ new_path then
+                    return Result.OK(0)
+                elif path.length == 0 \/ _is_in(new_path, path) then
+                    return Result.ERROR(_failure(path, Outcome.FAILED, "can't be moved into itself"))
+                fi
+
+                let other = await _find(new_path)!
+
+                if other? /\ (other.is_directory \/ item.is_directory) then
+                    return Result.ERROR(_failure(new_path, Outcome.EXISTS))
+                fi
+
+                // Only one of the two is on the server, so what the file has is sent to the new path, or kept here.
+                if _is_local(path) \/ (_is_local(new_path) /\ !item.is_directory) then
+                    let bytes = LIST[ubyte]((await _contents(path)!).bytes)
+
+                    (await _to_change(new_path, false)!).bytes = bytes
+                    let _ = await _finish(new_path)!
+
+                    return await _remove_moved(path, item)
+                fi
+
+                let _ = await _put_all(path)!
+                let base = (await _find(path)!)?.version ?? item.version
+
+                let from = await _ask(FileServer.MOVE, path, (is_again: bool) -> LIST[ubyte] is
+                    let to = _start(path)
+
+                    to.put(base)
+                    to.put(new_path)
+                    to.put(other?.version ?? Version.MISSING)
+                    to.put(is_again)
+
+                    return to.bytes
+                si)!
+
+                _forget(new_path)
+
+                if !item.is_directory /\ _files.contains_key(path) then _files[new_path] = _files[path] fi
+
+                _forget(path)
+                _set_item(path, null)
+                _set_item(new_path, Item(item.name, item.is_directory, from.version()))
+
+                return Result.OK(0)
+            si)
+
+        // Removes a file whose contents are at another path now.
+        _remove_moved(path: string, item: Item) -> Future[Result[int, Failure]] is
+            if !item.version.is_missing then
+                let _ = await _ask(FileServer.REMOVE, path, (is_again: bool) -> LIST[ubyte] is
+                    let to = _start(path)
+
+                    to.put(item.version)
+                    to.put(is_again)
+
+                    return to.bytes
+                si)!
+            fi
+
+            _forget(path)
+            _set_item(path, null)
+
+            return Result.OK(0)
+        si
+    si
+si

@@ -1,0 +1,96 @@
+// The file server's settings, and its key.
+namespace FileServer is
+    use default
+
+    /// What the settings file says.
+    class SETTINGS is
+        DEFAULT_ENDPOINT: string static => "127.0.0.1:4681"
+
+        /// Where to listen.
+        endpoint: ENDPOINT public
+
+        /// The addresses to answer.
+        allowed: LIST[uint]
+
+        /// The directory to serve.
+        directory: string public
+
+        /// The file with the key, and the key.
+        key_file: string public
+        key: LIST[ubyte]? public
+
+        init() is
+            endpoint = parse_endpoint(DEFAULT_ENDPOINT)
+            allowed = LIST[uint]()
+            directory = ""
+            key_file = ""
+        si
+
+        /// Reads the settings. Each line has the name of a setting, and then its value. Lines that start with # are comments.
+        /// Throws an exception that says what is wrong.
+        parse(lines: Iterable[string]) -> SETTINGS static is
+            let result = SETTINGS()
+
+            for (at, line) in lines |> index() do
+                let text = line.trim()
+                let end = text.index_of(' ')
+
+                if text.length > 0 /\ !text.starts_with("#") then
+                    try
+                        result._add(if end < 0 then text else text.substring(0, end) fi, if end < 0 then "" else text.substring(end).trim() fi)
+                    catch e: Ghul.Exception
+                        throw Ghul.Exception("line {at + 1} of the settings: {e.message}")
+                    yrt
+                fi
+            od
+
+            if result.directory.length == 0 \/ result.key_file.length == 0 then
+                throw Ghul.Exception("the settings need a directory and a key")
+            fi
+
+            if result.allowed.count == 0 then
+                result.allowed.add(parse_address("127.0.0.1"))
+            fi
+
+            result
+        si
+
+        _add(name: string, value: string) is
+            case name
+            when "directory" then directory = value
+            when "listen" then endpoint = parse_endpoint(value)
+            when "allow" then allowed.add(parse_address(value))
+            when "key" then key_file = value
+            else throw Ghul.Exception("{name} isn't a setting")
+            esac
+        si
+    si
+
+    /// Reads a key from its file, which only its owner can read. It has 64 hexadecimal digits.
+    read_key(path: string) -> LIST[ubyte] is
+        check_private(path)
+
+        if let key = Requests.AUTHENTICATOR.parse_key(IO.File.read_all_text(path)) then
+            return key
+        fi
+
+        throw Ghul.Exception("{path} doesn't have a key. Make one with --make-key")
+    si
+
+    /// Makes a random key, and writes it to a new file that only its owner can read.
+    make_key(path: string) is
+        let file = LINUX.make_private_file(path)
+
+        if let failed: Ghul.Result.ERROR[int, int] = file then
+            throw Ghul.Exception("{path} can't be made: {LINUX.text_of(failed.error)}")
+        fi
+
+        let key = Crypto.RandomNumberGenerator.get_bytes(Requests.AUTHENTICATOR.KEY_LENGTH) |> map(b => "{b:x2}") |> string()
+        let written = LINUX.write_all(file!, Requests.text_to_bytes("{key}\n"))
+        let _ = LINUX.close(file!)
+
+        if let failed: Ghul.Result.ERROR[int, int] = written then
+            throw Ghul.Exception("{path} can't be written: {LINUX.text_of(failed.error)}")
+        fi
+    si
+si

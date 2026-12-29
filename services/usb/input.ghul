@@ -125,22 +125,52 @@ namespace Usb is
         si
     si
 
-    /// Returns the four bytes that an older mouse with a wheel sends, for what a USB mouse sent: a byte of buttons, how far it
-    /// moved to the right and down, and how far its wheel turned away from the user. Not every mouse sends the last one. Returns
-    /// null if there is too little.
-    mouse_bytes(bytes: LIST[ubyte]) -> LIST[ubyte]? is
+    // The furthest that an older mouse's four bytes can say it moved, and how often to send them for one movement.
+    MAX_DISTANCE: int => 255
+    MAX_PARTS: int => 4
+
+    /// Returns what an older mouse with a wheel sends for a movement: four bytes, or more times four if it is a long one.
+    mouse_bytes(movement: MOVEMENT) -> LIST[ubyte] is
+        let result = LIST[ubyte]()
+        let part = (distance: int) => max(-MAX_DISTANCE, min(distance, MAX_DISTANCE))
+        let right mut = movement.right
+        let up mut = -movement.down
+        let turned mut = max(-8, min(-movement.turned, 7))
+        let parts mut = 0
+
+        do
+            let x = part(right)
+            let y = part(up)
+
+            result.add(ubyte(movement.buttons & 7 | 8 | (if x < 0 then 0x10 else 0 fi) | (if y < 0 then 0x20 else 0 fi)))
+            result.add(ubyte(x & 0xFF))
+            result.add(ubyte(y & 0xFF))
+            result.add(ubyte(turned & 0xFF))
+            right = right - x
+            up = up - y
+            turned = 0
+            parts = parts + 1
+
+            if (right == 0 /\ up == 0) \/ parts == MAX_PARTS then
+                break
+            fi
+        od
+
+        result
+    si
+
+    /// Returns what a mouse did, from what it sent in the boot protocol: a byte of buttons, how far it moved to the right and
+    /// down, and how far its wheel turned away from the user. Not every mouse sends the last one. Returns null if there is too
+    /// little.
+    boot_movement(bytes: LIST[ubyte]) -> MOVEMENT? is
         if bytes.count < 3 then
             return null
         fi
 
         // USB's distances are one byte with a sign.
         let signed = (b: ubyte) => if b >= 128ub then int(b) - 256 else int(b) fi
-        let right = signed(bytes[1])
-        let up = -signed(bytes[2])
-        let first = int(bytes[0]) & 7 | 8 | (if right < 0 then 0x10 else 0 fi) | (if up < 0 then 0x20 else 0 fi)
-        let turned = if bytes.count > 3 then max(-8, min(-signed(bytes[3]), 7)) else 0 fi
 
-        [ubyte(first), ubyte(right & 0xFF), ubyte(up & 0xFF), ubyte(turned & 0xFF)] |> LIST()
+        MOVEMENT(int(bytes[0]) & 7, signed(bytes[1]), signed(bytes[2]), if bytes.count > 3 then signed(bytes[3]) else 0 fi)
     si
 
     /// Returns the state of QEMU's tablet from what it sent: a byte of buttons, two bytes for each coordinate, and how far its wheel

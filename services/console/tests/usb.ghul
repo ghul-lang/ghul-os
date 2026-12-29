@@ -47,8 +47,8 @@ namespace UsbTests is
 
             mouse.byte(Displays.MOUSE.HAS_WHEEL)
 
-            if let sent = Usb.mouse_bytes(LIST[ubyte](bytes)) then
-                for value in sent do mouse.byte(value) od
+            if let sent = Usb.boot_movement(LIST[ubyte](bytes)) then
+                for value in Usb.mouse_bytes(sent) do mouse.byte(value) od
             fi
 
             check("USB mouse: {what}", did |> join(" "), wanted)
@@ -63,6 +63,11 @@ namespace UsbTests is
         moves("a wheel that turns too far", [0ub, 0ub, 0ub, 100ub], "turn -8")
         moves("too few bytes", [1ub, 1ub], "")
 
+        check("USB mouse: a movement that needs more than one part", hex(Usb.mouse_bytes(Usb.MOVEMENT(1, 300, -20, 1))), "09 FF 14 FF 09 2D 00 00")
+        check("USB mouse: a movement that is too long", "{Usb.mouse_bytes(Usb.MOVEMENT(0, 32767, 0, 0)).count}", "16")
+
+        layouts(check)
+
         let state = (bytes: ubyte[]) =>
             if let t = Usb.tablet_state(LIST[ubyte](bytes)) then "{t.x} {t.y} {t.buttons} {t.steps}" else "none" fi
 
@@ -76,5 +81,83 @@ namespace UsbTests is
 
         for held in [1, 1, 5, 4, 0, 2, 0] do buttons.hold(held) od
         check("tablet: the buttons that change", did |> join(" "), "1+ 2+ 1- 2- 3+ 3-")
+    si
+
+    // The report descriptor of Microsoft's receiver 045E:0800, for a keyboard with a trackpad.
+    RECEIVER: string =>
+        [
+            "05 01 09 02 a1 01 05 01 09 02 a1 02 85 1a 09 01 a1 00 05 09 19 01 29 05 95 05 75 01 15 00 25 01 ",
+            "81 02 75 03 95 01 81 01 05 01 09 30 09 31 95 02 75 10 16 01 80 26 ff 7f 81 06 a1 02 85 12 09 48 ",
+            "95 01 75 02 15 00 25 01 35 01 45 10 b1 02 85 1a 09 38 35 00 45 00 95 01 75 10 16 01 80 26 ff 7f ",
+            "81 06 c0 a1 02 85 12 09 48 75 02 15 00 25 01 35 01 45 10 b1 02 35 00 45 00 75 04 b1 01 85 1a 05 ",
+            "0c 95 01 75 10 16 01 80 26 ff 7f 0a 38 02 81 06 c0 c0 c0 c0 05 0c 09 01 a1 01 05 01 09 02 a1 02 ",
+            "85 1f 05 0c 0a 38 02 95 01 75 10 16 01 80 26 ff 7f 81 06 85 17 06 00 ff 0a 06 ff 0a 0f ff 15 00 ",
+            "25 01 35 01 45 10 95 02 75 02 b1 02 0a 04 ff 35 00 45 00 95 01 75 01 b1 02 75 03 b1 01 c0 c0"
+        ] |> string()
+
+    // An ordinary mouse with three buttons and a wheel. It doesn't use report IDs.
+    ORDINARY: string =>
+        [
+            "05 01 09 02 a1 01 09 01 a1 00 05 09 19 01 29 03 15 00 25 01 95 03 75 01 81 02 95 01 75 05 81 01 ",
+            "05 01 09 30 09 31 09 38 15 81 25 7f 75 08 95 03 81 06 c0 c0"
+        ] |> string()
+
+    parse(text: string) -> LIST[ubyte] =>
+        text.split([' ']) |> filter(part => part.length > 0) |> map(part => ubyte(digit(part[0]) * 16 + digit(part[1]))) |> LIST()
+
+    digit(c: char) -> int => if c >= 'a' then int(c) - int('a') + 10 else int(c) - int('0') fi
+
+    layouts(check: (string, string, string) -> void) is
+        layout(descriptor: LIST[ubyte]) -> string is
+            let found = Usb.find_mouse_layout(descriptor)
+
+            if !found? then
+                return "none"
+            fi
+
+            let wheel = if found.wheel? then "a wheel" else "no wheel" fi
+            let multiplier = if let feature = found.multiplier then "multiplier {feature.id:X2} {feature.length}" else "no multiplier" fi
+
+            "{found.id:X2} {found.length}, {wheel}, {multiplier}"
+        si
+
+        did(descriptor: string, report: string) -> string is
+            if let found = Usb.find_mouse_layout(parse(descriptor)), m = found.read(parse(report)) then
+                return "{m.buttons} {m.right},{m.down} {m.turned}"
+            fi
+
+            "none"
+        si
+
+        check("mouse layout: a receiver", layout(parse(RECEIVER)), "1A 10, a wheel, multiplier 12 2")
+        check("mouse layout: an ordinary mouse", layout(parse(ORDINARY)), "00 4, a wheel, no multiplier")
+
+        // These reports are from the receiver.
+        check("mouse report: a wheel away from the user", did(RECEIVER, "1a 00 00 00 00 00 01 00 00 00"), "0 0,0 1")
+        check("mouse report: a wheel towards the user", did(RECEIVER, "1a 00 00 00 00 00 fe ff 00 00"), "0 0,0 -2")
+        check("mouse report: right", did(RECEIVER, "1a 00 17 00 00 00 00 00 00 00"), "0 23,0 0")
+        check("mouse report: left and down", did(RECEIVER, "1a 00 f7 ff 01 00 00 00 00 00"), "0 -9,1 0")
+        check("mouse report: a button", did(RECEIVER, "1a 01 00 00 00 00 00 00 00 00"), "1 0,0 0")
+
+        check("mouse report: other buttons", did(RECEIVER, "1a 1e 00 00 00 00 00 00 00 00"), "6 0,0 0")
+        check("mouse report: only sideways", did(RECEIVER, "1a 00 00 00 00 00 00 00 05 00"), "0 0,0 0")
+        check("mouse report: another ID", did(RECEIVER, "1f 01 05 00 05 00 05 00 05 00"), "none")
+        check("mouse report: too short", did(RECEIVER, "1a 00 17 00 00 00 00 00 00"), "none")
+        check("mouse report: an ordinary mouse", did(ORDINARY, "05 fb 03 ff"), "5 -5,3 -1")
+
+        // Every shorter piece of a descriptor either ends inside an item or leaves a collection open.
+        let whole = parse(RECEIVER)
+        let end = 148
+        let accepted = 1..whole.count |> filter(n => Usb.find_mouse_layout(whole |> take(n) |> LIST())?) |> join(" ")
+
+        check("mouse layout: a descriptor that is cut off", accepted, "{end} {end + 2} {end + 4}")
+        check("mouse layout: nothing", layout(LIST[ubyte]()), "none")
+        check("mouse layout: a long item", layout(parse("fe 01 00 00")), "none")
+        check("mouse layout: a collection that isn't open", layout(parse("c0")), "none")
+        check("mouse layout: a pop without a push", layout(parse("b4")), "none")
+        check("mouse layout: a report that is too long", layout(parse(ORDINARY.replace("95 03 81 06", "96 ff ff 81 06"))), "none")
+        check("mouse layout: absolute positions", layout(parse(ORDINARY.replace("81 06", "81 02"))), "none")
+        check("mouse layout: a keyboard", layout(parse(ORDINARY.replace("05 01 09 02", "05 01 09 06"))), "none")
+        check("mouse layout: a multiplier beside another feature", layout(parse(RECEIVER.replace("75 04 b1 01", "75 04 b1 02"))), "1A 10, a wheel, no multiplier")
     si
 si

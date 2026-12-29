@@ -1,0 +1,248 @@
+// The mount service. It has the files of a file server on another computer, with the same operations as the file service.
+namespace Mounts is
+    use default
+    use Concurrency.Future
+    use Connections.CLIENT
+    use Connections.Error
+    use FileSystems.Entries
+    use FileSystems.Entry
+    use Ghul.Result
+
+    /// What a process can do with a handle.
+    ///
+    /// - path: the directory that its paths start from
+    class RIGHT(path: string, can_write: bool)
+
+    /// The operations.
+    ///
+    /// - port: the service's port, to make handles with
+    class MOUNT_SERVICE(port: Messages.PORT) is
+        // How many bytes of files to keep in memory.
+        MAX_CACHED: long static => 0x200_0000L
+
+        // How many bytes the names in one answer can take.
+        MAX_LISTED: int static => 0x4000
+
+        // The number of the handle that only the first process has.
+        _FOR_SETUP: word static => 1w
+
+        // The numbers of the handles from `share` are above this.
+        _FIRST_SHARED: word static => 0x1000_0000w
+
+        _mounted: MOUNTED?
+        _rights: MAP[word, RIGHT]
+        _all: RIGHT
+        _last: word
+
+        // Whether `_watch` is running.
+        _is_watching: bool
+
+        init(..) is
+            _rights = MAP[word, RIGHT]()
+            _all = RIGHT("", true)
+            _last = _FIRST_SHARED
+        si
+
+        use_server(client: CLIENT, server: Server) -> Future[Result[int, Error]] is
+            if client.opener != _FOR_SETUP \/ _mounted? then
+                return Result.ERROR(Error.FAILED("only the first process can choose the file server"))
+            fi
+
+            let network = await Sockets.connect(Program.service("network"))!
+            let socket = await network.open_udp(0)!
+            let codes = Requests.AUTHENTICATOR(server.key)
+
+            // What can't be sent is lost, and the client retransmits it.
+            let sender = SENDER(
+                (bytes: LIST[ubyte]) is Concurrency.detach(_send(socket, server, codes.seal(bytes))) si,
+                () => SystemCalls.milliseconds())
+
+            _mounted = MOUNTED(NAME, (operation, body) => _ask(sender, operation, body), () => SystemCalls.milliseconds(), MAX_CACHED)
+            Concurrency.detach(_receive(socket, server, codes, sender))
+
+            return Result.OK(0)
+        si
+
+        _send(socket: Sockets.UDP_SOCKET, server: Server, bytes: LIST[ubyte]) -> Future is
+            let _ = await socket.send(server.address, server.port, bytes)
+        si
+
+        // Passes on what the server sends.
+        _receive(socket: Sockets.UDP_SOCKET, server: Server, codes: Requests.AUTHENTICATOR, sender: SENDER) -> Future is
+            do
+                case await socket.receive(Sockets.MAX_TIMEOUT)
+                when failed: Result.ERROR[Sockets.IncomingDatagram?, Error] then
+                    write_line("mount: the network can't be used: {Connections.why(failed.error)}")
+                    return
+                when ok: Result.OK[Sockets.IncomingDatagram?, Error] then
+                    if let datagram = ok.value /\ datagram.from == server.address /\ datagram.port == server.port then
+                        if let bytes = codes.open(datagram.bytes) then sender.client.arrived(bytes) fi
+                    fi
+                esac
+            od
+        si
+
+        // Sends a request. The retransmission timer runs until the reply is there.
+        _ask(sender: SENDER, operation: string, body: LIST[ubyte]) -> Future[Reply] is
+            let reply = sender.ask(operation, body)
+
+            Concurrency.detach(_tick(sender))
+
+            return await reply
+        si
+
+        _tick(sender: SENDER) -> Future is
+            while sender.client.next_tick? do
+                await Concurrency.sleep(20)
+                sender.client.tick()
+            od
+        si
+
+        // Sends what programs wrote and didn't close, and finds out when a server that didn't respond is back.
+        _watch(mounted: MOUNTED) -> Future is
+            while mounted.is_down \/ mounted.has_changes do
+                await Concurrency.sleep(1000)
+
+                if mounted.is_down then
+                    await mounted.retry()
+                else
+                    for failure in await mounted.send_late() do write_line("mount: {failure.message}") od
+                fi
+            od
+
+            _is_watching = false
+        si
+
+        // Runs an operation.
+        //
+        // - path: a path from the process
+        // - work: the operation. Its argument is the path from the top directory
+        _do[T](client: CLIENT, path: string, will_change: bool, work: (MOUNTED, string) -> Future[Result[T, FileServer.Failure]]) -> Future[Result[T, Error]] is
+            let mounted = _mounted
+            let right = _right(client)
+
+            if !mounted? \/ !right? then
+                return Result.ERROR(Error.FAILED("the directory can't be used any more"))
+            elif will_change /\ !right.can_write then
+                return Result.ERROR(Error.FAILED("the files can only be read, because the process was only given files to read"))
+            fi
+
+            let result = await work(mounted, _whole(right, path))
+
+            if !_is_watching /\ (mounted.is_down \/ mounted.has_changes) then
+                _is_watching = true
+                Concurrency.detach(_watch(mounted))
+            fi
+
+            return case result
+            when ok: Result.OK[T, FileServer.Failure] then Result.OK[T, Error](ok.value)
+            when failed: Result.ERROR[T, FileServer.Failure] then Result.ERROR[T, Error](Error.FAILED(failed.error.message))
+            esac
+        si
+
+        // Returns what a process can use, or null if its handle isn't for anything any more.
+        _right(client: CLIENT) -> RIGHT? =>
+            if _rights.contains_key(client.opener) then _rights[client.opener] elif client.opener > _FIRST_SHARED then null else _all fi
+
+        // Returns the path from the top directory. A `..` can't lead out of the directory that the process can use.
+        _whole(right: RIGHT, path: string) -> string is
+            let inside = FileSystems.path_from("", path)
+
+            return if right.path.length == 0 then inside elif inside.length == 0 then right.path else "{right.path}/{inside}" fi
+        si
+
+        find(client: CLIENT, path: string) -> Future[Result[Entries, Error]] is
+            let found = await _do[(name: string, is_directory: bool, length: long)?](client, path, false, (mounted, whole) => mounted.find(whole))!
+
+            return Result.OK(Entries(if found? then [Entry(found.name, found.is_directory, found.length)] |> LIST() else LIST[Entry]() fi))
+        si
+
+        about(client: CLIENT, path: string) -> Future[Result[Entry, Error]] is
+            let found = await find(client, path)!
+
+            return if found.entries.count > 0 then Result.OK(found.entries[0]) else Result.ERROR(Error.FAILED("{path} isn't there")) fi
+        si
+
+        list(client: CLIENT, what: FileSystems.Listing) -> Future[Result[Entries, Error]] is
+            let all = await _do[LIST[(name: string, is_directory: bool, length: long)]](client, what.path, false, (mounted, whole) => mounted.list(whole))!
+            let result = LIST[Entry]()
+            let size mut = 0
+
+            for item in all |> filter(i => what.after.length == 0 \/ i.name > what.after) do
+                size = size + 3 * item.name.length + 16
+
+                if size > MAX_LISTED then
+                    break
+                fi
+
+                result.add(Entry(item.name, item.is_directory, item.length))
+            od
+
+            return Result.OK(Entries(result))
+        si
+
+        read(client: CLIENT, range: FileSystems.Range) -> Future[Result[FileSystems.Bytes, Error]] is
+            let count = min(range.count, FileSystems.MAX_BYTES)
+
+            return Result.OK(FileSystems.Bytes(await _do[LIST[ubyte]](client, range.path, false, (mounted, whole) => mounted.read(whole, range.start, count))!))
+        si
+
+        move(client: CLIENT, what: FileSystems.Move) -> Future[Result[int, Error]] is
+            let right = _right(client)
+            let new_path = if right? then _whole(right, what.new_path) else "" fi
+
+            return await _do[int](client, what.path, true, (mounted, path) => mounted.move(path, new_path))
+        si
+
+        share(client: CLIENT, what: FileSystems.Share) -> Future[Result[Messages.SERVICE, Error]] is
+            let entry = await about(client, what.path)!
+            let right = _right(client)!
+
+            if !entry.is_directory then
+                return Result.ERROR(Error.FAILED("{what.path} isn't a directory, or isn't in one"))
+            elif what.can_write /\ !right.can_write then
+                return Result.ERROR(Error.FAILED("the files can only be read, because the process was only given files to read"))
+            fi
+
+            _last = _last + 1w
+
+            let service = port.service(_last)
+
+            if service.handle.value == 0w then
+                return Result.ERROR(Error.FAILED("there are too many handles"))
+            fi
+
+            _rights[_last] = RIGHT(_whole(right, what.path), what.can_write)
+
+            return Result.OK(service)
+        si
+
+        /// Forgets a shared handle that nobody has any more.
+        forget(number: word) is _rights.remove(number) si
+
+        /// Answers calls until the port is closed.
+        serve() -> Future is
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[Server, int]("use-server", (client, server) => use_server(client, server))
+            operations.operation[string, Entry]("about", (client, path) => about(client, path))
+            operations.operation[string, Entries]("find", (client, path) => find(client, path))
+            operations.operation[FileSystems.Listing, Entries]("list", (client, what) => list(client, what))
+            operations.operation[FileSystems.Range, FileSystems.Bytes]("read", (client, range) => read(client, range))
+            operations.operation[FileSystems.Piece, int]("write", (client, piece) => _do[int](client, piece.path, true, (mounted, whole) => mounted.write(whole, piece.start, piece.bytes)))
+            operations.operation[FileSystems.Length, int]("set_length", (client, what) => _do[int](client, what.path, true, (mounted, whole) => mounted.set_length(whole, what.length)))
+            operations.operation[string, int]("finish", (client, path) => _do[int](client, path, true, (mounted, whole) => mounted.finish(whole)))
+            operations.operation[string, int]("make_directory", (client, path) => _do[int](client, path, true, (mounted, whole) => mounted.make_directory(whole)))
+            operations.operation[string, int]("remove", (client, path) => _do[int](client, path, true, (mounted, whole) => mounted.remove(whole)))
+            operations.operation[FileSystems.Move, int]("move", (client, what) => move(client, what))
+            operations.operation[int, int]("save", (client, _) => _do[int](client, "", false, (mounted, _) => mounted.save()))
+            operations.operation[int, int]("remount", (client, _) => _do[int](client, "", false, (mounted, _) => mounted.remount()))
+            operations.operation[FileSystems.Share, Messages.SERVICE]("share", (client, what) => share(client, what))
+
+            let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = number is forget(number) si
+            await server.serve()
+        si
+    si
+si

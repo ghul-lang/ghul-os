@@ -170,6 +170,10 @@ xHCI standard, if the kernel's image contains the service. It translates what th
 send, and passes those to the display service, which only accepts them from a driver. You can plug a keyboard or mouse in at any time, into
 the computer or into a hub (`services/usb/hub.ghul`).
 
+The driver reads a mouse's report descriptor (`services/usb/mouse_layout.ghul`) and uses the report protocol, because many mice leave their
+wheel out of the simpler boot protocol. If it can't use the descriptor, it uses the boot protocol, and the log says why. Keyboards always use
+the boot protocol.
+
 The driver also supports QEMU's USB tablet, which sends the position of the pointer instead of how far it moved. The pointer of the system
 then follows the host's pointer, and QEMU doesn't have to grab the mouse. The driver recognizes the tablet by its vendor and product
 IDs, and passes the position to the display service.
@@ -218,7 +222,8 @@ The first process also uses those addresses if the file isn't there, because the
 
 If the disk is in the kernel's image, as it is on a real PC, the first process gets the settings from the file `ghul-os.network` in the top
 folder of a USB stick instead. The USB service reads the file when it finds the stick, and the first process asks each USB service for it. If a
-stick doesn't have the file, or the settings are wrong, the first process writes the reason to the console and doesn't start the network service.
+stick doesn't have the file, or the settings are wrong, the first process writes the reason to the console and doesn't start the network service. If the only thing wrong is a name that it doesn't know,
+it ignores that line and writes a warning, so a file with settings for a newer version of the system still works.
 
 A process that has a handle for the service can open UDP sockets, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its sockets.
@@ -230,6 +235,20 @@ arrive. When the queues have 4 MB, each of them can still have one datagram, so 
 `network/` has the network stack: ARP, IPv4 and UDP. It doesn't use the kernel, so `network/tests` can test it on Linux. It uses the NIC
 through the trait `Card`, which each driver implements. The stack ignores packets that are too short, have a wrong checksum, or are
 fragmented.
+
+### files on another computer
+
+[The file server](../file-server/README.md) is a Linux program that serves one directory. If the network settings have its address and key, the first
+process starts the mount service (`services/mount`). The file service then has another directory at the top, `/dev-box`, and passes the operations
+on paths in it to the mount service. A program can use the files there like any others.
+
+- **The first process sends the key to the mount service in a message.** It isn't one of the process's arguments, because any program can read those.
+- **Requests use the same protocol as the proxy's,** with an HMAC-SHA-256 authentication code on each packet. The server runs each request at most once.
+- **The mount service caches directories and files,** up to 32 MB of files, and doesn't check whether they have changed. `remount()` clears the cache.
+- **The mount service sends a whole file when a program closes it,** or about a second after a write if the program keeps it open. The request has the file version that the
+  change is based on. If the server's file has another version, the server refuses the request, and closing the file fails.
+- **The server writes a new file beside the old one and then renames it,** so a reader never gets part of a file.
+- **After a request times out, the mount service fails every operation at once,** and tries the server again each second. That way, programs don't wait for each file in turn.
 
 ### HTTP requests through a proxy
 
@@ -291,7 +310,7 @@ Each view is a window, with a title bar and a button that closes it. The console
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
 One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus. If you
-click a window, it comes to the front and gets the focus. If you click the console, you can type there, and the windows stay in front of it.
+click a window, it comes to the front and gets the focus. A process can do the same with its own window, by calling `bring_to_front`. If you click the console, you can type there, and the windows stay in front of it.
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
 
@@ -490,10 +509,21 @@ If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts
 its limits are 32 MB of memory and a minute of CPU time.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
-`shell/editors.ghul`). The shell doesn't wait for it, so you can edit several files at once. To close the editor, press Ctrl-Q or close its
-window, and it asks whether to save your changes. The shell doesn't end while an editor is open. The editor can change files, but can only
-use the directory of the file that you name. Its memory limit is 64 MB, and all of it is reserved. Its CPU time isn't limited. On a machine without a screen, the
+`shell/editors.ghul`). The shell doesn't wait for it. To close the editor, press Ctrl-Q or close its window, and it asks whether to save your
+changes. The shell doesn't end while an editor is open. The editor can change files, but can only use the directory of the project that the
+file belongs to: the nearest one above the file with a `ghul-project.json`, or else the file's own directory. Its memory limit is 64 MB,
+or 128 MB on a machine with 4 GB or more, and all of it is reserved. The editor doesn't open another file if that would use nearly all of its
+memory, because it would lose your unsaved changes if it ran out. Its CPU time isn't limited. On a machine without a screen, the
 editor uses the whole console, and the shell waits for it.
+
+If an editor is already open on that project, `edit` shows the file there. The editor waits for the shell's requests with the service `requests`
+(`shell/editor_requests.ghul`, `tools/edit/requests.ghul`). The shell then asks the terminal to bring its window to the front. A program can't ask
+its terminal to do that. If you name a directory, the editor lists the project's files.
+
+The editor runs programs with the service `runs` (`shell/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The shell compiles and
+starts the program as `start` does, but the program's console is a service of the shell. The service keeps up to 64 KB of the output until
+the editor asks for it. If the editor is slower than the program, the program waits when it writes. If the program reads single keys, the shell
+stops it and starts it again in a window of its own. Each editor can only run programs in the directory that it can use.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
 [README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as
@@ -638,7 +668,7 @@ Each project has an analyser of its own, which only has the files of that projec
 - the `.ghul` files in a directory with a `ghul-project.json`, and in the directories below it. A directory below with a `ghul-project.json` of
   its own is another project. The shell doesn't read what is in that file
 - without a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
-  fewer errors when it's checked by itself, it is a project of its own
+  fewer errors when it's checked by itself, it is a project of its own. An editor can have several such files open
 
 The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
 2,304 MB. An analyser is either for shells, where each line is a cell with a namespace of its own, or for editors, where the files of a

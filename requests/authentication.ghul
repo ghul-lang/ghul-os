@@ -1,0 +1,93 @@
+// Authentication codes for packets. Both ends have a secret key, and refuse any packet without a code that was made with it.
+namespace Requests is
+    use default
+
+    /// Adds an authentication code to each packet, and checks the code of each one that arrives. The code is the first LENGTH bytes of
+    /// the packet's HMAC-SHA-256. It covers the whole packet, with the numbers of the server's instance, the client and the request, so
+    /// a packet that is sent again later isn't taken for a new one. The packets aren't encrypted.
+    ///
+    /// - key: the secret key, with KEY_LENGTH bytes
+    class AUTHENTICATOR(key: LIST[ubyte]) is
+        KEY_LENGTH: int static => 32
+
+        /// How many bytes the code adds to a packet.
+        LENGTH: int static => 16
+
+        // The length of a block in SHA-256.
+        _BLOCK: int static => 64
+
+        // The key, padded to a block, combined with each of HMAC's two constants.
+        _inner: ARRAY[ubyte]
+        _outer: ARRAY[ubyte]
+
+        init(..) is
+            if key.count != KEY_LENGTH then
+                throw Ghul.Exception("a key has {KEY_LENGTH} bytes")
+            fi
+
+            let padded = key |> cat(repeat(0ub, _BLOCK - KEY_LENGTH)) |> LIST()
+
+            _inner = padded |> map(b => b ^ 0x36`ub) |> ARRAY()
+            _outer = padded |> map(b => b ^ 0x5C`ub) |> ARRAY()
+        si
+
+        /// Reads a key that is written as hexadecimal digits. Returns null if the text isn't one.
+        parse_key(text: string) -> LIST[ubyte]? static is
+            let digits = text.trim().to_lower()
+
+            if digits.length != KEY_LENGTH * 2 \/ digits |> any(d => !"0123456789abcdef".contains(d)) then
+                return null
+            fi
+
+            return [ubyte("0123456789abcdef".index_of(digits[i * 2]) * 16 + "0123456789abcdef".index_of(digits[i * 2 + 1])) for i in 0..KEY_LENGTH] |> LIST()
+        si
+
+        /// Returns the bytes, followed by their code.
+        seal(bytes: LIST[ubyte]) -> LIST[ubyte] is
+            let result = LIST[ubyte](bytes.count + LENGTH)
+            let code = hash(bytes, bytes.count)
+
+            result.add_range(bytes)
+
+            for i in 0..LENGTH do
+                result.add(code[i])
+            od
+
+            result
+        si
+
+        /// Returns the bytes before the code, or null if the code is wrong.
+        open(bytes: LIST[ubyte]) -> LIST[ubyte]? is
+            let count = bytes.count - LENGTH
+
+            if count < 0 then
+                return null
+            fi
+
+            let code = hash(bytes, count)
+            let difference mut = 0
+
+            // The time that this takes doesn't depend on which byte is wrong.
+            for i in 0..LENGTH do
+                difference = difference | int(code[i] ^ bytes[count + i])
+            od
+
+            return if difference == 0 then slice(bytes, 0, count) else null fi
+        si
+
+        /// Returns the HMAC-SHA-256 of the first `count` bytes.
+        hash(bytes: LIST[ubyte], count: int) -> ARRAY[ubyte] => _digest(_outer, _digest(_inner, bytes, count), 32)
+
+        _digest(start: ARRAY[ubyte], bytes: Collections.List[ubyte], count: int) -> ARRAY[ubyte] static is
+            let all = LIST[ubyte](_BLOCK + count)
+
+            all.add_range(start)
+
+            for i in 0..count do
+                all.add(bytes[i])
+            od
+
+            Crypto.SHA256.hash_data(all |> ARRAY())
+        si
+    si
+si

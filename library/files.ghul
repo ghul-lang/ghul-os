@@ -54,6 +54,9 @@ namespace LibraryFiles is
         /// Where the next read or write starts.
         at: long public
 
+        /// Whether something was written, or the file was made or emptied when it was opened.
+        is_written: bool public
+
         // Where in the file the bytes in `_bytes` start.
         _start: long
         _bytes: LIST[ubyte]
@@ -86,6 +89,7 @@ namespace LibraryFiles is
         /// than `count`.
         put(address: word, count: int) -> int is
             _bytes.clear()
+            is_written = true
 
             if will_add then
                 at = length
@@ -104,6 +108,7 @@ namespace LibraryFiles is
         /// Makes the file shorter, or longer with zeros.
         set_length(length: long) is
             _bytes.clear()
+            is_written = true
             _worked(files().set_length(path, length).result)
         si
     si
@@ -268,15 +273,22 @@ namespace LibraryFiles is
     si
 
     @export("host_file_close")
-    _host_close(number: int) -> int => if _close(number) then WORKED else FAILED fi
+    _host_close(number: int) -> int => _try(FAILED, () => if _close(number) then WORKED else FAILED fi)
 
-    // Closes a file. Returns false if `number` isn't an open file.
+    // Closes a file. Returns false if `number` isn't an open file. Throws an exception if what was written can't be kept.
     _close(number: int) -> bool is
-        if !_file(number)? then
+        let file = _file(number)
+
+        if !file? then
             return false
         fi
 
         _open[number - FIRST] = null
+
+        if file.is_written then
+            _worked(files().finish(file.path).result)
+        fi
+
         true
     si
 
@@ -436,6 +448,8 @@ namespace LibraryFiles is
         let path = _path(Ghul.Interop.read_utf8(address) ?? "")
         let kind = _kind(path)
 
+        let is_written mut = false
+
         if kind == DIRECTORY then
             return _fail(C_IS_A_DIRECTORY)
         elif kind == FILE /\ (flags & WILL_MAKE_NEW) != 0 then
@@ -446,11 +460,16 @@ namespace LibraryFiles is
             fi
 
             _worked(files().write(path, 0L, LIST[ubyte]()).result)
+            is_written = true
         elif (flags & WILL_EMPTY) != 0 /\ (flags & WILL_WRITE) != 0 then
             _worked(files().set_length(path, 0L).result)
+            is_written = true
         fi
 
-        _add(OPEN(path, (flags & WILL_ADD) != 0))
+        let file = OPEN(path, (flags & WILL_ADD) != 0)
+
+        file.is_written = is_written
+        _add(file)
     si
 
     @export("host_read")
@@ -516,5 +535,5 @@ namespace LibraryFiles is
     si
 
     @export("host_close")
-    _c_close(number: int) -> int => if _close(number) then 0 else _fail(C_BAD_FILE) fi
+    _c_close(number: int) -> int => _try(-1, () => if _close(number) then 0 else _fail(C_BAD_FILE) fi)
 si

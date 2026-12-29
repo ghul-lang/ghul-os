@@ -1,0 +1,62 @@
+// Uses the files of a file server, which runs on this computer. file-server/start.sh says what the files `test-restart` and `test-change` do.
+use default
+use Concurrency.Future
+
+check(what: string, is_right: bool) is write_line("{what}: {if is_right then "right" else "wrong" fi}") si
+
+names(path: string) -> string => [IO.Directory.get_directories(path), IO.Directory.get_files(path)] |> flat_map(p => p) |> map(p => IO.Path.get_file_name(p)!) |> sort() |> join(" ")
+
+/// Runs something, and returns the message of its exception, or nothing.
+failure(work: () -> void) -> string is
+    try
+        work()
+        return ""
+    catch e: Ghul.Exception
+        return e.message
+    yrt
+si
+
+/// Tries something until it works, for up to 30 seconds.
+retry(work: () -> void) -> Future[bool] is
+    for _ in 0..30 do
+        if failure(work) =~ "" then return true fi
+        await Concurrency.sleep(1000)
+    od
+
+    return false
+si
+
+entry() -> Future is
+    check("the top directory", IO.Directory.get_directories("/") |> any(p => p.trim_start(['/']) =~ "dev-box"))
+    write_line("names: {names("/dev-box")}")
+    check("a file", IO.File.read_all_text("/dev-box/hello.txt") =~ "hello from Linux\n")
+
+    let long = IO.File.read_all_text("/dev-box/directory/long.txt")
+
+    check("a long file", long.length == 200_000 /\ long.ends_with("the end\n"))
+
+    IO.File.write_all_text("/dev-box/new.txt", "one\n")
+    IO.File.append_all_text("/dev-box/new.txt", "two\n")
+    IO.File.write_all_text("/dev-box/long copy.txt", long)
+    check("a new file", IO.File.read_all_text("/dev-box/new.txt") =~ "one\ntwo\n")
+
+    IO.Directory.create_directory("/dev-box/made")
+    IO.File.move("/dev-box/new.txt", "/dev-box/made/moved.txt")
+    IO.File.delete("/dev-box/directory/old.txt")
+    write_line("after changes: {names("/dev-box/made")}, {names("/dev-box/directory")}")
+    check("a move to the disk", failure(() => IO.File.move("/dev-box/made/moved.txt", "/moved.txt")) !~ "")
+    check("a file that isn't there", !IO.File.exists("/dev-box/nothing.txt"))
+
+    // Another program changes a file that this one has read.
+    let _ = IO.File.read_all_text("/dev-box/changes.txt")
+
+    IO.File.write_all_text("/dev-box/test-change", "changes.txt")
+    await Concurrency.sleep(2000)
+    write_line("a conflict: {failure(() => IO.File.write_all_text("/dev-box/changes.txt", "from ghul-os\n"))}")
+
+    // The server stops, and starts again.
+    IO.File.write_all_text("/dev-box/test-restart", "now")
+    await Concurrency.sleep(1500)
+    write_line("without the server: {failure(() => IO.File.write_all_text("/dev-box/later.txt", "too early\n"))}")
+    check("with the server again", await retry(() => IO.File.write_all_text("/dev-box/later.txt", "later\n")))
+si

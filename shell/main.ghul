@@ -48,12 +48,14 @@ si
 /// - analyser: answers questions about the lines of the shell's session
 /// - for_editors: more services for an editor that uses the shell's own console
 /// - analyser_for: makes the service "analyser" for such an editor, as `TOOLS` says
+/// - runs_for: makes the service "runs" for it, in the same way
 /// - is_any_in_background: whether programs are running that might write to `background_output`
 /// - can_end: whether the shell can end now. If not, this writes why
 /// - end: ends what the shell started
 class PARTS(
     starter: Shell.Starter, compiler: Shell.Compiler, analyser: Shell.SESSION_ANALYSER, own: string, calls: Shell.SharedCalls,
-    for_editors: (name: string, service: Messages.SERVICE)[], analyser_for: ((string) -> Messages.SERVICE)?, is_any_in_background: () -> bool, can_end: () -> bool, end: () -> Future
+    for_editors: (name: string, service: Messages.SERVICE)[], analyser_for: ((string) -> Messages.SERVICE)?, runs_for: ((string) -> Messages.SERVICE)?,
+    is_any_in_background: () -> bool, can_end: () -> bool, end: () -> Future
 ) is si
 
 /// With this much memory, an analyser for shells and one for editors start before anybody asks something.
@@ -119,6 +121,10 @@ first_shell(
     let terminals = Shell.TERMINALS(files, display, await max_surface_bytes(display))
     let programs = Shell.PROGRAMS(files, tools, builds, "starting/")
     let starts = Shell.STARTS(files, tools, programs, search_path, started, terminals)
+    let editor_runs = Shell.EDITOR_RUNS(files, starts)
+
+    tools.runs_for = directory => editor_runs.add(directory)
+
     let editors = Shell.EDITORS(tools, terminals, started)
     let explorers = Shell.EXPLORERS(files, tools, starts, editors, started, background_output, terminals)
     // The programs that agents run have files of their own, so that they don't disturb the ones that the user starts.
@@ -137,7 +143,7 @@ first_shell(
     let connection = (await Connections.connect(answers.session(), Analysis.operations()))!
 
     return PARTS(
-        starter, compiler, Shell.SESSION_ANALYSER(connection), "", Shell.FIRST_CALLS(calls, search_path), tools.for_editors, tools.analyser_for,
+        starter, compiler, Shell.SESSION_ANALYSER(connection), "", Shell.FIRST_CALLS(calls, search_path), tools.for_editors, tools.analyser_for, tools.runs_for,
         () => started.is_any, () => editors.can_end(), () => started.stop_all())
 si
 
@@ -150,7 +156,7 @@ other_shell(own: string, search_path: Shell.SEARCH_PATH) -> Future[PARTS] is
     // The first shell ends the processes that this one started.
     return PARTS(
         Shell.REMOTE_STARTER(connection), Shell.REMOTE_COMPILER(connection, texts), Shell.SESSION_ANALYSER(analyser), own,
-        Shell.REMOTE_CALLS(connection, texts, search_path), [], null, () => false, () => true, () => Concurrency.sleep(0))
+        Shell.REMOTE_CALLS(connection, texts, search_path), [], null, null, () => false, () => true, () => Concurrency.sleep(0))
 si
 
 entry(args: string[]) -> Future is
@@ -179,6 +185,7 @@ entry(args: string[]) -> Future is
 
     tools.for_editors = parts.for_editors
     tools.analyser_for = parts.analyser_for
+    tools.runs_for = parts.runs_for
     tools.for_lines = for_proxy
 
     if !is_first then
@@ -187,9 +194,10 @@ entry(args: string[]) -> Future is
 
     let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, parts.own), search_path)
     let directories = Shell.DIRECTORIES(files)
+    let remount = Shell.REMOUNT(files)
     let programs = Shell.PROGRAM_CALLS(
         files, search_path, tools, (name, call) => runs.run(name, call), call => parts.calls.run(call), display?)
-    let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser, programs, Shell.LINE_CALLS(runs, parts.calls, tools, search_path, programs))
+    let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser, programs, Shell.LINE_CALLS(runs, parts.calls, tools, remount, search_path, programs))
     let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path, programs), parts.is_any_in_background, background_output)
 
     Concurrency.detach(watch(terminal, tools, builds, session, parts.calls))
@@ -257,6 +265,9 @@ entry(args: string[]) -> Future is
                 continue
             elif directories.has(call) then
                 await directories.run(call)
+                continue
+            elif remount.has(call) then
+                await remount.run(call)
                 continue
             elif programs.has(call) then
                 await programs.list()

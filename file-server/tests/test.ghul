@@ -1,0 +1,324 @@
+// Tests the file server on Linux, in a directory that test.sh makes.
+//
+//   test <directory>            runs the tests
+//   test <directory> <step>     writes a file, and exits before that step, as if somebody stopped the server there
+use default
+use Concurrency.Future
+use FileServer
+use Ghul.Result
+
+@extern("libc", "_exit")
+exit_now(status: int)
+
+@extern("libc", "symlink")
+c_symlink(target: string, path: string) -> int
+
+@extern("libc", "chmod")
+c_chmod(path: string, mode: uint) -> int
+
+LOOPBACK: uint => 0x7F00_0001u
+
+class FAILURES is
+    count: int public static
+si
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        write_line("failed: {what}")
+        FAILURES.count = FAILURES.count + 1
+    fi
+si
+
+bytes_of(text: string) -> LIST[ubyte] => Requests.text_to_bytes(text)
+
+/// Returns how an operation ended.
+outcome[T](result: Result[T, Failure]) -> Outcome =>
+    case result
+    when ok: Result.OK[T, Failure] then Outcome.OK
+    when failed: Result.ERROR[T, Failure] then failed.error.outcome
+    esac
+
+names_in(files: FILES, path: string) -> string =>
+    files.list(path)! |> map(i => if i.is_directory then "{i.name}/" else i.name fi) |> sort() |> join(" ")
+
+version_in(files: FILES, path: string) -> Version is
+    let end = path.last_index_of('/')
+    let name = path.substring(end + 1)
+
+    return case files.list(if end < 0 then "" else path.substring(0, end) fi)
+    when ok: Result.OK[LIST[Item], Failure] then (ok.value |> find(i => i.name =~ name))?.version ?? Version.MISSING
+    else Version.MISSING
+    esac
+si
+
+text_in(files: FILES, path: string) -> string => Requests.bytes_to_text(files.get(path)!.bytes)
+
+/// Makes the files that the tests use: `served`, and a file beside it that isn't.
+prepare(directory: string) is
+    let served = "{directory}/served"
+
+    if IO.Directory.exists(served) then IO.Directory.delete(served, true) fi
+
+    for name in ["", "/a", "/a/b", "/data", "/.git", "/.git/hooks"] do IO.Directory.create_directory("{served}{name}") od
+
+    IO.File.write_all_text("{directory}/outside.txt", "outside")
+    IO.File.write_all_text("{served}/a/one.ghul", "one")
+    IO.File.write_all_text("{served}/data/words.txt", "words")
+    IO.File.write_all_text("{served}/.git/config", "git")
+
+    for (target, name) in [
+        ("../data/words.txt", "a/words.txt"), ("../../outside.txt", "a/out.txt"), ("{directory}/outside.txt", "a/absolute.txt"), ("../../..", "a/up"),
+        ("../.git/config", "a/hidden.txt"), ("nowhere", "a/broken.txt"), ("../data", "a/data"), ("loop", "a/loop")
+    ] do
+        check("a link was made", c_symlink(target, "{served}/{name}") == 0)
+    od
+si
+
+reading(files: FILES) is
+    check("the top directory, without names that start with a dot: {names_in(files, "")}", names_in(files, "") =~ "a/ data/")
+    check("links that stay inside are listed as what they lead to: {names_in(files, "a")}", names_in(files, "a") =~ "b/ data/ one.ghul words.txt")
+    check("a file", text_in(files, "a/one.ghul") =~ "one")
+    check("a file through a link", text_in(files, "a/words.txt") =~ "words" /\ text_in(files, "a/data/words.txt") =~ "words")
+    check("the version in a list is that of the file", version_in(files, "a/words.txt") =~ files.get("data/words.txt")!.version)
+
+    for path in [
+        "../outside.txt", "a/../../outside.txt", "a/../a/one.ghul", "/a/one.ghul", "a//one.ghul", "a/./one.ghul", "a/out.txt", "a/absolute.txt", "a/up", "a/up/served",
+        ".git/config", "a/hidden.txt", "a/broken.txt", "nothing", "a/one.ghul\u0000", "/etc/passwd", ".."
+    ] do
+        check("{path} isn't there, but {outcome(files.get(path))} and {outcome(files.list(path))}", outcome(files.get(path)) == Outcome.NOT_FOUND /\ outcome(files.list(path)) != Outcome.OK)
+    od
+
+    check("a link to itself", outcome(files.get("a/loop")) == Outcome.IS_LINK)
+    check("a directory isn't a file", outcome(files.get("a")) == Outcome.IS_A_DIRECTORY)
+    check("a file isn't a directory", outcome(files.list("a/one.ghul")) == Outcome.NOT_A_DIRECTORY /\ outcome(files.get("a/one.ghul/x")) == Outcome.NOT_A_DIRECTORY)
+si
+
+writing(directory: string, files: FILES) is
+    let one = "{directory}/served/a/one.ghul"
+    let old = version_in(files, "a/one.ghul")
+
+    check("the permissions are set", c_chmod(one, 0x1E8u) == 0)
+
+    let new = files.put("a/one.ghul", version_in(files, "a/one.ghul"), bytes_of("two"))!
+
+    check("a file is replaced", IO.File.read_all_text(one) =~ "two" /\ new !~ old)
+    check("the result is the version in a list", version_in(files, "a/one.ghul") =~ new)
+    check("the permissions are the same", LINUX.status_of(0, one)!.permissions == 0x1E8u)
+    check("the old version can't be written over", outcome(files.put("a/one.ghul", old, bytes_of("three"))) == Outcome.CHANGED /\ IO.File.read_all_text(one) =~ "two")
+    check("the same bytes again count as written", files.put("a/one.ghul", old, bytes_of("two"))! =~ new)
+    check("a file that exists isn't a new one", outcome(files.put("a/one.ghul", Version.MISSING, bytes_of("three"))) == Outcome.CHANGED)
+
+    IO.File.write_all_text(one, "changed here")
+    check("a change on this computer isn't written over", outcome(files.put("a/one.ghul", new, bytes_of("three"))) == Outcome.CHANGED /\ IO.File.read_all_text(one) =~ "changed here")
+
+    IO.File.delete(one)
+    check("a file that was deleted here isn't made again", outcome(files.put("a/one.ghul", new, bytes_of("three"))) == Outcome.CHANGED /\ !IO.File.exists(one))
+
+    let made = files.put("a/new.ghul", Version.MISSING, bytes_of(""))!
+
+    check("a new file", IO.File.exists("{directory}/served/a/new.ghul") /\ text_in(files, "a/new.ghul") =~ "")
+
+    // Something changes the file while it is being written.
+    let steps mut = 0
+
+    files.on_step = () is
+        steps = steps + 1
+        if steps == 4 then IO.File.write_all_text("{directory}/served/a/new.ghul", "in between") fi
+    si
+
+    check("a change while it is written", outcome(files.put("a/new.ghul", made, bytes_of("mine"))) == Outcome.CHANGED /\ text_in(files, "a/new.ghul") =~ "in between")
+
+    steps = 0
+    files.on_step = () is
+        steps = steps + 1
+        if steps == 4 then IO.File.write_all_text("{directory}/served/a/newer.ghul", "in between") fi
+    si
+
+    check("a file that appears while it is written", outcome(files.put("a/newer.ghul", Version.MISSING, bytes_of("mine"))) == Outcome.CHANGED /\ text_in(files, "a/newer.ghul") =~ "in between")
+    files.on_step = () is si
+    check("nothing is left", !IO.File.exists("{directory}/served/a/.ghul-os-part"))
+
+    for path in ["../new.txt", "a/../../new.txt", "/tmp/ghul-os-new.txt", ".git/hooks/pre-commit", ".hidden", "a/.hidden", "", "a/", "..", "a/.."] do
+        check("{path} can't be written", outcome(files.put(path, Version.MISSING, bytes_of("x"))) == Outcome.BAD_NAME)
+        check("{path} can't be made", outcome(files.make_directory(path, false)) == Outcome.BAD_NAME)
+        check("{path} can't be removed", outcome(files.remove(path, Version.MISSING, false)) == Outcome.BAD_NAME)
+        check("{path} can't be moved to", outcome(files.move("a/new.ghul", version_in(files, "a/new.ghul"), path, Version.MISSING, false)) == Outcome.BAD_NAME)
+    od
+
+    for path in ["a/words.txt", "a/out.txt", "a/broken.txt", "a/data/words.txt", "a/data/new.txt", "a/up/new.txt"] do
+        check("{path} can't be written through a link", outcome(files.put(path, version_in(files, path), bytes_of("x"))) == Outcome.IS_LINK)
+        check("{path} can't be removed through a link", outcome(files.remove(path, version_in(files, path), false)) == Outcome.IS_LINK)
+    od
+
+    check("a directory can't be written", outcome(files.put("a/b", Version.MISSING, bytes_of("x"))) == Outcome.IS_A_DIRECTORY)
+    check("the files outside are the same", IO.File.read_all_text("{directory}/outside.txt") =~ "outside" /\ IO.File.read_all_text("{directory}/served/data/words.txt") =~ "words")
+si
+
+changing(directory: string, files: FILES) is
+    let _ = files.make_directory("d", false)!
+
+    check("a directory twice", outcome(files.make_directory("d", false)) == Outcome.EXISTS /\ outcome(files.make_directory("d", true)) == Outcome.OK)
+    check("a directory where there isn't one", outcome(files.make_directory("e/f", false)) == Outcome.NOT_FOUND)
+
+    let x = files.put("d/x", Version.MISSING, bytes_of("x"))!
+    let y = files.put("d/y", Version.MISSING, bytes_of("yy"))!
+
+    check("a directory that isn't empty", outcome(files.remove("d", Version.MISSING, false)) == Outcome.NOT_EMPTY)
+    check("a file can't replace one that the client doesn't know", outcome(files.move("d/x", x, "d/y", Version.MISSING, false)) == Outcome.EXISTS)
+    check("nor one that changed", outcome(files.move("d/x", x, "d/y", x, false)) == Outcome.CHANGED)
+    check("nor can a file that changed", outcome(files.move("d/x", y, "d/z", Version.MISSING, false)) == Outcome.CHANGED)
+    check("a move", files.move("d/x", x, "d/y", y, false)! =~ x /\ names_in(files, "d") =~ "y" /\ text_in(files, "d/y") =~ "x")
+    check("a move again", outcome(files.move("d/x", x, "d/y", y, true)) == Outcome.OK /\ outcome(files.move("d/x", x, "d/y", y, false)) == Outcome.NOT_FOUND)
+    check("a directory is moved", outcome(files.move("d", Version.MISSING, "a/d", Version.MISSING, false)) == Outcome.OK /\ text_in(files, "a/d/y") =~ "x")
+    check("a file that changed isn't removed", outcome(files.remove("a/d/y", y, false)) == Outcome.CHANGED)
+    check("a file is removed", outcome(files.remove("a/d/y", x, false)) == Outcome.OK /\ names_in(files, "a/d") =~ "")
+    check("a file is removed again", outcome(files.remove("a/d/y", x, true)) == Outcome.OK /\ outcome(files.remove("a/d/y", x, false)) == Outcome.NOT_FOUND)
+    check("a directory is removed", outcome(files.remove("a/d", Version.MISSING, false)) == Outcome.OK /\ !IO.Directory.exists("{directory}/served/a/d"))
+si
+
+/// A client on this computer, and the packets that it sent.
+class LINK(port: int, key: LIST[ubyte]) is
+    client: Requests.CLIENT
+    socket: SOCKET
+    sent: LIST[LIST[ubyte]]
+
+    init(..) is
+        let authenticator = Requests.AUTHENTICATOR(key)
+        let watch = Time.Stopwatch.start_new()
+
+        sent = LIST[LIST[ubyte]]()
+        socket = SOCKET(ENDPOINT(LOOPBACK, 0))
+        client = Requests.CLIENT(Requests.random_word(), bytes => send(authenticator.seal(bytes)), () => word(watch.elapsed_milliseconds))
+        client.request_timeout = 700w
+        Concurrency.detach(_receive(authenticator))
+    si
+
+    send(packet: LIST[ubyte]) is
+        sent.add(packet)
+        socket.send(ENDPOINT(LOOPBACK, port), packet)
+    si
+
+    _receive(authenticator: Requests.AUTHENTICATOR) -> Future is
+        let arrived = receive_all(socket)
+
+        do
+            let (_, bytes) = await arrived.receive()
+
+            if bytes? /\ authenticator.open(bytes)? then
+                client.arrived(authenticator.open(bytes)!)
+            fi
+        od
+    si
+
+    /// Sends a request and waits for the reply. Returns the status, or null if there isn't one.
+    ask(operation: string, body: LIST[ubyte]) -> Future[int?] is
+        let request = client.start(operation, body, () is si)
+
+        while !request.has_ended do
+            await Concurrency.sleep(2)
+            client.tick()
+        od
+
+        return request.start?.status
+    si
+si
+
+path_and(path: string, is_again: bool) -> LIST[ubyte] is
+    let to = WRITER()
+
+    to.put(path)
+    to.put(is_again)
+
+    return to.bytes
+si
+
+over_the_network(directory: string) -> Future is
+    let key_file = "{directory}/key"
+
+    if IO.File.exists(key_file) then IO.File.delete(key_file) fi
+
+    make_key(key_file)
+
+    let settings = SETTINGS.parse(["# a comment", "", "directory {directory}/served", "listen 127.0.0.1:0", "key {key_file}"])
+    let key = read_key(settings.key_file)
+
+    settings.key = key
+    check("only this computer is answered", settings.allowed.count == 1 /\ settings.allowed[0] == LOOPBACK)
+    check("a key isn't made over another one", is_thrown(() is make_key(key_file) si))
+    check("the key has permissions for its owner only", LINUX.status_of(0, key_file)!.permissions == 0x180u)
+
+    let files = FILES(settings.directory)
+    let socket = SOCKET(settings.endpoint)
+
+    check("a key in the directory is found", files.has("{directory}/served/a/key") /\ !files.has(key_file))
+    Concurrency.detach(run(settings, files, socket))
+
+    let link = LINK(socket.port, key)
+
+    check("a directory is made", (await link.ask(MAKE_DIRECTORY, path_and("made", false))) =~ 0 /\ IO.Directory.exists("{directory}/served/made"))
+
+    IO.Directory.delete("{directory}/served/made")
+
+    // Somebody recorded all of that, and sends it again.
+    for packet in link.sent |> LIST() do link.send(packet) od
+    await Concurrency.sleep(200)
+    check("recorded packets don't do it again", !IO.Directory.exists("{directory}/served/made"))
+
+    let wrong = LINK(socket.port, [ubyte(i) for i in 0..32] |> LIST())
+
+    check("a wrong key doesn't get a reply", !(await wrong.ask(MAKE_DIRECTORY, path_and("made", false)))? /\ !IO.Directory.exists("{directory}/served/made"))
+    check("the right one still does", (await link.ask(MAKE_DIRECTORY, path_and("made", false))) =~ 0)
+    check("a failure has its number", (await link.ask(MAKE_DIRECTORY, path_and("made", false))) =~ cast int(Outcome.EXISTS))
+    check("a path that leads outside", (await link.ask(GET, path_and("../outside.txt", false))) =~ cast int(Outcome.NOT_FOUND))
+    check("a request that ends too early", !(await link.ask(PUT, path_and("made/x", false)))?)
+    check("an operation that isn't there", !(await link.ask("run", path_and("made/x", false)))?)
+
+    c_chmod(key_file, 0x1A4u)
+    check("a key that others can read is refused", is_thrown(() is let _ = read_key(key_file) si))
+    IO.File.delete(key_file)
+si
+
+is_thrown(work: () -> void) -> bool is
+    try
+        work()
+    catch e: Ghul.Exception
+        return true
+    yrt
+
+    return false
+si
+
+entry(args: string[]) -> Future[int] is
+    let directory = args[0]
+
+    if args.count > 1 then
+        let files = FILES("{directory}/served")
+        let left mut = int.parse(args[1])
+
+        files.on_step = () is
+            left = left - 1
+            if left == 0 then exit_now(9) fi
+        si
+
+        let _ = files.put("stopped.txt", version_in(files, "stopped.txt"), bytes_of("the new text"))!
+
+        return 0
+    fi
+
+    prepare(directory)
+
+    let files = FILES("{directory}/served")
+
+    reading(files)
+    writing(directory, files)
+    changing(directory, files)
+    await over_the_network(directory)
+
+    if FAILURES.count > 0 then
+        write_line("{FAILURES.count} failed")
+        return 1
+    fi
+
+    write_line("all tests passed")
+    return 0
+si

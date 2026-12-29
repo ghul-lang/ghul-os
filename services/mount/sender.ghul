@@ -1,0 +1,52 @@
+// Sends the requests of a mount, and waits for the replies. This doesn't use the kernel, so the tests run on Linux.
+namespace Mounts is
+    use default
+    use Concurrency.Future
+
+    /// Sends one request at a time.
+    ///
+    /// - send: sends a packet to the server. The packet can be lost
+    /// - now: returns the time in milliseconds
+    class SENDER(send: (LIST[ubyte]) -> void, now: () -> word) is
+        /// How long to wait for a response, in milliseconds.
+        TIMEOUT: word static => 3_000w
+
+        client: Requests.CLIENT
+        _changed: Future[int]?
+
+        init(..) is
+            client = Requests.CLIENT(Requests.random_word(), send, now)
+            client.request_timeout = TIMEOUT
+        si
+
+        _wake() is
+            if let changed = _changed then
+                _changed = null
+                changed.set_result(0)
+            fi
+        si
+
+        ask(operation: string, body: LIST[ubyte]) -> Future[Reply] is
+            let request = client.start(operation, body, () => _wake())
+            let result = LIST[ubyte]()
+
+            do
+                // Get this first, because taking a part can change the request.
+                let has_ended = request.has_ended
+
+                while let part = request.take() do
+                    result.add_range(part)
+                od
+
+                if has_ended then
+                    return Reply(request.problem, request.start?.status ?? 0, result)
+                fi
+
+                let changed = Future[int]()
+
+                _changed = changed
+                await changed
+            od
+        si
+    si
+si

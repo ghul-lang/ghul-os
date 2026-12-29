@@ -1,0 +1,42 @@
+// The file server for ghul-os. It runs on another computer, and lets ghul-os use the files in one of its directories.
+//
+//   ghul-os-file-server <settings>          serves the directory that the settings file names. README.md has the settings
+//   ghul-os-file-server --make-key <file>   makes a key, and writes it to a new file
+//
+// The first line that this prints has the port. It then prints a line for each change.
+use default
+use Concurrency.Future
+
+entry(args: string[]) -> Future[int] is
+    try
+        if args.count == 2 /\ args[0] =~ "--make-key" then
+            FileServer.make_key(args[1])
+            write_line("wrote a key to {args[1]}")
+            return 0
+        elif args.count != 1 \/ args[0].starts_with("-") then
+            write_error("usage: ghul-os-file-server <settings>, or ghul-os-file-server --make-key <file>")
+            return 2
+        fi
+
+        let settings = FileServer.SETTINGS.parse(IO.File.read_all_lines(args[0]))
+        let files = FileServer.FILES(settings.directory)
+
+        settings.key = FileServer.read_key(settings.key_file)
+
+        if files.has(settings.key_file) then
+            throw Ghul.Exception("the key is in the directory that is served. Move it somewhere else")
+        fi
+
+        let socket = SOCKET(settings.endpoint)
+
+        write_line("port {socket.port}")
+        IO.Std.out.flush()
+        await FileServer.run(settings, files, socket)
+    catch e: Ghul.Exception
+        write_error("ghul-os-file-server: {e.message}")
+    yrt
+
+    return 1
+si
+
+write_error(text: string) is IO.Std.error.write_line(text) si

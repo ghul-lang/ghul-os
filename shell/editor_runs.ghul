@@ -1,0 +1,343 @@
+// The service "runs", through which an editor has the shell compile and run the program that is being edited.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+    use Text.Encoding
+
+    /// A program that an editor runs. It writes to a console service that keeps the text until the editor takes it, and it reads the lines
+    /// that the editor sends.
+    class EDITOR_RUN is
+        // How many bytes are kept. After that, the program waits when it writes more.
+        MAX_BYTES: int static => 0x1_0000
+
+        // How many bytes the editor gets at once.
+        MAX_PART: int static => 0x2000
+
+        _port: Messages.PORT
+        _bytes: LIST[ubyte]
+
+        // How many of those the compiler wrote, which are the first ones.
+        _from_compiler: int
+
+        // The editor's call that waits for a part, or null.
+        _taking: Future[Result[EditorRuns.Part, Error]]?
+
+        // Completes when there is room for more bytes, or null if there is now.
+        _room: Future[int]?
+
+        // The lines to read, and the program's call that waits for one, or null.
+        _lines: LIST[string]
+        _reading: Future[Result[string, Error]]?
+        _has_all_input: bool
+
+        // Whether all of the program's text has come.
+        _has_all_text: bool
+
+        _ending: EditorRuns.Ending?
+
+        /// The service that the program has as its console.
+        console: SERVICE
+
+        /// The program, once it runs.
+        process: Running? public
+
+        /// Whether the editor doesn't want it any more.
+        is_stopped: bool
+
+        /// Whether the program uses the keys itself, so that it needs a window.
+        needs_window: bool
+
+        init() is
+            _port = Messages.PORT.open()
+            _bytes = LIST[ubyte]()
+            _lines = LIST[string]()
+            console = _port.service(1w)
+
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[string, string]("read_line", (client, prompt) => _read(prompt))
+            operations.operation[string, string]("read_line_once", (client, prompt) => _read(prompt))
+            operations.operation[string, string]("read_input", (client, prompt) => _read(prompt))
+            operations.operation[Terminals.Line, int]("write", (client, line) => _write_line(line))
+            operations.operation[bool, int]("grab_keys", (client, _) => _move_to_window())
+
+            let server = Connections.SERVER(_port, operations, (text: ubyte[]) is _add(text) si)
+
+            server.wait_for_room = () => _wait_for_room()
+
+            server.on_forgotten = (number: word) is
+                _has_all_text = true
+                _give()
+            si
+
+            Concurrency.detach(server.serve())
+        si
+
+        /// Uses a text as the input, instead of what the editor sends.
+        use_input(text: string) is
+            let lines = text.replace("\r\n", "\n").split(['\n']) |> LIST()
+
+            // If the text ends with a line feed, there isn't another line after it.
+            if lines[lines.count - 1].length == 0 then
+                lines.remove_at(lines.count - 1)
+            fi
+
+            _lines = lines
+            _has_all_input = true
+        si
+
+        /// Keeps a line that the compiler wrote.
+        say(line: string) is
+            _bytes.add_range(Encoding.utf8.get_bytes("{line}\n"))
+            _from_compiler = _bytes.count
+            _give()
+        si
+
+        /// Gives the program a line to read.
+        send(line: string) is
+            _lines.add(line)
+            _give_line()
+        si
+
+        end_input() is
+            _has_all_input = true
+            _give_line()
+        si
+
+        /// Stops the program.
+        stop() is
+            is_stopped = true
+            process?.terminate()
+            _make_room()
+        si
+
+        /// Notes how it ended. Everything that the program wrote still goes to the editor first. Only the first call counts.
+        ///
+        /// - has_run: whether the program was started, so its text can still be on its way
+        end(ending: EditorRuns.Ending, has_run: bool) is
+            if !_ending? then
+                _ending = ending
+            fi
+
+            _has_all_text = _has_all_text \/ !has_run
+            _give()
+        si
+
+        ending: Result[EditorRuns.Ending, Error] =>
+            if let e = _ending then Result.OK(e) else Result.ERROR(Error.FAILED("the program is still running")) fi
+
+        /// Returns the next part of the output, when there is one.
+        take() -> Future[Result[EditorRuns.Part, Error]] is
+            if _taking? then
+                return Result.ERROR(Error.FAILED("the editor waits for the output already"))
+            fi
+
+            let call = Future[Result[EditorRuns.Part, Error]]()
+
+            _taking = call
+            _give()
+
+            return await call
+        si
+
+        _give() is
+            let is_over = _ending? /\ _has_all_text
+
+            if let call = _taking /\ (_bytes.count > 0 \/ is_over) then
+                let is_output = _from_compiler == 0
+                let count = Ghul.Math.min(MAX_PART, if is_output then _bytes.count else _from_compiler fi)
+                let part = EditorRuns.Part(_bytes.get_range(0, count), is_output, is_over /\ count == _bytes.count)
+
+                _bytes.remove_range(0, count)
+                _from_compiler = if is_output then 0 else _from_compiler - count fi
+                _taking = null
+
+                if _bytes.count < MAX_BYTES then
+                    _make_room()
+                fi
+
+                call.set_result(Result.OK(part))
+            fi
+        si
+
+        _add(text: ubyte[]) is
+            if !is_stopped then
+                _bytes.add_range(text)
+                _give()
+            fi
+        si
+
+        _wait_for_room() -> Future is
+            if _bytes.count >= MAX_BYTES /\ !is_stopped then
+                let room = Future[int]()
+
+                _room = room
+                await room
+            fi
+        si
+
+        _make_room() is
+            if let room = _room then
+                _room = null
+                room.set_result(0)
+            fi
+        si
+
+        _write_line(line: Terminals.Line) -> Future[Result[int, Error]] is
+            _add(Encoding.utf8.get_bytes("{line.text}\n"))
+            return Result.OK(line.text.length)
+        si
+
+        _read(prompt: string) -> Future[Result[string, Error]] is
+            if _reading? then
+                return Result.ERROR(Error.FAILED("the program reads a line already"))
+            fi
+
+            if prompt.length > 0 then
+                _add(Encoding.utf8.get_bytes(prompt))
+            fi
+
+            let call = Future[Result[string, Error]]()
+
+            _reading = call
+            _give_line()
+
+            return await call
+        si
+
+        _give_line() is
+            if let call = _reading then
+                if _lines.count > 0 then
+                    let line = _lines[0]
+
+                    _reading = null
+                    _lines.remove_at(0)
+                    call.set_result(Result.OK(line))
+                elif _has_all_input then
+                    _reading = null
+                    call.set_result(Result.ERROR(Terminals.ENDED))
+                fi
+            fi
+        si
+
+        _move_to_window() -> Future[Result[int, Error]] is
+            needs_window = true
+            process?.terminate()
+
+            return Result.ERROR(Error.FAILED("the program needs a window"))
+        si
+    si
+
+    // An editor that can run programs.
+    //
+    // - directory: the directory that it can use
+    class RUNNING_EDITOR(directory: string) is
+        run: EDITOR_RUN? public
+    si
+
+    /// Runs programs for editors. Each editor has a service handle of its own, and can run one program at a time.
+    class EDITOR_RUNS(files: FileSystems.Directory, starts: STARTS) is
+        _port: Messages.PORT
+        _editors: MAP[word, RUNNING_EDITOR]
+
+        // The number of the newest handle.
+        _last: word
+
+        init(..) is
+            let operations = Connections.OPERATIONS()
+
+            _port = Messages.PORT.open()
+            _editors = MAP[word, RUNNING_EDITOR]()
+
+            operations.operation[EditorRuns.Start, int](EditorRuns.START, (client, what) => _start(client.opener, what))
+            operations.operation[int, EditorRuns.Part](EditorRuns.TAKE, (client, _) => _take(client.opener))
+            operations.operation[int, EditorRuns.Ending](EditorRuns.ENDING, (client, _) => Future.from_result(_ending(client.opener)))
+            operations.operation[string, int](EditorRuns.SEND, (client, line) => _tell(client.opener, run is run.send(line); si))
+            operations.operation[int, int](EditorRuns.END_INPUT, (client, _) => _tell(client.opener, run is run.end_input(); si))
+            operations.operation[int, int](EditorRuns.STOP, (client, _) => _tell(client.opener, run is _stop(run); si))
+
+            let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = (number: word) is
+                if let run = _run_of(number) then
+                    _stop(run)
+                fi
+
+                _editors.remove(number)
+            si
+
+            Concurrency.detach(server.serve())
+        si
+
+        /// Makes the service for an editor.
+        ///
+        /// - directory: the directory that it can use
+        add(directory: string) -> SERVICE is
+            _last = _last + 1w
+            _editors[_last] = RUNNING_EDITOR(directory)
+
+            _port.service(_last)
+        si
+
+        _run_of(number: word) -> EDITOR_RUN? => if _editors.contains_key(number) then _editors[number].run else null fi
+
+        _none[T]() -> Result[T, Error] => Result.ERROR(Error.FAILED("a program isn't running"))
+
+        _take(number: word) -> Future[Result[EditorRuns.Part, Error]] is
+            let run = _run_of(number)
+
+            return if run? then await run.take() else _none[EditorRuns.Part]() fi
+        si
+
+        _ending(number: word) -> Result[EditorRuns.Ending, Error] =>
+            if let run = _run_of(number) then run.ending else _none[EditorRuns.Ending]() fi
+
+        // Does something with an editor's program, if it has one.
+        _tell(number: word, do_it: (EDITOR_RUN) -> void) -> Future[Result[int, Error]] is
+            if let run = _run_of(number) then
+                do_it(run)
+            fi
+
+            return Result.OK(0)
+        si
+
+        _stop(run: EDITOR_RUN) is
+            run.stop()
+            starts.interrupt(run)
+        si
+
+        _start(number: word, what: EditorRuns.Start) -> Future[Result[int, Error]] is
+            if let before = _run_of(number) then
+                _stop(before)
+            fi
+
+            if !_editors.contains_key(number) then
+                return _none[int]()
+            fi
+
+            let editor = _editors[number], run = EDITOR_RUN()
+            let path = "{editor.directory}/{FileSystems.path_from("", what.path)}".trim(['/'])
+
+            editor.run = run
+
+            if what.reads_file then
+                let entry = await files.about(path)
+                let directory = if entry? /\ entry!.is_directory then path else TOOLS.parent(path) fi
+
+                case await FileSystems.read_all(files, "{directory}/{EditorRuns.INPUT}".trim(['/']), PROGRAMS.MAX_BYTES)
+                when failed: Result.ERROR[LIST[ubyte], Error] then
+                    return Result.ERROR(Error.FAILED("{EditorRuns.INPUT} can't be read: {failed.error}"))
+                when ok: Result.OK[LIST[ubyte], Error] then run.use_input(Encoding.utf8.get_string(ok.value |> ARRAY()))
+                esac
+            fi
+
+            Concurrency.detach(starts.run(path, run))
+
+            return Result.OK(0)
+        si
+    si
+si

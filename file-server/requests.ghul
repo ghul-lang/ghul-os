@@ -1,0 +1,131 @@
+// The requests for files, and their replies. The file server on Linux and the mount service on ghūl OS both use this file. Requests and
+// replies are sent as requests/ describes, with the name of the operation as the name of the service.
+//
+//   operation         request                                       reply
+//   list              path                                          an item for each file and directory
+//   get               path                                          the version, and the bytes
+//   put               path, version, the bytes                      the new version
+//   make_directory    path, is it sent again?                       the version
+//   remove            path, version, is it sent again?              nothing
+//   move              path, version, new path, version there,       the version
+//                     is it sent again?
+//
+// A text has its length in UTF-8 before it, in 2 bytes. A version has 24 bytes. The status of a reply is an Outcome, and the body of a
+// reply that failed is only text for the user.
+namespace FileServer is
+    use default
+
+    LIST_FILES: string => "list"
+    GET: string => "get"
+    PUT: string => "put"
+    MAKE_DIRECTORY: string => "make_directory"
+    REMOVE: string => "remove"
+    MOVE: string => "move"
+
+    /// The maximum number of bytes in a file that is written, and in one that is read. The rest of the request and the reply needs room too.
+    MAX_WRITTEN: int => Requests.MAX_REQUEST_LENGTH - 0x2000
+    MAX_READ: int => Requests.MAX_REPLY_LENGTH - 0x2000
+
+    /// How a request ended.
+    ///
+    /// - CHANGED: a file on the server isn't the version that the request is about, so nothing was done
+    /// - IS_LINK: the path is a symbolic link, or leads through one, and only reading is possible there
+    /// - FAILED: something else, which the body of the reply describes
+    enum Outcome is OK = 0, NOT_FOUND = 1, EXISTS = 2, NOT_A_DIRECTORY = 3, IS_A_DIRECTORY = 4, NOT_EMPTY = 5, BAD_NAME = 6, CHANGED = 7, IS_LINK = 8, FAILED = 9 si
+
+    /// Returns the outcome with a number, or FAILED if there isn't one.
+    outcome_of(number: int) -> Outcome => if number >= 0 /\ number <= cast int(Outcome.FAILED) then cast Outcome(number) else Outcome.FAILED fi
+
+    /// Why an operation failed. The server only sets `why` for FAILED.
+    struct Failure(outcome: Outcome public, why: string public): Ghul.Error is
+        message: string => if why.length > 0 then why else "{outcome}" fi
+    si
+
+    /// What a file was like at one time. If it is the same later, the file didn't change.
+    ///
+    /// - length: how many bytes it has
+    /// - modified: when it last changed, in nanoseconds since 1970
+    /// - inode: the number of its inode. A file that replaces this one has another
+    struct Version(length: long public, modified: long public, inode: long public) is
+        /// The version of a file that doesn't exist.
+        MISSING: Version static => Version(0L, 0L, 0L)
+
+        is_missing: bool => inode == 0L
+    si
+
+    /// A file or directory in a list.
+    struct Item(name: string public, is_directory: bool public, version: Version public);
+
+    /// Writes the body of a request or a reply.
+    class WRITER is
+        bytes: LIST[ubyte]
+
+        init() is bytes = LIST[ubyte]() si
+
+        put(value: long, count: int) is
+            for i in 0..count do
+                bytes.add(ubyte((value >> ((count - 1 - i) * 8)) & 0xFFL))
+            od
+        si
+
+        put(text: string) is
+            let encoded = Requests.text_to_bytes(text)
+
+            put(long(encoded.count), 2)
+            bytes.add_range(encoded)
+        si
+
+        put(value: bool) is bytes.add(if value then 1ub else 0ub fi) si
+
+        put(version: Version) is
+            put(version.length, 8)
+            put(version.modified, 8)
+            put(version.inode, 8)
+        si
+
+        put(item: Item) is
+            put(item.name)
+            put(item.is_directory)
+            put(item.version)
+        si
+    si
+
+    /// Reads the body of a request or a reply. Throws an exception if it ends too early.
+    class READER(bytes: LIST[ubyte]) is
+        _at: int
+
+        left: int => bytes.count - _at
+
+        _take(count: int) -> LIST[ubyte] is
+            if count > left then
+                throw Ghul.Exception("the message ends too early")
+            fi
+
+            let result = Requests.slice(bytes, _at, count)
+
+            _at = _at + count
+
+            result
+        si
+
+        number(count: int) -> long => _take(count) |> reduce(0L, (sum, b) => (sum << 8) | long(b))
+        text() -> string => Requests.bytes_to_text(_take(int(number(2))))
+        flag() -> bool => number(1) != 0L
+
+        version() -> Version is
+            let length = number(8)
+            let modified = number(8)
+
+            return Version(length, modified, number(8))
+        si
+
+        item() -> Item is
+            let name = text()
+            let is_directory = flag()
+
+            return Item(name, is_directory, version())
+        si
+
+        rest() -> LIST[ubyte] => _take(left)
+    si
+si

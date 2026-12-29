@@ -1,0 +1,85 @@
+// The service "requests", through which the shell asks an open editor to show another file.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    // What an editor hasn't been asked to show yet, and its call that is waiting for that, or null.
+    class REQUESTED is
+        paths: LIST[string]
+        waiting: Future[Result[string, Error]]? public
+
+        init() is paths = LIST[string]() si
+
+        give() is
+            if let call = waiting /\ paths.count > 0 then
+                let path = paths[0]
+
+                waiting = null
+                paths.remove_at(0)
+                call.set_result(Result.OK(path))
+            fi
+        si
+    si
+
+    /// Asks editors to show files. Each editor has a service handle of its own.
+    class EDITOR_REQUESTS is
+        _port: Messages.PORT
+        _editors: MAP[word, REQUESTED]
+
+        // The number of the newest handle.
+        _last: word
+
+        init() is
+            let operations = Connections.OPERATIONS()
+
+            _port = Messages.PORT.open()
+            _editors = MAP[word, REQUESTED]()
+            operations.operation[int, string](EditorRequests.NEXT, (client, _) => _next(client.opener))
+
+            let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = (number: word) is _editors.remove(number) si
+            Concurrency.detach(server.serve())
+        si
+
+        /// Makes the service for an editor. `number` is what `show` takes.
+        add() -> (number: word, service: Messages.SERVICE) is
+            _last = _last + 1w
+            _editors[_last] = REQUESTED()
+
+            (number = _last, service = _port.service(_last))
+        si
+
+        /// Asks an editor to show a file or a directory. Returns false if the editor has ended.
+        ///
+        /// - path: its path in the directory that the editor can use
+        show(number: word, path: string) -> bool is
+            if !_editors.contains_key(number) then
+                return false
+            fi
+
+            let editor = _editors[number]
+
+            editor.paths.add(path)
+            editor.give()
+
+            return true
+        si
+
+        _next(number: word) -> Future[Result[string, Error]] is
+            if !_editors.contains_key(number) \/ _editors[number].waiting? then
+                return Result.ERROR(Error.FAILED("the editor waits for a request already"))
+            fi
+
+            let editor = _editors[number], call = Future[Result[string, Error]]()
+
+            editor.waiting = call
+            editor.give()
+
+            return await call
+        si
+    si
+si
