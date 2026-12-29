@@ -15,6 +15,11 @@ source "$here/../tools.sh"
 
 out="$1"
 
+# If two tests build it at once, the second one waits, and then doesn't have to.
+mkdir -p "$out"
+exec 9> "$out/lock"
+flock 9
+
 if [[ -n "${GHUL_SOURCE:-}" ]]; then
     from="$GHUL_SOURCE"
 else
@@ -47,6 +52,7 @@ fi
 if [[ ! "$out/compiler/server.elf" -nt "$out/compiler/program.elf" ]]; then
     as --defsym PROGRAM=1 --defsym COLLECT_EVERY=0 --defsym HEAP_PERCENT=30 --defsym STAYS=1 \
         "$root/machine/x86-64/common/runtime.s" -o "$out/compiler/server-runtime.o"
-    "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$out/compiler/server.elf" \
+    "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$out/compiler/linking.elf" \
         "$out"/compiler/{device,library,server-runtime,server,start,program}.o
+    mv "$out/compiler/linking.elf" "$out/compiler/server.elf"
 fi

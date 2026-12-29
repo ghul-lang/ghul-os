@@ -98,7 +98,7 @@ cd "$tree"
 # use its code of the libraries.
 objects=()
 for file in parts/*.o; do objects+=(--native-input "$file"); done
-"$GHUL_COMPILER" @<(sed '/^--optimise$/{n;s/.*/1/}' server-arguments) "${objects[@]}" -o cells/start cells/start.ghul > "$built/start.log" 2>&1 || { cat "$built/start.log" >&2; exit 1; }
+"$GHUL_COMPILER" @<(sed '/^--optimise$/{n;s/.*/1/}' server-arguments) "${objects[@]}" -o cells/start cells/start.ghul > "$work/start.log" 2>&1 || { cat "$work/start.log" >&2; exit 1; }
 cd - > /dev/null
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
