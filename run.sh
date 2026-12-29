@@ -12,6 +12,9 @@
 #                     With spice, a SPICE viewer on this computer can connect to port 5930, or to SPICE_PORT
 #                     Type in the window, or with KEYBOARD=1 at the serial port too
 #   SCREEN_MEMORY=<n> how many megabytes of memory the screen has. A screen of 3840 by 2160 pixels needs 64
+#   SIZE=<width>x<height>
+#                     the size of the screen in pixels, such as 1600x900. The kernel only keeps a width from 1280 to 1920. The
+#                     default is QEMU's, which is 1280x800. A width that isn't a multiple of 8 is rounded down
 #   NO_SCREEN=1       run it on a machine that doesn't have a screen
 #   PC=1              run it on a machine that is more like a real PC: it has a screen and a keyboard, but no serial
 #                     port, no original timer, and nothing that lets the kernel end QEMU. The processor doesn't say that
@@ -31,8 +34,9 @@
 #                     The system needs the service `usb` for it, and uses the PS/2 mouse without that
 #   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
-#                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. The
-#                     second can be:
+#                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. It
+#                     looks for the text after what the last line waited for, or with any: before the text, in the whole
+#                     output. The second can be:
 #                       text to type, with \n and other escapes as in printf
 #                       @name, to take a screenshot, as out/name.ppm
 #                       !command, to give QEMU's monitor a command, such as !quit to turn the machine off at once
@@ -58,7 +62,15 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
 
 disk=()
 screen=()
-[[ -n "${SCREEN_MEMORY:-}" ]] && screen=(-vga none -device "VGA,vgamem_mb=$SCREEN_MEMORY")
+if [[ -n "${SIZE:-}" ]]; then
+    [[ "$SIZE" =~ ^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$ ]] && ((BASH_REMATCH[1] >= 1280 && BASH_REMATCH[1] <= 1920)) || {
+        echo "run: SIZE is '$SIZE', but it has to be a width from 1280 to 1920 and a height, such as 1600x900" >&2
+        exit 1
+    }
+    # QEMU rounds a width down to a multiple of 8, but the firmware doesn't, and the picture is then skewed.
+    SIZE="$((BASH_REMATCH[1] / 8 * 8))x${BASH_REMATCH[2]}"
+fi
+[[ -n "${SCREEN_MEMORY:-}${SIZE:-}" ]] && screen=(-vga none -device "VGA${SCREEN_MEMORY:+,vgamem_mb=$SCREEN_MEMORY}${SIZE:+,xres=${SIZE%x*},yres=${SIZE#*x}}")
 [[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,aio=$way,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
 [[ -n "${DISK2:-}" ]] && disk+=(-drive "if=none,id=disk2,format=raw,aio=$way,file=$DISK2" -device virtio-blk-pci,drive=disk2,disable-legacy=on)
 
@@ -226,6 +238,13 @@ type_from() {
             wait=
         fi
         # For as long as the machine runs, because what it does first can take minutes.
+        if [[ "$wait" == any:* ]]; then
+            until LC_ALL=C grep -aqF -- "${wait#any:}" "$out/serial"; do
+                [[ -e "$out/typing" ]] || return
+                sleep 0.1
+            done
+            wait=
+        fi
         [[ -n "$wait" ]] && while true; do
             found="$(tail -c +$((at + 1)) "$out/serial" | LC_ALL=C grep -abo -F -m1 -- "$wait" | head -1)"
             [[ -n "$found" ]] && break

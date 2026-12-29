@@ -21,11 +21,15 @@ from="$root/out/fetched/ghul-rosetta-code-$COMMIT"
 
 if [[ ! -d "$from" ]]; then
     echo "fetching ghul-rosetta-code" >&2
-    rm -rf "${from:?}.part"
-    git init --quiet "$from.part"
-    git -C "$from.part" fetch --quiet --depth 1 https://github.com/ghul-lang/ghul-rosetta-code "$COMMIT"
-    git -C "$from.part" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
-    mv "$from.part" "$from"
+    # Something else can be fetching the same commit, so each has a temporary directory of its own. The first one that is
+    # complete is kept.
+    mkdir -p "$root/out/fetched"
+    part="$(mktemp -d "$from.XXXXXX")"
+    trap 'rm -rf "${part:?}"' EXIT
+    git init --quiet "$part"
+    git -C "$part" fetch --quiet --depth 1 https://github.com/ghul-lang/ghul-rosetta-code "$COMMIT"
+    git -C "$part" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    mv --no-target-directory "$part" "$from" 2> /dev/null || [[ -d "$from" ]]
 fi
 
 declare -A without

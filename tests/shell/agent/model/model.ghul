@@ -1,6 +1,6 @@
 // Simulates a model's service with the Anthropic Messages format: `ghul-os-simulated-model <directory> <replies>`. It writes its port
 // on the first line, and then gives one of the replies to each request. The requests' tool results go to the file `results` in the
-// directory.
+// directory. So do the settings of each conversation's first request, and what is wrong if a request doesn't start with the messages of the one before.
 //
 // In the file with the replies, each one ends with an empty line. A line that starts with `call` has a tool's name and its arguments as
 // JSON. Another line is text.
@@ -42,24 +42,72 @@ part(index: int, line: string) -> string is
         "{event("content_block_stop", ",\"index\":{index}")}"
 si
 
-reply(lines: string[]) -> string is
+/// The members of a request that have to be the same in the whole conversation.
+///
+/// - names: the names of the members
+members(request: Value, names: string[]) -> string =>
+    names |> map(n => "{n}: {if let value = Json.get(request, n) then Json.write(value) else "-" fi}") |> join("\n")
+
+SETTINGS: string[] => ["model", "max_tokens", "thinking", "output_config", "cache_control"]
+
+messages_of(request: Value) -> LIST[Value] => Json.as_array(Json.get(request, "messages")!)!
+
+/// Checks a request as a service does that caches prompts and rejects changed messages before a response's thinking. Returns what is
+/// wrong, or null.
+///
+/// - number: the number of the response to the request before
+problem(before: Value, request: Value, number: int) -> string? is
+    let old = messages_of(before)
+    let new = messages_of(request)
+    let parts = ["system", "tools"] ++ SETTINGS |> list()
+
+    return
+        if members(before, parts) !~ members(request, parts) then
+            "the settings, the system prompt or the tools changed"
+        elif new.count <= old.count \/ old |> map(m => Json.write(m)) |> join() !~ new |> take(old.count) |> map(m => Json.write(m)) |> join() then
+            "a message changed"
+        elif !Json.write(new[old.count]).contains("\"signature\":\"s{number}\"") then
+            "the thinking isn't there any more"
+        else
+            null
+        fi
+si
+
+/// - number: the number of this reply, which is its signature
+reply(lines: string[], number: int) -> string is
+    let thinking = "{{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"s{number}\"}}"
     let reason = if lines |> any(l => l.starts_with("call ")) then "tool_use" else "end_turn" fi
 
     return "{event("message_start", ",\"message\":{{\"usage\":{{\"input_tokens\":10,\"output_tokens\":1}}}}")}"
-        "{[part(i, lines[i]) for i in 0..lines.count] |> string()}"
+        "{event("content_block_start", ",\"index\":0,\"content_block\":{thinking}")}"
+        "{event("content_block_stop", ",\"index\":0")}"
+        "{[part(i + 1, lines[i]) for i in 0..lines.count] |> string()}"
         "{event("message_delta", ",\"delta\":{{\"stop_reason\":\"{reason}\"}},\"usage\":{{\"output_tokens\":7}}")}"
         "{event("message_stop", "")}"
 si
 
+/// The parts of a tool's result, as text. For a picture, that is its size.
+text_of(content: Value) -> string =>
+    Json.as_string(content) ?? (
+        Json.as_array(content)! |> map(part =>
+            if let text = Json.get(part, "text") then
+                Json.as_string(text) ?? ""
+            else
+                let png = Text.from_base64(Json.as_string(Json.get(Json.get(part, "source")!, "data")!)!)!
+
+                // The width and the height come after the signature, and the length and the name of the first chunk.
+                "<a picture, {int(png[18]) * 256 + int(png[19])}x{int(png[22]) * 256 + int(png[23])}>"
+            fi) |> join("\n"))
+
 /// The results of tools in the last message of a request.
-results(body: string) -> string{} is
-    let messages = Json.as_array(Json.get(Json.parse(body), "messages")!)!
+results(request: Value) -> string{} is
+    let messages = messages_of(request)
     let content = Json.as_array(Json.get(messages[messages.count - 1], "content")!)
 
     if content? then
         for block in content do
             if (Json.as_string(Json.get(block, "type")!) ?? "") =~ "tool_result" then
-                yield Json.as_string(Json.get(block, "content")!) ?? Json.write(Json.get(block, "content")!)
+                yield text_of(Json.get(block, "content")!)
             fi
         od
     fi
@@ -73,14 +121,31 @@ entry(args: string[]) -> Future is
     write_line("{listener.endpoint.port}")
     IO.Std.out.flush()
 
+    let before: Value? mut = null
+    let number mut = 0
+
     for lines in IO.File.read_all_text(args[1]).trim().replace("\n\n", "\u0001").split(['\u0001']) do
         let connection = use await listener.accept()!
 
-        for result in results(await read_request(connection)) do
+        let request = Json.parse(await read_request(connection))
+
+        // A request with one message starts a conversation.
+        if let last = before /\ messages_of(request).count > 1 then
+            if let wrong = problem(last, request, number) then
+                IO.File.append_all_text(file, "WRONG: {wrong}\n\n")
+            fi
+        else
+            IO.File.append_all_text(file, "{members(request, SETTINGS)}\n\n")
+        fi
+
+        before = request
+        number = number + 1
+
+        for result in results(request) do
             IO.File.append_all_text(file, "{result}\n\n")
         od
 
-        let body = Text.Encoding.utf8.get_bytes(reply(lines.split(['\n'])))
+        let body = Text.Encoding.utf8.get_bytes(reply(lines.split(['\n']), number))
         let at mut = 0
 
         await connection.send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")!

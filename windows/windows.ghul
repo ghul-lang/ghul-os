@@ -20,15 +20,15 @@ namespace Windows is
         fi
 
         let is_sharp = features |> any(f => f == WindowFeature.SHARP)
-        let scale mut = 1
+        let screen_scale mut = 1
 
-        if is_sharp then
-            case Displays.room(service).result
-            when room: Result.OK[Displays.Room, Connections.Error] then scale = room.value.scale
-            when failed: Result.ERROR[Displays.Room, Connections.Error] then
-                return Result.ERROR(IO.Error.UNSUPPORTED("{failed.error}"))
-            esac
-        fi
+        case Displays.room(service).result
+        when room: Result.OK[Displays.Room, Connections.Error] then screen_scale = room.value.scale
+        when failed: Result.ERROR[Displays.Room, Connections.Error] then
+            return Result.ERROR(IO.Error.UNSUPPORTED("{failed.error}"))
+        esac
+
+        let scale = if is_sharp then screen_scale else 1 fi
 
         // Larger sizes than the screen's are refused, so this only has to keep the numbers from overflowing.
         let size = Displays.Size(min(width, MAX_SIZE) * scale, min(height, MAX_SIZE) * scale)
@@ -36,7 +36,7 @@ namespace Windows is
 
         return case Displays.open(service, Displays.Wanted(title, size, false, is_sharp, is_resizable, size, 0w)).result
         when ok: Result.OK[Displays.View, Connections.Error] then
-            Result.OK(WINDOW(ok.value, scale, features |> any(f => f == WindowFeature.THUMBNAIL)))
+            Result.OK(WINDOW(ok.value, scale, if screen_scale == 1 then TEXT_HEIGHT else LARGE_SCREEN_TEXT_HEIGHT fi, features |> any(f => f == WindowFeature.THUMBNAIL)))
         when failed: Result.ERROR[Displays.View, Connections.Error] then Result.ERROR(IO.Error.UNSUPPORTED(Connections.why(failed.error)))
         esac
     si
@@ -44,11 +44,18 @@ namespace Windows is
     // More pixels than any screen is wide or high.
     MAX_SIZE: int => 1_000_000
 
-    class WINDOW(view: Displays.View, scale: int, draws_thumbnails: bool): Gui.Window is
+    // The usual height of the text in widgets. On a large screen, everything in a window is twice as large, so there the text
+    // is 32 pixels high, as it is in the console and the title bars.
+    TEXT_HEIGHT: int => 20
+    LARGE_SCREEN_TEXT_HEIGHT: int => 16
+
+    class WINDOW(view: Displays.View, scale: int, text_height: int, draws_thumbnails: bool): Gui.Window is
         _events: Collections.QUEUE[Event]
 
         // The call to the display for the next events, if there is one.
         _next: Future[Result[LIST[Displays.Input], Connections.Error]]?
+
+        _takes_scroll: bool
 
         // The image that the surface is a copy of, except for what has changed since.
         _shown: Raster.IMAGE?
@@ -64,6 +71,10 @@ namespace Windows is
                     _events.enqueue(Event.THUMBNAIL(size.value.width, size.value.height))
                 fi
             fi
+        si
+
+        takes_scroll: bool public => _takes_scroll, = value is
+            if isa Result.OK[int, Connections.Error](view.take_scroll(value).result) then _takes_scroll = value fi
         si
 
         width: int => view.surface.width
@@ -221,6 +232,7 @@ namespace Windows is
             when move: Displays.Input.POINTER_MOVE then Event.POINTER_MOVE(move.x, move.y)
             when press: Displays.Input.POINTER_DOWN then Event.POINTER_DOWN(press.x, press.y, press.button)
             when release: Displays.Input.POINTER_UP then Event.POINTER_UP(release.x, release.y, release.button)
+            when turned: Displays.Input.SCROLL then Event.SCROLL(turned.x, turned.y, turned.parts)
             when resized: Displays.Input.RESIZED then Event.RESIZED(resized.width, resized.height)
             when _: Displays.Input.MINIMIZED then Event.MINIMIZED
             when _: Displays.Input.RESTORED then Event.RESTORED

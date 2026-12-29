@@ -10,6 +10,27 @@ class SERVICE(name: string, url: string) is
     /// How many seconds the service can go without sending anything.
     idle_timeout: int public
 
+    /// Whether the service is a model that accepts images.
+    accepts_images: bool public
+
+    /// The name of the model to ask the service for, or null for the service's only one.
+    model: string? public
+
+    /// How many tokens the model can think for in each response, or null if the settings don't say.
+    thinking_tokens: int? public
+
+    /// The most tokens that a response can have, including its thinking, or null if the settings don't say.
+    max_output: int? public
+
+    /// Whether the model decides how much it thinks.
+    has_adaptive_thinking: bool public
+
+    /// The model's effort, or null for the service's default.
+    effort: string? public
+
+    /// Whether to ask the service to cache prompts.
+    caches_prompt: bool public
+
     init(..) is
         headers = LIST[(name: string, value: string)]()
         idle_timeout = 900
@@ -28,11 +49,18 @@ class SETTINGS is
 
     services: LIST[SERVICE]
 
+    /// The name of the service that the coding agent uses.
+    agent: string public
+
     init() is
+        agent = "gemma"
         endpoint = parse_endpoint(DEFAULT_ENDPOINT)
         allowed = LIST[uint]()
         services = LIST[SERVICE]()
     si
+
+    // Whether there is a line with the name of the agent's service.
+    _names_agent: bool
 
     find(name: string) -> SERVICE? => services |> find(s => s.name =~ name)
 
@@ -54,6 +82,10 @@ class SETTINGS is
                 yrt
             fi
         od
+
+        if result._names_agent /\ !result.find(result.agent)? then
+            throw Ghul.Exception("the coding agent's service is {result.agent}, but there isn't a service with that name")
+        fi
 
         if result.allowed.count == 0 then
             result.allowed.add(parse_address("127.0.0.1"))
@@ -80,15 +112,48 @@ class SETTINGS is
             fi
 
             services.add(SERVICE(service, url))
+        when "agent" then
+            agent = value
+            _names_agent = true
         when "header" then _service.headers.add(_split(value, ':'))
         when "secret" then
             let (header, file) = _split(value, ':')
 
             _service.headers.add((name = header, value = secret(file)))
         when "idle-timeout" then _service.idle_timeout = int.parse(value)
+        when "accepts-images" then
+            _service.accepts_images = _is_yes(name, value)
+        when "cache-prompt" then
+            _service.caches_prompt = _is_yes(name, value)
+        when "model" then _service.model = value
+        when "effort" then _service.effort = value
+        when "max-output" then
+            let tokens = parse_number(value)
+
+            if !tokens? \/ tokens < 1 then
+                throw Ghul.Exception("max-output needs a number of tokens")
+            fi
+
+            _service.max_output = tokens
+        when "thinking" then
+            let tokens = parse_number(value)
+
+            if !(value =~ "adaptive") /\ (!tokens? \/ tokens < 1) then
+                throw Ghul.Exception("thinking needs adaptive or a number of tokens")
+            fi
+
+            _service.has_adaptive_thinking = value =~ "adaptive"
+            _service.thinking_tokens = tokens
         else throw Ghul.Exception("{name} isn't a setting")
         esac
     si
+
+    _is_yes(name: string, value: string) -> bool static =>
+        case value
+        when "yes" then true
+        when "no" then false
+        else throw Ghul.Exception("{name} needs yes or no")
+        esac
 
     // The service that the line is about, which is the last one before it.
     _service: SERVICE => if services.count > 0 then services[services.count - 1] else throw Ghul.Exception("this has to come after a service") fi
@@ -103,6 +168,8 @@ class SETTINGS is
         fi
     si
 si
+
+parse_number(text: string) -> int? => parse[int](text)
 
 /// Reads a secret, which has to be in a file of its own that only its owner can use.
 read_secret(path: string) -> string is

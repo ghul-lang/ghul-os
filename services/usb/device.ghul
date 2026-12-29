@@ -127,11 +127,15 @@ namespace Usb is
         // The layouts of the reports of mice, by the number of their interface. The others use the boot protocol.
         _layouts: MAP[int, MOUSE_LAYOUT]
 
+        // For each mouse's interface, what adds up the steps of its wheel.
+        _wheels: MAP[int, WHEEL]
+
         init(..) is
             name = "a device"
             _pages = LIST[(memory: word, physical: word)]()
             _entries = LIST[word]()
             _layouts = MAP[int, MOUSE_LAYOUT]()
+            _wheels = MAP[int, WHEEL]()
             _input = _page()
             _data = _page()
             _requests = _ring()
@@ -351,8 +355,8 @@ namespace Usb is
             yrt
 
             if let layout = mouse_layout(endpoint) then
-                await _turn_multiplier_off(endpoint, layout)
-                write_line("usb: {port_path.name}: its mouse uses the report protocol: report {layout.id:X2}, {layout.length} bytes, {if layout.wheel? then "with a wheel" else "without a wheel" fi}")
+                await _set_multiplier(endpoint, layout)
+                write_line("usb: {port_path.name}: its mouse uses the report protocol: report {layout.id:X2}, {layout.length} bytes, {if layout.wheel? then "with a wheel{if wheel(endpoint).factor > 1 then ", which reports 1/{wheel(endpoint).factor} of a step" else "" fi}" else "without a wheel" fi}")
                 return true
             fi
 
@@ -386,14 +390,24 @@ namespace Usb is
             return ""
         si
 
-        // Makes the wheel send whole steps. Another system could have left the mouse sending parts of one.
-        _turn_multiplier_off(endpoint: IN_ENDPOINT, layout: MOUSE_LAYOUT) -> Future is
-            if let feature = layout.multiplier then
-                _clear(feature.length)
-                write(_data.memory, 0, ubyte(feature.id))
+        /// Returns what turns the movements of a mouse's wheel into parts of a step.
+        wheel(endpoint: IN_ENDPOINT) -> WHEEL is
+            if !_wheels.contains_key(endpoint.interface) then _wheels[endpoint.interface] = WHEEL(1) fi
+
+            return _wheels[endpoint.interface]
+        si
+
+        // Makes the wheel send parts of a step, if it can. Otherwise it sends whole steps, although another system could have left the mouse
+        // sending parts of one.
+        _set_multiplier(endpoint: IN_ENDPOINT, layout: MOUSE_LAYOUT) -> Future is
+            if let feature = layout.feature then
+                let bytes = feature.bytes
+
+                for i in 0..bytes.count do write(_data.memory, i, bytes[i]) od
 
                 try
                     await ask(TO_INTERFACE, SET_REPORT, (FEATURE_REPORT << 8) | feature.id, endpoint.interface, feature.length)
+                    _wheels[endpoint.interface] = WHEEL(feature.factor)
                 catch e: USB_EXCEPTION
                     write_line("usb: {name}: its wheel's resolution multiplier: {e.message}")
                 yrt

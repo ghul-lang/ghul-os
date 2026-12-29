@@ -14,6 +14,8 @@ copy a font, or something that has one in it, include `OFL.txt`. Fira Code's aut
 | 16x32 | 2560 |
 | 20x40 | 3200 |
 
+The console starts with 16x32 on a wider screen too. It uses 20x40 only if you make the text larger.
+
 The characters are Latin, Greek, Cyrillic, punctuation, arrows, mathematics, boxes and shapes. Fira Code doesn't have ∘ ⊕ ⊗ ⊙ and ⋅, so
 `make.sh` draws those itself.
 

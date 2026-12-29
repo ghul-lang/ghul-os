@@ -31,9 +31,9 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The system has also run on one real PC. The release for a real PC runs processes on all the processors. The one for QEMU uses one processor,
-because support for multiprocessing (SMP) is new. In QEMU, you can [send requests](#sending-requests-to-an-http-service) from
-the prompt to HTTP services through a UDP proxy. The system doesn't have TCP yet.
+The system has also run on one real PC. It runs processes on all the processors, but support for multiprocessing (SMP) is new, so in
+QEMU the machine only has one processor unless you [set `PROCESSORS`](#running-a-release). In QEMU, you can also
+[send requests](#sending-requests-to-an-http-service) from the prompt to HTTP services through a UDP proxy. The system doesn't have TCP yet.
 
 ## running a release
 
@@ -56,6 +56,9 @@ The system's screen is in a window, and you can type there or in the terminal. I
 The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
 1792, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second
 shell, use at least 1920.
+
+It has one processor. You can change that with `PROCESSORS`, as in `PROCESSORS=4 ghul-os/start.sh`. Several programs can then run at the same time.
+Don't give it more than your computer has.
 
 ## building it
 
@@ -117,7 +120,7 @@ print. You can read the log from Linux after the restart, as `kept-log.sh` expla
 On a real PC that has a screen, the system doesn't use the serial port. If you connect to that port from another computer, set `SERIAL_PORT=1`
 for `build.sh`.
 
-To run processes on all of the machine's processors, set `SMP=all` for `build.sh`. This is the default for `release/pc.sh`. With
+To run processes on all of the machine's processors, set `SMP=all` for `build.sh`. This is the default for the scripts in `release/`. With
 `SMP=cores`, the kernel uses one hardware thread of each core. In QEMU, you also need `PROCESSORS=4,cores=2,threads=2` for `run.sh`.
 
 With `usb` in `SERVICES`, you can use a USB keyboard and mouse. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
@@ -386,24 +389,33 @@ with `run` or `start` can't.
 ### the coding agent
 
 `agent("examples/clock")` opens a coding agent in a window. It is [ghul-agent](https://github.com/ghul-lang/ghul-agent) with an LLM that runs on another
-computer. It can read and change the files in that directory, look up names, check the source with the compiler, and run the program.
+computer. It can read and change the files in that directory, look up names, check the source with the compiler, run the program, and run a few lines of code that
+use the program's functions.
 
 1. Start a model on your Linux computer, with a server that has the Anthropic Messages API, such as llama.cpp's `llama-server`. The agent has only been
-   tried with Gemma 4 12B.
+   tried with Gemma 4 12B. To use a service that needs an API key instead, see [the settings for a Claude model](proxy/README.md#the-coding-agents-model).
 2. Add the model to [the proxy's settings file](proxy/README.md#settings), with the name `gemma`:
 
    ```
    service gemma http://127.0.0.1:8080/v1/messages
      header anthropic-version: 2023-06-01
+     accepts-images yes
    ```
+
+   If your model doesn't accept images, leave out the last line.
 3. Start the proxy with that file, and start the system as in [the section above](#sending-requests-to-an-http-service).
+
+If the proxy has several services for models, you can name one, as in `agent("examples/clock", "gemma")`.
 
 Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply, and
 `/quit` closes the window.
 
-- The agent can't use files outside the directory. It sends what it reads to the model.
+- The agent can't use files outside the directory, except to read the example programs and the source of the libraries for windows and images. For the agent, those
+  are in `/reference`. It sends what it reads to the model.
 - A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
   the shell terminates it after 10 seconds.
+- Code that the agent runs to try a function has the same limits, and each time it starts afresh. If its last line is a picture, such as a `Raster.IMAGE`, and the model accepts
+  images, the agent sends the picture to the model. In this way it can check what a drawing function draws.
 - If the program's `ghul-project.json` has `"opens": "window"` in its section `shell`, the program can open one window, and the time limit ends when the window opens. You can
   keep typing to the agent, because the window doesn't get the keyboard focus until you click it. The agent can't see the window, so tell it what is wrong. The program
   runs until you close its window, the agent runs it again, or the agent ends.

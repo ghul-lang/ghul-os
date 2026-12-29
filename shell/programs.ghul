@@ -176,7 +176,16 @@ namespace Shell is
         /// - say: writes a line for the user, such as one of the compiler's errors
         /// - given: what was typed
         /// - path: the path of the file or directory that it stands for, from the top directory
-        prepare(given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] is
+        prepare(given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] => _prepare(given, path, null, say)
+
+        /// Does the same with one more source file, which has a function with the pragma `@entry`. That runs instead of the program. In what
+        /// the compiler reports, the file's name is `Runners.CODE`.
+        ///
+        /// - code: the text of the file
+        prepare_with(code: string, given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] =>
+            _prepare(given, path, code, say)
+
+        _prepare(given: string, path: string, code: string?, say: (string) -> void) -> Future[Result[READY, string]] is
             tools.was_interrupted = false
 
             let shown = given.trim_end(['/'])
@@ -208,11 +217,19 @@ namespace Shell is
                 return Result.ERROR(why)
             fi
 
+            if code? then
+                if let why = await write_all(files, "{CELL_BUILDS.SYSTEM}/{_sources}/{Runners.CODE}", Encoding.utf8.get_bytes(code) |> LIST()) then
+                    return Result.ERROR("can't write the code: {why}")
+                fi
+
+                names.add(Runners.CODE)
+            fi
+
             if tools.was_interrupted then
                 return Result.ERROR("was terminated")
             fi
 
-            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{_sources}/{name}"))
+            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{_sources}/{name}"), code?)
 
             if tools.was_interrupted then
                 return Result.ERROR("was terminated")
@@ -224,7 +241,7 @@ namespace Shell is
                 if !quick.is_made then
                     return Result.ERROR(CANNOT_COMPILE)
                 fi
-            elif let why = await _build(path, names, say) then
+            elif let why = await _build(path, names, code?, say) then
                 return Result.ERROR(why)
             fi
 
@@ -324,14 +341,16 @@ namespace Shell is
         // there isn't a program afterwards, or null.
         //
         // - path: the program's file or directory
-        _build(path: string, names: LIST[string], say: (string) -> void) -> Future[string?] is
+        // - is_evaluated: the same as for `CELL_BUILDS.compile_program`
+        _build(path: string, names: LIST[string], is_evaluated: bool, say: (string) -> void) -> Future[string?] is
             case await FileSystems.read_all(files, "{CELL_BUILDS.SYSTEM}/{LIBRARIES}", MAX_BYTES)
             when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
             when ok: Result.OK[LIST[ubyte], Error] then
                 let sources = names |> Ghul.Pipes.map(name => "{_sources}/{name}\n") |> string()
                 let all = Encoding.utf8.get_string(ok.value |> ARRAY())
                 let libraries = if _might_open_windows then all else all.replace(OPENS_WINDOWS, "") fi
-                let arguments = "{libraries}-o\n{own}{MADE}\n{sources}"
+                let options = if is_evaluated then "--suppress\n{CELL_BUILDS.NOT_RUN}\n" else "" fi
+                let arguments = "{libraries}{options}-o\n{own}{MADE}\n{sources}"
 
                 if let why = await write_all(files, "{builds.directory}{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
                     return "can't write the compiler's arguments: {why}"

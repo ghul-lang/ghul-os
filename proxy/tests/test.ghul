@@ -254,6 +254,28 @@ si
 @extern("c", "chmod")
 c_chmod(path: string, permissions: int) -> int
 
+the_settings_for_the_coding_agent() -> Future is
+    let gemma = ["service gemma http://127.0.0.1:1", "  accepts-images yes", "  thinking 500"]
+    let claude = [
+        "agent claude", "service claude http://127.0.0.1:1", "  secret x-api-key: any", "  model a-model", "  thinking adaptive", "  effort medium",
+        "  cache-prompt yes", "  max-output 32000"]
+    let cases = [
+        (["service other http://127.0.0.1:1"], "", "{{\"service\":\"gemma\"}}"),
+        (gemma ++ claude |> list(), "gemma",
+            "{{\"service\":\"gemma\",\"accepts_images\":true,\"caches_prompt\":false,\"has_adaptive_thinking\":false,\"thinking_tokens\":500}}"),
+        (gemma, "", "{{\"service\":\"gemma\",\"accepts_images\":true,\"caches_prompt\":false,\"has_adaptive_thinking\":false,\"thinking_tokens\":500}}"),
+        (gemma ++ claude |> list(), "",
+            "{{\"service\":\"claude\",\"accepts_images\":false,\"caches_prompt\":true,\"has_adaptive_thinking\":true,\"model\":\"a-model\",\"effort\":\"medium\",\"max_output_tokens\":32000}}")
+    ]
+
+    for (lines, service, expected) in cases do
+        let client = start_proxy(lines)
+        let answer = await client.rest(client.start("agent-settings", service))
+
+        check("{answer}, not {expected}", answer =~ expected)
+    od
+si
+
 mistakes_in_the_settings(directory: string) is
     let secret = "{directory}/secret"
 
@@ -266,6 +288,10 @@ mistakes_in_the_settings(directory: string) is
         (["listen 127.0.0.1"], "line 1 of the settings: 127.0.0.1 isn't an address and a port, such as 127.0.0.1:4680"),
         (["header a: b"], "line 1 of the settings: this has to come after a service"),
         (["service a file:///etc/passwd"], "line 1 of the settings: a service needs a name and an http or https address"),
+        (["agent b", "service a http://b"], "the coding agent's service is b, but there isn't a service with that name"),
+        (["service a http://b", "thinking 0"], "line 2 of the settings: thinking needs adaptive or a number of tokens"),
+        (["service a http://b", "max-output many"], "line 2 of the settings: max-output needs a number of tokens"),
+        (["service a http://b", "cache-prompt 1"], "line 2 of the settings: cache-prompt needs yes or no"),
         (["service a http://b", "service a http://c"], "line 2 of the settings: there are two services called a"),
         (["service a http://b", "secret x: {secret}"], "line 2 of the settings: other users can read {secret}. Make it private with chmod 600"),
         (["service a http://b", "secret x: {secret}-not"], "line 2 of the settings: {secret}-not can't be read")
@@ -286,7 +312,8 @@ entry(args: string[]) -> Future is
 
     let tests = [
         a_reply_arrives_in_parts(), an_error_of_the_service_is_a_reply(), a_redirect_is_not_followed(), what_cannot_be_reached(),
-        a_reply_that_stops_early(), a_service_that_times_out(), cancelling_closes_the_connection(), an_address_that_is_not_allowed()
+        a_reply_that_stops_early(), a_service_that_times_out(), cancelling_closes_the_connection(), an_address_that_is_not_allowed(),
+        the_settings_for_the_coding_agent()
     ]
 
     for test in tests do

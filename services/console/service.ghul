@@ -332,6 +332,9 @@ namespace Terminals is
         /// Whether a process has grabbed the keyboard, and reads the keys.
         is_giving_keys: bool => if let grabbed = _grabbed then !grabbed.is_stuck else false fi
 
+        /// Whether a process has grabbed the keyboard and asked for the mouse.
+        is_giving_mouse: bool => if let grabbed = _grabbed then grabbed.wants_mouse /\ !grabbed.is_stuck else false fi
+
         /// Sends what the mouse did to the process that has grabbed the keyboard. Returns false if it hasn't asked for the mouse.
         moused(report: MouseReport) -> bool is
             if let grabbed = _grabbed /\ grabbed.wants_mouse /\ !grabbed.is_stuck then
@@ -573,6 +576,12 @@ namespace Terminals is
         let held mut = 0
         let place: (row: int, column: int) mut = (row = 0, column = 0)
 
+        // How far the wheel turned since the last whole row, and since the last step that a program was sent.
+        let rows = SCROLLED(Displays.WHEEL_STEP / ROWS_FOR_WHEEL)
+        let steps = SCROLLED(Displays.WHEEL_STEP)
+
+        await view.take_scroll(true)
+
         while let inputs: Ghul.Result.OK[LIST[Displays.Input], Error] = await view.inputs() do
             for input in inputs.value do
                 if let down: Displays.Input.KEY_DOWN = input then
@@ -587,23 +596,31 @@ namespace Terminals is
                         typed(down.key)
                     fi
                 elif let pressed: Displays.Input.POINTER_DOWN = input then
-                    let count = turns(pressed.button)
                     let (row, column) = screen.place_of(pressed.x, pressed.y)
 
                     if terminal.moused(MouseReport(pressed.button, row, column, false, false)) then
-                        if count == 0 then
-                            held = pressed.button
-                            place = (row = row, column = column)
-                        fi
+                        held = pressed.button
+                        place = (row = row, column = column)
+                    fi
+                elif let scrolled: Displays.Input.SCROLL = input then
+                    if terminal.is_giving_mouse then
+                        let count = steps.add(scrolled.parts)
+                        let (row, column) = screen.place_of(scrolled.x, scrolled.y)
+
+                        for _ in 0..abs(count) do
+                            terminal.moused(MouseReport(if count < 0 then 4 else 5 fi, row, column, false, false))
+                        od
 
                         continue
                     fi
 
-                    // A program on the second screen gets the arrow keys instead, as in other terminals.
-                    if count != 0 /\ !screen.turn(count) then
-                        let key = Displays.Key(if count > 0 then IO.KeyCode.UP else IO.KeyCode.DOWN fi, '\u0000', false, false, false)
+                    let count = rows.add(scrolled.parts)
 
-                        for _ in 0..ROWS_FOR_WHEEL do
+                    // A program on the second screen gets the arrow keys instead, as in other terminals.
+                    if !screen.scroll_rows(-count) then
+                        let key = Displays.Key(if count < 0 then IO.KeyCode.UP else IO.KeyCode.DOWN fi, '\u0000', false, false, false)
+
+                        for _ in 0..abs(count) do
                             typed(key)
                         od
                     fi

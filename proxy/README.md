@@ -33,6 +33,40 @@ service hosted https://api.example.com/v1/messages
 | `secret <name>: <file>` | does the same, but the value is in a file. The proxy refuses to start if other users can read the file |
 | `idle-timeout <seconds>` | sets the idle timeout for the service above it. The default is 900 |
 
+### the coding agent's model
+
+These settings are for the service that [the coding agent](../README.md#the-coding-agent) uses. All of them except `agent` are for the service above them.
+
+| setting | what it does |
+|---|---|
+| `agent <name>` | sets which service the agent uses if you don't name one in the call, as in `agent("examples/clock", "claude")`. The default is `gemma` |
+| `model <name>` | sets the model's name, if the service has several |
+| `accepts-images yes` | makes the agent send pictures to the model |
+| `thinking <number>` | sets the model's thinking budget for each response, in tokens. The default is 800 |
+| `thinking adaptive` | lets the model decide how much it thinks. The newest Claude models reject a budget |
+| `max-output <number>` | sets the most tokens that a response can have, including its thinking. The default is 16000 |
+| `effort <level>` | sets the effort, such as `medium` |
+| `cache-prompt yes` | makes the agent ask the service to cache the prompt, so that the next request costs less |
+
+For example, these are the settings for a Claude model:
+
+```
+agent claude
+
+service claude https://api.anthropic.com/v1/messages
+  header anthropic-version: 2023-06-01
+  secret x-api-key: /home/me/.config/ghul-os-proxy/claude.key
+  model claude-opus-5-6
+  thinking adaptive
+  max-output 32000
+  effort medium
+  cache-prompt yes
+  accepts-images yes
+```
+
+The agent gets these settings from the proxy's service `agent-settings` when it starts. After you change them, restart the proxy and open a new agent. The proxy doesn't send it
+the service's URL or headers.
+
 ## what it protects
 
 - **The API keys stay on the computer that runs the proxy.** The proxy doesn't send them to ghul-os, and doesn't print them.

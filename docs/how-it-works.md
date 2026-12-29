@@ -10,8 +10,8 @@ it writes a report to the first serial port and to the screen, and halts.
 Each program runs as a process, in user mode, with its own address space, heap and garbage collector. The scheduler is preemptive and
 round-robin, with a time slice of 10 ms.
 
-The kernel starts every processor that the firmware lists in its ACPI tables. By default, only the first one runs processes, and the
-others halt. The build setting `SMP` changes that (`build.sh`). The kernel has one lock, the big kernel lock: a processor takes it when it
+The kernel starts every processor that the firmware lists in its ACPI tables. In the releases, they all run processes.
+`build.sh` has the setting `SMP` for that. Its default is that only the first one runs processes, and the others halt. The kernel has one lock, the big kernel lock: a processor takes it when it
 enters the kernel, and releases it when it returns to a process or halts. The scheduler has one list of processes for all the processors. When
 a process becomes ready, the scheduler wakes an idle processor. If possible, it picks one in a core that isn't busy.
 
@@ -187,6 +187,10 @@ The driver reads a mouse's report descriptor (`services/usb/mouse_layout.ghul`) 
 wheel out of the simpler boot protocol. If it can't use the descriptor, it uses the boot protocol, and the log says why. Keyboards always use
 the boot protocol.
 
+Some mice and trackpads can report less than one step of the wheel. Their report descriptor then has a resolution multiplier, which the
+driver sets to its maximum. The driver sends the display service the wheel's movement in parts of a step: 120 parts are one step of an
+ordinary wheel.
+
 The driver also supports QEMU's USB tablet, which sends the position of the pointer instead of how far it moved. The pointer of the system
 then follows the host's pointer, and QEMU doesn't have to grab the mouse. The driver recognizes the tablet by its vendor and product
 IDs, and passes the position to the display service.
@@ -321,7 +325,9 @@ await view.show(Displays.Area(0, 0, 500, 300))
 
 A surface is the pixel memory that a program draws a window in. The process shares it with the display. `show` copies the area that you name to the framebuffer. `inputs`
 waits for input events: a key or button is pressed or released, the mouse moves, or you ask to close the window
-(`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11.
+(`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11. A process that calls
+`take_scroll` gets `SCROLL` events instead, which have the distance in parts of a step. The display adds up the `SCROLL` events that a process
+hasn't read yet.
 
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
@@ -366,6 +372,8 @@ Except for the thumbnails, frames and the dock consist only of filled rectangles
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
 picture is sharper then. All the examples do that, by opening their windows with `WindowFeature.SHARP`.
+On such a screen, the text in widgets, title bars, terminal windows and the console is 32 pixels high at first. If your program draws text itself,
+use the window's `text_height`, multiplied by its `scale`.
 
 You can also use these keys:
 
@@ -470,8 +478,8 @@ it above the line that you are typing (`shell/background.ghul`). They can't read
 
 ## the console on the screen
 
-If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/`
-that leaves room for 160 columns, or the smallest if no font does. It has a scrollback buffer of 1000 lines.
+If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest font in `fonts/`
+that leaves room for 160 columns, with a maximum of 16x32, or the smallest if every font is too wide for 160 columns. It has a scrollback buffer of 1000 lines.
 
 The console is a terminal emulator. It accepts ANSI escape sequences that move the cursor, clear part of the screen, and set colors. It also
 has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
@@ -490,6 +498,10 @@ to change that:
 You can type at the keyboard as well as at the serial port. The console turns each key into the bytes that a terminal sends for it
 (`services/console/keys.ghul`). Press Shift with page up or page down to scroll half a screen. On a machine without a
 framebuffer, you can only type at the serial port.
+
+A step of the mouse wheel scrolls three rows. A mouse or trackpad that reports less than a step scrolls one row for each third of a step. If a
+program on the alternate screen hasn't asked for the mouse, it gets an arrow key for each row instead. A program that has asked for the mouse
+gets only whole steps.
 
 Press Ctrl-+ for the next larger font, Ctrl-- for the next smaller one, and Ctrl-0 for the first one again. These work in terminal
 windows too. The window keeps its size, so its columns and rows change.
@@ -731,14 +743,25 @@ The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in 
 |---|---|
 | `files` | the directory in the call, which is `/` for the agent |
 | `console` | its terminal window |
-| `proxy` | sending requests to the model, with the proxy's service `gemma` |
+| `proxy` | sending requests to the model, and getting the settings for it from the proxy's service `agent-settings` |
 | `analyser` | checking the source and looking up names, in the same way as an editor |
-| `runner` | compiling and running the program |
-| `guides` | reading `system/guides`, which has a guide to ghūl for the model and the language reference |
+| `runner` | compiling and running the program, and evaluating code that uses its functions |
+| `guides` | reading `system/guides`, which has examples of ghūl for the model and the language reference |
+| `reference` | reading `system/reference`, which has the source, the README and the examples of ghul-gui and ghul-raster |
+| `programs` | reading `examples` |
 
-The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`), which can only run the program in the agent's directory.
-That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the proxy. The runner
+The model can read the directories of `reference` and `programs` in the folder `/reference` (`tools/agent/with_reference.ghul`). The system compiles every
+program with the libraries in `system/reference`, so the source that the model reads is always the version that its program uses. The agent leaves out the font
+data. If the project has a folder with the name `reference`, the model gets that one instead.
+
+The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
+That program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
+
+For the agent's tool `evaluate`, the runner compiles the program's files with one more file, which has the code in a function with the pragma `@entry`. That function runs
+instead of the program's own entry function or top-level statements. The compiler process compiles all of this as one cell, as it does for `run`. The code runs with the same limits as the
+program, and the runner doesn't keep anything between calls. If the code's value is a picture, the code writes a PNG file in its `/tmp`, and the agent reads the file from the runner in parts,
+because it doesn't fit in one message. The agent only sends the picture to the model if the proxy's settings say that the model accepts images.
 
 A program whose manifest has `"opens": "window"` also gets a handle for the display (`shell/window_programs.ghul`), and has a copy of the compiled program in a directory of
 its own. The runner asks the display for that handle with the operation `one_window`. A process can only have one window open with it, and the window doesn't get the

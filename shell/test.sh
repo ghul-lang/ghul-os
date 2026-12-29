@@ -21,14 +21,17 @@ until [[ -s "$out/model-port" ]]; do
     kill -0 "$model" 2> /dev/null || { tail -5 "$out/model.log"; exit 1; }
     sleep 0.1
 done
-proxy="$("$root/proxy/start.sh" "$out" "service gemma http://127.0.0.1:$(head -1 "$out/model-port")/v1/messages")" || { tail -5 "$out/proxy.log"; exit 1; }
+proxy="$("$root/proxy/start.sh" "$out" "agent model" "service model http://127.0.0.1:$(head -1 "$out/model-port")/v1/messages" \
+    "model a-model" "thinking adaptive" "effort medium" "max-output 32000" "cache-prompt yes" "accepts-images yes" \
+    "service text http://127.0.0.1:$(head -1 "$out/model-port")/v1/messages" "model b-model" "thinking adaptive")" || { tail -5 "$out/proxy.log"; exit 1; }
 trap 'kill "$model" "$proxy" 2> /dev/null' EXIT
 mkdir -p "$out/for-disk"
 cp "$out/network.txt" "$out/for-disk/network"
 
 "$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" "$root/tests/shell/agent/counts" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
 
-OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files network mount" \
+# The release for QEMU has this kernel, which can use several processors. PROCESSORS sets how many the machine has.
+SMP="${SMP:-all}" OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files network mount" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
 
 # run.sh writes the whole output to `serial`. Compare only the lines that are left on the terminal, not each step of
@@ -41,7 +44,7 @@ tr -d '\r' < "$out/log" | grep -xF "starting: ghūl OS $SYSTEM_VERSION" > /dev/n
 grep -x '.* echo: 13 bytes' "$out/port" > /dev/null || { echo "failed: shell/test.sh: the shell in a window can't use the proxy"; exit 1; }
 
 # list_processes: replaces what is different each time in the lines of `processes()`. It sorts the processes by name, leaves out those that aren't always
-# there, and replaces the times and the sizes of the totals.
+# there, and replaces the times, and the sizes and the number of processors in the totals.
 list_processes() {
     awk '
         / (service|program) +[0-9.]+% / {
@@ -55,7 +58,7 @@ list_processes() {
             for (i = 1; i <= count; i++) if (names[i] in seen) print "N " names[i]
             split("", seen); listing = 0
         }
-        /^     (kernel|shared|free|total) .* MB/ { sub(/ .*[0-9.]+ MB/, "     " $1 " #"); gsub(/  +1 proc/, " 1 proc") }
+        /^     (kernel|shared|free|total) .* MB/ { sub(/ .*[0-9.]+ MB/, "     " $1 " #"); gsub(/  +[0-9]+ processors?/, " 1 processor") }
         { print }'
 }
 

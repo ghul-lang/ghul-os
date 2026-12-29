@@ -41,7 +41,8 @@ cp -r "$root"/{format,connection,library,windows} "$tree/os"
 cp "$root"/services/{files/files,console/terminal,display/areas,display/display,display/keys,network/proxy}.ghul "$root/requests/problem.ghul" "$tree/os/services"
 
 # Add the libraries for images and windows, so that a line can show an image and a program can open a window. `options`
-# has the compiler's arguments for them.
+# has the compiler's arguments for them. The coding agent can read all of `reference`, so a library's README and examples
+# are there too.
 read_manifest "$root/windows"
 # A program that has to do something differently on this system can use @IF.ghul_os().
 options=(--define ghul_os) folders=()
@@ -51,14 +52,18 @@ for ((i = 0; i < ${#fetched_libraries[@]}; i++)); do
         --define) options+=(--define "$value") ;;
         --library-source)
             name="${value%%@*}"
-            cp -r "${value#*=}/src" "$tree/$name"
-            options+=(--library-source "${value%%=*}=$name")
-            folders+=("$name") ;;
+            mkdir -p "$tree/reference/$name"
+            cp -r "${value#*=}/src" "${value#*=}/README.md" "$tree/reference/$name"
+            [[ ! -d "${value#*=}/examples" ]] || cp -r "${value#*=}/examples" "$tree/reference/$name"
+            options+=(--library-source "${value%%=*}=reference/$name/src")
+            folders+=("reference/$name/src") ;;
     esac
 done
 cp "$here"/cells/{calls,steps,sessions}.ghul "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree/os" "${folders[@]/#/$tree/}" -type f ! -name '*.ghul' -delete
+# Leave out the example that draws with OpenGL, because this system doesn't have that.
+rm -rf "$tree/reference/ghul-gui/examples/triangle" "$tree"/reference/*/examples/*/out
 rm -rf "${tree:?}"/os/{format,connection}/tests
 as --defsym PROGRAM=1 "$root/library/library.s" -o "$tree/parts/library.o"
 as --defsym PROGRAM=1 "$root/library/keys/keys.s" -o "$tree/parts/keys.o"
