@@ -683,8 +683,8 @@ The agent can't start a process. It asks the service `runner` in the first shell
 That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the display or the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
 
-Before the agent changes a file, it asks the pool whether an editor has the file open. If one does, the change is refused, because the editor
-would overwrite it when you save. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.
+Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
+unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.
 
 ### more than one shell
 

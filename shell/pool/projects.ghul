@@ -55,9 +55,10 @@ namespace Analysers is
     ///
     /// - edit: gives the text of some files, as the compiler's `edit` does. The files are then open: their text counts, and not what is
     ///   on the disk, until the client has gone
-    /// - changed: says that the file at `path` has changed on the disk
-    /// - source: asks for the text of the file at `path` that counts. The reply has it as `text`, unless there isn't a file. `is_open`
-    ///   is whether an editor has it open, and `is_unsaved` whether that has changes that aren't saved
+    /// - changed: says that the file at `path` has changed on the disk. Ask `source` before you change a file, because the text on the disk
+    ///   then counts instead of any changes in an editor
+    /// - source: asks for the text of the file at `path` that counts. The reply has it as `text`, unless there isn't a file.
+    ///   `is_unsaved` is whether an editor has changes to it that aren't saved
     /// - news: waits until another client changes something in the project, and returns the compiler's report about that. Send this on a
     ///   connection of its own
     ///
@@ -645,14 +646,12 @@ namespace Analysers is
                 return ERROR
             fi
 
-            // If the file is open, its text there counts.
-            if !(_users(project) |> Ghul.Pipes.any(c => c.open.contains(path))) then
-                let text = await sources.read(path, MAX_LENGTH)
+            // An editor that has the file open loads it again soon, and then sends the same text.
+            let text = await sources.read(path, MAX_LENGTH)
 
-                await project.turn.acquire()
-                project.set_text(path, text)
-                project.turn.release()
-            fi
+            await project.turn.acquire()
+            project.set_text(path, text)
+            project.turn.release()
 
             return await _ask(client, path, null, "diagnostics")
         si
@@ -670,7 +669,6 @@ namespace Analysers is
                 Json.set(result, "text", Json.of(text))
             fi
 
-            Json.set(result, "is_open", Json.of(opener?))
             Json.set(result, "is_unsaved", Json.of(opener? /\ (text ?? "") !~ (on_disk ?? "")))
 
             return Json.write(result)
