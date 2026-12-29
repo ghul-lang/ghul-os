@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Builds the proxy and starts it on this computer, for a test. Prints its process ID, for the test to stop it with.
 #
-#   proxy/start.sh <directory>    <directory>/network.txt is then the file `network` for the disk, which says where the proxy is.
-#                                 <directory>/port has what the proxy writes
+#   proxy/start.sh <directory> [<setting>...]
+#                                 <directory>/network.txt is then the file `network` for the disk, which says where the proxy is.
+#                                 <directory>/port has what the proxy writes. Each setting is a line for the proxy's settings
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 OUT="$1/proxy" "$here/build.sh" > "$1/proxy.log" 2>&1
 rm -f "$1/port"
-echo "listen 127.0.0.1:0" > "$1/settings"
+printf '%s\n' "listen 127.0.0.1:0" "${@:2}" > "$1/settings"
 "$1/proxy/ghul-os-proxy" "$1/settings" > "$1/port" 2>> "$1/proxy.log" &
 until [[ -s "$1/port" ]]; do
     kill -0 $! 2> /dev/null || exit 1

@@ -364,8 +364,31 @@ Proxies.ask("echo", "the proxy sends this back in parts")
 
 To do the same from a real PC, put a file with the network's settings on the USB stick. [The PC build's README](release/README-pc.md#sending-requests-to-an-http-service) describes the file.
 
-To use other services, write [a settings file](proxy/README.md#settings) for the proxy. The prompt and the text editor can use the proxy. A program that you start
+To use other services, write [a settings file](proxy/README.md#settings) for the proxy. The prompt, the text editor and the coding agent can use the proxy. A program that you start
 with `run` or `start` can't.
+
+### the coding agent
+
+`agent("examples/clock")` opens a coding agent in a window. It is [ghul-agent](https://github.com/ghul-lang/ghul-agent) with an LLM that runs on another
+computer. It can read and change the files in that directory, look up names, check the source with the compiler, and run the program.
+
+1. Start a model on your Linux computer, with a server that has the Anthropic Messages API, such as llama.cpp's `llama-server`. The agent has only been
+   tried with Gemma 4 12B.
+2. Add the model to [the proxy's settings file](proxy/README.md#settings), with the name `gemma`:
+
+   ```
+   service gemma http://127.0.0.1:8080/v1/messages
+     header anthropic-version: 2023-06-01
+   ```
+3. Start the proxy with that file, and start the system as in [the section above](#sending-requests-to-an-http-service).
+
+Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply, and
+`/quit` closes the window.
+
+- The agent can't use files outside the directory. It sends what it reads to the model.
+- A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't open a window or use the network. It can use 64 MB of memory, and
+  the shell terminates it after 10 seconds.
+- If a file has unsaved changes in the editor, the agent can't change it. Otherwise the editor loads the changed file again.
 
 ### Rosetta Code programs
 
@@ -475,7 +498,7 @@ it. Set `KVM=1` to make any of them faster.
 | `services/` | the display server, the console, terminal windows, the disk, USB and network drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `explorer/` | the file explorer |
-| `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture |
+| `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture. The coding agent is here too |
 | `compiler/` | building the ghūl compiler as a program for the system |
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file system service; and `Pictures.show`, for pictures among the console's text |
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |

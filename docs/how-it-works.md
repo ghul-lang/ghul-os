@@ -504,6 +504,8 @@ program or open the editor, it sends a request to the shell, which does the same
 running a line. The compiler compiles one program at a time, so a second request waits for the first. On a machine without a screen, `explore()`
 only shows a message.
 
+`agent("examples/clock")` starts [a coding agent](#the-coding-agent) in a terminal window.
+
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
 the second argument. To list the names in the current directory, leave out both arguments.
 
@@ -663,6 +665,27 @@ file of the project.
 If an analyser stops while it checks a file, the editor shows `the compiler stopped while it checked this file`, and the pool doesn't check the
 same text again. When you change the text, the pool starts another analyser.
 
+### the coding agent
+
+The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in a process of its own (`tools/agent`, `shell/agents.ghul`). Its memory limit is
+64 MB, and all of it is reserved. It only has these handles:
+
+| service | what the agent uses it for |
+|---|---|
+| `files` | the directory in the call, which is `/` for the agent |
+| `console` | its terminal window |
+| `proxy` | sending requests to the model, with the proxy's service `gemma` |
+| `analyser` | checking the source and looking up names, in the same way as an editor |
+| `runner` | compiling and running the program |
+| `guides` | reading `system/guides`, which has a guide to ghūl for the model and the language reference |
+
+The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`), which can only run the program in the agent's directory.
+That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the display or the proxy. The runner
+terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
+
+Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
+unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.
+
 ### more than one shell
 
 `shell()` starts the program `shell` again, in a terminal window (`shell/other_shells.ghul`). It is a process of its own, and starts a session
@@ -676,7 +699,7 @@ first shell terminates the processes that it started for that one.
 
 All the shells use the same compiler process for lines and programs, and the first shell keeps a queue of requests for it. The compiler can only use files in `system`, so each shell writes its lines there in a directory of its own, such as `system/started/2`.
 
-The first shell also handles `start`, `started`, `stop`, `edit`, `explore` and `shell` for the others, because the programs that they open
+The first shell also handles `start`, `started`, `stop`, `edit`, `explore`, `agent` and `shell` for the others, because the programs that they open
 belong to all the shells (`shell/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the first
 shell returns.
 

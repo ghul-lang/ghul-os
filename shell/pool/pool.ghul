@@ -145,6 +145,29 @@ namespace Analysers is
             result
         si
 
+        /// Puts the changes to a session in its order. The compiler puts a new file before the next one in the same edit, so the one after
+        /// a new file is there too, even if it hasn't changed.
+        ///
+        /// - changes: the changes, from `changes`
+        /// - files: all the files of the session, in its order
+        changes_in_order(
+            changes: LIST[(path: string, source: string)],
+            files: LIST[(path: string, source: string)]
+        ) -> LIST[(path: string, source: string)] is
+            let result = changes |> Ghul.Pipes.filter(c => c.source.length == 0) |> LIST()
+            let is_after_new mut = false
+
+            for file in files do
+                if is_after_new \/ changes |> Ghul.Pipes.any(c => c.path =~ file.path) then
+                    result.add(file)
+                fi
+
+                is_after_new = !given.contains_key(file.path)
+            od
+
+            return result
+        si
+
         /// Remembers that it has these files.
         gave(texts: MAP[string, string]) is
             given.clear()
@@ -349,18 +372,14 @@ namespace Analysers is
         si
 
         _ask(analyser: ANALYSER, project: PROJECT, always: string?, request: string?, kind: string) -> Future[string?] is
-            let changes = analyser.changes(project.texts)
+            let changes mut = analyser.changes(project.texts)
 
             if always? /\ project.texts.contains_key(always) /\ !(changes |> Ghul.Pipes.any(c => c.path =~ always)) then
                 changes.add((path = always, source = project.texts[always]))
             fi
 
             if project.is_session /\ changes.count > 0 then
-                let removed = changes |> Ghul.Pipes.filter(c => !project.texts.contains_key(c.path)) |> LIST()
-
-                changes.clear()
-                changes.add_range(removed)
-                changes.add_range(project.in_order())
+                changes = analyser.changes_in_order(changes, project.in_order())
             fi
 
             if changes.count > 0 then

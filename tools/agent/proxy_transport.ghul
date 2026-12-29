@@ -1,0 +1,30 @@
+use default
+use Concurrency.Future
+use Ghul.Result
+
+/// Sends the agent's requests to the model through the proxy.
+///
+/// - service: the proxy's name for the model's service
+class PROXY_TRANSPORT(proxy: Proxies.REMOTE, service: string): Agent.Transport is
+    send(body: string) -> Future[Result[Agent.TransportReply, IO.Error]] is
+        return case await proxy.send(service, body)
+        when failed: Result.ERROR[Proxies.REPLY, Proxies.Failure] then
+            Result.ERROR[Agent.TransportReply, IO.Error](IO.Error.OTHER(failed.error.why))
+        when ok: Result.OK[Proxies.REPLY, Proxies.Failure] then Result.OK[Agent.TransportReply, IO.Error](PROXY_REPLY(ok.value))
+        esac
+    si
+si
+
+/// A reply that is arriving.
+class PROXY_REPLY(reply: Proxies.REPLY): Agent.TransportReply is
+    status: int => reply.status
+
+    read() -> Future[Result[ubyte[]?, IO.Error]] is
+        return case await reply.next()
+        when failed: Result.ERROR[LIST[ubyte]?, Proxies.Failure] then Result.ERROR[ubyte[]?, IO.Error](IO.Error.OTHER(failed.error.why))
+        when ok: Result.OK[LIST[ubyte]?, Proxies.Failure] then Result.OK[ubyte[]?, IO.Error](ok.value)
+        esac
+    si
+
+    dispose() is reply.cancel() si
+si

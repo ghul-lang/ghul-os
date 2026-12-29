@@ -116,6 +116,11 @@ Proxies.ask("echo", "the proxy sends this back in parts")
 If the system can't use the network, the line that starts with `first: programs can't use the network` above the first prompt shows why. The
 packets between the PC and the proxy aren't encrypted, so anyone who can read your local network's traffic can read them.
 
+## the coding agent
+
+`agent("examples/clock")` opens a coding agent in a window, which can change the program in that directory. It uses an LLM on another computer, through the
+proxy. [The repository's README](https://github.com/ghul-lang/ghul-os#the-coding-agent) describes how to set that up.
+
 ## what it has been tried on
 
 It has only been tried on one PC, so it might not start on yours, or might not find your keyboard.

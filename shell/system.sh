@@ -22,7 +22,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 building=()
-for folder in "$here" "$root"/services/terminal "$root"/{explorer,monitor} "$root"/tools/{edit,list,show}; do
+for folder in "$here" "$root"/services/terminal "$root"/{explorer,monitor} "$root"/tools/{agent,edit,list,show}; do
     RTTI=1 OPTIMISE=1 build_program "$built/$(basename "$folder")" "$folder" &
     building+=($!)
 done
@@ -35,6 +35,7 @@ strip "$tree/compiler" "$tree/compiler-server"
 cp "$built/terminal/program.elf" "$tree/terminal"
 cp "$built/explorer/program.elf" "$tree/explorer"
 cp "$built/monitor/program.elf" "$tree/monitor"
+"$root/tools/agent/guides.sh" "$tree/guides"
 mkdir -p "$tree"/{cells,os/shell,os/services}
 cp -r "$root"/{format,connection,library,windows} "$tree/os"
 cp "$root"/services/{files/files,console/terminal,display/areas,display/display,display/keys,network/proxy}.ghul "$root/requests/problem.ghul" "$tree/os/services"
@@ -113,7 +114,7 @@ echo "$SYSTEM_VERSION" > "$tree/version"
         is_default && /^    [a-z][a-z_0-9]*[[(]/ { sub(/[[(].*/, ""); print $1 }' {} +
 } | sort -u > "$tree/default-names"
 mkdir "$work/tools"
-for tool in edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
+for tool in agent edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
 
 # Add the examples, without what a build on Linux makes.
 cp -r "$root/examples" "$work/examples"

@@ -3,7 +3,7 @@
 #
 # ../test.sh doesn't run this test, because it needs the compiler as a program for the system, and building that takes
 # minutes and 5 GB of memory. If the compiler is already in $BUILT (default: ../out/compiler), it isn't built again.
-# The rest takes about 2 minutes with KVM=1, and much longer without.
+# The rest takes about 3 minutes with KVM=1, and much longer without.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
@@ -11,12 +11,22 @@ out="${OUT:-$root/out/shell}"
 mkdir -p "$out"
 
 # Start the proxy on this computer. The disk has a file that says where it is.
-proxy="$("$root/proxy/start.sh" "$out")" || { tail -5 "$out/proxy.log"; exit 1; }
-trap 'kill "$proxy"' EXIT
+# A program that simulates a model is a service of this proxy.
+(cd "$root/tests/shell/agent/model" && ghul build --target native) > "$out/model.log" 2>&1 || { tail -5 "$out/model.log"; exit 1; }
+rm -f "$out/model-port"
+"$root/tests/shell/agent/model/out/native/ghul-os-simulated-model" "$out" "$root/tests/shell/agent/replies" > "$out/model-port" 2>> "$out/model.log" &
+model=$!
+trap 'kill "$model" 2> /dev/null' EXIT
+until [[ -s "$out/model-port" ]]; do
+    kill -0 "$model" 2> /dev/null || { tail -5 "$out/model.log"; exit 1; }
+    sleep 0.1
+done
+proxy="$("$root/proxy/start.sh" "$out" "service gemma http://127.0.0.1:$(head -1 "$out/model-port")/v1/messages")" || { tail -5 "$out/proxy.log"; exit 1; }
+trap 'kill "$model" "$proxy" 2> /dev/null' EXIT
 mkdir -p "$out/for-disk"
 cp "$out/network.txt" "$out/for-disk/network"
 
-"$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
+"$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" "$root/tests/shell/agent/counts" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
 
 OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files network" \
     "$root/build.sh" > "$out/build.log" 2>&1 || { tail -5 "$out/build.log"; exit 1; }
@@ -63,6 +73,12 @@ check_lines "$out/log" lines-expected
     echo "failed: shell/test.sh: a screenshot has changed. Look at those in $out, and if they are right, put their sums in tests/shell/lines-pictures"
     exit 1
 }
+"$root/files/image.sh" "$out/disk.img" check
+
+# The coding agent, with the simulated model. `results` has what each tool returned to the model.
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 NETWORK=user TYPE="$root/tests/shell/agent/typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log-agent" 2>&1 || true
+check_lines "$out/log-agent" agent/expected
+diff "$root/tests/shell/agent/results" "$out/results" || { echo "failed: shell/test.sh: what the agent's tools returned"; exit 1; }
 "$root/files/image.sh" "$out/disk.img" check
 
 # Without a screen, a program that runs beside the shell writes above the line that is being typed.
