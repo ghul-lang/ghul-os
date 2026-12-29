@@ -30,11 +30,38 @@ namespace Usb is
         si
     si
 
-    /// A feature report.
+    /// The resolution multiplier of a wheel. If it is set to `value`, the mouse reports a step of the wheel as `factor` smaller ones.
+    ///
+    /// - id: the report ID of the feature report that it is in, or 0
+    /// - place: where it is in the report
+    struct MULTIPLIER(id: int public, place: FIELD public, value: int public, factor: int public);
+
+    /// A feature report that only has resolution multipliers.
     ///
     /// - id: its report ID, or 0 if the device doesn't use them
     /// - length: how many bytes it has, with the ID
-    struct FEATURE(id: int public, length: int public);
+    /// - multiplier: the one of the wheel, or null if none of them can be used
+    struct FEATURE(id: int public, length: int public, multiplier: MULTIPLIER? public) is
+        /// How many small steps the mouse reports for each step of the wheel after it gets this report.
+        factor: int => if let m = multiplier then m.factor else 1 fi
+
+        /// Returns the report that sets the wheel's multiplier and turns the others off.
+        bytes: LIST[ubyte] is
+            let result = repeat(0ub, length) |> LIST()
+
+            if id != 0 then result[0] = ubyte(id) fi
+
+            if let m = multiplier then
+                for i in 0..m.place.size do
+                    let at = m.place.position + i
+
+                    result[at / 8] = result[at / 8] | ubyte(((m.value >> i) & 1) << (at % 8))
+                od
+            fi
+
+            return result
+        si
+    si
 
     /// The layout of a mouse's reports.
     ///
@@ -43,9 +70,10 @@ namespace Usb is
     /// - buttons: the positions of the left, the right and the middle button's bits, as far as the mouse has them
     /// - x, y: how far it moved to the right and down
     /// - wheel: how far its wheel turned, or null if it doesn't have one
-    /// - multiplier: the feature report that only has resolution multipliers, or null if there isn't one
+    /// - feature: the feature report that has the wheel's resolution multiplier, or another one. Null if there isn't one that only has
+    ///   multipliers
     class MOUSE_LAYOUT(
-        id: int public, length: int public, buttons: LIST[int], x: FIELD, y: FIELD, wheel: FIELD? public, multiplier: FEATURE? public
+        id: int public, length: int public, buttons: LIST[int], x: FIELD, y: FIELD, wheel: FIELD? public, feature: FEATURE? public
     ) is
         /// Returns what the mouse did. Returns null if the report has another ID or is too short.
         read(bytes: LIST[ubyte]) -> MOVEMENT? is
@@ -72,7 +100,9 @@ namespace Usb is
     find_mouse_layout(bytes: LIST[ubyte]) -> MOUSE_LAYOUT? => LAYOUT_FINDER(bytes).find()
 
     // The items that apply until they are changed, and that a descriptor can save and restore.
-    struct ITEM_STATE(page: int public, minimum: int public, size: int public, count: int public, id: int public);
+    struct ITEM_STATE(
+        page: int public, minimum: int public, maximum: int public, physical_maximum: int public, size: int public, count: int public, id: int public
+    );
 
     // Reads a report descriptor. The names are the HID specification's.
     class LAYOUT_FINDER(bytes: LIST[ubyte]) is
@@ -88,6 +118,8 @@ namespace Usb is
 
         USAGE_PAGE: int static => 0
         LOGICAL_MINIMUM: int static => 1
+        LOGICAL_MAXIMUM: int static => 2
+        PHYSICAL_MAXIMUM: int static => 4
         REPORT_SIZE: int static => 7
         REPORT_ID: int static => 8
         REPORT_COUNT: int static => 9
@@ -123,6 +155,8 @@ namespace Usb is
 
         _page: int
         _minimum: int
+        _maximum: int
+        _physical_maximum: int
         _size: int
         _count: int
         _id: int
@@ -145,6 +179,11 @@ namespace Usb is
 
         // The report ID of the first movement.
         _moving: int?
+
+        // The last multiplier in the collection that is open, and the one that was there before the wheel. It applies to the wheel if they
+        // are in the same collection.
+        _multiplier: MULTIPLIER?
+        _of_wheel: MULTIPLIER?
 
         // The feature reports with multipliers, and those with anything else.
         _multipliers: LIST[int]
@@ -217,7 +256,11 @@ namespace Usb is
             if tag == USAGE_PAGE then
                 _page = value & 0xFFFF
             elif tag == LOGICAL_MINIMUM then
-                _minimum = if length == 1 then int(byte(value)) elif length == 2 then int(short(value)) else value fi
+                _minimum = _signed(value, length)
+            elif tag == LOGICAL_MAXIMUM then
+                _maximum = _signed(value, length)
+            elif tag == PHYSICAL_MAXIMUM then
+                _physical_maximum = _signed(value, length)
             elif tag == REPORT_SIZE then
                 _size = value
             elif tag == REPORT_ID then
@@ -226,7 +269,7 @@ namespace Usb is
             elif tag == REPORT_COUNT then
                 _count = value
             elif tag == PUSH then
-                _saved.add(ITEM_STATE(_page, _minimum, _size, _count, _id))
+                _saved.add(ITEM_STATE(_page, _minimum, _maximum, _physical_maximum, _size, _count, _id))
             elif tag == POP then
                 if _saved.count == 0 then
                     return false
@@ -237,6 +280,8 @@ namespace Usb is
                 _saved.remove_at(_saved.count - 1)
                 _page = state.page
                 _minimum = state.minimum
+                _maximum = state.maximum
+                _physical_maximum = state.physical_maximum
                 _size = state.size
                 _count = state.count
                 _id = state.id
@@ -244,6 +289,8 @@ namespace Usb is
 
             true
         si
+
+        _signed(value: int, length: int) -> int static => if length == 1 then int(byte(value)) elif length == 2 then int(short(value)) else value fi
 
         // A usage of four bytes has its page with it. The others get the page that applies at the main item.
         _take_local(tag: int, value: int, length: int) is
@@ -280,6 +327,7 @@ namespace Usb is
 
             if tag == END_COLLECTION then
                 _depth = _depth - 1
+                _multiplier = null
                 return _depth >= 0
             fi
 
@@ -301,7 +349,7 @@ namespace Usb is
             fi
 
             if tag == FEATURE_ITEM then
-                _take_feature(value)
+                _take_feature(value, start)
                 return true
             fi
 
@@ -325,18 +373,25 @@ namespace Usb is
             if (is_button \/ is_distance) /\ !_fields.contains_key((_id, usage)) then
                 _fields[(_id, usage)] = place
 
+                if usage == WHEEL_USAGE /\ (!_moving? \/ _moving == _id) then _of_wheel = _multiplier fi
+
                 if usage == X_USAGE /\ !_moving? then
                     _moving = _id
                 fi
             fi
         si
 
-        // Whoever turns the multipliers off writes the whole report, so it can't have anything else.
-        _take_feature(value: int) is
+        // Whoever sets a multiplier writes the whole report, so it can't have anything else.
+        _take_feature(value: int, start: int) is
             for i in 0.._count do
                 if _is_mouse /\ value & IS_VARIABLE != 0 /\ _minimum == 0 /\ _usage(i) == MULTIPLIER_USAGE then
                     if !_multipliers.contains(_id) then
                         _multipliers.add(_id)
+                    fi
+
+                    // At its largest value, the factor is the physical maximum. More than a part for each small step isn't useful.
+                    if _size > 0 /\ _size < 31 /\ _maximum > 0 /\ _maximum < 1 << _size /\ _physical_maximum > 1 /\ _physical_maximum <= Displays.WHEEL_STEP then
+                        _multiplier = MULTIPLIER(_id, FIELD(start + i * _size, _size), _maximum, _physical_maximum)
                     fi
                 else
                     _others.add(_id)
@@ -356,15 +411,18 @@ namespace Usb is
                     fi
                 od
 
-                let multiplier: FEATURE? mut = null
+                let feature: FEATURE? mut = null
+                let of_wheel = _of_wheel
 
-                for feature in _multipliers do
-                    if !multiplier? /\ !_others.contains(feature) then
-                        multiplier = FEATURE(feature, (_bits(_feature_bits, feature) + 7) / 8)
+                for report in _multipliers do
+                    let is_of_wheel = if let m = of_wheel then m.id == report else false fi
+
+                    if !_others.contains(report) /\ (is_of_wheel \/ !feature?) then
+                        feature = FEATURE(report, (_bits(_feature_bits, report) + 7) / 8, if is_of_wheel then of_wheel else null fi)
                     fi
                 od
 
-                return MOUSE_LAYOUT(id, (_bits(_input_bits, id) + 7) / 8, buttons, x, y, _field(id, WHEEL_USAGE), multiplier)
+                return MOUSE_LAYOUT(id, (_bits(_input_bits, id) + 7) / 8, buttons, x, y, _field(id, WHEEL_USAGE), feature)
             fi
 
             null

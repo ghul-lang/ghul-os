@@ -124,6 +124,8 @@ namespace Displays is
             // If the pointer moves several times, only its last position matters. The same is true of the window's size.
             if is_same(i => isa Input.POINTER_MOVE(i)) \/ is_same(i => isa Input.RESIZED(i)) then
                 _inputs[_inputs.count - 1] = input
+            elif let before: Input.SCROLL = last, turned: Input.SCROLL = input then
+                _inputs[_inputs.count - 1] = Input.SCROLL(turned.x, turned.y, before.parts + turned.parts)
             elif _inputs.count < MAX_INPUTS then
                 _inputs.add(input)
             fi
@@ -644,6 +646,16 @@ namespace Displays is
             return await fail[Size]("the connection has no view")
         si
 
+        /// Says whether a process gets `Input.SCROLL`, for the "take_scroll" operation.
+        take_scroll(client: CLIENT, takes_scroll: bool) -> Future[Ghul.Result[int, Error]] is
+            if let view = _of(client) then
+                view.window.takes_scroll = takes_scroll
+                return Ghul.Result.OK(0)
+            fi
+
+            return await fail[int]("the connection has no view")
+        si
+
         /// Shows a thumbnail in the dock, for the "show_thumbnail" operation.
         show_thumbnail(client: CLIENT, thumbnail: Thumbnail) -> Future[Ghul.Result[int, Error]] is
             let view = _of(client)
@@ -716,9 +728,11 @@ namespace Displays is
         si
 
         /// Handles a turn of the mouse's wheel.
-        turn(steps: int) is
+        ///
+        /// - parts: how far, as in `Input.SCROLL`
+        turn(parts: int) is
             _point(true)
-            _windows.turn(steps)
+            _windows.turn(parts)
         si
     si
 
@@ -735,7 +749,7 @@ namespace Displays is
         let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.key(input, number))
 
         let make_mouse = (move: (int, int) -> void) => MOUSE(
-            move, (button, is_down) => display.press(button, is_down), steps => display.turn(steps))
+            move, (button, is_down) => display.press(button, is_down), steps => display.turn(steps * WHEEL_STEP))
 
         // The kernel's mouse, and the one that a driver sends the bytes of. The kernel's is usually a virtual machine's. Its
         // movements aren't changed, because the computer that runs the machine has already made the fast ones longer.
@@ -780,6 +794,7 @@ namespace Displays is
         operations.operation[Show, int]("show", (client, what) => display.show(client, what))
         operations.operation[int, int]("bring_to_front", (client, _) => display.bring_to_front(client))
         operations.operation[int, Size]("draw_thumbnails", (client, _) => display.draw_thumbnails(client))
+        operations.operation[bool, int]("take_scroll", (client, takes_scroll) => display.take_scroll(client, takes_scroll))
         operations.operation[Thumbnail, int]("show_thumbnail", (client, thumbnail) => display.show_thumbnail(client, thumbnail))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
         operations.operation[int, OneWindow]("one_window", (client, _) => one_windows.make(client))
@@ -802,6 +817,16 @@ namespace Displays is
         operations.operation[Sent, int]("keys", (client, sent) => take_sent(client, sent, value => keyboard.code(value)))
         operations.operation[Sent, int]("mouse", (client, sent) => take_sent(client, sent, value => sent_mouse.byte(value)))
 
+        operations.operation[int, int]("wheel", (client, parts) is
+            if client.opener != FOR_DRIVERS then
+                return await fail[int]("only a driver can send input")
+            fi
+
+            display.turn(parts)
+            display.update()
+            return Ghul.Result.OK(0)
+        si)
+
         operations.operation[Tablet, int]("tablet", (client, state) is
             if client.opener != FOR_DRIVERS then
                 return await fail[int]("only a driver can send input")
@@ -811,7 +836,7 @@ namespace Displays is
             display.place(state)
             tablet_buttons.hold(state.buttons)
 
-            if state.steps != 0 then display.turn(state.steps) fi
+            if state.steps != 0 then display.turn(state.steps * WHEEL_STEP) fi
 
             display.update()
             return Ghul.Result.OK(0)

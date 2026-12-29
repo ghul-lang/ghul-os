@@ -187,6 +187,10 @@ The driver reads a mouse's report descriptor (`services/usb/mouse_layout.ghul`) 
 wheel out of the simpler boot protocol. If it can't use the descriptor, it uses the boot protocol, and the log says why. Keyboards always use
 the boot protocol.
 
+Some mice and trackpads can report less than one step of the wheel. Their report descriptor then has a resolution multiplier, which the
+driver sets to its maximum. The driver sends the display service the wheel's movement in parts of a step: 120 parts are one step of an
+ordinary wheel.
+
 The driver also supports QEMU's USB tablet, which sends the position of the pointer instead of how far it moved. The pointer of the system
 then follows the host's pointer, and QEMU doesn't have to grab the mouse. The driver recognizes the tablet by its vendor and product
 IDs, and passes the position to the display service.
@@ -321,7 +325,9 @@ await view.show(Displays.Area(0, 0, 500, 300))
 
 A surface is the pixel memory that a program draws a window in. The process shares it with the display. `show` copies the area that you name to the framebuffer. `inputs`
 waits for input events: a key or button is pressed or released, the mouse moves, or you ask to close the window
-(`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11.
+(`services/display/display.ghul`). Each step of the mouse wheel is a press and a release of button 4 or 5, as in X11. A process that calls
+`take_scroll` gets `SCROLL` events instead, which have the distance in parts of a step. The display adds up the `SCROLL` events that a process
+hasn't read yet.
 
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.

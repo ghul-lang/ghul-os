@@ -49,6 +49,10 @@ namespace UsbTests is
 
             if let sent = Usb.boot_movement(LIST[ubyte](bytes)) then
                 for value in Usb.mouse_bytes(sent) do mouse.byte(value) od
+
+                let parts = Usb.WHEEL(1).parts(sent.turned)
+
+                if parts != 0 then did.add("turn {parts}") fi
             fi
 
             check("USB mouse: {what}", did |> join(" "), wanted)
@@ -58,12 +62,12 @@ namespace UsbTests is
         moves("left and up", [0ub, 0xFBub, 0xFDub], "-5,-3")
         moves("as far as it can", [0ub, 0x80ub, 0x80ub], "-128,-128")
         moves("the right button", [2ub, 0ub, 0ub], "3+")
-        moves("the middle button and a wheel", [4ub, 1ub, 0ub, 1ub], "1,0 2+ turn -1")
-        moves("a wheel towards the user", [0ub, 0ub, 0ub, 0xFEub], "turn 2")
-        moves("a wheel that turns too far", [0ub, 0ub, 0ub, 100ub], "turn -8")
+        moves("the middle button and a wheel", [4ub, 1ub, 0ub, 1ub], "1,0 2+ turn -120")
+        moves("a wheel towards the user", [0ub, 0ub, 0ub, 0xFEub], "turn 240")
+        moves("a wheel that turns too far", [0ub, 0ub, 0ub, 100ub], "turn -12000")
         moves("too few bytes", [1ub, 1ub], "")
 
-        check("USB mouse: a movement that needs more than one part", hex(Usb.mouse_bytes(Usb.MOVEMENT(1, 300, -20, 1))), "09 FF 14 FF 09 2D 00 00")
+        check("USB mouse: a movement that needs more than one part", hex(Usb.mouse_bytes(Usb.MOVEMENT(1, 300, -20, 1))), "09 FF 14 00 09 2D 00 00")
         check("USB mouse: a movement that is too long", "{Usb.mouse_bytes(Usb.MOVEMENT(0, 32767, 0, 0)).count}", "16")
 
         layouts(check)
@@ -116,7 +120,7 @@ namespace UsbTests is
             fi
 
             let wheel = if found.wheel? then "a wheel" else "no wheel" fi
-            let multiplier = if let feature = found.multiplier then "multiplier {feature.id:X2} {feature.length}" else "no multiplier" fi
+            let multiplier = if let feature = found.feature then "multiplier {feature.factor}: {feature.bytes |> map(b => "{b:x2}") |> join(" ")}" else "no multiplier" fi
 
             "{found.id:X2} {found.length}, {wheel}, {multiplier}"
         si
@@ -129,7 +133,7 @@ namespace UsbTests is
             "none"
         si
 
-        check("mouse layout: a receiver", layout(parse(RECEIVER)), "1A 10, a wheel, multiplier 12 2")
+        check("mouse layout: a receiver", layout(parse(RECEIVER)), "1A 10, a wheel, multiplier 16: 12 01")
         check("mouse layout: an ordinary mouse", layout(parse(ORDINARY)), "00 4, a wheel, no multiplier")
 
         // These reports are from the receiver.
@@ -150,7 +154,9 @@ namespace UsbTests is
 
         sent(device: string, report: string) -> string is
             if let found = Usb.find_mouse_layout(parse(RECEIVER)), m = found.read(parse(report)) then
-                return Usb.mouse_bytes(settings.apply(device, m)) |> map(b => "{b:x2}") |> join(" ")
+                let applied = settings.apply(device, m)
+
+                return "{Usb.mouse_bytes(applied) |> map(b => "{b:x2}") |> join(" ")}, {Usb.WHEEL(1).parts(applied.turned)}"
             fi
 
             "none"
@@ -158,11 +164,27 @@ namespace UsbTests is
 
         check("wheel setting: devices", settings.inverted_wheels |> join(" "), "045e:0800")
         check("wheel setting: problems", settings.problems |> join("; "), "line 4 is ignored, because invert-wheel needs a device such as 1234:abcd; line 5 is ignored, because this version doesn't know its name; line 6 is ignored, because invert-wheel needs a device such as 1234:abcd")
-        check("wheel setting: away, inverted", sent("045e:0800", "1a 00 00 00 00 00 01 00 00 00"), "08 00 00 01")
-        check("wheel setting: towards, inverted", sent("045e:0800", "1a 00 00 00 00 00 fe ff 00 00"), "08 00 00 fe")
-        check("wheel setting: away, another mouse", sent("045e:0801", "1a 00 00 00 00 00 01 00 00 00"), "08 00 00 ff")
-        check("wheel setting: towards, another mouse", sent("045e:0801", "1a 00 00 00 00 00 fe ff 00 00"), "08 00 00 02")
+        check("wheel setting: away, inverted", sent("045e:0800", "1a 00 00 00 00 00 01 00 00 00"), "08 00 00 00, 120")
+        check("wheel setting: towards, inverted", sent("045e:0800", "1a 00 00 00 00 00 fe ff 00 00"), "08 00 00 00, -240")
+        check("wheel setting: away, another mouse", sent("045e:0801", "1a 00 00 00 00 00 01 00 00 00"), "08 00 00 00, -120")
+        check("wheel setting: towards, another mouse", sent("045e:0801", "1a 00 00 00 00 00 fe ff 00 00"), "08 00 00 00, 240")
         check("wheel setting: movement stays", sent("045e:0800", "1a 00 f7 ff 01 00 00 00 00 00"), sent("045e:0801", "1a 00 f7 ff 01 00 00 00 00 00"))
+
+        parts(factor: int, turned: int[]) -> string is
+            let wheel = Usb.WHEEL(factor)
+
+            return ["{wheel.parts(t)}" for t in turned] |> join(" ")
+        si
+
+        check("wheel: small steps of 7.5 parts", parts(16, [-1, -1, -1, -1]), "7 8 7 8")
+        check("wheel: a whole step in small ones", "{(let wheel = Usb.WHEEL(16); [wheel.parts(-1) for _ in 0..16] |> sum())}", "120")
+        check("wheel: there and back", parts(16, [-1, 1, 1, -1]), "7 -7 -7 7")
+        check("wheel: whole steps", parts(1, [1, -2, 0]), "-120 240 0")
+
+        // The horizontal wheel's multiplier is off in the reports above. These are other descriptors.
+        check("mouse layout: a multiplier that comes after the wheel's collection", layout(parse(RECEIVER.replace("85 1a 09 38", "c0 a1 02 85 1a 09 38"))), "1A 10, a wheel, multiplier 1: 12 00")
+        check("mouse layout: a multiplier of 1", layout(parse(RECEIVER.replace("45 10", "45 01"))), "1A 10, a wheel, multiplier 1: 12 00")
+        check("mouse layout: a multiplier with four values", layout(parse(RECEIVER.replace("25 01 35 01 45 10", "25 03 35 01 45 08"))), "1A 10, a wheel, multiplier 8: 12 03")
 
         // Every shorter piece of a descriptor either ends inside an item or leaves a collection open.
         let whole = parse(RECEIVER)
