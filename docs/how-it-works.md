@@ -583,7 +583,7 @@ program or open the editor, it sends a request to the shell, which does the same
 running a line. The compiler compiles one program at a time, so a second request waits for the first. On a machine without a screen, `explore()`
 only shows a message.
 
-`agent("examples/clock")` starts [a coding agent](#the-coding-agent) in a terminal window. A second argument lists other directories that it can read.
+`agent("examples/clock")` starts [a coding agent](#the-coding-agent) in a terminal window. In a second argument, you can list other directories that it can read.
 
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
 the second argument. To list the names in the current directory, leave out both arguments.
@@ -771,7 +771,7 @@ data.
 The agent's file handle is only for its workspace. For each other directory in the call, the shell gives it one more handle, with the name `read-0`, `read-1` and so on. The file
 service doesn't change anything through these. For the agent's process, the workspace is `/`, but the model writes paths as you type them in the shell, such as
 `/dev-box/viewer/text.ghul`. The agent finds the directory that a path is in, and uses its handle (`tools/agent/project_files.ghul` does this for the workspace). If one
-directory is in another one, the inner one counts, so the model can change a workspace that is in a directory that it can only read.
+directory is inside another, the agent uses the handle of the inner one, so the model can change a workspace inside a directory that it can only read.
 
 The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
 That program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
