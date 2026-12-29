@@ -88,13 +88,15 @@ check_lines "$out/log-without-screen" lines-expected-without-screen
 
 # Compile, run and edit a program that is on this computer, using the file server.
 rm -rf "$out/served"
-mkdir -p "$out/served"
-printf 'use IO.Std.write_line\n\nwrite_line("hello from Linux")\n' > "$out/served/greets.ghul"
+mkdir -p "$out/served/greets"
+# The editor has to use the directory `greets`, and not the collection.
+printf '{ "kind": "collection" }\n' > "$out/served/ghul-project.json"
+printf 'use IO.Std.write_line\n\nwrite_line("hello from Linux")\n' > "$out/served/greets/greets.ghul"
 files="$("$root/file-server/start.sh" "$out")" || { tail -5 "$out/file-server.log"; exit 1; }
 trap 'kill "$proxy" "$files"' EXIT
 "$root/files/image.sh" "$out/disk.img" put network "$out/network.txt"
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 NETWORK=user TYPE="$root/tests/shell/dev-box-typed" TIMEOUT="${TIMEOUT:-300}" "$root/run.sh" > "$out/log-dev-box" 2>&1 || true
 check_lines "$out/log-dev-box" dev-box-expected
-diff "$root/tests/shell/dev-box-saved" "$out/served/greets.ghul" || { echo "failed: shell/test.sh: the editor didn't save the file on this computer"; exit 1; }
+diff "$root/tests/shell/dev-box-saved" "$out/served/greets/greets.ghul" || { echo "failed: shell/test.sh: the editor didn't save the file on this computer"; exit 1; }
 "$root/files/image.sh" "$out/disk.img" check
 echo "passed: shell/test.sh"
