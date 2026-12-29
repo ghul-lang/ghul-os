@@ -291,7 +291,7 @@ Each view is a window, with a title bar and a button that closes it. The console
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
 One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus. If you
-click a window, it comes to the front and gets the focus. If you click the console, you can type there, and the windows stay in front of it.
+click a window, it comes to the front and gets the focus. A process can do the same with its own window, by calling `bring_to_front`. If you click the console, you can type there, and the windows stay in front of it.
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
 
@@ -490,10 +490,16 @@ If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts
 its limits are 32 MB of memory and a minute of CPU time.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
-`shell/editors.ghul`). The shell doesn't wait for it, so you can edit several files at once. To close the editor, press Ctrl-Q or close its
-window, and it asks whether to save your changes. The shell doesn't end while an editor is open. The editor can change files, but can only
-use the directory of the file that you name. Its memory limit is 64 MB, and all of it is reserved. Its CPU time isn't limited. On a machine without a screen, the
+`shell/editors.ghul`). The shell doesn't wait for it. To close the editor, press Ctrl-Q or close its window, and it asks whether to save your
+changes. The shell doesn't end while an editor is open. The editor can change files, but can only use the directory of the project that the
+file belongs to: the nearest one above the file with a `ghul-project.json`, or else the file's own directory. Its memory limit is 64 MB,
+or 128 MB on a machine with 4 GB or more, and all of it is reserved. The editor doesn't open another file if that would use nearly all of its
+memory, because it would lose your unsaved changes if it ran out. Its CPU time isn't limited. On a machine without a screen, the
 editor uses the whole console, and the shell waits for it.
+
+If an editor is already open on that project, `edit` shows the file there. The editor waits for the shell's requests with the service `requests`
+(`shell/editor_requests.ghul`, `tools/edit/requests.ghul`). The shell then asks the terminal to bring its window to the front. A program can't ask
+its terminal to do that. If you name a directory, the editor lists the project's files.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
 [README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as
@@ -638,7 +644,7 @@ Each project has an analyser of its own, which only has the files of that projec
 - the `.ghul` files in a directory with a `ghul-project.json`, and in the directories below it. A directory below with a `ghul-project.json` of
   its own is another project. The shell doesn't read what is in that file
 - without a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
-  fewer errors when it's checked by itself, it is a project of its own
+  fewer errors when it's checked by itself, it is a project of its own. An editor can have several such files open
 
 The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
 2,304 MB. An analyser is either for shells, where each line is a cell with a namespace of its own, or for editors, where the files of a

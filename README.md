@@ -173,8 +173,12 @@ long as it does if you build it with `ghul build`.
 
 ### editing a file
 
-`edit` opens a file in a window of its own, so you can open several files and still type at the prompt. To save the file, press Ctrl-S. To close
-the editor, press Ctrl-Q or close its window. If the file doesn't exist, the editor creates it when you save.
+`edit` opens a file in a window, and you can still type at the prompt. To save the file, press Ctrl-S. To close the editor, press Ctrl-Q or
+close its window. If the file doesn't exist, the editor creates it when you save.
+
+There is one editor for each project. If you call `edit` with another file of the same project, the file opens in the window that you already
+have. To switch between files, press Ctrl-O, or start with the list of files by naming a directory, as in `edit("examples/clock")`. The
+project is the nearest directory above the file with a `ghul-project.json`. If you don't have one, it's the directory of the file.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, and the ghūl compiler checks it while you edit. The editor
 underlines errors and warnings, and shows the message for the line that the cursor is in at the bottom. These keys help you write ghūl:
@@ -185,6 +189,9 @@ underlines errors and warnings, and shows the message for the line that the curs
 | Enter or Tab | choose a name from that list |
 | Ctrl-E or F1 | show the declaration and documentation of the name at the cursor, or the whole message of an error |
 | Ctrl-P or F8 | go to the next error or warning |
+| Ctrl-D or F12 | go to the declaration of the name at the cursor, also if it's in another file |
+| Ctrl-B | go back to where you were before that |
+| Ctrl-O | list the files of the project, and open the one that you choose |
 | Ctrl-K | list the editor's actions, each with a letter that chooses it |
 
 [The editor's README](https://github.com/ghul-lang/ghul-edit#keys) lists the other keys.
@@ -194,7 +201,7 @@ with more memory, as in `MEMORY=4096`. You can still edit the file, and the edit
 
 The compiler checks a file together with the other `.ghul` files in its directory and the directories below. If a program has files in several
 directories, put a `ghul-project.json` in the top one, so that they are all checked together. The file can be empty. The errors are up to date
-while you type, also for files that you have open in other windows.
+while you type, also for the other files that you have open.
 
 How many programs can be checked at the same time depends on the memory. If the editor shows `other projects are using the memory`, stop typing in
 the others for a moment.
@@ -341,7 +348,7 @@ If the list doesn't fit, scroll it with the mouse wheel or the arrow keys, or ma
 directory to open it, or `../` to go up. Double-click a text file to open it in the editor.
 
 To compile and run a program, select its directory or its source file, and click Run. The program starts as it does with `start`. If there are
-errors, they appear above the prompt. To open the selected file in the editor, click Edit.
+errors, they appear above the prompt. To open the selected file in the editor, click Edit. If you select a directory, the editor lists its files.
 
 You can scroll the list with the mouse wheel or the arrow keys, and resize the window to see more of it. The list doesn't update by itself. To see new files, click Refresh.
 

@@ -44,12 +44,20 @@ namespace Shell is
         MEMORY: word static => 0x200_0000w
         MILLISECONDS: word static => 60_000w
 
+        // A directory with this file is a project.
+        MANIFEST: string static => "ghul-project.json"
+
         // The tools that change the file that you name.
         EDITORS: string[] static => ["edit"]
 
         /// The maximum memory that one of those tools can use. All of it is reserved, because a tool that runs out of memory
         /// loses your changes. Its time isn't limited.
+        editor_memory: word
+
+        // It is this much, or twice that if the shell and everything that it starts have at least the second amount, as on a machine
+        // with 4 GB.
         EDITOR_MEMORY: word static => 0x400_0000w
+        MEMORY_FOR_MORE: word static => 0xE000_0000w
 
         /// More services for the tools that change a file, with their names.
         for_editors: (name: string, service: SERVICE)[] public
@@ -73,6 +81,7 @@ namespace Shell is
         init(..) is
             for_editors = []
             for_lines = []
+            editor_memory = if Memory.allowed() >= MEMORY_FOR_MORE then 2w * EDITOR_MEMORY else EDITOR_MEMORY fi
         si
 
         /// Returns the path of a tool, from the shell's own directory.
@@ -90,11 +99,16 @@ namespace Shell is
         _is_editor(call: CALL) -> bool => EDITORS |> Ghul.Pipes.any(name => name =~ call.name)
 
         /// Starts a tool that changes a file.
-        begin_editor(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[Result[Running, Processes.Refusal]] is
+        ///
+        /// - more: more services for it, with their names
+        begin_editor(
+            path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
+        ) -> Future[Result[Running, Processes.Refusal]] is
             let services = LIST[(name: string, service: SERVICE)](others)
             let analyser = if let make = analyser_for then make(uses.directory) else null fi
 
             services.add_range(for_editors)
+            services.add_range(more)
 
             if analyser? then
                 services.add((name = "analyser", service = analyser))
@@ -108,21 +122,48 @@ namespace Shell is
             return result
         si
 
-        /// Returns the arguments for a tool, and what it can use. A tool that changes a file can only use the
-        /// directory of that file.
-        given(call: CALL) -> (arguments: Collections.Iterable[string], uses: USES) is
+        /// Returns the directory of the project that a file or directory belongs to: the nearest one above it that has a manifest. If there
+        /// isn't one, this is the directory itself, or the one that the file is in.
+        project_of(path: string) -> Future[string] is
+            let entry = await files.about(path)
+            let start = if entry? /\ entry!.is_directory then path else _parent(path) fi
+            let at mut = start
+
+            do
+                let manifest = await files.about(if at.length == 0 then MANIFEST else "{at}/{MANIFEST}" fi)
+
+                if manifest? /\ !manifest!.is_directory then
+                    return at
+                elif at.length == 0 then
+                    return start
+                fi
+
+                at = _parent(at)
+            od
+
+            return start
+        si
+
+        _parent(path: string) -> string static is
+            let end = path.last_index_of('/')
+
+            if end > 0 then path.substring(0, end) else "" fi
+        si
+
+        /// Returns the arguments for a tool, and what it can use. A tool that changes a file can only use the directory of that file's
+        /// project. Its argument is the path from there, or / for that directory.
+        given(call: CALL) -> Future[(arguments: Collections.Iterable[string], uses: USES)] is
             if call.arguments.count != 1 \/ !_is_editor(call) then
                 return (call.arguments, uses(false))
             fi
 
             let path = path_of(call.arguments[0])
-            let end = path.last_index_of('/')
+            let directory = await project_of(path)
+            let result = USES(directory, true, editor_memory, 0w, console)
 
-            let result = USES(if end > 0 then path.substring(0, end) else "" fi, true, EDITOR_MEMORY, 0w, console)
+            result.reserved = editor_memory
 
-            result.reserved = EDITOR_MEMORY
-
-            return ([path.substring(end + 1)], result)
+            return ([if path =~ directory then "/" elif directory.length == 0 then path else path.substring(directory.length + 1) fi], result)
         si
 
         /// Whether there is a tool with that name.
@@ -134,10 +175,10 @@ namespace Shell is
 
         /// Runs a tool until it ends. Writes a message if it went wrong.
         run(call: CALL) -> Future is
-            let (arguments, uses) = given(call)
+            let (arguments, uses) = await given(call)
 
             let path = path_of_tool(call.name)
-            let begun = if _is_editor(call) then await begin_editor(path, arguments, uses) else await starter.begin(path, arguments, uses, others) fi
+            let begun = if _is_editor(call) then await begin_editor(path, arguments, uses, []) else await starter.begin(path, arguments, uses, others) fi
 
             if let problem = await _finish(begun) then
                 IO.Std.write_line("{call.name} {problem}")

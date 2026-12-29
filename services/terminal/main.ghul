@@ -45,6 +45,9 @@ class TERMINAL_WINDOW(
     /// Completes when this process should exit. The value is its exit status.
     is_over: Future[int]
 
+    // The window, once it is open.
+    _view: Displays.View?
+
     _is_opening: bool
     _is_open: bool
     _has_ended: bool
@@ -102,6 +105,7 @@ class TERMINAL_WINDOW(
         when ok: Ghul.Result.OK[Displays.View, Connections.Error] then
             _is_opening = false
             _is_open = true
+            _view = ok.value
             screen.show_in(ok.value)
 
             // It can have grown while the window was opening.
@@ -115,6 +119,11 @@ class TERMINAL_WINDOW(
                 _show_end()
             fi
         esac
+    si
+
+    /// Brings the window to the front. If it isn't open yet, this doesn't do anything.
+    bring_to_front() -> Future[Ghul.Result[int, Connections.Error]] is
+        return if let view = _view then await view.bring_to_front() else Ghul.Result.OK(0) fi
     si
 
     _finish(status: int) is
@@ -177,7 +186,17 @@ entry(args: string[]) -> Future[int] is
     let screen = SCREEN_OUTPUT(font, address, columns, rows)
     let size = Displays.Size(columns * font.width, rows * font.height), min_size = Displays.Size(MIN_COLUMNS * font.width, MIN_ROWS * font.height)
     let window = TERMINAL_WINDOW(display, args[0], args[1], word(long.parse(args[2])), screen, size, min_size, max_size)
-    let server = Connections.SERVER(port, operations_for(window.terminal), (text: ubyte[]) is si)
+    let operations = operations_for(window.terminal)
+
+    operations.operation[int, int](BRING_TO_FRONT, (client, _) is
+        if client.opener == PROGRAM then
+            return Ghul.Result.ERROR(Connections.Error.FAILED("the program can't do this"))
+        fi
+
+        return await window.bring_to_front()
+    si)
+
+    let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
 
     server.on_text_from = (text: ubyte[], opener: word) is window.terminal.write(text, opener) si
 

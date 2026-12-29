@@ -1,10 +1,16 @@
-// Opens files in the text editor, each in a window of its own. Without a screen, the editor is a tool like the others, and
-// uses the whole console.
+// Opens files in the text editor. There is one editor for each project, in a window of its own. Without a screen, the editor is a tool like
+// the others, and uses the whole console.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
     use Ghul.Result
     use IO.Std.write_line
+
+    /// An editor that is open.
+    ///
+    /// - directory: the directory of its project, which is all that it can use
+    /// - number: its number in `EDITOR_REQUESTS`
+    class OPEN_EDITOR(directory: string, number: word, program: STARTED) is si
 
     /// Handles the call `edit("notes.txt")` if there is a screen.
     ///
@@ -15,50 +21,105 @@ namespace Shell is
         // Control-Q, which makes the editor quit. It first asks whether to save changes.
         QUIT: string static => "\u0011"
 
+        _open: LIST[OPEN_EDITOR]
+        _requests: EDITOR_REQUESTS
+
+        // Held while an editor opens, so that a second call for the same project finds it.
+        _turn: Concurrency.Mutex
+
+        init(..) is
+            _open = LIST[OPEN_EDITOR]()
+            _requests = EDITOR_REQUESTS()
+            _turn = Concurrency.Mutex()
+        si
+
         /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ EDIT /\ call.arguments.count == 1 /\ terminals.has_screen
 
-        /// Opens a file. Returns the reason if it can't, or null.
+        /// Opens a file, or lists the files of a directory. This uses the editor that is open on the project, if there is one. Returns the
+        /// reason if it can't, or null.
         open(call: CALL, caller: CALLER) -> Future[string?] is
+            await _turn.acquire()
+
+            try
+                return await _show(FileSystems.path_from(caller.directory, call.arguments[0]), caller)
+            finally
+                _turn.release()
+            yrt
+        si
+
+        _show(path: string, caller: CALLER) -> Future[string?] is
+            let (arguments, uses) = await tools.given(CALL(EDIT, LIST[string](["/{path}"])))
+            let running = started.editors
+
+            for ended in _open |> Ghul.Pipes.filter(e => !(running |> Ghul.Pipes.any(p => p == e.program))) |> LIST() do
+                _open.remove(ended)
+            od
+
+            if let editor = _open |> Ghul.Pipes.find(e => e.directory =~ uses.directory) then
+                let is_open mut = true
+
+                for argument in arguments do
+                    is_open = _requests.show(editor.number, argument) /\ is_open
+                od
+
+                if is_open then
+                    await editor.program.window!.bring_to_front()
+                    _tell(editor.program, caller)
+
+                    return null
+                fi
+            fi
+
             if let why = await terminals.why_full() then
                 return why
             fi
 
-            let path = FileSystems.path_from(caller.directory, call.arguments[0])
-            let (arguments, uses) = tools.given(CALL(call.name, LIST[string](["/{path}"])))
-
             // Do this first, because the window needs memory too.
             await tools.starter.make_room(uses.memory + terminals.memory)
 
-            let opened = await terminals.open(path, QUIT, terminals.memory)
+            let opened = await terminals.open(if uses.directory.length == 0 then "/" else uses.directory fi, QUIT, terminals.memory)
 
             if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
                 return failed.error
             fi
 
             let window = opened!
+            let (number, service) = _requests.add()
 
             uses.console = window.console
 
-            let process = await tools.begin_editor(tools.path_of_tool(EDIT), arguments, uses)
+            let process = await tools.begin_editor(tools.path_of_tool(EDIT), arguments, uses, [(name = "requests", service = service)])
+
+            // Only the editor has this now.
+            service.close()
 
             if let failed: Result.ERROR[Running, Processes.Refusal] = process then
                 window.close()
                 return failed.error.why
             fi
 
-            started.add(await started.make_run_directory(), path, process!, window, StartedKind.EDITOR, caller.say)
+            let program = started.add(
+                await started.make_run_directory(), "{EDIT} /{uses.directory}", process!, window, StartedKind.EDITOR, caller.say)
+
+            _open.add(OPEN_EDITOR(uses.directory, number, program))
 
             return null
         si
 
-        /// Whether the system can shut down. If files are still open, this writes which ones, because they can have changes that
-        /// aren't saved.
+        // Writes which editor shows the file.
+        _tell(program: STARTED, caller: CALLER) is
+            caller.number = program.number
+            caller.say("{program.number}: {program.path}")
+        si
+
+        /// Whether the system can shut down. If editors are still open, this writes which ones, because they can have changes
+        /// that aren't saved.
         can_end() -> bool is
             let open = started.editors
 
             for program in open do
-                write_line("{program.path} is still open. Close its window first, or use {STARTED_PROGRAMS.STOP}({program.number}) to lose its changes")
+                write_line("The editor of {program.path.substring(EDIT.length + 1)} is still open. Close its window first, or use {STARTED_PROGRAMS.STOP}({program.number}) to lose its changes")
             od
 
             return open.count == 0
