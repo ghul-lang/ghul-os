@@ -9,12 +9,24 @@
 #                     system doesn't have a screen, so it can't show pictures. With spice, you can view the screen from
 #                     another computer: README.md, beside this script, says how. That needs the package
 #                     qemu-system-modules-spice
+#   SIZE=<width>x<height>
+#                     the size of the system's screen in pixels, such as 1600x900. The width can be 1280 to 1920, and the
+#                     height 720 to 1440. A width that isn't a multiple of 8 is rounded down. The default is 1280x800
 #   SPICE_PORT=<port> the port for SCREEN=spice (default: 5930). Only programs on this computer can connect to it
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
 command -v qemu-system-x86_64 > /dev/null || { echo "QEMU isn't installed. On Debian or Ubuntu, install the package qemu-system-x86" >&2; exit 1; }
 [[ -e /usr/share/OVMF/OVMF_CODE_4M.fd ]] || { echo "The UEFI firmware isn't installed. On Debian or Ubuntu, install the package ovmf" >&2; exit 1; }
+
+if [[ -n "${SIZE:-}" ]]; then
+    # The system changes the size of a screen that is narrower or wider than this.
+    [[ "$SIZE" =~ ^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$ ]] && width="${BASH_REMATCH[1]}" height="${BASH_REMATCH[2]}" &&
+        ((width >= 1280 && width <= 1920 && height >= 720 && height <= 1440)) || {
+        echo "SIZE is '$SIZE', but it has to be a width from 1280 to 1920 and a height from 720 to 1440, such as 1600x900" >&2
+        exit 1
+    }
+fi
 
 # The firmware clears the terminal when it starts. So wait after a message, to leave time to read it, and show all of the
 # messages again at the end, with QEMU's own.
@@ -63,6 +75,7 @@ fi
 # fits a terminal of 80 by 24 characters.
 graphics=()
 [[ "$screen" == none ]] && graphics=(-vga none)
+[[ "$screen" != none && -n "${SIZE:-}" ]] && graphics=(-vga none -device "VGA,xres=$width,yres=$height")
 
 # A tablet gives the system the place of the pointer, so that it follows yours and QEMU doesn't have to grab the mouse.
 [[ "$screen" == none ]] || graphics+=(-device qemu-xhci,msix=off,msi=on -device usb-tablet)

@@ -19,6 +19,8 @@ the system down, type `exit()`, or choose Quit in QEMU's Machine menu.
 
 The virtual machine has 3 GB of memory. To give it more, start it with `MEMORY=4096 ./start.sh`.
 
+The system's screen is 1280 by 800 pixels. To make it larger, set `SIZE`, as in `SIZE=1920x1080 ./start.sh`. The width can be 1280 to 1920.
+
 The firmware clears the terminal when the system starts. If there were messages before that, `start.sh` shows them again when the system stops.
 
 `esp/EFI/BOOT/BOOTX64.EFI` is the kernel, and `shell.img` is the disk. What you save stays on the disk.
