@@ -515,8 +515,8 @@ your manifest, and write `use Pictures.show`. `show` puts the pixels in shared m
 
 You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor takes the keyboard while you type (`shell/typing.ghul`). You can
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
-still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
-is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
+still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and F1 or Shift-Tab shows what a
+name is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
 `start_with_memory`, it shows only directories and files whose names end with `.ghul`. The shell has the names and parameters of its own calls,
 such as `cd` and `run`, in `shell/own_calls.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
@@ -596,7 +596,7 @@ functions.
   left out, and the manifests that it can't use.
 - A program can normally only use its own directory. If the function has a parameter of type `file` or `directory`, the program can use the
   directory that you pass, or the one that contains the file, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
-  the manifest. `programs()` and Shift-Tab show which functions have that.
+  the manifest. `programs()` and F1 show which functions have that.
 
 The shell handles its own calls, such as `run("clock")`, without the compiler if a line is only that call and its arguments are literals. In any
 other line, they are ordinary functions (`shell/cells/calls.ghul`), so you can pass variables and use the results:
@@ -672,7 +672,7 @@ on the disk stay.
 If a line declares a type again, earlier functions and variables go on using the type as it was. The shell lists those that do.
 
 The commands that start with `:` and the search for names come from the same library, so they are the same as in ghūl's REPL. The shell
-doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab, or use `:type`, `:hover` or `:complete`, the shell asks an analyser.
+doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab or F1, or use `:type`, the shell asks an analyser.
 
 ### the analysers
 

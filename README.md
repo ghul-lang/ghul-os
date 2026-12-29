@@ -257,7 +257,7 @@ The shell's own calls, such as `run`, `start` and `list`, are functions too:
 for time in ["10:08:36", "12:00:00"] do start("examples/clock", time) od
 ```
 
-To list the functions for programs, type `programs()`. Press Tab to complete their names, and Shift-Tab to see their parameters.
+To list the functions for programs, type `programs()`. Press Tab to complete their names, and F1 to see their parameters.
 
 To call a program of your own like this, describe its functions in the `shell` section of its `ghul-project.json`, as in
 `examples/clock/ghul-project.json`. [The documentation of ghul-cli](https://github.com/ghul-lang/ghul-cli/blob/main/docs/projects.md) explains
