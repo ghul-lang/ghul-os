@@ -238,6 +238,10 @@ folder of a USB stick instead. The USB service reads the file when it finds the 
 stick doesn't have the file, or the settings are wrong, the first process writes the reason to the console and doesn't start the network service. If the only thing wrong is a name that it doesn't know,
 it ignores that line and writes a warning, so a file with settings for a newer version of the system still works.
 
+The USB service also reads `ghul-os.settings` from the stick, for itself (`services/usb/settings.ghul`). Each `invert-wheel` line has the vendor and the product of
+a mouse, and the service changes the sign of the wheel's steps in that mouse's reports before it sends them to the display service. It ignores the lines that
+it can't use, and writes the reason to the log.
+
 A process that has a handle for the service can open UDP sockets, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its sockets.
 

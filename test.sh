@@ -390,6 +390,9 @@ check() {
         mouse)   file="$here/src"; rtti=1; services="first display console disk files usb"; disk="$out/disk.img"; memory=512; usb="usb-mouse usb-kbd"
                  run="$here/tests/tablet"; type="$here/tests/tablet/typed-mouse"
                  mapfile -t expected < "$here/tests/tablet/expected-mouse" ;;
+        wheel-setting) file="$here/src"; rtti=1; services="first display console disk files usb"; disk="$out/disk.img"; memory=512; usb="usb-mouse usb-kbd"; stick="$out/stick.img"
+                 run="$here/tests/tablet"; type="$here/tests/tablet/typed-inverted"
+                 mapfile -t expected < "$here/tests/tablet/expected-inverted" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;
         keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; port=1; port_is_used=1
@@ -426,7 +429,7 @@ check() {
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == system ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
-        elif [[ "$name" == tablet || "$name" == mouse ]]; then
+        elif [[ "$name" == tablet || "$name" == mouse || "$name" == wheel-setting ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
         elif [[ "$name" == proxy ]]; then
             peer="$("$here/proxy/start.sh" "$out")" || { echo "failed: $name:"; tail -5 "$out/proxy.log"; return 1; }
@@ -485,6 +488,14 @@ check() {
         check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, after the machine was turned off: $(cat "$out/check" "$out/turned-off")"; return 1; }
         OUT="$out" STICK="$stick" USB="usb-hub,port=1 usb-storage,drive=stick,id=stick,port=1.2" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" > "$out/behind-hub" 2>&1
         check_stick "$out" > "$out/check" 2>&1 || { echo "failed: $name, behind a hub: $(cat "$out/check" "$out/behind-hub")"; return 1; }
+    fi
+
+    if [[ "$name" == wheel-setting ]]; then
+        printf 'invert-wheel 0627:0001\nnewer 1\n' > "$out/settings.txt"
+        {
+            "$here/files/image.sh" "$out/before.img" make 1024
+            OUT="$out/tool" "$here/services/usb/test.sh" make "$stick" "$out/before.img" /dev/null "$out/settings.txt"
+        } > "$out/stick.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/stick.log"; return 1; }
     fi
 
     # Start it with a stick that doesn't have the network's settings, and with wrong ones. The time with the right ones is below.
@@ -609,7 +620,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse tablet keys hangs processes shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
