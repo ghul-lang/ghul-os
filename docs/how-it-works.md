@@ -360,11 +360,12 @@ of the surface. The code is in `services/display/small_picture.ghul`.
 
 A program can draw the thumbnail itself, as the clock and the monitor do. It opens its window with `WindowFeature.THUMBNAIL`, and gets the event
 `THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size and calls `present_thumbnail`. The display copies the image
-to the dock without scaling it, whether or not the window is minimized. It still changes the thumbnail at most once a second.
+to the dock without scaling it, whether or not the window is minimized. The program decides how often the thumbnail changes, up to 10 times a second. If
+it draws more than that, the display leaves some out, but always shows the last one.
 
 A minimized window keeps its surface and its size, and its process keeps running. If the program draws its own thumbnail, it gets the event `MINIMIZED`, and later
-`RESTORED`. It can stop drawing the window's contents in between. Each call to `show` waits until the picture in the dock changes, so a program
-that waits for `show` before it draws the next picture draws only one picture a second and uses less CPU time. If a window is only
+`RESTORED`. It can stop drawing the window's contents in between. While it is minimized, `show` waits until a second has passed since the last call,
+so a program that draws in a loop draws only one picture a second and uses less CPU time. `present_thumbnail` doesn't wait. If a window is only
 covered by others, `show` waits for 16 milliseconds.
 
 Except for the thumbnails, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.

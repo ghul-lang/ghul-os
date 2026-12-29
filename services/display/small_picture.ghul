@@ -4,12 +4,16 @@ namespace Displays is
     use Ghul.Interop.read
 
     /// A window's small picture, and when to make it again. This is the only place that decides what the picture is and how often it
-    /// changes. It is a thumbnail that the process drew, or the window's surface at a smaller size until the process gives it one.
+    /// changes. It is a thumbnail that the process drew, or the window's surface at a smaller size until the process gives it one. A
+    /// process decides how often its thumbnail changes, up to 10 times a second, but the display makes the other pictures once a second.
     ///
     /// - max_size: the size of the place for it
     class SMALL_PICTURE(max_size: Size) is
-        /// The minimum time between making it twice, in milliseconds.
+        /// The minimum time between making it twice from the surface, in milliseconds.
         BETWEEN: word static => 1000w
+
+        /// The minimum time between showing two thumbnails that the process drew, in milliseconds.
+        BETWEEN_THUMBNAILS: word static => 100w
 
         // How many pixels of the surface are averaged for each of its pixels, in each direction.
         SAMPLES: int static => 4
@@ -29,22 +33,27 @@ namespace Displays is
         // Whether it is a thumbnail that the process drew.
         _is_thumbnail: bool
 
-        // When it was last made, or 0.
+        // When it was last made from the surface, or 0.
         _made_at: word
+
+        // When a thumbnail that the process drew was last shown, or 0.
+        _shown_at: word
 
         init(..) is
             size = Size(0, 0)
             pixels = []
         si
 
-        /// Returns how many milliseconds to wait until it can be made again.
-        wait(now: word) -> word is
-            let next = _made_at + BETWEEN
+        /// Returns how many milliseconds to wait until it can be made from the surface again.
+        wait(now: word) -> word => _left(_made_at, BETWEEN, now)
 
-            return if _made_at == 0w \/ now >= next then 0w else next - now fi
-        si
+        /// Returns how many milliseconds to wait until another thumbnail can be shown.
+        wait_for_thumbnail(now: word) -> word => _left(_shown_at, BETWEEN_THUMBNAILS, now)
 
-        /// Keeps a thumbnail that the process drew, until the picture is made again. Returns false if it doesn't fit.
+        // Returns how much is left of the time between two pictures.
+        _left(last: word, between: word, now: word) -> word => if last == 0w \/ now >= last + between then 0w else last + between - now fi
+
+        /// Keeps a thumbnail that the process drew, until `show_thumbnail`. It replaces one that isn't shown yet. Returns false if it doesn't fit.
         ///
         /// - bytes: its pixels, with 4 bytes for each and the top line first
         draw(drawn: Size, bytes: Collections.List[ubyte]) -> bool is
@@ -59,7 +68,24 @@ namespace Displays is
             true
         si
 
-        /// Makes it from the last thumbnail, or from a surface if there isn't one. Returns whether it has changed.
+        /// Shows the last thumbnail that the process drew. Returns whether there is one that wasn't shown yet.
+        ///
+        /// - now: the time in milliseconds
+        show_thumbnail(now: word) -> bool is
+            if let drawn = _drawn then
+                size = drawn.size
+                pixels = drawn.pixels
+                _drawn = null
+                _is_thumbnail = true
+                _shown_at = now
+
+                return true
+            fi
+
+            return false
+        si
+
+        /// Makes it from a surface, if the process hasn't drawn a thumbnail. Returns whether it has changed.
         ///
         /// - address: the address of the surface, which has 4 bytes for each pixel and no space between lines
         /// - surface: the size of the surface
@@ -67,14 +93,7 @@ namespace Displays is
         make(address: word, surface: Size, now: word) -> bool is
             _made_at = now
 
-            if let drawn = _drawn then
-                size = drawn.size
-                pixels = drawn.pixels
-                _drawn = null
-                _is_thumbnail = true
-
-                return true
-            elif _is_thumbnail then
+            if _is_thumbnail then
                 return false
             fi
 
