@@ -192,16 +192,16 @@ take_apart() (
 )
 export -f take_apart
 
-# draw_quarters [second]: writes what tests/screen should draw first, or the second one, which has the quarters in the opposite
-# order.
+# draw_quarters <width>x<height> [second]: writes what tests/screen should draw first, or the second one, which has the quarters in
+# the opposite order.
 draw_quarters() {
-    local row
-    printf 'P6\n1280 800\n255\n'
-    row() { printf "$1%.0s" {1..640}; printf "$2%.0s" {1..640}; }
+    local row width="${1%x*}" height="${1#*x}"
+    printf 'P6\n%s %s\n255\n' "$width" "$height"
+    row() { printf "$1%.0s" $(seq "$((width / 2))"); printf "$2%.0s" $(seq "$((width / 2))"); }
     local colors=('\xff\0\0' '\0\xff\0' '\0\0\xff' '\x10\x20\x30')
-    [[ "${1:-}" == second ]] && colors=("${colors[3]}" "${colors[2]}" "${colors[1]}" "${colors[0]}")
-    for ((row = 0; row < 400; row++)); do row "${colors[0]}" "${colors[1]}"; done
-    for ((row = 0; row < 400; row++)); do row "${colors[2]}" "${colors[3]}"; done
+    [[ "${2:-}" == second ]] && colors=("${colors[3]}" "${colors[2]}" "${colors[1]}" "${colors[0]}")
+    for ((row = 0; row < height / 2; row++)); do row "${colors[0]}" "${colors[1]}"; done
+    for ((row = 0; row < height / 2; row++)); do row "${colors[2]}" "${colors[3]}"; done
 }
 export -f draw_quarters
 
@@ -587,7 +587,7 @@ check() {
         return 1
     fi
 
-    if [[ "$name" == screen ]] && ! { draw_quarters > "$out/quarters.ppm" && draw_quarters second > "$out/opposite.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm" &&
+    if [[ ( "$name" == screen || "$name" == wide-screen ) ]] && ! { draw_quarters "${first_size:-1280x800}" > "$out/quarters.ppm" && draw_quarters "${first_size:-1280x800}" second > "$out/opposite.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm" &&
         cmp "$out/quarters.ppm" "$out/hidden.ppm" && cmp "$out/opposite.ppm" "$out/second.ppm" && cmp "$out/quarters.ppm" "$out/first.ppm"; }; then
         echo "failed: $name: the screenshot isn't what was drawn"
         return 1
