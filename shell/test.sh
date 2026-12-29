@@ -44,7 +44,7 @@ tr -d '\r' < "$out/log" | grep -xF "starting: ghūl OS $SYSTEM_VERSION" > /dev/n
 grep -x '.* echo: 13 bytes' "$out/port" > /dev/null || { echo "failed: shell/test.sh: the shell in a window can't use the proxy"; exit 1; }
 
 # list_processes: replaces what is different each time in the lines of `processes()`. It sorts the processes by name, leaves out those that aren't always
-# there, and replaces the times and the sizes of the totals.
+# there, and replaces the times, and the sizes and the number of processors in the totals.
 list_processes() {
     awk '
         / (service|program) +[0-9.]+% / {
@@ -58,7 +58,7 @@ list_processes() {
             for (i = 1; i <= count; i++) if (names[i] in seen) print "N " names[i]
             split("", seen); listing = 0
         }
-        /^     (kernel|shared|free|total) .* MB/ { sub(/ .*[0-9.]+ MB/, "     " $1 " #"); gsub(/  +1 proc/, " 1 proc") }
+        /^     (kernel|shared|free|total) .* MB/ { sub(/ .*[0-9.]+ MB/, "     " $1 " #"); gsub(/  +[0-9]+ processors?/, " 1 processor") }
         { print }'
 }
 
