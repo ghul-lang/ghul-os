@@ -516,7 +516,8 @@ framebuffer, you can only type at the serial port.
 
 A step of the mouse wheel scrolls three rows. A mouse or trackpad that reports less than a step scrolls one row for each third of a step. If a
 program on the alternate screen hasn't asked for the mouse, it gets an arrow key for each row instead. A program that has asked for the mouse
-gets only whole steps.
+gets only whole steps. A program can also ask for every movement of the pointer (mode 1003). The terminal then sends a report each time
+the pointer is on another character. A report for a button also has the state of Shift, Alt and Control.
 
 Press Ctrl-+ for the next larger font, Ctrl-- for the next smaller one, and Ctrl-0 for the first one again. These work in terminal
 windows too. The window keeps its size, so its columns and rows change.
@@ -577,7 +578,8 @@ stops it and starts it again in a window of its own. Each editor can only run pr
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
 [README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as
-[the analysers](#the-analysers) describes.
+[the analysers](#the-analysers) describes. The editor process can only use the project's directory, so it also asks the analyser service for the
+text of a library's file. In the editor, such a file has a path that starts with `/system/`.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
 program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell does this even while it is

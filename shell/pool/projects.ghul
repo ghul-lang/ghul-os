@@ -57,6 +57,7 @@ namespace Analysers is
         si
 
         is_session: bool => !directory?
+        is_editor: bool => directory? /\ may_take_pinned
 
         /// All its projects.
         projects: Collections.Iterable[PROJECT] => separate.values |> Ghul.Pipes.cat(if let own = project then [own] else [] fi)
@@ -82,9 +83,14 @@ namespace Analysers is
     /// - news: waits until another client changes something in the project, and returns the compiler's report about that. Send this on a
     ///   connection of its own
     ///
+    /// To an editor, a file of a library has a path that starts with `/system/`, unless the editor's directory has a file with that path. An
+    /// editor can only use such a path with `hover`, `references`, `definition` and `source`.
+    ///
     /// The reply has the kind "unavailable" if there isn't an analyser now, or the compiler stopped while it checked these files. Its
     /// `message` says why. The client can ask again later.
-    class PROJECTS(sources: Sources, pool: POOL) is
+    ///
+    /// - system: the directory that the compiler runs in, with the libraries. The compiler names their files from there
+    class PROJECTS(sources: Sources, pool: POOL, system: string) is
         SOURCE: string static => ".ghul"
 
         // If there is more than this in a directory and those below it, it isn't one program.
@@ -182,6 +188,17 @@ namespace Analysers is
             let client = _clients[number]
             let path = if let given = ANALYSIS_MESSAGES.text(value, "path") then path_in(client, given) else null fi
 
+            if kind =~ "hover" \/ kind =~ "references" \/ kind =~ "definition" \/ kind =~ "source" then
+                if let name = await _in_library(client, ANALYSIS_MESSAGES.text(value, "path") ?? "") then
+                    if kind =~ "source" then
+                        return _source_reply(await sources.read("{system}/{name}", MAX_LENGTH), false)
+                    fi
+
+                    Json.set(value, "path", Json.of(name))
+                    return await _ask(client, null, Json.write(value), kind)
+                fi
+            fi
+
             return case kind
             when "edit" then await _edit(client, value)
             when "compile" then await _ask(client, null, Json.write(value), "diagnostics")
@@ -194,6 +211,26 @@ namespace Analysers is
             when "news" then await _news(client)
             else ERROR
             esac
+        si
+
+        // Returns the compiler's name for a file of a library, from the path that an editor uses, or null if it isn't one.
+        _in_library(client: CLIENT, path: string) -> Future[string?] is
+            let start = "/{system}/"
+
+            if !client.is_editor \/ !path.starts_with(start) \/ !path.ends_with(SOURCE) then
+                return null
+            fi
+
+            let own = path_in(client, path)
+
+            // If the editor can use the whole disk, that is the file itself.
+            if !own? \/ (client.directory!.length > 0 /\ await sources.exists(own)) then
+                return null
+            elif let project = client.project_of(own) /\ project.texts.contains_key(own) then
+                return null
+            fi
+
+            return path.substring(start.length)
         si
 
         /// Returns the path from the top directory of what a client calls `path`, or null if that isn't in the client's directory.
@@ -628,11 +665,11 @@ namespace Analysers is
             return await _ask(client, null, Json.write(value), "symbols")
         si
 
-        // Returns a reply with the paths that a client uses. The compiler's name for a file of a library stays as it is.
+        // Returns a reply with the paths that a client uses. Only an editor gets another name than the compiler's for a file of a library.
         //
         // - items: the name of the list in the reply
         // - name: the name of the path in each item
-        _renamed(client: CLIENT, project: PROJECT, reply: string, items: string, name: string) -> string static is
+        _renamed(client: CLIENT, project: PROJECT, reply: string, items: string, name: string) -> string is
             let value = ANALYSIS_MESSAGES.parse(reply)
 
             if client.is_session \/ !value? then
@@ -644,6 +681,8 @@ namespace Analysers is
 
                 if project.texts.contains_key(path) then
                     Json.set(item, name, Json.of(name_for(client, path)))
+                elif client.is_editor /\ path.length > 0 /\ !path.starts_with("/") then
+                    Json.set(item, name, Json.of("/{system}/{path}"))
                 fi
             od
 
@@ -768,6 +807,11 @@ namespace Analysers is
             let opener = _clients.values |> Ghul.Pipes.find(c => c.open.contains(path))
             let open = if opener? then opener.project_of(path)?.texts else null fi
             let text = if open? /\ open.contains_key(path) then open[path] else on_disk fi
+
+            return _source_reply(text, opener? /\ (text ?? "") !~ (on_disk ?? ""))
+        si
+
+        _source_reply(text: string?, is_unsaved: bool) -> string static is
             let result = Json.object()
 
             Json.set(result, "kind", Json.of("source"))
@@ -776,7 +820,7 @@ namespace Analysers is
                 Json.set(result, "text", Json.of(text))
             fi
 
-            Json.set(result, "is_unsaved", Json.of(opener? /\ (text ?? "") !~ (on_disk ?? "")))
+            Json.set(result, "is_unsaved", Json.of(is_unsaved))
 
             return Json.write(result)
         si
