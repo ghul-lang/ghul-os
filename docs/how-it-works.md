@@ -372,6 +372,8 @@ Except for the thumbnails, frames and the dock consist only of filled rectangles
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
 picture is sharper then. All the examples do that, by opening their windows with `WindowFeature.SHARP`.
+On such a screen, the text in widgets, title bars, terminal windows and the console is 32 pixels high at first. If your program draws text itself,
+use the window's `text_height`, multiplied by its `scale`.
 
 You can also use these keys:
 
@@ -477,7 +479,7 @@ it above the line that you are typing (`shell/background.ghul`). They can't read
 ## the console on the screen
 
 If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/`
-that leaves room for 160 columns, or the smallest if no font does. It has a scrollback buffer of 1000 lines.
+that leaves room for 160 columns, up to 16x32, or the smallest if no font does. It has a scrollback buffer of 1000 lines.
 
 The console is a terminal emulator. It accepts ANSI escape sequences that move the cursor, clear part of the screen, and set colors. It also
 has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
