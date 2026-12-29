@@ -28,7 +28,20 @@ other programs can change, so that one doesn't get the handle. The handle is rea
 process. The kernel rounds the times down to 10 ms, so that a process can't use them for precise timing of what another one does.
 
 The parent chooses a process's name. `FileSystems.load` sets it to the path of the executable. For a program that the shell compiled, the shell
-sets it to the path of the source. The kernel replaces characters that aren't printable ASCII.
+sets it to the path of the source. The parent can change the name later with `rename` (`program/processes.ghul`), because the system call for that
+needs the handle that only the parent has. A name is printable ASCII, and has a question mark in place of any other character. The maximum length is 64
+characters, and `start` and `rename` cut a longer name to its last 64.
+
+The compiler runs as several processes, and the shell names each one after what it does:
+
+| name | process |
+| --- | --- |
+| `build server` | stays running, and compiles lines and programs for all the shells |
+| `analyser: shell` | the [analyser](#the-analysers) for the first shell's lines. For another shell, the name has the title of its window, such as `analyser: shell 2` |
+| `analyser: /examples/clock` | the analyser for that project |
+| `analyser: spare` | an analyser that doesn't have a project now |
+| `compiler: /examples/clock` | compiles that program and exits. The shell only starts it if the build server can't compile the program |
+| `compiler: a line` | compiles a line and exits, if the build server can't |
 
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
 that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
@@ -675,7 +688,8 @@ The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum de
 project share their names. If another project needs an analyser after that, the pool takes the one that was used longest ago, and prefers
 one of the right kind. It takes the analyser of a project that is open in an editor last, and it doesn't take one that is working, or that
 somebody used in the last 2 seconds. One of the right kind stays running. The pool only replaces its files, which is faster than a start.
-Otherwise it stops, and another one starts.
+Otherwise it stops, and another one starts. When an analyser gets another project, the pool renames its process. After you close the last
+editor of a project, its analyser keeps the project until another one needs it.
 
 The project that lost its analyser gets one again when you next type there or press Tab. Until then, an editor keeps the errors that it had. If
 the pool can't give a project an analyser, the editor shows `other projects are using the memory` or

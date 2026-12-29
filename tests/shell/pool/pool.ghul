@@ -28,6 +28,11 @@ class FAKE: Worker is
     is_running: bool public
     stopped: STOPPED? public
 
+    /// The project that it shows, or "spare".
+    shows: string
+
+    show_project(name: string?) is shows = name ?? "spare" si
+
     /// If this isn't null, the next request makes it stop with this reason.
     stops: STOPPED? public
 
@@ -37,6 +42,7 @@ class FAKE: Worker is
     init() is
         files = MAP[string, string]()
         requests = LIST[string]()
+        shows = ""
     si
 
     start() -> Future[string?] is
@@ -169,9 +175,9 @@ class SYSTEM(max_count: int, keeps_spare: bool) is
         projects = PROJECTS(disk, pool)
     si
 
-    editor(number: word, directory: string) is projects.add(CLIENT(number, directory, true)) si
-    agent(number: word, directory: string) is projects.add(CLIENT(number, directory, false)) si
-    session(number: word) is projects.add(CLIENT(number, null, true)) si
+    editor(number: word, directory: string) is projects.add(CLIENT(number, directory, true, "")) si
+    agent(number: word, directory: string) is projects.add(CLIENT(number, directory, false, "")) si
+    session(number: word) is projects.add(CLIENT(number, null, true, "shell {number}")) si
 
     ask(number: word, request: string) -> string => projects.answer(number, request).result
     edit(number: word, path: string, text: string) -> string => ask(number, ANALYSIS_MESSAGES.edit([(path = path, source = text)]))
@@ -224,8 +230,10 @@ taking() is
     s.pass(3_000L)
     check("a second project gets the only analyser", kind(s.edit(2w, "/two.ghul", "two")) =~ "diagnostics" /\ s.workers.count == 1)
     check("it doesn't have the files of the first any more", s.workers[0].has =~ "b/two.ghul")
+    check("it shows the project that it works for", s.workers[0].shows =~ "/b")
     s.pass(3_000L)
     check("the first gets it back with its text", kind(s.hover(1w, "/one.ghul")) =~ "hover" /\ s.workers[0].has =~ "a/one.ghul")
+    check("it shows that one again", s.workers[0].shows =~ "/a")
 
     // An editor that asks again by itself waits longer than a user's action.
     let t = SYSTEM(1, false)
@@ -286,9 +294,13 @@ memory() is
 
     spare.pool.prepare().wait()
     check("one of each kind is ready before the first request", spare.workers.count == 2 /\ spare.workers[0].is_for_cells /\ !spare.workers[1].is_for_cells)
+    check("they show that they are spare", spare.workers |> all(w => w.shows =~ "spare"))
     spare.session(1w)
     spare.edit(1w, "input", "x")
     check("no more than the maximum are started", spare.workers.count == 2 /\ spare.workers[0].has =~ "input")
+    check("one shows the shell that it works for", spare.workers[0].shows =~ "shell 1" /\ spare.workers[1].shows =~ "spare")
+    spare.projects.remove(1w).wait()
+    check("it is spare again when the shell has ended", spare.workers[0].shows =~ "spare")
 
     let more = SYSTEM(4, true)
 
