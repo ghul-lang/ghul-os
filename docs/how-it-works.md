@@ -747,6 +747,12 @@ The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in 
 | `analyser` | checking the source and looking up names, in the same way as an editor |
 | `runner` | compiling and running the program, and evaluating code that uses its functions |
 | `guides` | reading `system/guides`, which has examples of ghūl for the model and the language reference |
+| `reference` | reading `system/reference`, which has the source, the README and the examples of ghul-gui and ghul-raster |
+| `programs` | reading `examples` |
+
+The model can read the directories of `reference` and `programs` in the folder `/reference` (`tools/agent/with_reference.ghul`). The system compiles every
+program with the libraries in `system/reference`, so the source that the model reads is always the version that its program uses. The agent leaves out the font
+data. If the project has a folder with the name `reference`, the model gets that one instead.
 
 The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
 That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the proxy. The runner

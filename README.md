@@ -407,7 +407,8 @@ If the proxy has several services for models, you can name one, as in `agent("ex
 Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply, and
 `/quit` closes the window.
 
-- The agent can't use files outside the directory. It sends what it reads to the model.
+- The agent can't use files outside the directory, except to read the example programs and the source of the libraries for windows and images. For the agent, those
+  are in `/reference`. It sends what it reads to the model.
 - A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
   the shell terminates it after 10 seconds.
 - Code that the agent runs to try a function has the same limits, and each time it starts afresh. If its last line is a picture, such as a `Raster.IMAGE`, and the model accepts

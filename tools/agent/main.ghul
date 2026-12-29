@@ -7,6 +7,8 @@
 // - analyser: checks the source
 // - runner: compiles and runs the project's program, and code that the model evaluates
 // - guides: the directory with what it tells the model about the language
+// - reference: the directory with the libraries' source, which the model can read
+// - programs: the directory with the example programs, which the model can read
 use default
 use Concurrency.Future
 use Ghul.Result
@@ -18,6 +20,37 @@ PROJECT: string => "/"
 SYSTEM_GUIDE: string =>
     "The project is for ghūl OS, a small operating system that is written in ghūl. It isn't Linux or Windows. You run on it too. "
     "ghūl's own library is available, but .NET's isn't."
+
+/// What the model needs to know about the folder that it can only read.
+REFERENCE_GUIDE: string =>
+    "You can read {WITH_REFERENCE.PATH}, but not change it. It has the libraries for windows (ghul-gui) and pictures (ghul-raster), each with a "
+    "README.md and its source. ghul-gui has examples too, and {WITH_REFERENCE.PATH}/programs has whole programs for this system. Before you "
+    "write a program that uses one of the libraries, read its README and an example. A program can only open a window if its "
+    "ghul-project.json has \"shell\": {{ \"opens\": \"window\" }}."
+
+/// The files that the model can use: the project's, and the ones that it can only read. It doesn't get the second ones if the project has a
+/// directory with the same name.
+open_files(project: PROJECT_FILES) -> Future[Agent.Files] is
+    if Program.handle("reference") == 0w \/ IO.Directory.exists(WITH_REFERENCE.PATH) then
+        return project
+    fi
+
+    let libraries = await FileSystems.connect(Program.service("reference"))
+
+    if !libraries? then
+        return project
+    fi
+
+    let programs: FileSystems.Directory? mut = null
+
+    if Program.handle("programs") != 0w then
+        if let ok: Result.OK[FileSystems.Directory, Connections.Error] = await FileSystems.connect(Program.service("programs")) then
+            programs = ok.value
+        fi
+    fi
+
+    return WITH_REFERENCE(project, libraries!, programs)
+si
 
 /// Stops the turn whenever the user presses Ctrl-C.
 stop_on_interrupt(terminal: Terminals.Terminal, agent: Agent.AGENT) -> Future is
@@ -92,7 +125,8 @@ entry(args: string[]) -> Future[int] is
     fi
 
     let terminal = Agent.TERMINAL_DISPLAY(true, false)
-    let sources = Agent.TEXT_FILES(PROJECT_FILES(analyser), terminal)
+    let files = await open_files(PROJECT_FILES(analyser))
+    let sources = Agent.TEXT_FILES(files, terminal)
     let compiler = Agent.COMPILER(analyser)
     let tools = LIST[Agent.Tool]()
 
@@ -123,9 +157,11 @@ entry(args: string[]) -> Future[int] is
     model.caches_prompt = settings.caches_prompt
     model.accepts_images = settings.accepts_images
 
+    let system_guides = if isa WITH_REFERENCE(files) then [SYSTEM_GUIDE, REFERENCE_GUIDE] else [SYSTEM_GUIDE] fi
+
     let agent = Agent.AGENT(
         Agent.GEMMA_MODEL(model), tools,
-        Agent.SystemPrompt.write(PROJECT, [PROJECT], tools, [SYSTEM_GUIDE] ++ guides.texts |> list()), terminal)
+        Agent.SystemPrompt.write(PROJECT, [PROJECT], tools, system_guides ++ guides.texts |> list()), terminal)
 
     agent.max_output_tokens = settings.max_output_tokens ?? agent.max_output_tokens
     Concurrency.detach(stop_on_interrupt(console, agent))
