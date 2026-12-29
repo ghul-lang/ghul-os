@@ -15,8 +15,11 @@ REFERENCE=v97.26.0
 get() {
     [[ -s "$fetched/$1" ]] && return
     echo "fetching $1" >&2
-    curl --silent --show-error --fail --location --retry 3 --output "$fetched/$1.part" "$2"
-    mv "$fetched/$1.part" "$fetched/$1"
+    # Something else can be fetching the same file, so each has a temporary file of its own.
+    local part
+    part="$(mktemp "$fetched/$1.XXXXXX")"
+    curl --silent --show-error --fail --location --retry 3 --output "$part" "$2" || { rm -f "$part"; return 1; }
+    mv "$part" "$fetched/$1"
 }
 
 mkdir -p "$fetched" "$1"
