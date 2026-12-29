@@ -19,8 +19,8 @@ the system down, type `exit()`, or choose Quit in QEMU's Machine menu.
 
 The virtual machine has 3 GB of memory. To give it more, start it with `MEMORY=4096 ./start.sh`.
 
-It has one processor. To give it four, start it with `PROCESSORS=4 ./start.sh`. For a computer with 4 cores and 8 hardware threads, you can use
-`PROCESSORS=8,cores=4,threads=2`. Don't give it more than your computer has.
+It has one processor. To give it four, start it with `PROCESSORS=4 ./start.sh`. Several programs can then run at the same time, but in QEMU the
+shell takes longer to compile each line: about 1.3 times as long with four processors, and more than twice as long with eight.
 
 The system's screen is 1280 by 800 pixels. To make it larger, set `SIZE`, as in `SIZE=1920x1080 ./start.sh`. The width can be 1280 to 1920.
 

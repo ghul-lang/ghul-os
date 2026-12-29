@@ -5,7 +5,8 @@
 #   MEMORY=<number>   how many megabytes of memory the machine has (default: 3072). With less than 1792, there might not
 #                     be enough for the text editor to check ghūl source while other programs are running
 #   PROCESSORS=<...>  the machine's processors (default: 1). This can be a number, such as 4, or say how many cores and
-#                     hardware threads there are, such as 8,cores=4,threads=2. Don't use more than your computer has
+#                     hardware threads there are, such as 4,cores=2,threads=2. With more processors, several programs can
+#                     run at the same time, but the shell takes longer to compile each line
 #   SCREEN=<display>  gtk shows the system's screen in a window, and none doesn't. By default, there is a window if you are in a
 #                     desktop session and QEMU can open one, which needs the package qemu-system-gui. Without a window, the
 #                     system doesn't have a screen, so it can't show pictures. With spice, you can view the screen from

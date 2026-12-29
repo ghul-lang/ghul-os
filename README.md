@@ -57,7 +57,8 @@ The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which
 1792, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second
 shell, use at least 1920.
 
-It has one processor. You can change that with `PROCESSORS`, as in `PROCESSORS=4 ghul-os/start.sh`. Don't give it more than your computer has.
+It has one processor. You can change that with `PROCESSORS`, as in `PROCESSORS=4 ghul-os/start.sh`. Several programs can then run at the same time,
+but in QEMU the shell takes longer to compile each line.
 
 ## building it
 
