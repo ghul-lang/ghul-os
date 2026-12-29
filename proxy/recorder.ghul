@@ -1,0 +1,87 @@
+// Records a service's requests and replies in files, to analyze later what a program and its model did.
+use default
+
+@extern("c", "umask")
+c_umask(mask: uint) -> uint
+
+/// Writes a service's requests and replies to a directory. Each request has three files, whose names start with its time:
+///
+/// - `.request.json` has its body, from when it starts
+/// - `.reply` has the body of the reply, as far as it arrived
+/// - `.about.json` has the service, the time, the status, how long it took and why it ended. This is written last
+///
+/// Nothing here gets a header, so the files don't have the service's keys. They do have everything that a program sends, so only
+/// their owner can read them.
+class RECORDER(_directory: string, _service: string) is
+    _count: int
+    _has_failed: bool
+
+    init(..) is si
+
+    /// Starts to record a request.
+    start(body: LIST[ubyte]) -> RECORDING is
+        let now = Time.DateTime.utc_now
+
+        _count = _count + 1
+
+        let result = RECORDING(self, "{now:yyyy-MM-dd-HHmmss-fff}-{_service}-{_count}", "{now:yyyy-MM-ddTHH:mm:ss.fff}Z")
+
+        write("{result.name}.request.json", body)
+        result
+    si
+
+    /// Writes a file. If that isn't possible, this only logs it, and only the first time.
+    write(name: string, bytes: LIST[ubyte]) is
+        try
+            // Without this, other users can read what the process creates.
+            c_umask(0x3Fu)
+            IO.Directory.create_directory(_directory)
+            IO.File.write_all_bytes("{_directory}/{name}", bytes |> ARRAY())
+        catch e: Ghul.Exception
+            if !_has_failed then
+                _has_failed = true
+                log("{_service}: can't record requests in {_directory}: {e.message}")
+            fi
+        yrt
+    si
+
+    /// Writes how a request ended.
+    ///
+    /// - end: `whole`, `stopped` if the program didn't want the rest, or `failed`
+    finish(recording: RECORDING, status: int, end: string) is
+        let about = Json.object()
+
+        Json.set(about, "service", Json.of(_service))
+        Json.set(about, "time", Json.of(recording.time))
+        Json.set(about, "status", Json.of(status))
+        Json.set(about, "milliseconds", Json.of(recording.milliseconds))
+        Json.set(about, "end", Json.of(end))
+
+        write("{recording.name}.reply", recording.reply)
+        write("{recording.name}.about.json", Requests.text_to_bytes(Json.write(about)))
+    si
+si
+
+/// A request that is being recorded.
+///
+/// - name: what the names of its files start with
+/// - time: when it started
+class RECORDING(_recorder: RECORDER, name: string, time: string) is
+    /// What arrived of the reply.
+    reply: LIST[ubyte]
+
+    /// Whether the service couldn't be reached, or stopped before the end of its reply.
+    has_failed: bool public
+
+    milliseconds: long => _watch.elapsed_milliseconds
+
+    _watch: Time.Stopwatch
+
+    init(..) is
+        reply = LIST[ubyte]()
+        _watch = Time.Stopwatch.start_new()
+    si
+
+    finish(status: int, is_stopped: bool) =>
+        _recorder.finish(self, status, if has_failed then "failed" elif is_stopped then "stopped" else "whole" fi)
+si
