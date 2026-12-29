@@ -11,7 +11,10 @@ namespace Shell is
     /// - say: writes a line for the user there
     /// - directory: its current directory
     /// - search_path: the directories where it looks for programs
-    class CALLER(say: (string) -> void, directory: string, search_path: Collections.List[string]) is si
+    class CALLER(say: (string) -> void, directory: string, search_path: Collections.List[string]) is
+        /// The number of the program that the call started, or null.
+        number: int? public
+    si
 
     /// Handles calls such as `start("hello.ghul", "an argument")`, from any of the shells. The program starts in the directory of
     /// its source, and can change the files there. It has a console in a window of its own. If there isn't a screen, it can't read
@@ -100,8 +103,16 @@ namespace Shell is
             given.remove_at(0)
 
             let ready = prepared!
+
+            // Another program might never need a window, so it can start.
+            if await opens_window(files, ready.path) then
+                if let why = await terminals.why_full() then
+                    return why
+                fi
+            fi
+
             let own = await started.make_run_directory()
-            let problem = await _start_in(own, ready, given, memory, caller)
+            let problem = await _start_in(own, ready, given, call.gives ?? GIVEN_DIRECTORY(ready.directory, true), memory, caller)
 
             if problem? then
                 await started.give_up(own)
@@ -110,8 +121,10 @@ namespace Shell is
             return problem
         si
 
-        // Starts a program that was compiled, with `own` as its run directory.
-        _start_in(own: RUN_DIRECTORY, ready: READY, given: LIST[string], memory: word, caller: CALLER) -> Future[string?] is
+        // Starts a program that was compiled, with `own` as its run directory. It can use the directory `gives`.
+        _start_in(
+            own: RUN_DIRECTORY, ready: READY, given: LIST[string], gives: GIVEN_DIRECTORY, memory: word, caller: CALLER
+        ) -> Future[string?] is
             let more = LIST[(name: string, service: SERVICE)](tools.others)
 
             await programs.add_temporary("{own.directory}/{TEMPORARY}", more)
@@ -145,13 +158,15 @@ namespace Shell is
                 esac
             fi
 
-            let shows = if window? then SHOWS(tools, window.console, ready.directory) else null fi
+            let shows = if window? then SHOWS(tools, window.console, gives.path) else null fi
 
             if shows? then
                 more.add((name = "pictures", service = shows.service))
             fi
 
-            let uses = USES(ready.directory, true, memory, 0w, window?.console ?? started.console_for(own))
+            let uses = USES(gives.path, gives.can_write, memory, 0w, window?.console ?? started.console_for(own))
+            uses.name = ready.path
+
             let process = await tools.starter.begin(if ready.is_quick then CELL_BUILDS.FIRST_CELL else programs.made fi, given, uses, more)
 
             // Only the program has a handle now, so the service ends when the program does.
@@ -165,6 +180,7 @@ namespace Shell is
             fi
 
             started.add(own, ready.path, process!, window, StartedKind.PROGRAM, caller.say)
+            caller.number = own.number
 
             return null
         si

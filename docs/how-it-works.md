@@ -21,6 +21,15 @@ carries on. The executables of the first processes are in the kernel's image. Pr
 The kernel also counts the time for which each processor is idle. `Totals.read` (`program/totals.ghul`) returns those times, their average and
 the time since the kernel started, and how much memory the machine has and how much of it is free. Any process can call it.
 
+`ProcessList.read_all` (`program/process_list.ghul`) returns the processes, with their names, states, CPU time and memory. A process can only list
+itself and its descendants, unless it has the handle `processes`. The kernel gives that handle to the first process, which passes it to the shell.
+The shell only passes it to the monitor that `monitor()` opens (`shell/processes.ghul`). It compiles the monitor in `examples/` from source that
+other programs can change, so that one doesn't get the handle. The handle is read-only: to terminate a process, you still need a handle for that
+process. The kernel rounds the times down to 10 ms, so that a process can't use them for precise timing of what another one does.
+
+The parent chooses a process's name. `FileSystems.load` sets it to the path of the executable. For a program that the shell compiled, the shell
+sets it to the path of the source. The kernel replaces characters that aren't printable ASCII.
+
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
 that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
 it from Linux. The lines say for how long 0, 1, 2 or more processes could run at once, how
@@ -402,6 +411,11 @@ would otherwise reach past the right or the bottom edge. If you have resized the
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
 
+The display allows 7 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`). If there are that many, `edit`, `monitor`,
+`explore` and `shell` don't start anything, and show the reason. The same is true for a program whose manifest says that it opens a window or
+needs a terminal. The shell starts any other program, because it might not write anything. If a terminal window can't open when it is
+needed, the shell stops its program. The first shell then shows the program's number and the reason above its prompt.
+
 When you resize the window, its columns and rows change. Lines that were split because they were too long are split again to fit
 (`services/console/wrapping.ghul`), also those in the scrollback buffer. A program that uses the alternate screen, such as the editor, has to read the
 new size and draw again.
@@ -466,8 +480,8 @@ You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor tak
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
 still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
 is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
-`start_with_memory`, it shows only directories and files whose names end with `.ghul`. The compiler doesn't know the calls that the shell
-runs itself, such as `cd` and `run`, so the shell has their names and parameters in `shell/own_calls.ghul`. The up arrow brings back what you
+`start_with_memory`, it shows only directories and files whose names end with `.ghul`. The shell has the names and parameters of its own calls,
+such as `cd` and `run`, in `shell/own_calls.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
 
@@ -510,7 +524,51 @@ If the program isn't in the current directory, `run` and `start` look in the dir
 `search_path("saved", "examples", "programs")` replaces them, until the shell ends. If a path starts with `/` or a dot, as in `run("./clock")`,
 the shell only looks in that place.
 
-`run_with_input("numbers.txt", "adds.ghul")` does the same, but the program reads its input from the first file.
+The shell can also call a program by name, as in `clock("10:08:36")`, if the section `shell` of its `ghul-project.json` describes that function
+(`shell/manifests.ghul` and `shell/program_calls.ghul`). The shell reads the manifests of the programs that are directly in the directories of
+the search path. It does that when it starts, after a call of `search_path` that replaces the directories, and when you call `programs()`, which lists the
+functions.
+
+- The first time that a line contains the name of one of these functions, the shell writes the source of all of them from the manifests, and
+  the compiler compiles that before the line. This takes less than a second. The compiler then treats them like the functions that you define.
+- Such a function doesn't start the program itself. It sends a request to the shell (`call` in `shell/cells/steps.ghul`), and waits for the
+  reply.
+- The function returns the program's exit status for `console`, or null if the program was terminated or didn't start. For `window` and
+  `terminal`, it returns the number that `stop` takes, or null if the program didn't start. Without a screen, a function for `terminal` returns
+  the exit status. If a line only calls such a function, the shell doesn't show the value.
+- If you press Ctrl-C while a line waits for a program, the program ends. If the line does more than call that program, the line ends too. The
+  time that a program takes doesn't count towards a line's one-minute limit.
+- `opens` in the manifest decides what happens next. For `console`, the shell does the same as for `run`, and for `window` the same as for `start`. For
+  `terminal`, it does the same as for `start`, or as for `run` if the machine doesn't have a screen.
+- A program can't take a name that the shell, one of its tools or a function in `use default` has. If two programs have a function with the same
+  name, the first one in the search path gets it. If you define a function with the same name and parameters in a line, later lines call
+  yours. If its parameters are different, later lines can call both. `programs()` lists the functions that the shell
+  left out, and the manifests that it can't use.
+- A program can normally only use its own directory. If the function has a parameter of type `file` or `directory`, the program can use the
+  directory that you pass, or the one that contains the file, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
+  the manifest. `programs()` and Shift-Tab show which functions have that.
+
+The shell handles its own calls, such as `run("clock")`, without the compiler if a line is only that call and its arguments are literals. In any
+other line, they are ordinary functions (`shell/cells/calls.ghul`), so you can pass variables and use the results:
+
+```ghul
+for name in names do run(name) od
+let clock = start("examples/clock")
+stop(clock)
+for name in list("programs") do write_line(name) od
+```
+
+- `run` and `run_with_input` return the exit status of the program, and `start`, `start_with_memory` and `monitor` return the number that `stop`
+  takes. All five return null if the program doesn't start.
+- `list`, `started`, `search_path` and `processes` return a list. The shell only shows it if that call is all that the line has.
+- You can pass up to 4 arguments of any type for a program, or a `string[]` with any number of them. `search_path` works the
+  same way.
+- `exit`, `programs`, `shell` and `version` aren't functions, so they only work alone on a line.
+- ghūl has a function `list` too, which makes a list from a sequence. `xs |> list()` still calls that one, unless `xs` is a string: `"abc" |> list()`
+  lists the directory `abc`. If you pass `list` itself as a function, the compiler sometimes can't tell which one you mean. Write
+  `xs => list(xs)` then.
+
+`run_with_input("numbers.txt", "adds.ghul")` runs `adds.ghul` as `run` does, but the program reads its input from `numbers.txt`.
 
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`shell/starts.ghul` and `shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
@@ -663,6 +721,10 @@ An editor and `projects.sh` can accept a program that a build refuses:
 - Some sources are listed in scripts. `test.sh` lists those of ghul-link, which is in another repository, and builds some of `tests/works/` a
   second time as programs. `compiler/tree.sh` and `shell/system.sh` list what the compiler is given on the system, which doesn't have a `ghul`
   command to read a manifest.
+
+With `RACE_DELAY=100` a processor waits for a random time of up to 100 microseconds before it halts. It also does this before and
+after it clears memory without the kernel lock (`processor_delay` in `machine/x86-64/interrupts.s`). Another processor or an interrupt is then more likely to come in between, so a
+race condition there shows up as a test that fails or hangs.
 
 With `COLLECT_EVERY=1` the collector also overwrites the memory that it frees, so a reference that it missed shows up as a wrong answer.
 `tests/works/collected` allocates 1 GB, and then takes longer than the time a test is given.

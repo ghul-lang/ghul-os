@@ -20,10 +20,56 @@ namespace Steps is
     /// - path: the file with the line's code
     /// - value_type: the type of the value to show, or empty if the line doesn't show one
     /// - directory: the directory to run the line in
+    /// - called: the shell's or a program's function that is all the line calls, or empty. The value of such a line isn't shown
     @reflected()
-    struct Step(path: string public, value_type: string public, directory: string public);
+    struct Step(path: string public, value_type: string public, directory: string public, called: string public);
 
     NEXT: string => "next"
+
+    /// A string in a list. A list of strings would add the code that describes every type to each program that uses this.
+    @reflected()
+    struct Text(text: string public);
+
+    /// A program that a line calls.
+    ///
+    /// - name: the name of the function that the line called
+    /// - path: the path of the program's directory
+    /// - waits: whether to wait until the program ends
+    /// - gives: the full path of a directory that the program can use instead of its own, or of a file in it, or empty
+    /// - is_directory: whether that is the directory
+    /// - can_write: whether the program can change what is in that directory
+    @reflected()
+    struct ProgramCall(
+        name: string public, path: string public, waits: bool public, gives: string public, is_directory: bool public, can_write: bool public,
+        arguments: Collections.LIST[Text] public);
+
+    /// One of the shell's own calls, from a line.
+    ///
+    /// - directory: the current directory
+    /// - wants_text: whether to return what the call would write, and not write it
+    @reflected()
+    struct ShellCall(name: string public, arguments: Collections.LIST[Text] public, directory: string public, wants_text: bool public);
+
+    /// The result of a call.
+    ///
+    /// - has_number: whether there is a number. If not, a program didn't start, or was terminated, or the call doesn't have one
+    /// - number: the exit status of a program that the call waited for, or the number that `stop` takes
+    @reflected()
+    struct Reply(has_number: bool public, number: int public, text: string public);
+
+    /// Returns a reply without text.
+    reply(number: int?) -> Reply => Reply(number?, number ?? 0, "")
+
+    CALL: string => "call"
+    CALL_SHELL: string => "call-shell"
+
+    /// Asks the shell to run a program.
+    call(connection: Connections.CONNECTION, what: ProgramCall) -> Future[Result[Reply, Error]] =>
+        connection.call[ProgramCall, Reply](CALL, what)
+
+    /// Asks the shell to do one of its own calls.
+    call(connection: Connections.CONNECTION, what: ShellCall) -> Future[Result[Reply, Error]] =>
+        connection.call[ShellCall, Reply](CALL_SHELL, what)
 
     /// Tells the shell how the last line went, and waits for the next line. The first time, there isn't a last line,
     /// and the shell ignores the outcome.
@@ -35,6 +81,8 @@ namespace Steps is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Outcome, Step](NEXT)
+        operations.operation[ProgramCall, Reply](CALL)
+        operations.operation[ShellCall, Reply](CALL_SHELL)
 
         return await Connections.connect(service, operations)
     si

@@ -9,20 +9,24 @@ namespace Shell is
         /// Whether this handles a call.
         has(call: CALL) -> bool;
 
-        /// Does what the call says, and writes what there is to say about it.
-        run(call: CALL) -> Future;
+        /// Does what the call says, and writes what there is to say about it. Returns the number of the program that it started,
+        /// or null.
+        run(call: CALL) -> Future[int?];
+
+        /// Returns what a call would write, and doesn't write it. There is no text if nothing is running for `started`.
+        text_of(call: CALL) -> Future[string];
 
         /// Gives up the program that a call is compiling.
         interrupt();
     si
 
     /// The calls of all the shells, in the first one.
-    class SHARED_CALLS(starts: STARTS, started: STARTED_PROGRAMS, editors: EDITORS, explorers: EXPLORERS) is
+    class SHARED_CALLS(starts: STARTS, started: STARTED_PROGRAMS, editors: EDITORS, explorers: EXPLORERS, processes: PROCESS_CALLS) is
         /// Opens more shells. This is set just after these are made.
         shells: OTHER_SHELLS? public
 
         has(call: CALL) -> bool =>
-            starts.has(call) \/ started.has(call) \/ editors.has(call) \/ explorers.has(call) \/ (shells?.has(call) ?? false)
+            starts.has(call) \/ started.has(call) \/ editors.has(call) \/ explorers.has(call) \/ processes.has(call) \/ (shells?.has(call) ?? false)
 
         run(call: CALL, caller: CALLER) -> Future is
             if started.has(call) then
@@ -34,12 +38,20 @@ namespace Shell is
                 if starts.has(call) then await starts.start(call, caller)
                 elif editors.has(call) then await editors.open(call, caller)
                 elif explorers.has(call) then await explorers.open(call, caller)
+                elif processes.has(call) then await processes.run(call, caller)
                 else await shells!.open(call, caller)
                 fi
 
             if problem? then
                 caller.say("{call.name} {problem}")
             fi
+        si
+
+        /// What `started` and `processes` return, with one program or process on each line. The other calls don't return text.
+        text_of(call: CALL) -> Future[string] is
+            let lines: string{} = if processes.has(call) then await processes.values() else started.listed fi
+
+            return lines |> Ghul.Pipes.map(line => "{line}\n") |> Ghul.Pipes.join("")
         si
 
         interrupt(caller: CALLER) is starts.interrupt(caller) si
@@ -51,13 +63,17 @@ namespace Shell is
 
         has(call: CALL) -> bool => calls.has(call)
 
-        run(call: CALL) -> Future is
+        run(call: CALL) -> Future[int?] is
             let caller = CALLER((line: string) is write_line(line) si, current_directory, search_path.directories)
 
             _caller = caller
             await calls.run(call, caller)
             _caller = null
+
+            return caller.number
         si
+
+        text_of(call: CALL) -> Future[string] is return await calls.text_of(call) si
 
         interrupt() is
             if let caller = _caller then

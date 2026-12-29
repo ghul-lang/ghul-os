@@ -48,6 +48,8 @@ namespace SystemCalls is
     MAP_SECOND_FRAMEBUFFER: word => 0x228w
     FLIP_TO: word => 0x229w
     FRONT_BUFFER: word => 0x22Aw
+    START_NAMED: word => 0x22Bw
+    PROCESSES: word => 0x22Cw
 
     // The length in bytes of the buffer that LOAD writes an error message to.
     WHY: word => 0x100w
@@ -94,7 +96,7 @@ namespace SystemCalls is
             // there isn't enough memory.
             let address = process.next
 
-            if a <= 0w \/ a > Processes.STACK_START - 0x1_0000w - address \/ process.add(address, a, Machine.Access.USER_READ_WRITE) == 0w then
+            if a <= 0w \/ a > Processes.STACK_START - 0x1_0000w - address \/ process.add_unlocked(address, a, Machine.Access.USER_READ_WRITE) == 0w then
                 return 0w
             fi
 
@@ -149,6 +151,14 @@ namespace SystemCalls is
             write(a, 16, Memory.total / 0x10_0000w * 0x10_0000w)
             write(a, 24, Memory.free_bytes / 0x10_0000w * 0x10_0000w)
             return at
+        elif number == PROCESSES then
+            // Describes processes at `a`, up to `b` of them, and returns how many there are. `c` is a handle for the right to see all
+            // of them, or 0 for the process itself and those below it. `ProcessList` has the layout.
+            if b < 0w \/ b > 0x1_0000w \/ !_allows(a, ProcessList.HEADER + b * ProcessList.RECORD, true, place) then
+                return 0w
+            fi
+
+            return ProcessList.describe(process, (if let view: ProcessList.VIEW = process.handles.find(c) then true else false fi), a, b)
         elif number == WAIT then
             // Waits for an event, for up to `b` milliseconds, or for as long as it takes if `b` is negative. Writes
             // the event to the buffer at `a`. Returns 1, or 0 if there wasn't one in time.
@@ -281,18 +291,24 @@ namespace SystemCalls is
                 process.kept = a
                 return 1w
             fi
-        elif number == START \/ number == START_RESERVING then
+        elif number == START \/ number == START_RESERVING \/ number == START_NAMED then
             // Starts a process. `Children.start` describes the ten words at `a`. For START_RESERVING, the word after them
-            // is how much memory to reserve for it. START reserves as much as its limit. Returns a handle for the new
+            // is how much memory to reserve for it. START reserves as much as its limit. For START_NAMED, two more words are the
+            // address and length of the process's name, for people to read. Returns a handle for the new
             // process. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
             // bytes, and returns the length of the text as a negative number.
             if
-                !_allows(a, if number == START then 80w else 88w fi, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
+                !_allows(a, if number == START then 80w elif number == START_RESERVING then 88w else 104w fi, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
                 !_allows(read[word](a, 16), read[word](a, 24), false, place) \/ !_allows(read[word](a, 48), read[word](a, 56), false, place)
             then
                 return 0w
             fi
 
+            if number == START_NAMED /\ !_allows(read[word](a, 88), read[word](a, 96), false, place) then
+                return 0w
+            fi
+
+            let name = if number == START_NAMED then ProcessList.name(read[word](a, 88), read[word](a, 96)) else "" fi
             let count = read[word](a, 72)
 
             if count < 0w \/ count > word(Messages.MAX_PASSED) \/ read[word](a, 56) > Children.MAX_NAMES_LENGTH then
@@ -304,7 +320,7 @@ namespace SystemCalls is
                 return 0w
             fi
 
-            let (handle, why) = Children.start(process, a, read[word](a, if number == START then 32 else 80 fi))
+            let (handle, why) = Children.start(process, a, read[word](a, if number == START then 32 else 80 fi), name)
 
             return if handle != 0w then handle else -Children.explain(why, b, c) fi
         elif number == EXIT_STATUS then

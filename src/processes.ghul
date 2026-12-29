@@ -124,6 +124,16 @@ namespace Processes is
         /// Which process it is, for the log. The first one that starts is 1.
         number: int public
 
+        /// What the process that started it called it, or empty.
+        name: string public
+
+        /// Whether it was given a port when it started, so that other processes can call it.
+        has_port: bool public
+
+        /// For how long it was ready to run while no processor ran it, in total and at most at once, in microseconds.
+        waited: word public
+        max_wait: word public
+
         /// The earliest time that it can next run, as `Clock.milliseconds` measures it.
         ready_at: word public
 
@@ -185,6 +195,7 @@ namespace Processes is
         held: word public
 
         init(..) is
+            name = ""
             mappings = Collections.LIST[MAPPING]()
             shared_mappings = Collections.LIST[Shared.MAPPING]()
             next = HEAP_START
@@ -299,6 +310,7 @@ namespace Processes is
             thing.share()
 
             if let port: Messages.PORT = thing then
+                has_port = true
                 port.owner = self
                 port.handle = handle
             elif let assignment: Assignments.Assignment = thing then
@@ -435,17 +447,33 @@ namespace Processes is
         /// - address: where the process will find it, which has to be a multiple of `Memory.PAGE`
         /// - length: how many bytes. This is rounded up to whole pages
         /// - access: how the process can use it
-        add(address: word, length: word, access: Machine.Access) -> word is
+        add(address: word, length: word, access: Machine.Access) -> word => _add(address, length, access, false)
+
+        /// Does the same for the running process. If there is a lot of memory to clear, other processors can use the kernel
+        /// meanwhile, so call this only at the end of what a system call does.
+        add_unlocked(address: word, length: word, access: Machine.Access) -> word => _add(address, length, access, true)
+
+        // At this length, clearing memory takes longer than taking the kernel lock again.
+        MIN_UNLOCKED: word static => 0x1_0000w
+
+        _add(address: word, length: word, access: Machine.Access, can_unlock: bool) -> word is
             let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
 
             if size < length \/ size > left \/ Memory.free_bytes < RESERVE \/ size > Memory.free_bytes - RESERVE then
                 return 0w
             fi
 
-            let physical = Memory.allocate_pages(size)
+            let is_unlocked = can_unlock /\ size >= MIN_UNLOCKED
+            let physical = if is_unlocked then Memory.allocate_uncleared_pages(size) else Memory.allocate_pages(size) fi
 
             if physical != 0w then
+                // This comes first, so that what others are allowed to use is right while the lock is free.
                 charge(size)
+
+                if is_unlocked then
+                    SchedulerTimes.clear_unlocked(physical, size)
+                fi
+
                 mappings.add(MAPPING(address, physical, size))
                 tables.map(address, physical, size, access)
             fi
@@ -580,6 +608,19 @@ namespace Processes is
 
     // The processes that haven't exited and aren't running, in the order that they next run.
     _started: Collections.LIST[PROCESS]
+
+    /// The processes that haven't exited.
+    all: Collections.Iterable[PROCESS] is
+        let result = Collections.LIST[PROCESS](_started)
+
+        for processor in Processors.used do
+            if let process = processor.process then
+                result.add(process)
+            fi
+        od
+
+        result
+    si
 
     // The processes that are to be terminated before any process next runs.
     _terminating: Collections.QUEUE[PROCESS]
@@ -730,13 +771,21 @@ namespace Processes is
         process.exit_status!
     si
 
+    // When `run_for` ends, in milliseconds, or 0.
+    _look_at: word
+
     /// Runs processes for at least `milliseconds`.
     run_for(milliseconds: word) is
         let end = Clock.milliseconds + milliseconds
 
+        // Only the first processor calls this. It has to look at the time again when that has passed.
+        _look_at = end
+
         while Clock.milliseconds < end do
             run_next()
         od
+
+        _look_at = 0w
     si
 
     /// Terminates a process, if it hasn't already exited, and waits until it has. Call this only while this processor isn't
@@ -799,6 +848,7 @@ namespace Processes is
                 process.exit_status = ExitStatus.TERMINATED
                 _started.remove(process)
                 process.release()
+                Processors.wake_first()
             fi
         od
     si
@@ -810,7 +860,6 @@ namespace Processes is
 
         // This comes first, so that an interrupt from here on is either seen below or makes the wait at the end return.
         Machine.stay_in_user_mode()
-        Processors.set_idle(processor, false)
         _terminate_those()
         Serial.notify()
         Keyboard.notify()
@@ -837,16 +886,25 @@ namespace Processes is
 
             if process.exit_status? then
                 process.release()
+                Processors.wake_first()
             else
                 _started.add(process)
             fi
         else
             processor.idle_from = time
             processor.wakes_at = _next_time(time / 1000w)
+
+            if processor.number == 0 /\ _look_at != 0w /\ _look_at < processor.wakes_at then
+                processor.wakes_at = _look_at
+            fi
+
+            Machine.delay()
             Processors.set_idle(processor, true)
             processor.interrupt_after(if processor.wakes_at == NEVER then 0w else processor.wakes_at * 1000w - time fi)
             SchedulerTimes.change(SchedulerTimes.IDLE)
-            Machine.wait()
+            Machine.delay()
+            Machine.wait_to_leave()
+            Processors.set_idle(processor, false)
             SchedulerTimes.change(SchedulerTimes.SWITCHING)
         fi
     si
@@ -924,6 +982,7 @@ namespace Processes is
 
         process.processor = processor
         process.last_processor = processor
+        processor.runs_since = from
         processor.process = process
         processor.null_handler = process.null_handler
         processor.checkpoint = process.checkpoint
@@ -955,7 +1014,11 @@ namespace Processes is
         processor.checkpoint = null
         process.null_handler = processor.null_handler
         process.slices = process.slices + 1w
-        process.time = process.time + Clock.microseconds - from
+
+        let ran = Clock.microseconds - from
+
+        process.time = process.time + ran
+        processor.ran = processor.ran + ran
 
         if !process.exit_status? /\ process.is_to_end then
             process.exit_status = ExitStatus.TERMINATED
@@ -992,8 +1055,8 @@ namespace Processes is
         fi
     si
 
-    /// Counts a millisecond of the running process's time slice, and ends it if that was the last. The timer's
-    /// interrupt calls this, so it must not allocate.
+    /// Counts a millisecond of the running process's time slice, and ends it if that was the last. If the processor is idle, this
+    /// wakes it when it is time to look for a process. The timer's interrupt calls this, so it must not allocate.
     tick() is
         let processor = Processors.this
 
@@ -1003,6 +1066,16 @@ namespace Processes is
             if processor.slice_left == 0w then
                 Machine.leave_user_mode()
             fi
+        elif processor.is_idle /\ Clock.milliseconds >= processor.wakes_at then
+            Machine.leave_user_mode()
+        fi
+    si
+
+    /// Makes this processor look for a process now if it is idle, or as soon as it is. Interrupts call this, so it must not
+    /// allocate.
+    look() is
+        if Processors.this.slice_left == 0w then
+            Machine.leave_user_mode()
         fi
     si
 
@@ -1011,7 +1084,9 @@ namespace Processes is
     preempt() is
         let processor = Processors.this
 
-        if processor.slice_left > 0w /\ Machine.wake_idle() == 0 then
+        if processor.slice_left == 0w then
+            Machine.leave_user_mode()
+        elif Machine.wake_idle() == 0 then
             processor.slice_left = 0w
             Machine.leave_user_mode()
         fi

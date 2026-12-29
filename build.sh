@@ -28,6 +28,8 @@
 #   OUT             where to build (default: out)
 #   OPTIMISE        0 to 3 (default: 2)
 #   SYSTEM_VERSION  the version that the system shows when it starts (default: what the file VERSION says)
+#   RACE_DELAY      the maximum of random delays, in microseconds, between steps where another processor or an interrupt can
+#                   come in between, to find mistakes (default: 0)
 #   COLLECT_EVERY   1 to collect at every allocation and overwrite what is freed, to find mistakes (default: 0)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,7 +53,7 @@ read_manifest "${PROGRAM:-$here/tests/kernels/hello}"
 # that reports a fault mustn't allocate either, but that can't be checked, because LLVM can't tell that reading its
 # text won't throw an exception.
 NO_ALLOCATE="Machine.X86_64._interrupt Memory.allocate Memory.free Memory.allowed Kernel.write Kernel.is_restarting Checkpoints._allow" \
-NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out port_out_word machine_clear machine_copy page_tables_forget model_register model_register_set \
+NO_ALLOCATE_EXTERNS="user_mode_leave port_in port_out port_out_word machine_clear machine_copy page_tables_forget model_register model_register_set timestamp \
     processor_object processors_stop processor_wake_idle machine_font machine_kept_text machine_time_limit machine_stop processor_id" \
     compile_object "$out" "${sources[@]}"
 
@@ -83,7 +85,7 @@ fi
 size="${SCREEN_SIZE:-0x0}"
 for file in "$machine"/{,common/}*.s; do
     object="$out/$(basename "$file" .s).o"
-    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" --defsym SMP="$smp" --defsym SERIAL_PORT="${SERIAL_PORT:-0}" --defsym SCREEN_WIDTH="${size%x*}" --defsym SCREEN_HEIGHT="${size#*x}" -I "$out" -I "$here" "$file" -o "$object"
+    as --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym RESTART_SECONDS="${RESTART_SECONDS:-60}" --defsym TIME_LIMIT="${TIME_LIMIT:-0}" --defsym RACE_DELAY="${RACE_DELAY:-0}" --defsym SMP="$smp" --defsym SERIAL_PORT="${SERIAL_PORT:-0}" --defsym SCREEN_WIDTH="${size%x*}" --defsym SCREEN_HEIGHT="${size#*x}" -I "$out" -I "$here" "$file" -o "$object"
     objects+=("$object")
 done
 

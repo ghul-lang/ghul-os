@@ -50,16 +50,21 @@ namespace Processes is
         /// Its length in bytes.
         length: long
 
+        /// What the list of processes calls those that are started from it. Only the last 64 characters count.
+        name: string public
+
         _is_in_image: bool
 
         /// Makes a file of `length` bytes. Use `put` to fill it. If there isn't enough memory, `is_open` is false.
         init(length: long) is
+            name = ""
             self.length = length
             address = if length > 0L then SystemCalls.map_memory(word(length)) else 0w fi
         si
 
         /// Makes a file for an executable in the kernel's image. `IMAGE.file` calls this.
-        init(address: word, length: long) is
+        init(address: word, length: long, name: string) is
+            self.name = name
             self.address = address
             self.length = length
             _is_in_image = true
@@ -96,7 +101,7 @@ namespace Processes is
         file(name: string) -> FILE? is
             let (start, length) = Images.find(address, name)
 
-            return if start == 0w then null else FILE(start, long(length)) fi
+            return if start == 0w then null else FILE(start, long(length), name) fi
         si
     si
 
@@ -164,10 +169,11 @@ namespace Processes is
         si
     si
 
-    // The layout of the page that `start` uses. It has the eleven words that describe the process to the kernel, then
-    // the handles, the names, and a buffer for the reason that the process couldn't be started.
-    HANDLES: word => 88w
+    // The layout of the page that `start` uses. It has the thirteen words that describe the process to the kernel, then
+    // the handles, their names, the process's name, and a buffer for the reason that the process couldn't be started.
+    HANDLES: word => 104w
     NAMES: word => 256w
+    NAME: word => 0x700w
     WHY: word => 0x800w
 
     /// Starts a process, without assigning it anything. The arguments are the same as for the other `start`.
@@ -258,14 +264,20 @@ namespace Processes is
             write(page + NAMES, i, names[i])
         od
 
+        let name = if file.name.length > ProcessList.MAX_NAME then file.name.substring(file.name.length - ProcessList.MAX_NAME) else file.name fi
+
+        for i in 0..name.length do
+            write(page + NAME, i, if int(name[i]) < 127 then ubyte(name[i]) else 63ub fi)
+        od
+
         for (i, value) in [
             file.address, word(file.length), held, word(texts.count), limits.memory, limits.time,
-            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved
+            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved, page + NAME, word(name.length)
         ] |> Ghul.Pipes.index() do
             write(page, i * 8, value)
         od
 
-        let handle = SystemCalls.start_reserving(page, page + WHY, Memory.PAGE - WHY)
+        let handle = SystemCalls.start_named(page, page + WHY, Memory.PAGE - WHY)
 
         if held != 0w then
             SystemCalls.unmap_memory(held, word(texts.count))

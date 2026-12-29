@@ -1,0 +1,166 @@
+// What each process does and uses. A process can always see itself and the processes below it, which are those that it started, those
+// that they started, and so on. To see all of them, it needs the handle called "processes".
+namespace ProcessList is
+    use Collections.LIST
+    use Ghul.Interop.read
+
+    /// The maximum length of a process's name.
+    MAX_NAME: int => 64
+
+    /// The name of the handle for the right to see all processes.
+    HANDLE: string => "processes"
+
+    // The layout is in the kernel's `ProcessList`.
+    HEADER: word => 0x80w
+    RECORD: word => 0x100w
+    NAME: word => 0xC0w
+
+    /// What a process is doing: running on a processor, ready to run when one is free, or waiting for something.
+    enum State is
+        RUNNING,
+        READY,
+        WAITING
+    si
+
+    /// A process. The times are in milliseconds, and are rounded down to 10 ms. The sizes are in bytes.
+    ///
+    /// - number: its number. The first process is 1
+    /// - parent: the number of the process that started it, or 0
+    /// - name: what the process that started it called it. This is empty if that didn't give it a name
+    /// - processor: the number of the processor that is running it, if one is
+    /// - is_service: whether it is a part of the system that other processes call, or the first process, which starts those
+    /// - time: for how long it has run, and the kernel for it
+    /// - slices: how many time slices it has had
+    /// - memory: how much memory only it uses
+    /// - charged: that memory, the memory that it shares, and what the processes below it use
+    /// - limit: the maximum of `charged`
+    /// - waited: for how long it was ready while the processors were busy with others
+    /// - max_wait: the longest of those times
+    /// - handles: how many handles it has
+    /// - events: how many events it hasn't received yet
+    /// - held: how many bytes are in its messages that nobody has received yet
+    class PROCESS(
+        number: int public, parent: int public, name: string public, state: State public, processor: int public, is_service: bool public,
+        time: long public, slices: long public, memory: long public, charged: long public, limit: long public, waited: long public,
+        max_wait: long public, handles: int public, events: int public, held: long public);
+
+    /// What the whole machine does. The times are in milliseconds, and add up all the processors.
+    ///
+    /// - processors: how many processors run processes
+    /// - idle: for how long they had nothing to do
+    /// - ran: for how long they ran processes, and the kernel for those
+    /// - messages, switching, copying, other: for how long the kernel passed messages, chose and switched processes, copied or cleared
+    ///   memory, and did other things. Most of this is part of `ran`
+    /// - lock_waits: for how long a processor waited because another one was in the kernel. This is part of the other times
+    /// - memory: how much memory the kernel and the processes can use
+    /// - free_memory: how much of that nothing uses
+    /// - shared_memory: how much of it is in regions that several processes can use
+    class MACHINE(
+        processors: int public, idle: long public, ran: long public, messages: long public, switching: long public, copying: long public,
+        other: long public, lock_waits: long public, memory: long public, free_memory: long public, shared_memory: long public);
+
+    /// The processes at one moment.
+    ///
+    /// - uptime: how many milliseconds have passed since the kernel started
+    /// - processes: the processes, by number
+    /// - machine: what the whole machine does, or null if this process can't see all the others
+    class LISTING(uptime: long public, processes: Collections.List[PROCESS] public, machine: MACHINE? public) is
+        /// How much memory the kernel uses: all that isn't free and that no process has.
+        kernel_memory: long =>
+            if let all = machine then
+                all.memory - all.free_memory - all.shared_memory - (processes |> Ghul.Pipes.map(p => p.memory) |> Ghul.Pipes.reduce(0L, (a, b) => a + b))
+            else
+                0L
+            fi
+
+        /// For how long the kernel ran, but not for a process.
+        kernel_time: long =>
+            if let all = machine then uptime * long(all.processors) - all.idle - all.ran else 0L fi
+    si
+
+    /// How busy a process was between two listings.
+    ///
+    /// - process: the process, from the second listing
+    /// - share: which part of the time of all the processors it ran for, from 0 to 1. This doesn't include processes below it
+    struct USE(process: PROCESS public, share: double public);
+
+    /// How busy everything was between two listings. All the parts add up to 1 if the first process sees all the others.
+    ///
+    /// - processes: the processes, with the busiest first
+    /// - kernel: which part of the time the kernel ran for no process in particular, and for processes that have ended
+    /// - idle: which part of the time the processors had nothing to do
+    class USES(processes: Collections.List[USE] public, kernel: double public, idle: double public);
+
+    /// Compares two listings.
+    compare(before: LISTING, after: LISTING) -> USES is
+        let processors = if let all = after.machine then all.processors else Totals.read().processors.count fi
+        let passed = double(after.uptime - before.uptime) * double(processors)
+        let part = (time: long) => if passed > 0.0 /\ time > 0L then double(time) / passed else 0.0 fi
+
+        let time_before = (number: int) =>
+            if let found = before.processes |> Ghul.Pipes.find(p => p.number == number) then found.time else 0L fi
+
+        let uses = after.processes |> Ghul.Pipes.map(p => USE(p, part(p.time - time_before(p.number)))) |> LIST()
+
+        // Keep the order of the numbers if two are as busy.
+        uses.sort((a: USE, b: USE) => if a.share > b.share then -1 elif a.share < b.share then 1 else a.process.number - b.process.number fi)
+
+        let idle = part((after.machine?.idle ?? 0L) - (before.machine?.idle ?? 0L))
+        let known = (uses |> Ghul.Pipes.map(u => u.share) |> Ghul.Pipes.reduce(0.0, (a, b) => a + b)) + idle
+
+        return USES(uses, (if after.machine? /\ known < 1.0 then 1.0 - known else 0.0 fi), idle)
+    si
+
+    /// Asks the kernel. To see how busy each process is, call this twice, and compare the times.
+    read_all() -> LISTING is
+        let view = Program.handle(HANDLE)
+        let room mut = 30w
+
+        do
+            let size = (HEADER + room * RECORD + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+            let page = SystemCalls.map_memory(size)
+
+            assert page != 0w else "there isn't enough memory for the list of processes"
+
+            let count = SystemCalls.processes(page, room, view)
+
+            // Another process could have started more of them in the meantime.
+            if count <= room then
+                let result = _listing(page, int(count))
+
+                SystemCalls.unmap_memory(page, size)
+                return result
+            fi
+
+            SystemCalls.unmap_memory(page, size)
+            room = count + 10w
+        od
+    si
+
+    _listing(page: word, count: int) -> LISTING is
+        let at = (i: int) => long(read[word](page, i * 8))
+
+        let machine =
+            if at(1) == 0L then null else MACHINE(int(at(1)), at(2), at(3), at(4), at(5), at(6), at(7), at(8), at(9), at(10), at(11)) fi
+
+        let processes = [_process(page + HEADER + word(i) * RECORD) for i in 0..count] |> Ghul.Pipes.sort((a, b) => a.number - b.number) |> LIST()
+
+        return LISTING(at(0), processes, machine)
+    si
+
+    _process(address: word) -> PROCESS is
+        let at = (i: int) => long(read[word](address, i * 8))
+        let name = Text.Encoding.utf8.get_string([read[ubyte](address + NAME, i) for i in 0..int(at(16))])
+
+        let state = case at(2)
+            when 0L then State.RUNNING
+            when 1L then State.READY
+            else State.WAITING
+            esac
+
+        // The first process starts the parts of the system and the shell. It gives a port to each of them but the shell.
+        return PROCESS(
+            int(at(0)), int(at(1)), name, state, int(at(3)), at(0) == 1L \/ (at(4) != 0L /\ at(1) == 1L), at(5), at(6), at(7), at(8), at(9), at(11), at(12),
+            int(at(13)), int(at(14)), at(15))
+    si
+si

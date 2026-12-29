@@ -48,6 +48,8 @@ export -f check_project owned_by read_manifest
 folders=()
 while read -r manifest; do
     folder="$(dirname "${manifest#./}")"
+    # This one is wrong on purpose, to test what the shell shows for it.
+    [[ "$folder" != tests/shell/programs/unclear ]] || continue
     is_collection "$folder" || folders+=("$folder")
 done < <(find . \( -name out -o -name '.?*' \) -prune -o -name ghul-project.json -print | sort)
 

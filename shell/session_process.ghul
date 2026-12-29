@@ -11,7 +11,11 @@ namespace Shell is
     /// The process that a session runs in. The shell starts it, and it asks the shell for each line to run.
     ///
     /// - path: the path of the program
-    class SESSION_PROCESS(tools: TOOLS, path: string) is
+    /// - call_program: runs a program for a line
+    /// - call_shell: does one of the shell's own calls for a line
+    class SESSION_PROCESS(
+        tools: TOOLS, path: string, call_program: (Steps.ProgramCall) -> Future[int?], call_shell: (Steps.ShellCall) -> Future[Steps.Reply]
+    ) is
         // The maximum memory that the process can use, including everything that the lines create.
         MEMORY: word static => 0x800_0000w
 
@@ -19,7 +23,7 @@ namespace Shell is
         /// created.
         RESERVED: word static => 0x200_0000w
 
-        // The maximum time that a line can run.
+        // The maximum time that a line can run, without the programs that it calls.
         MILLISECONDS: int static => 60_000
 
         _service: SERVICE
@@ -31,6 +35,12 @@ namespace Shell is
 
         // Completes when the line has ended.
         _ran: Future[Result[Outcome, string]]?
+
+        // How many programs the line is waiting for, since when, and how long it waited for others before.
+        _calls: int
+        _is_busy: bool
+        _calls_since: word
+        _waited: word
 
         // Why the shell is ending the line, or null.
         _why: string?
@@ -44,11 +54,16 @@ namespace Shell is
             let operations = Connections.OPERATIONS()
 
             operations.operation[Outcome, Step](Steps.NEXT, (client, outcome) => _next(outcome))
+            operations.operation[Steps.ProgramCall, Steps.Reply](Steps.CALL, (client, what) => _call(() => _program(what)))
+            operations.operation[Steps.ShellCall, Steps.Reply](Steps.CALL_SHELL, (client, what) => _call(() => call_shell(what)))
             _service = port.service(1w)
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
         si
 
         is_running: bool => _process?
+
+        /// Whether the line is waiting for a program that it called.
+        is_calling: bool => _calls > 0
 
         _start() -> Future[string?] is
             let uses = USES("", true, MEMORY, 0w, tools.console)
@@ -57,6 +72,7 @@ namespace Shell is
             services.add((name = "session", service = _service))
 
             uses.reserved = RESERVED
+            uses.name = "session"
 
             let result = await tools.starter.begin(path, [], uses, services)
 
@@ -115,8 +131,56 @@ namespace Shell is
             fi
         si
 
+        _program(what: Steps.ProgramCall) -> Future[Steps.Reply] is
+            return Steps.reply(await call_program(what))
+        si
+
+        _call(make: () -> Future[Steps.Reply]) -> Future[Result[Steps.Reply, Error]] is
+            if _calls == 0 then
+                _calls_since = SystemCalls.milliseconds()
+            fi
+
+            _calls = _calls + 1
+
+            // A line can make several calls at once, but the shell only does one at a time.
+            while _is_busy do
+                await Concurrency.sleep(10)
+            od
+
+            _is_busy = true
+
+            let reply = await make()
+
+            _is_busy = false
+            _calls = _calls - 1
+
+            if _calls == 0 then
+                _waited = _waited + SystemCalls.milliseconds() - _calls_since
+            fi
+
+            return Result.OK(reply)
+        si
+
         _stop_late(ran: Future[Result[Outcome, string]]) -> Future is
-            await Concurrency.sleep(MILLISECONDS)
+            let since = SystemCalls.milliseconds()
+
+            _waited = 0w
+
+            do
+                let now = SystemCalls.milliseconds()
+                let left = MILLISECONDS - int(now - since - _waited - (if _calls > 0 then now - _calls_since else 0w fi))
+
+                if left <= 0 then
+                    break
+                fi
+
+                await Concurrency.sleep(left)
+
+                if !_ran? \/ _ran != ran then
+                    return
+                fi
+            od
+
             await _end_line(ran, "the line took too long")
         si
 

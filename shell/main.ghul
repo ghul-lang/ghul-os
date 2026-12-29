@@ -121,7 +121,7 @@ first_shell(
     let starts = Shell.STARTS(files, tools, programs, search_path, started, terminals)
     let editors = Shell.EDITORS(tools, terminals, started)
     let explorers = Shell.EXPLORERS(files, tools, starts, editors, started, background_output, terminals)
-    let calls = Shell.SHARED_CALLS(starts, started, editors, explorers)
+    let calls = Shell.SHARED_CALLS(starts, started, editors, explorers, Shell.PROCESS_CALLS(tools, started, terminals))
 
     calls.shells = Shell.OTHER_SHELLS(tools, compiler, calls, terminals, started, answers)
 
@@ -177,12 +177,20 @@ entry(args: string[]) -> Future is
         await builds.make_directories()
     fi
 
-    let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser)
     let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, parts.own), search_path)
     let directories = Shell.DIRECTORIES(files)
-    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path), parts.is_any_in_background, background_output)
+    let programs = Shell.PROGRAM_CALLS(
+        files, search_path, tools, (name, call) => runs.run(name, call), call => parts.calls.run(call), display?)
+    let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser, programs, Shell.LINE_CALLS(runs, parts.calls, tools, search_path, programs))
+    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path, programs), parts.is_any_in_background, background_output)
 
     Concurrency.detach(watch(terminal, tools, builds, session, parts.calls))
+    await programs.read()
+
+    // The first shell has written these already.
+    if is_first then
+        programs.write_problems()
+    fi
 
     do
         let source = typing.read(session.next_number, session.chosen)
@@ -210,7 +218,22 @@ entry(args: string[]) -> Future is
                 continue
             fi
 
+            if let call = Shell.PATH_COMMANDS.call_from(command) then
+                if directories.has(call) then
+                    await directories.run(call)
+                else
+                    await tools.run(call)
+                fi
+
+                continue
+            fi
+
             await session.commands.run(command)
+
+            if command =~ ":help" then
+                Shell.PATH_COMMANDS.help |> each(line => IO.Std.write_line(line))
+            fi
+
             continue
         fi
 
@@ -227,8 +250,12 @@ entry(args: string[]) -> Future is
             elif directories.has(call) then
                 await directories.run(call)
                 continue
+            elif programs.has(call) then
+                await programs.list()
+                continue
             elif search_path.has(call) then
                 await search_path.run(call)
+                await programs.read()
                 continue
             elif runs.has(call) then
                 await runs.run(call)

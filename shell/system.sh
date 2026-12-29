@@ -22,7 +22,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 building=()
-for folder in "$here" "$root"/services/terminal "$root"/explorer "$root"/tools/{edit,list,show}; do
+for folder in "$here" "$root"/services/terminal "$root"/{explorer,monitor} "$root"/tools/{edit,list,show}; do
     RTTI=1 OPTIMISE=1 build_program "$built/$(basename "$folder")" "$folder" &
     building+=($!)
 done
@@ -34,6 +34,7 @@ cp "$built/compiler/server.elf" "$tree/compiler-server"
 strip "$tree/compiler" "$tree/compiler-server"
 cp "$built/terminal/program.elf" "$tree/terminal"
 cp "$built/explorer/program.elf" "$tree/explorer"
+cp "$built/monitor/program.elf" "$tree/monitor"
 mkdir -p "$tree"/{cells,os/shell,os/services}
 cp -r "$root"/{format,connection,library,windows} "$tree/os"
 cp "$root"/services/{files/files,console/terminal,display/areas,display/display,display/keys,network/proxy}.ghul "$root/requests/problem.ghul" "$tree/os/services"
@@ -54,7 +55,7 @@ for ((i = 0; i < ${#fetched_libraries[@]}; i++)); do
             folders+=("$name") ;;
     esac
 done
-cp "$here"/cells/{steps,sessions}.ghul "$tree/os/shell"
+cp "$here"/cells/{calls,steps,sessions}.ghul "$tree/os/shell"
 cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree/os" "${folders[@]/#/$tree/}" -type f ! -name '*.ghul' -delete
 rm -rf "${tree:?}"/os/{format,connection}/tests
@@ -103,13 +104,22 @@ put() { "$root/files/image.sh" "$image" put "$@"; }
 
 echo shell > "$work/start"
 echo "$SYSTEM_VERSION" > "$tree/version"
+
+# List the functions that a line can use without a `use`, because a program can't have one of their names.
+{
+    printf '%s\n' write_line parse run dbl sgl
+    find "$tree" -name '*.ghul' -exec awk '
+        /^namespace / { is_default = $2 ~ /^Ghul\.(Pipes|Math|NumberTheory|Functional)$/ }
+        is_default && /^    [a-z][a-z_0-9]*[[(]/ { sub(/[[(].*/, ""); print $1 }' {} +
+} | sort -u > "$tree/default-names"
 mkdir "$work/tools"
 for tool in edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
 
 # Add the examples, without what a build on Linux makes.
 cp -r "$root/examples" "$work/examples"
 rm -rf "$work"/examples/{tests,*/out}
-find "$work/examples" -type f ! -name '*.ghul' -delete
+# The shell reads the functions that call each example from its manifest.
+find "$work/examples" -type f ! -name '*.ghul' ! -name ghul-project.json -delete
 
 others=()
 for file in "$@"; do

@@ -11,6 +11,53 @@ read_machine() -> READING is
         long(totals.memory) / 0x10_0000L, long(totals.free_memory) / 0x10_0000L)
 si
 
+/// Reads the table of processes.
+@IF.ghul_os()
+class PROCESS_READER is
+    _last: ProcessList.LISTING
+
+    init() is _last = ProcessList.read_all() si
+
+    /// Returns the table, or null if there isn't one on this system. How busy each process is, is since the last call.
+    read() -> TABLE? is
+        let listing = ProcessList.read_all()
+        let uses = ProcessList.compare(_last, listing)
+
+        _last = listing
+
+        if let machine = listing.machine then
+            let totals = [
+                ROW("kernel", "", uses.kernel, _megabytes(listing.kernel_memory), listing.kernel_time / 1000L),
+                ROW("shared", "", null, _megabytes(machine.shared_memory), null),
+                ROW("free", "", uses.idle, _megabytes(machine.free_memory), machine.idle / 1000L),
+                ROW("total", "", 1.0, machine.memory / 0x10_0000L, listing.uptime * long(machine.processors) / 1000L)
+            ]
+
+            return TABLE(uses.processes |> map(u => _row(u)) |> ARRAY(), totals, "")
+        fi
+
+        // The system only lets its own monitor see all of them, because any program can change this one.
+        return TABLE([], [], "Type monitor() to see all the processes.")
+    si
+
+    _row(use_of: ProcessList.USE) -> ROW is
+        let process = use_of.process
+
+        return ROW(
+            if process.name.length > 0 then process.name else "process {process.number}" fi, if process.is_service then "service" else "program" fi,
+            use_of.share, _megabytes(process.memory), process.time / 1000L)
+    si
+
+    _megabytes(bytes: long) -> long => (bytes + 0x8_0000L) / 0x10_0000L
+si
+
+/// The monitor doesn't have this page on Linux, which has other programs for it.
+@IF.not.ghul_os()
+class PROCESS_READER is
+    init() is si
+    read() -> TABLE? => null
+si
+
 /// Asks Linux, which has this in files.
 @IF.not.ghul_os()
 read_machine() -> READING is

@@ -1,0 +1,158 @@
+// The call that lists the processes, and the one that opens the monitor.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use Messages.SERVICE
+    use ProcessList.State
+
+    /// Handles the calls `processes()` and `monitor()`.
+    ///
+    /// Only the first shell and the system's own monitor have the right to see all processes. The monitor among the examples
+    /// doesn't, because any program could have changed it.
+    class PROCESS_CALLS(tools: TOOLS, started: STARTED_PROGRAMS, terminals: TERMINALS) is
+        LIST_THEM: string static => "processes"
+        MONITOR: string static => "monitor"
+        PATH: string static => "system/monitor"
+
+        // For how many milliseconds to watch how busy the processes are.
+        WATCHED: int static => 500
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ LIST_THEM \/ call.name =~ MONITOR
+
+        /// Does what the call says. Returns the reason if it can't, or null.
+        run(call: CALL, caller: CALLER) -> Future[string?] is
+            if call.arguments.count > 0 then
+                return "doesn't take arguments"
+            elif call.name =~ MONITOR then
+                return await _open(caller)
+            fi
+
+            let (before, after) = await _watch()
+
+            for line in process_table(before, after) do
+                caller.say(line)
+            od
+
+            return null
+        si
+
+        /// Returns a line for each process, with the busiest first, for the function `processes` in cells/calls.ghul. The values
+        /// have tabs between them: the number, the kind, the state, the CPU use in tenths of a percent, the CPU time in
+        /// milliseconds, the memory in bytes and the name.
+        values() -> Future[LIST[string]] is
+            let (before, after) = await _watch()
+
+            return ProcessList.compare(before, after).processes |> Ghul.Pipes.map(u => _values(u)) |> LIST()
+        si
+
+        _values(use_of: ProcessList.USE) -> string is
+            let process = use_of.process
+
+            return "{process.number}\t{kind_of(process)}\t{state_of(process)}\t{tenths(use_of.share)}\t{process.time}\t{process.memory}\t{process.name}"
+        si
+
+        _watch() -> Future[(before: ProcessList.LISTING, after: ProcessList.LISTING)] is
+            let before = ProcessList.read_all()
+
+            await Concurrency.sleep(WATCHED)
+
+            return (before = before, after = ProcessList.read_all())
+        si
+
+        _open(caller: CALLER) -> Future[string?] is
+            if !terminals.has_screen then
+                return "needs a screen"
+            fi
+
+            if let why = await terminals.why_full() then
+                return why
+            fi
+
+            await tools.starter.make_room(terminals.program_memory)
+
+            let run_directory = await started.make_run_directory()
+            let more = LIST[(name: string, service: SERVICE)](tools.others)
+
+            more.add((name = ProcessList.HANDLE, service = Program.service(ProcessList.HANDLE)))
+
+            // It doesn't need any files, so it only gets its own directory, which is empty.
+            let process = await tools.starter.begin(
+                PATH, [], USES(run_directory.directory, false, terminals.program_memory, 0w, started.console_for(run_directory)), more)
+
+            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+                await started.give_up(run_directory)
+                return failed.error.why
+            fi
+
+            started.add(run_directory, MONITOR, process!, null, StartedKind.PROGRAM, caller.say)
+            caller.number = run_directory.number
+
+            return null
+        si
+    si
+
+    // The width of the column for the names.
+    NAME_WIDTH: int => 28
+
+    /// Returns the lines of a table with the processes, and how much the kernel uses and how much is free. Each line is shorter than
+    /// 80 characters.
+    ///
+    /// - before, after: two listings. How busy each process is, is for the time between them
+    process_table(before: ProcessList.LISTING, after: ProcessList.LISTING) -> LIST[string] is
+        let result = LIST[string]()
+        let uses = ProcessList.compare(before, after)
+
+        result.add(process_line("", "name", "kind", "CPU", "time", "memory", "state"))
+
+        for use_of in uses.processes do
+            let process = use_of.process
+
+            result.add(
+                process_line(
+                    "{process.number}", process.name, kind_of(process), percentage(use_of.share),
+                    seconds(process.time), megabytes(process.memory), state_of(process)))
+        od
+
+        if let machine = after.machine then
+            let of_processes = after.processes |> Ghul.Pipes.map(p => p.memory) |> Ghul.Pipes.reduce(0L, (a, b) => a + b)
+
+            result.add("")
+            result.add(process_line("", "kernel", "", percentage(uses.kernel), seconds(after.kernel_time), megabytes(after.kernel_memory), ""))
+            result.add(process_line("", "shared", "", "", "", megabytes(machine.shared_memory), ""))
+            result.add(process_line("", "free", "", percentage(uses.idle), seconds(machine.idle), megabytes(machine.free_memory), ""))
+
+            result.add(
+                process_line(
+                    "", "total", "", "100.0%", seconds(after.uptime * long(machine.processors)), "{machine.memory / 0x10_0000L} MB",
+                    "{machine.processors} {if machine.processors == 1 then "processor" else "processors" fi}"))
+        fi
+
+        return result
+    si
+
+    process_line(number: string, name: string, kind: string, busy: string, time: string, memory: string, state: string) -> string is
+        // The end of a path says more than its start.
+        let shown = if name.length > NAME_WIDTH then "...{name.substring(name.length - NAME_WIDTH + 3)}" else name fi
+
+        return "{number,4} {shown,-28} {kind,-7} {busy,6} {time,10} {memory,9}  {state}".trim_end()
+    si
+
+    // A share, from 0 to 1, in tenths of a percent.
+    tenths(part: double) -> int => int(part * 1000.0 + 0.5)
+
+    percentage(part: double) -> string => "{tenths(part) / 10}.{tenths(part) % 10}%"
+
+    kind_of(process: ProcessList.PROCESS) -> string => if process.is_service then "service" else "program" fi
+
+    seconds(milliseconds: long) -> string => "{milliseconds / 1000L}.{milliseconds % 1000L / 100L} s"
+    megabytes(bytes: long) -> string => "{(bytes + 0x8_0000L) / 0x10_0000L} MB"
+
+    state_of(process: ProcessList.PROCESS) -> string =>
+        case process.state
+        when State.RUNNING then "running"
+        when State.READY then "ready"
+        when State.WAITING then "waiting"
+        esac
+si

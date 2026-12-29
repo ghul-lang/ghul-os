@@ -15,7 +15,7 @@ namespace Shell is
     si
 
     /// Completes paths. A program's can also start from a directory of the search path.
-    class FILE_NAMES(files: FileSystems.Directory, search_path: SEARCH_PATH) is
+    class FILE_NAMES(files: FileSystems.Directory, search_path: SEARCH_PATH, programs: PROGRAM_CALLS) is
         // What an argument, counted from 0, of a call can be, or null if it isn't a path.
         _wanted(name: string, argument: int) -> Wanted? static =>
             case (name, argument)
@@ -40,16 +40,18 @@ namespace Shell is
         /// - line: the line
         /// - column: the cursor's column, from 0
         path_at(line: string, column: int) -> (start: int, wanted: Wanted)? static =>
-            if let argument = _argument_at(line, column) then
-                argument
+            if let start = PATH_COMMANDS.path_start(line, column) then
+                (start = start, wanted = Wanted.DIRECTORY)
+            elif let at = _argument_at(line, column), wanted = _wanted(at.name, at.argument) then
+                (start = at.start, wanted = wanted)
             elif let start = PATH_NAMES.string_start(line, column) then
                 (start = start, wanted = Wanted.ANYTHING)
             else
                 null
             fi
 
-        // Finds the path that the cursor is in, if it is in a call that the shell runs itself.
-        _argument_at(line: string, column: int) -> (start: int, wanted: Wanted)? static is
+        // Finds the string that the cursor is in, if it is an argument of the line's first call. Arguments are counted from 0.
+        _argument_at(line: string, column: int) -> (start: int, name: string, argument: int)? static is
             let before = line.substring(0, column)
             let open = before.index_of('(')
 
@@ -78,11 +80,7 @@ namespace Shell is
                 at = at + 1
             od
 
-            if !start? then
-                return null
-            fi
-
-            return if let wanted = _wanted(name, argument) then (start = start, wanted = wanted) else null fi
+            return if start? then (start = start, name = name, argument = argument) else null fi
         si
 
         /// Returns where the part of a path that Tab completes starts, which is after its last slash, or null if the cursor isn't
@@ -97,8 +95,8 @@ namespace Shell is
                 null
             fi
 
-        /// Returns the names that the part of a path before the cursor can be, as they are written in a string literal, or null if
-        /// the cursor isn't in a path. A directory's name ends with a slash.
+        /// Returns the names that the part of a path before the cursor can be, or null if the cursor isn't in a path. They are as you
+        /// write them there: in a string literal, or as they are in a command such as `:cd`. A directory's name ends with a slash.
         ///
         /// - line: the line
         /// - column: the cursor's column, from 0
@@ -109,13 +107,17 @@ namespace Shell is
                 return null
             fi
 
+            let at = _argument_at(line, column)
+            let wanted = if at? /\ programs.wants_directory(at.name, at.argument) then Wanted.DIRECTORY else path.wanted fi
             let typed = line.substring(path.start, column - path.start)
             let slash = typed.last_index_of('/')
-            let before = PATH_NAMES.unescaped(typed.substring(0, slash + 1))
+            let is_literal = !PATH_COMMANDS.path_start(line, column)?
+            let start = typed.substring(0, slash + 1)
+            let before = if is_literal then PATH_NAMES.unescaped(start) else start fi
             let result = LIST[string]()
 
-            for directory in if path.wanted == Wanted.PROGRAM then search_path.places(before) else LIST[string]([path_of(before)]) fi do
-                await _add_names(directory, path.wanted, result)
+            for directory in if wanted == Wanted.PROGRAM then search_path.places(before) else LIST[string]([path_of(before)]) fi do
+                await _add_names(directory, wanted, is_literal, result)
 
                 // `run` only looks in the first directory that has the path.
                 if slash >= 0 /\ result.count > 0 then
@@ -127,7 +129,9 @@ namespace Shell is
         si
 
         // Adds the names in a directory that aren't in `result` yet.
-        _add_names(directory: string, wanted: Wanted, result: LIST[string]) -> Future is
+        //
+        // - is_literal: whether to write them as in a string literal
+        _add_names(directory: string, wanted: Wanted, is_literal: bool, result: LIST[string]) -> Future is
             let after mut = ""
 
             // The files service lists a directory in parts.
@@ -138,7 +142,7 @@ namespace Shell is
                     for entry in ok.value do
                         let is_wanted =
                             entry.is_directory \/ wanted == Wanted.ANYTHING \/ (wanted == Wanted.PROGRAM /\ entry.name.ends_with(".ghul"))
-                        let name = "{PATH_NAMES.escaped(entry.name)}{if entry.is_directory then "/" else "" fi}"
+                        let name = "{if is_literal then PATH_NAMES.escaped(entry.name) else entry.name fi}{if entry.is_directory then "/" else "" fi}"
 
                         if is_wanted /\ !result.contains(name) then
                             result.add(name)

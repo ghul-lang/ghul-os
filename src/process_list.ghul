@@ -1,0 +1,150 @@
+// Describes the processes to a process that asks: what each one is called, what it does, and what it uses. A process can always
+// ask about itself and the processes below it, which are those that it started, those that they started, and so on. It needs the right
+// to see all of them to ask about others.
+namespace ProcessList is
+    use Ghul.Interop.write
+    use Processes.PROCESS
+
+    /// How many bytes describe the machine, and then each process.
+    HEADER: word => 0x80w
+    RECORD: word => 0x100w
+
+    /// The maximum number of bytes in a name. The rest is left out.
+    MAX_NAME: int => 64
+
+    // Where the name is in a record. Its length is one of the words before it.
+    NAME: word => 0xC0w
+
+    // What a process can be doing.
+    RUNNING: word => 0w
+    READY: word => 1w
+    WAITING: word => 2w
+
+    /// The right to see all processes. It doesn't allow anything else, and the processes that have it can pass it on.
+    class VIEW: Messages.Thing is
+        init() is super.init() si
+    si
+
+    /// Returns a name with only the characters that a line of text can show. A question mark replaces each of the others.
+    ///
+    /// - address, length: where the name is
+    name(address: word, length: word) -> string is
+        let count = if length > word(MAX_NAME) then MAX_NAME else int(length) fi
+        let result = Text.StringBuilder()
+
+        for i in 0..count do
+            let byte = Ghul.Interop.read[ubyte](address, i)
+
+            result.append(if byte >= 32ub /\ byte < 127ub then char(byte) else '?' fi)
+        od
+
+        result.to_string()
+    si
+
+    _is_below(process: PROCESS, top: PROCESS) -> bool is
+        let next: PROCESS? mut = process
+
+        while next? do
+            if next == top then
+                return true
+            fi
+
+            next = next.parent
+        od
+
+        false
+    si
+
+    /// Writes what `ProcessList` in `program/` reads, and returns how many processes there are that `asker` can see.
+    ///
+    /// The times are rounded down to 10 ms, so that they can't be used to time what other processes do.
+    ///
+    /// - all: whether the process can see all the others, and what the kernel does
+    /// - address: where to write it. There is room for `HEADER` bytes, and `RECORD` bytes for each process
+    /// - room: the maximum number of processes to describe
+    describe(asker: PROCESS, all: bool, address: word, room: word) -> word is
+        let now = Clock.microseconds
+        let count mut = 0w
+
+        Machine.clear(address, HEADER)
+
+        for process in Processes.all do
+            if all \/ _is_below(process, asker) then
+                if count < room then
+                    _describe(process, address + HEADER + count * RECORD, now)
+                fi
+
+                count = count + 1w
+            fi
+        od
+
+        write(address, 0, _rounded(now))
+
+        if all then
+            let place mut = 8
+
+            let add = (value: word) is
+                write(address, place, value)
+                place = place + 8
+            si
+
+            let used = Processors.used
+
+            add(word(used |> Ghul.Pipes.count()))
+            add(_rounded(used |> Ghul.Pipes.map(p => p.idle_until(now)) |> Ghul.Pipes.reduce(0w, (a, b) => a + b)))
+            add(_rounded(used |> Ghul.Pipes.map(p => p.ran + (if p.process? then now - p.runs_since else 0w fi)) |> Ghul.Pipes.reduce(0w, (a, b) => a + b)))
+
+            for kind in [SchedulerTimes.MESSAGES, SchedulerTimes.SWITCHING, SchedulerTimes.COPYING, SchedulerTimes.OTHER] do
+                add(_rounded(used |> Ghul.Pipes.map(p => p.times.since_start(kind, now)) |> Ghul.Pipes.reduce(0w, (a, b) => a + b)))
+            od
+
+            add(_rounded(used |> Ghul.Pipes.map(p => Machine.lock_waits(p.data).time) |> Ghul.Pipes.reduce(0w, (a, b) => a + b)))
+            add(Memory.total)
+            add(Memory.free_bytes)
+            add(Shared.in_use)
+        fi
+
+        count
+    si
+
+    // The time in milliseconds.
+    _rounded(microseconds: word) -> word => microseconds / 10_000w * 10w
+
+    _describe(process: PROCESS, address: word, now: word) is
+        Machine.clear(address, RECORD)
+
+        let place mut = 0
+
+        let add = (value: word) is
+            write(address, place, value)
+            place = place + 8
+        si
+
+        let processor = process.processor
+        let is_ready = !processor? /\ process.ready_at <= now / 1000w
+        // It has waited since it became ready, but only the scheduler counts that.
+        let waits_now = if is_ready /\ process.ready_since != 0w then now - process.ready_since else 0w fi
+
+        add(word(process.number))
+        add(if let parent = process.parent then word(parent.number) else 0w fi)
+        add(if processor? then RUNNING elif is_ready then READY else WAITING fi)
+        add(if processor? then word(processor.number) else 0w fi)
+        add(if process.has_port then 1w else 0w fi)
+        add(_rounded(process.time + (if processor? then now - processor.runs_since else 0w fi)))
+        add(process.slices)
+        add(process.mappings |> Ghul.Pipes.map(m => m.length) |> Ghul.Pipes.reduce(0w, (a, b) => a + b))
+        add(process.used)
+        add(process.limits.memory)
+        add(process.reserved)
+        add(_rounded(process.waited + waits_now))
+        add(_rounded(if waits_now > process.max_wait then waits_now else process.max_wait fi))
+        add(word(process.handles.count))
+        add(word(process.events.count))
+        add(process.held)
+        add(word(process.name.length))
+
+        for i in 0..process.name.length do
+            write(address + NAME, i, ubyte(process.name[i]))
+        od
+    si
+si

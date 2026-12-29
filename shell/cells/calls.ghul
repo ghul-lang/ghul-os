@@ -1,0 +1,160 @@
+// The shell's own calls as functions, so that a line can use them with any expressions, as in
+// `for name in names do run(name) od`. If a line is only a call with literal arguments, the shell does it without these.
+namespace ShellCalls is
+    use IO.Std.write_line
+
+    /// The function that is all the line calls, or empty.
+    called: string public
+
+    /// Goes to the top directory.
+    cd() is cd("/") si
+
+    /// Goes to a directory.
+    cd(path: string) is
+        if IO.Directory.exists(path) then
+            IO.Directory.set_current_directory(path)
+        elif IO.File.exists(path) then
+            write_line("cd needs a directory, and {path} is a file")
+        else
+            write_line("cd can't find {path}")
+        fi
+    si
+
+    /// Returns the names in the current directory. The name of a directory ends with /.
+    list() -> string[] => list(".", "")
+
+    /// Returns the names in a directory. The name of a directory ends with /.
+    list(path: string) -> string[] => list(path, "")
+
+    /// Returns the names in a directory that contain `part`. The name of a directory ends with /.
+    list(path: string, part: string) -> string[] is
+        if called =~ "list" then
+            _ask("list", [path, part])
+            return []
+        elif !IO.Directory.exists(path) then
+            write_line("list can't find the directory {path}")
+            return []
+        fi
+
+        let directories = IO.Directory.get_directories(path) |> Ghul.Pipes.map(p => "{IO.Path.get_file_name(p) ?? p}/")
+        let files = IO.Directory.get_files(path) |> Ghul.Pipes.map(p => IO.Path.get_file_name(p) ?? p)
+
+        return directories |> Ghul.Pipes.cat(files) |> Ghul.Pipes.filter(n => n.contains(part)) |> Ghul.Pipes.sort() |> ARRAY()
+    si
+
+    /// Returns the directories that programs can be in.
+    search_path() -> string[] => _lines("search_path")
+
+    /// Replaces the directories that programs can be in.
+    search_path(paths: string{}) is _ask("search_path", paths) si
+    search_path(a: string) is _ask("search_path", [a]) si
+    search_path(a: string, b: string) is _ask("search_path", [a, b]) si
+    search_path(a: string, b: string, c: string) is _ask("search_path", [a, b, c]) si
+    search_path(a: string, b: string, c: string, d: string) is _ask("search_path", [a, b, c, d]) si
+
+    /// Returns the programs that are running, with the numbers that `stop` takes.
+    started() -> (number: int, path: string)[] =>
+        _lines("started") |> Ghul.Pipes.map(line => _started(line)) |> ARRAY()
+
+    /// Stops a program that `start` or `started` returned the number of. Does nothing for null.
+    stop(number: int?) is
+        if number? then
+            _ask("stop", ["{number}"])
+        fi
+    si
+
+    /// Returns the processes, with the busiest first. This takes half a second, in which it measures their CPU use.
+    ///
+    /// - is_service: whether it is a part of the system, and not a program
+    /// - state: "running", "ready" or "waiting"
+    /// - cpu: the CPU use, as a percentage of the time of all the processors
+    /// - seconds: the CPU time that it has used since it started
+    /// - memory: how many bytes of memory it has
+    processes() -> (number: int, name: string, is_service: bool, state: string, cpu: double, seconds: double, memory: long)[] =>
+        _lines("processes") |> Ghul.Pipes.map(line => _process(line)) |> ARRAY()
+
+    /// Opens the monitor in a window. Returns the number that `stop` takes, or null if it didn't start.
+    monitor() -> int? => _ask("monitor", [])
+
+    /// Opens a file in the editor.
+    edit(path: string) is _ask("edit", [path]) si
+
+    /// Opens a window with the files on the disk.
+    explore() is _ask("explore", []) si
+
+    /// Opens a window with the files in a directory.
+    explore(path: string) is _ask("explore", [path]) si
+
+    _started(line: string) -> (number: int, path: string) is
+        let end = line.index_of(':')
+
+        return (number = int.parse(line.substring(0, end)), path = line.substring(end + 2))
+    si
+
+    // The shell writes these lines in PROCESS_CALLS.values.
+    _process(line: string) -> (number: int, name: string, is_service: bool, state: string, cpu: double, seconds: double, memory: long) is
+        let values = line.split(['\t'])
+
+        return (
+            number = int.parse(values[0]),
+            name = values[6],
+            is_service = values[1] =~ "service",
+            state = values[2],
+            cpu = int.parse(values[3]) / 10.0,
+            seconds = long.parse(values[4]) / 1000.0,
+            memory = long.parse(values[5]))
+    si
+
+    _ask(name: string, arguments: string{}) -> int? => Sessions.ask(name, arguments, false).number
+
+    _lines(name: string) -> string[] => Sessions.ask(name, [], true).text.split(['\n']) |> Ghul.Pipes.filter(line => line.length > 0) |> ARRAY()
+
+    _too_many(name: string) -> int? is
+        write_line("{name} takes up to 4 arguments for the program, or a string[] with any number of them")
+        return null
+    si
+
+    /// Compiles a program and runs it. Returns its exit status, or null if it didn't start or was terminated.
+    run(path: string) -> int? => _ask("run", [path])
+
+    /// Does the same, with arguments for the program.
+    run(path: string, arguments: string{}) -> int? => _ask("run", [path] |> Ghul.Pipes.cat(arguments))
+    run(path: string, a: object) -> int? => _ask("run", [path, "{a}"])
+    run(path: string, a: object, b: object) -> int? => _ask("run", [path, "{a}", "{b}"])
+    run(path: string, a: object, b: object, c: object) -> int? => _ask("run", [path, "{a}", "{b}", "{c}"])
+    run(path: string, a: object, b: object, c: object, d: object) -> int? => _ask("run", [path, "{a}", "{b}", "{c}", "{d}"])
+    run[T..](path: string, a: object, b: object, c: object, d: object, more: T..) -> int? => _too_many("run")
+
+    /// Runs a program that reads the file `input` as its input. Returns its exit status, or null if it didn't start or was terminated.
+    run_with_input(input: string, path: string) -> int? => _ask("run_with_input", [input, path])
+
+    /// Does the same, with arguments for the program.
+    run_with_input(input: string, path: string, arguments: string{}) -> int? => _ask("run_with_input", [input, path] |> Ghul.Pipes.cat(arguments))
+    run_with_input(input: string, path: string, a: object) -> int? => _ask("run_with_input", [input, path, "{a}"])
+    run_with_input(input: string, path: string, a: object, b: object) -> int? => _ask("run_with_input", [input, path, "{a}", "{b}"])
+    run_with_input(input: string, path: string, a: object, b: object, c: object) -> int? => _ask("run_with_input", [input, path, "{a}", "{b}", "{c}"])
+    run_with_input(input: string, path: string, a: object, b: object, c: object, d: object) -> int? => _ask("run_with_input", [input, path, "{a}", "{b}", "{c}", "{d}"])
+    run_with_input[T..](input: string, path: string, a: object, b: object, c: object, d: object, more: T..) -> int? => _too_many("run_with_input")
+
+    /// Starts a program, and doesn't wait for it to end. Returns the number that `stop` takes, or null if it didn't start.
+    start(path: string) -> int? => _ask("start", [path])
+
+    /// Does the same, with arguments for the program.
+    start(path: string, arguments: string{}) -> int? => _ask("start", [path] |> Ghul.Pipes.cat(arguments))
+    start(path: string, a: object) -> int? => _ask("start", [path, "{a}"])
+    start(path: string, a: object, b: object) -> int? => _ask("start", [path, "{a}", "{b}"])
+    start(path: string, a: object, b: object, c: object) -> int? => _ask("start", [path, "{a}", "{b}", "{c}"])
+    start(path: string, a: object, b: object, c: object, d: object) -> int? => _ask("start", [path, "{a}", "{b}", "{c}", "{d}"])
+    start[T..](path: string, a: object, b: object, c: object, d: object, more: T..) -> int? => _too_many("start")
+
+    /// Starts a program that can use that much memory. Returns the number that `stop` takes, or null if it didn't start.
+    start_with_memory(megabytes: int, path: string) -> int? => _ask("start_with_memory", ["{megabytes}", path])
+
+    /// Does the same, with arguments for the program.
+    start_with_memory(megabytes: int, path: string, arguments: string{}) -> int? => _ask("start_with_memory", ["{megabytes}", path] |> Ghul.Pipes.cat(arguments))
+    start_with_memory(megabytes: int, path: string, a: object) -> int? => _ask("start_with_memory", ["{megabytes}", path, "{a}"])
+    start_with_memory(megabytes: int, path: string, a: object, b: object) -> int? => _ask("start_with_memory", ["{megabytes}", path, "{a}", "{b}"])
+    start_with_memory(megabytes: int, path: string, a: object, b: object, c: object) -> int? => _ask("start_with_memory", ["{megabytes}", path, "{a}", "{b}", "{c}"])
+    start_with_memory(megabytes: int, path: string, a: object, b: object, c: object, d: object) -> int? => _ask("start_with_memory", ["{megabytes}", path, "{a}", "{b}", "{c}", "{d}"])
+    start_with_memory[T..](megabytes: int, path: string, a: object, b: object, c: object, d: object, more: T..) -> int? => _too_many("start_with_memory")
+si

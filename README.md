@@ -2,6 +2,8 @@
 
 ghul-os is a small operating system for x86-64 PCs, written in [ghūl](https://ghul.dev) with a little assembly.
 
+![The desktop at 3840 by 2160: an editor with ghūl source, windows with pendulums, a clock and a system monitor, the shell's prompt behind them, and a dock at the bottom](docs/desktop.png)
+
 **This is an experimental operating system, provided without warranty of any kind (see [the license](LICENSE)). If you run it on your own
 hardware, you do so entirely at your own risk: it could destroy your files, or damage the computer permanently so that it no longer starts
 (brick it). If you aren't sure, don't run it on a real computer; run it in a virtual machine instead.**
@@ -65,6 +67,8 @@ You need:
   ```sh
   curl -fsSL https://raw.githubusercontent.com/ghul-lang/ghul-cli/main/install.sh | sh
   ```
+
+  You need version 13.14 or later. If you have an older one, run `ghul update`
 
 - GNU binutils, QEMU and the OVMF firmware. On Debian or Ubuntu, run:
 
@@ -151,8 +155,9 @@ show(image)
 
 Press Tab to complete a name. If several names fit, the shell lists them. In a string, Tab completes the path of a file or
 directory. After the `(` of a call, it shows the parameters. Lines that start with `:` are commands: `:help` lists them all,
-`:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, and `:save` and `:load` keep the
-cells in a file.
+`:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, `:save` writes the cells
+to a file, and `:load` runs the cells in one. `:ls` and `:cd` do the same as `list` and `cd`, but you write the path without quotes, as in `:cd examples/clock`.
+Tab completes the directories in it.
 
 `edit("notes.txt")` opens a file in [the text editor](#editing-a-file), `run("hello.ghul")` compiles a program and runs it, and `list()` shows
 the names of the files.
@@ -206,10 +211,47 @@ run("examples/monitor")
 run("examples/logo")
 ```
 
-The monitor shows how busy each processor is, the total for all of them, and how much memory is in use.
+The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
+`monitor()`, as described in [listing the processes](#listing-the-processes).
 
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
+
+You can also call these programs by name. `clock` has a second function, which shows a time that you give it:
+
+```ghul
+clock()
+clock("10:08:36")
+```
+
+These are ordinary ghūl functions, so you can pass any expressions as the arguments, and call them in a loop:
+
+```ghul
+for hour in 1::3 do clock("0{hour}:00:00") od
+```
+
+A function returns the exit status of its program if the shell waits for that program to end. A function for a program with a window doesn't
+wait. It returns the number that `stop` takes:
+
+```ghul
+let face = clock()
+stop(face)
+```
+
+The shell's own calls, such as `run`, `start` and `list`, are functions too:
+
+```ghul
+for time in ["10:08:36", "12:00:00"] do start("examples/clock", time) od
+```
+
+To list the functions for programs, type `programs()`. Press Tab to complete their names, and Shift-Tab to see their parameters.
+
+To call a program of your own like this, describe its functions in the `shell` section of its `ghul-project.json`, as in
+`examples/clock/ghul-project.json`. [The documentation of ghul-cli](https://github.com/ghul-lang/ghul-cli/blob/main/docs/projects.md) explains
+that section. Put the program's folder in a directory of the search path, and type `programs()` so that the shell reads the file.
+
+If your program reads a file, give its function a parameter of type `file`. When you call `words("notes.txt")`, the program can read the
+directory that `notes.txt` is in, but not its own directory. To let it change the files there too, add `"access": "write"` to the parameter.
 
 You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border, or the corner between
 them. To maximize one, click the square button in the title bar or press Alt-F10. Do the same
@@ -241,6 +283,9 @@ resized it yourself.
 limit is higher if your screen is larger than about 1280 by 800 pixels. If a program needs more, use
 `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
+The screen can have 7 windows. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
+program with a window of its own can need a second one for the text that it writes.
+
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
 
 ### opening another shell
@@ -261,6 +306,34 @@ with `start`, and editors, stay open. `exit()` in the first shell closes the oth
 
 Another shell uses about 50 MB of memory at first. Your lines can make it use more, so `shell()` only opens one if there is room for 128 MB, or more on a
 large screen.
+
+### listing the processes
+
+`processes()` lists the processes that are running, with the busiest first. For each one, it shows:
+
+- its number, and its name or the path of its program
+- whether it is a service, which is a part of the system, or a program
+- its CPU use, as a percentage of the time of all the processors, measured over half a second
+- how long it has run since it started, and how much memory it has
+- its state: running, ready to run, or waiting
+
+The last rows are for the kernel, the memory that processes share, what is free, and the total.
+
+You can also use the list in an expression. These lines show the programs that have more than 100 MB of memory:
+
+```ghul
+for p in processes() do
+    if !p.is_service /\ p.memory > 100_000_000L then
+        write_line(p.name)
+    fi
+od
+```
+
+The other fields are `number`, `state`, `cpu`, which is a percentage, and `seconds`, which is the CPU time.
+
+`monitor()` opens the monitor in a window. Press Tab or click Processes to change from the graphs to the same list, which is updated every second.
+If the list doesn't fit, scroll it with the mouse wheel or the arrow keys, or make the window larger. The monitor that you open with
+`start("monitor")` can only show the graphs.
 
 ### exploring the files
 
@@ -379,6 +452,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh                      # build and boot the system once for each test
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
+RACE_DELAY=100 ./test.sh       # wait for up to 100 microseconds at places where processors could race
 files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, requests/, proxy/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
@@ -413,6 +487,7 @@ it. Set `KVM=1` to make any of them faster.
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |
+| `monitor/` | the manifest of the monitor that `monitor()` opens. Its source is in `examples/monitor/` |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
 | `release/` | packing the system for a release or a real PC, and the script that starts it in QEMU |

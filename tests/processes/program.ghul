@@ -1,0 +1,65 @@
+// Lists the processes, with and without the right to see all of them. The kernel's part of the test is in
+// `tests/kernels/processes`.
+use default
+use Processes.LIMITS
+
+shown(listing: ProcessList.LISTING) -> string =>
+    listing.processes |> map(p => "{p.number} {p.name} from {p.parent}") |> join(", ")
+
+runs(milliseconds: word) is
+    let until = SystemCalls.milliseconds() + milliseconds
+
+    while SystemCalls.milliseconds() < until do od
+si
+
+// Sees itself and the process that it starts.
+some() -> Concurrency.Future is
+    let file = Processes.image(Program.handle("image"))!.file("program")!
+
+    file.name = "a name\twith a tab"
+
+    let child = Processes.start(
+        file, ["busy"], LIMITS(0x100_0000w, 0w), LIST[(name: string, service: Messages.SERVICE)](), LIST[(name: string, port: Messages.PORT)]())!
+
+    await Concurrency.sleep(400)
+
+    let listing = ProcessList.read_all()
+    let busy = listing.processes[1]
+
+    write_line("some: {shown(listing)}")
+    write_line("some: sees what the machine does: {listing.machine?}")
+    write_line("some: the other one ran: {busy.time >= 100L /\ busy.time <= listing.uptime}, and is charged to this one: {listing.processes[0].charged >= busy.limit}")
+    write_line("some: itself is running: {listing.processes[0].state =~ ProcessList.State.RUNNING}")
+    write_line("some: with another handle, it sees {SystemCalls.processes(Memory.allocate_page(), 0w, Program.handle("serial"))}")
+    await child.wait()
+    write_line("some: afterwards: {shown(ProcessList.read_all())}")
+si
+
+// Sees all of them, and what they use.
+all_of_them() is
+    let before = ProcessList.read_all()
+    let block = SystemCalls.map_memory(0x80_0000w)
+
+    runs(100w)
+
+    let after = ProcessList.read_all()
+    let own = (l: ProcessList.LISTING) => l.processes |> find(p => p.name =~ "all")!
+    let ran = own(after).time - own(before).time
+    let machine = after.machine!
+
+    write_line("all: {shown(before)}")
+    write_line("all: ran for as long as it should: {ran >= 40L /\ ran <= 120L}")
+    write_line("all: has 8 MB more: {own(after).memory - own(before).memory == 0x80_0000L}, and the machine has that much less: {before.machine!.free_memory - machine.free_memory >= 0x80_0000L}")
+    write_line("all: the kernel has a sensible amount of memory: {after.kernel_memory > 0L /\ after.kernel_memory < 0x400_0000L}")
+    write_line("all: the times add up: {after.kernel_time >= 0L /\ after.kernel_time < after.uptime * long(machine.processors)}")
+    write_line("all: processes ran for at least as long as the ones here: {machine.ran + 100L >= (after.processes |> map(p => p.time) |> reduce(0L, (a, b) => a + b))}")
+    SystemCalls.unmap_memory(block, 0x80_0000w)
+si
+
+entry(args: string[]) -> Concurrency.Future is
+    case args[0]
+    when "some" then await some()
+    when "all" then all_of_them()
+    else runs(700w)
+    esac
+si

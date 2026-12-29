@@ -353,7 +353,72 @@ interrupts_wait:
     sti
     ret
 
-# processor_yield(): does the same without halting. The processors that wait for the kernel lock get it first.
+# interrupts_wait_to_leave(): does the same, but after an interrupt that doesn't run user_mode_leave, it halts again.
+.globl interrupts_wait_to_leave
+interrupts_wait_to_leave:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
+1:  cmpb    $0, %gs:CPU_IS_TO_LEAVE
+    jne     2f
+    sti
+    hlt
+    cli
+    jmp     1b
+2:  movb    $0, %gs:CPU_IS_TO_LEAVE
+    call    kernel_lock
+    add     $48, %rsp
+    sti
+    ret
+
+# processor_delay(): waits for a random time of up to RACE_DELAY microseconds, at about 4 GHz. It is where another processor or
+# an interrupt could come between two steps, so that tests find the mistakes there. RACE_DELAY is normally 0.
+.globl processor_delay
+processor_delay:
+.if RACE_DELAY
+    rdtsc
+    mov     %eax, %r8d                      # when this started
+    imul    $0x9E3779B1, %eax, %eax
+    xor     %edx, %edx
+    mov     $RACE_DELAY * 4000, %ecx
+    div     %ecx
+    mov     %edx, %ecx                      # how many cycles to wait for
+1:  pause
+    rdtsc
+    sub     %r8d, %eax
+    cmp     %ecx, %eax
+    jb      1b
+.endif
+    ret
+
+# processor_clear_unlocked(address, length): sets memory to zero without the kernel lock. It accepts interrupts meanwhile.
+# During a system call, CPU_STACK is where the stack has to be when the process stops, so this restores it.
+.globl processor_clear_unlocked
+processor_clear_unlocked:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    push    %gs:CPU_STACK
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
+    sti
+    call    processor_delay
+    mov     %rsi, %rcx
+    xor     %eax, %eax
+    rep stosb
+    call    processor_delay
+    cli
+    call    kernel_lock
+    pop     %gs:CPU_STACK
+    add     $48, %rsp
+    sti
+    ret
+
+# processor_yield(): does the same as interrupts_wait without halting. The processors that wait for the kernel lock get it first.
 .globl processor_yield
 processor_yield:
     cli
