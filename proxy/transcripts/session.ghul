@@ -1,0 +1,240 @@
+use default
+use Json.Value
+
+/// A session of the coding agent, which is written as Markdown while its requests are added.
+///
+/// - name: what the names of its files start with
+/// - _write_picture: writes a picture to a file with this name
+class SESSION(name: string, service: string, _write_picture: (string, ARRAY[ubyte]) -> void) is
+    _text: Text.StringBuilder
+
+    // The messages of the last request, and its reply.
+    _keys: string[]
+    _last: REPLY?
+
+    // The number and the tool of each tool call, by its ID.
+    _calls: MAP[string, (number: int, tool: string)]
+
+    _first: REQUEST?
+    _title: string?
+    _prompts: int
+    _requests: int
+    _failed_calls: int
+    _pictures: int
+    _milliseconds: long
+    _usage: Agent.USAGE
+
+    init(..) is
+        _text = Text.StringBuilder()
+        _keys = []
+        _calls = MAP[string, (number: int, tool: string)]()
+        _usage = Agent.USAGE(0L, 0L, 0L, 0L)
+    si
+
+    /// Whether a request can be the next one of this session: its messages start with the last one's.
+    is_continued_by(request: REQUEST, by: string) -> bool is
+        let keys = request.keys
+
+        // A request that is still running doesn't say its service.
+        if !(by =~ service) /\ by.length > 0 /\ service.length > 0 then
+            return false
+        fi
+
+        // The same messages again are a retry, or else someone gave a new agent the same prompt.
+        if keys.count < _keys.count \/ (keys.count == _keys.count /\ !(_last?.is_dropped ?? true)) then
+            return false
+        fi
+
+        0.._keys.count |> all(i => keys[i] =~ _keys[i])
+    si
+
+    add(request: REQUEST, reply: REPLY) is
+        let is_answer_known = !(_last?.is_dropped ?? true)
+
+        if !_first? then _first = request fi
+
+        _requests = _requests + 1
+
+        for i in _keys.count..request.messages.count do
+            let message = request.messages[i]
+
+            if !(text_of(message, "role") =~ "assistant") then
+                _add_from_user(message)
+            elif i > _keys.count \/ !is_answer_known then
+                // The recording doesn't have the reply that this came in.
+                _line("## The model, before this recording")
+
+                for block in blocks_of(message) do
+                    case text_of(block, "type") ?? ""
+                    when "text" then _line(text_of(block, "text") ?? "")
+                    when "tool_use" then _add_call(text_of(block, "id") ?? "", text_of(block, "name") ?? "", Json.get(block, "input") ?? Json.object())
+                    else
+                    esac
+                od
+            fi
+        od
+
+        _add_reply(reply)
+        _keys = request.keys
+        _last = reply
+    si
+
+    /// The numbers for the whole session.
+    summary: string =>
+        "{_count(_prompts, "prompt")}, {_count(_requests, "request")}, {_count(_calls.count, "tool call")} ({_failed_calls} failed), "
+        "{_usage.input_tokens} input tokens and {_usage.output_tokens} output tokens"
+
+    to_markdown() -> string is
+        let result = Text.StringBuilder()
+        let body = _first!.body
+
+        result.append("# {_title ?? name}\n\n")
+        result.append("- service: {service}\n- model: {text_of(body, "model") ?? "not named"}\n- started: {name.substring(0, 17)} UTC\n")
+        result.append("- prompts: {_prompts}\n- requests to the model: {_requests}\n- tool calls: {_calls.count}, of which {_failed_calls} failed\n")
+        result.append("- input tokens: {_usage.input_tokens}, of which {_usage.cached_tokens} were read from the prompt cache and {_usage.written_tokens} were written to it\n")
+        result.append("- output tokens: {_usage.output_tokens}\n- time for the replies: {_seconds(_milliseconds)}\n\n")
+        result.append(_text.to_string())
+        result.append("## The system prompt\n\n{_fenced(text_of(body, "system") ?? "")}\n\n")
+
+        if let tools = Json.get(body, "tools"), list = Json.as_array(tools) then
+            result.append("## The tools\n\n{["`{text_of(t, "name")}`" for t in list] |> join(", ")}\n")
+        fi
+
+        result.to_string()
+    si
+
+    _add_from_user(message: Value) is
+        for block in blocks_of(message) do
+            if text_of(block, "type") =~ "tool_result" then
+                _add_result(block)
+            elif let text = text_of(block, "text") then
+                _prompts = _prompts + 1
+
+                if !_title? then
+                    let line = text.trim().split(['\n'])[0]
+
+                    _title = if line.length > 100 then "{line.substring(0, 100)}..." else line fi
+                fi
+
+                _line("## Prompt {_prompts}")
+                _line(_fenced(text))
+            fi
+        od
+    si
+
+    _add_result(block: Value) is
+        let id = text_of(block, "tool_use_id") ?? ""
+        let (number, tool) = if _calls.contains_key(id) then _calls[id] else (number = 0, tool = "unknown") fi
+        let has_failed = if let value = Json.get(block, "is_error") then Json.as_bool(value) ?? false else false fi
+
+        if has_failed then _failed_calls = _failed_calls + 1 fi
+
+        _line("### Result of call {number}, `{tool}`{if has_failed then ": **failed**" else "" fi}")
+
+        // The content has the same format as a message's.
+        for part in blocks_of(block) do
+            if text_of(part, "type") =~ "image" then
+                _add_picture(part)
+            else
+                _line(_fenced(text_of(part, "text") ?? ""))
+            fi
+        od
+    si
+
+    _add_picture(part: Value) is
+        let data = if let source = Json.get(part, "source") then text_of(source, "data") else null fi
+        let bytes = if data? then Text.from_base64(data) else null fi
+
+        if bytes? then
+            _pictures = _pictures + 1
+
+            let file = "{name}-picture-{_pictures}.png"
+
+            _write_picture(file, bytes)
+            _line("![picture {_pictures}]({file})")
+        else
+            _line("(a picture that can't be read)")
+        fi
+    si
+
+    _add_reply(reply: REPLY) is
+        _milliseconds = _milliseconds + reply.milliseconds
+        _line("## Reply {_requests}")
+
+        let about = LIST[string]()
+
+        if reply.time.length > 19 then about.add("{reply.time.substring(11, 8)} UTC") fi
+
+        about.add(_seconds(reply.milliseconds))
+
+        if let response = reply.response then
+            let usage = response.usage
+
+            _usage = _usage.plus(usage)
+            about.add("{usage.input_tokens} input tokens ({usage.cached_tokens} read from the cache, {usage.written_tokens} written to it)")
+            about.add("{usage.output_tokens} output tokens")
+            about.add("{response.stop_reason}")
+        fi
+
+        _line(about |> join(", "))
+
+        if let response = reply.response then
+            for block in response.blocks do
+                case block
+                when t: Agent.ResponseBlock.TEXT then _line(t.text)
+                when t: Agent.ResponseBlock.THINKING then
+                    if t.text.trim().length > 0 then
+                        _line("Thinking:")
+                        _line(t.text.trim().split(['\n']) |> map(l => "> {l}") |> join("\n"))
+                    fi
+                when c: Agent.ResponseBlock.TOOL_CALL then
+                    _add_call(c.call.id, c.call.tool, c.call.arguments)
+
+                    if !c.call.is_valid then _line("The arguments weren't valid JSON.") fi
+                esac
+            od
+
+            if reply.is_dropped then _line("**The agent dropped this reply.**") fi
+        elif let error = reply.error then
+            _line("**This failed with the status {reply.status}:**")
+            _line(_fenced(error))
+        else
+            _line(
+                case reply.end
+                when "stopped" then "**The agent stopped this reply before the end of the model's message.**"
+                when "not recorded" then "**The recording doesn't have this reply.** It was still arriving, or the proxy was stopped."
+                else "**The reply ended before the model's message did.** Its status is {reply.status}."
+                esac)
+        fi
+    si
+
+    _add_call(id: string, tool: string, arguments: Value) is
+        let number = _calls.count + 1
+
+        _calls[id] = (number = number, tool = tool)
+        _line("### Call {number}, `{tool}`")
+
+        for member in Json.as_object(arguments) ?? LIST() do
+            let text = Json.as_string(member.value) ?? Json.write(member.value)
+
+            _line(if text.contains("\n") \/ text.contains("`") then "`{member.key}`:\n\n{_fenced(text)}" else "`{member.key}`: `{text}`" fi)
+        od
+    si
+
+    _line(text: string) is _text.append("{text}\n\n") si
+
+    _seconds(milliseconds: long) -> string static => "{double(milliseconds) / 1000.0:F1} s"
+
+    _count(count: int, what: string) -> string static => "{count} {what}{if count == 1 then "" else "s" fi}"
+
+    // Returns the text in a code block, with a fence that is longer than any in the text.
+    _fenced(text: string) -> string static is
+        let fence mut = "```"
+
+        while text.contains(fence) do
+            fence = "{fence}`"
+        od
+
+        "{fence}\n{text.trim_end(['\n'])}\n{fence}"
+    si
+si
