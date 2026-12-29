@@ -49,12 +49,16 @@ namespace Displays is
         // What the calls to `show` wait for while the window is minimized, or null if there aren't any.
         _shown: Future?
 
+        /// The parts of a text that the client copies or pastes.
+        parts: Clipboards.PARTS
+
         // The call that is waiting for input, or null.
         _waiting: Future[Ghul.Result[Inputs, Error]]?
 
         init(..) is
             _inputs = LIST[Input]()
             _others = LIST[SURFACE]()
+            parts = Clipboards.PARTS()
             window = WINDOW(title, size, is_background, is_full_size, min_size, region.address, scale, input => add(input))
         si
 
@@ -263,6 +267,9 @@ namespace Displays is
         // When the last flip was requested, in milliseconds.
         _flip_at: word
 
+        // The text on the clipboard.
+        _clipboard: string
+
         // The mouse's pointer. It appears when the user moves the mouse or presses a button, and disappears when they
         // press a key.
         _is_pointing: bool
@@ -284,6 +291,7 @@ namespace Displays is
         init(..) is
             _views = LIST[SHOWN]()
             _changes = CHANGES()
+            _clipboard = ""
             _dock = DOCK(Size(screen.width, screen.height), scale_for(screen.width))
             _windows = WINDOWS(Size(screen.width, screen.height), _dock, area => _changes.add(area))
 
@@ -672,6 +680,42 @@ namespace Displays is
             return Ghul.Result.OK(0)
         si
 
+        // Returns why a client can't use the clipboard, or null.
+        _refusal(client: CLIENT) -> string? =>
+            if let view = _of(client) then
+                if _windows.focused == view.window then null else "the window doesn't have the keyboard" fi
+            else
+                "the connection has no view"
+            fi
+
+        /// Takes a part of a text for the clipboard, for the "set_clipboard" operation.
+        set_clipboard(client: CLIENT, part: Clipboards.Part) -> Future[Ghul.Result[int, Error]] is
+            if let why = _refusal(client) then
+                return await fail[int](why)
+            fi
+
+            if let text = _of(client)!.parts.take(part)! then
+                _clipboard = text
+            fi
+
+            return Ghul.Result.OK(0)
+        si
+
+        /// Returns a part of the text on the clipboard, for the "clipboard" operation.
+        clipboard(client: CLIENT, is_first: bool) -> Future[Ghul.Result[Clipboards.Part, Error]] is
+            if let why = _refusal(client) then
+                return await fail[Clipboards.Part](why)
+            fi
+
+            let parts = _of(client)!.parts
+
+            if is_first then
+                parts.start(_clipboard)
+            fi
+
+            return Ghul.Result.OK(parts.next())
+        si
+
         /// Waits for input, for the "inputs" operation.
         inputs(client: CLIENT) -> Future[Ghul.Result[Inputs, Error]] is
             let view = _of(client)
@@ -797,6 +841,8 @@ namespace Displays is
         operations.operation[bool, int]("take_scroll", (client, takes_scroll) => display.take_scroll(client, takes_scroll))
         operations.operation[Thumbnail, int]("show_thumbnail", (client, thumbnail) => display.show_thumbnail(client, thumbnail))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
+        operations.operation[Clipboards.Part, int]("set_clipboard", (client, part) => display.set_clipboard(client, part))
+        operations.operation[bool, Clipboards.Part]("clipboard", (client, is_first) => display.clipboard(client, is_first))
         operations.operation[int, OneWindow]("one_window", (client, _) => one_windows.make(client))
         operations.operation[word, int]("opened", (_, number) => one_windows.wait(number))
 

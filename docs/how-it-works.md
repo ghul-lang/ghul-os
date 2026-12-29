@@ -412,6 +412,17 @@ The display translates scan codes into keys, with the US keyboard layout
 
 The shell gives the display to the programs in `tools/`, but not to the lines that you type.
 
+### the clipboard
+
+The display service keeps one text, which all programs share. A view's `set_clipboard` replaces it, and `clipboard` returns it. Only the view that
+has the keyboard can do either, so a program in the background can't read what you copy. For any other view, both return an error. The text can be up to
+1 MB long, and it stays on the clipboard after the program that copied it exits.
+
+A program in a terminal window or the console uses `set_clipboard` and `clipboard` of the console service, which calls the display. To do that, the program has to
+have grabbed the keyboard. If the system doesn't have a screen, the console service keeps the text itself.
+
+A text can be longer than a message, so `connection/clipboard.ghul` sends it in parts.
+
 ## windows
 
 [ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. A program that you start with `run`
@@ -429,6 +440,9 @@ The console service lets you edit the line that you are typing. The left and rig
 so do Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows go through the input history, which is the lines that you gave the
 process before. The console keeps a history in memory for each process, until the process exits. If a process reads a line with
 `read_line_once`, the console doesn't add it to the history.
+
+Ctrl-V pastes the text on the clipboard. If that has several lines, the process reads each of them as a line of its own. The shell reads single keys instead of
+lines, so at its prompt all of the text goes into the entry that you are typing, and doesn't run until you press Enter.
 
 Ctrl-C drops the line that you are typing. Every process that was reading a line gets the error `Terminals.INTERRUPTED`. A process can also
 wait for Ctrl-C with `interrupted`. This is how the shell interrupts whatever is running.

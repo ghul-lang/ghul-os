@@ -183,6 +183,9 @@ There is one editor for each project. If you call `edit` with another file of th
 have. To switch between files, press Ctrl-O, or start with the list of files by naming a directory, as in `edit("examples/clock")`. The
 project is the nearest directory above the file with a `ghul-project.json`. If you don't have one, it's the directory of the file.
 
+To copy text to another program, select it in the editor and press Ctrl-C. Ctrl-V pastes it in another window that you can type in, or at the prompt. If
+you paste several lines at the prompt, they don't run until you press Enter.
+
 In the editor, a click moves the cursor, and you can drag to select text. The mouse wheel scrolls the text, or the program's output if
 the pointer is over that.
 
@@ -197,7 +200,9 @@ underlines errors and warnings, and shows the message for the line that the curs
 | Ctrl-P or F8 | go to the next error or warning |
 | Ctrl-D or F12 | go to the declaration of the name at the cursor, also if it's in another file |
 | Ctrl-B | go back to where you were before that |
+| Ctrl-U or Shift-F12 | list the uses of the name at the cursor |
 | Ctrl-O | list the files of the project, and open the one that you choose |
+| Ctrl-W | close the file. If it's the only one, the editor quits |
 | F5 | save, compile and run the program |
 | F6 | type the program's input |
 | Ctrl-K | list the editor's actions, each with a letter that chooses it |

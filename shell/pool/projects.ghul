@@ -69,11 +69,12 @@ namespace Analysers is
     si
 
     /// Answers the requests of clients. A request is a line of JSON. Besides the compiler's own `complete`, `hover`, `signature`,
-    /// `references`, `symbols`, `definition`, `rename` and `compile`, it can be one of these:
+    /// `references`, `symbols`, `definition`, `rename`, `format` and `compile`, it can be one of these:
     ///
     /// - edit: gives the text of some files, as the compiler's `edit` does. The files are then open: their text counts, and not what is
     ///   on the disk, until the client has gone. A shell can add `is_ahead` as true, to have its session checked before the user asks
     ///   about it. The reply is "unavailable" if that would take the analyser of another project, or if there is little memory
+    /// - close: says that the client has closed the file at `path`. The text on the disk then counts again
     /// - changed: says that the file at `path` has changed on the disk. Ask `source` before you change a file, because the text on the disk
     ///   then counts instead of any changes in an editor
     /// - source: asks for the text of the file at `path` that counts. The reply has it as `text`, unless there isn't a file.
@@ -96,6 +97,9 @@ namespace Analysers is
 
         // The reply to a request that doesn't make sense.
         ERROR: string static => "{{\"kind\":\"error\"}}"
+
+        // The reply to "close".
+        CLOSED: string static => "{{\"kind\":\"closed\"}}"
 
         _clients: MAP[word, CLIENT]
         _projects: MAP[string, PROJECT]
@@ -183,7 +187,8 @@ namespace Analysers is
             when "compile" then await _ask(client, null, Json.write(value), "diagnostics")
             when "symbols" then await _symbols(client, value)
             when "complete" then await _ask_at(client, path, value, "completion")
-            when "hover", "signature", "references", "definition", "rename" then await _ask_at(client, path, value, kind)
+            when "hover", "signature", "references", "definition", "rename", "format" then await _ask_at(client, path, value, kind)
+            when "close" then if path? then await _close(client, path) else ERROR fi
             when "changed" then if path? then await _changed(client, path) else ERROR fi
             when "source" then if path? then await _source(client, path) else ERROR fi
             when "news" then await _news(client)
@@ -457,6 +462,38 @@ namespace Analysers is
             fi
 
             return await _ask(client, first, null, "diagnostics")
+        si
+
+        _close(client: CLIENT, path: string) -> Future[string] is
+            if client.is_session \/ !client.open.contains(path) then
+                return ERROR
+            fi
+
+            let project = await _project(client, path)
+
+            client.open.remove(path)
+            client.settled.remove(path)
+            client.separate.remove(path)
+
+            if client.current == project /\ !(client.projects |> Ghul.Pipes.any(p => p == project)) then
+                client.current = null
+            fi
+
+            if !_is_used(project) then
+                _projects.remove(project.key)
+                pool.release(project)
+                return CLOSED
+            fi
+
+            project.is_pinned = _is_pinned(project)
+
+            let text = await sources.read(path, MAX_LENGTH)
+
+            await project.turn.acquire()
+            project.set_text(path, text)
+            project.turn.release()
+
+            return CLOSED
         si
 
         _is_ahead(edit: Value) -> bool static => if let given = ANALYSIS_MESSAGES.member(edit, "is_ahead") then Json.as_bool(given) ?? false else false fi
