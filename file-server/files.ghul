@@ -1,0 +1,353 @@
+// The operations of the file server, in one directory and everything below it.
+namespace FileServer is
+    use default
+    use Ghul.Result
+
+    /// Why an operation failed. `why` is only for FAILED.
+    struct Failure(outcome: Outcome public, why: string public): Ghul.Error is
+        message: string => if why.length > 0 then why else "{outcome}" fi
+    si
+
+    /// An open directory, and a name in it.
+    struct Place(directory: int public, name: string public);
+
+    /// Reads and writes the files in a directory. Paths start from there. Linux refuses to open anything outside it.
+    ///
+    /// Names that start with a dot aren't served: a program that could write to `.git` could run commands on this computer the next time that
+    /// somebody uses git.
+    class FILES(path: string) is
+        // The name of a file while it is being written. The next one that is written in the same directory removes it, if the server
+        // was stopped before it could do that.
+        PART: string static => ".ghul-os-part"
+
+        // How often to read a file again if it changes while this reads it.
+        _READS: int static => 3
+
+        /// Called before each step of `put`, for tests.
+        on_step: () -> void public
+
+        _root: int
+        _root_path: string
+
+        init(..) is
+            let opened = LINUX.open_directory(path)
+
+            if let failed: Result.ERROR[int, int] = opened then
+                throw Ghul.Exception("{path} can't be served: {LINUX.text_of(failed.error)}")
+            fi
+
+            _root = opened!
+            _root_path = LINUX.path_of(_root)!
+            on_step = () is si
+        si
+
+        /// Whether the file at a path is one that this serves.
+        has(path: string) -> bool is
+            let opened = LINUX.open_directory(IO.Path.get_directory_name(IO.Path.get_full_path(path)) ?? "/")
+
+            if let failed: Result.ERROR[int, int] = opened then
+                return false
+            fi
+
+            let real = LINUX.path_of(opened!)!
+            let _ = LINUX.close(opened!)
+
+            return _is_inside(real)
+        si
+
+        // Whether an absolute path without links is this directory, or in it.
+        _is_inside(real: string) -> bool => real =~ _root_path \/ real.starts_with("{_root_path.trim_end(['/'])}/")
+
+        // Whether each name in a path can be served.
+        _is_served(path: string) -> bool => path =~ "" \/ (path.split(['/']) |> all(n => n.length > 0 /\ n[0] != '.' /\ !n.contains('\u0000')))
+
+        _failed[T](error: int) -> Result[T, Failure] static =>
+            Result.ERROR(
+                case error
+                when LINUX.ENOENT, LINUX.EXDEV then Failure(Outcome.NOT_FOUND, "")
+                when LINUX.EEXIST then Failure(Outcome.EXISTS, "")
+                when LINUX.ENOTDIR then Failure(Outcome.NOT_A_DIRECTORY, "")
+                when LINUX.EISDIR then Failure(Outcome.IS_A_DIRECTORY, "")
+                when LINUX.ENOTEMPTY then Failure(Outcome.NOT_EMPTY, "")
+                when LINUX.ENAMETOOLONG then Failure(Outcome.BAD_NAME, "")
+                when LINUX.ELOOP then Failure(Outcome.IS_LINK, "")
+                else Failure(Outcome.FAILED, LINUX.text_of(error))
+                esac)
+
+        // Returns what a call returned, with the failure that its error stands for.
+        _checked[T](result: Result[T, int]) -> Result[T, Failure] static =>
+            case result
+            when ok: Result.OK[T, int] then Result.OK[T, Failure](ok.value)
+            when failed: Result.ERROR[T, int] then _failed[T](failed.error)
+            esac
+
+        // Opens a file or directory to read it. This follows links that stay in the directory, unless they lead to a name that isn't
+        // served.
+        _open(path: string, flags: int) -> Result[int, Failure] is
+            if !_is_served(path) then
+                return Result.ERROR(Failure(Outcome.NOT_FOUND, ""))
+            fi
+
+            let file = _checked(LINUX.open_beneath(_root, if path.length == 0 then "." else path fi, flags, true))!
+            let real = _checked(LINUX.path_of(file))!
+
+            if !_is_inside(real) \/ !_is_served(real.substring(_root_path.length).trim_start(['/'])) then
+                let _ = LINUX.close(file)
+                return Result.ERROR(Failure(Outcome.NOT_FOUND, ""))
+            fi
+
+            return Result.OK(file)
+        si
+
+        // Opens the directory that a path is in, to change something there. It can't lead through a link.
+        _place(path: string) -> Result[Place, Failure] is
+            let end = path.last_index_of('/')
+            let name = path.substring(end + 1)
+
+            if path.length == 0 \/ !_is_served(path) then
+                return Result.ERROR(Failure(Outcome.BAD_NAME, ""))
+            fi
+
+            let directory = _checked(LINUX.open_beneath(_root, if end < 0 then "." else path.substring(0, end) fi, LINUX.O_DIRECTORY, false))!
+
+            return Result.OK(Place(directory, name))
+        si
+
+        // Runs `work` with the place of a path, and closes it.
+        _at[T](path: string, work: (Place) -> Result[T, Failure]) -> Result[T, Failure] is
+            let place = _place(path)!
+
+            try
+                return work(place)
+            finally
+                let _ = LINUX.close(place.directory)
+            yrt
+        si
+
+        // Returns the status of what is at a place, or null if there isn't anything. A link is a failure.
+        _status(place: Place) -> Result[Status?, Failure] static is
+            case LINUX.status_of(place.directory, place.name)
+            when ok: Result.OK[Status, int] then
+                return if ok.value.is_link then Result.ERROR[Status?, Failure](Failure(Outcome.IS_LINK, "")) else Result.OK[Status?, Failure](ok.value) fi
+            when failed: Result.ERROR[Status, int] then
+                return if failed.error == LINUX.ENOENT then Result.OK[Status?, Failure](null) else _failed[Status?](failed.error) fi
+            esac
+        si
+
+        /// Returns what is in a directory. This leaves out what isn't a file or a directory, and links that lead outside.
+        list(path: string) -> Result[LIST[Item], Failure] is
+            let result = LIST[Item]()
+            let directory = _open(path, LINUX.O_DIRECTORY)!
+            let copy = _checked(LINUX.open_beneath(directory, ".", LINUX.O_DIRECTORY, false))
+
+            try
+                for name in _checked(LINUX.names(copy!))! do
+                    // Text with this character had bytes that aren't UTF-8.
+                    if name.name.starts_with('.') \/ name.name.contains('\uFFFD') then
+                        continue
+                    fi
+
+                    if let status = _status_in_list(path, directory, name) /\ (status.is_file \/ status.is_directory) then
+                        result.add(Item(name.name, status.is_directory, status.version))
+                    fi
+                od
+            finally
+                let _ = LINUX.close(directory)
+            yrt
+
+            return Result.OK(result)
+        si
+
+        // Returns the status of what a name in a directory leads to, or null if it can't be read.
+        _status_in_list(path: string, directory: int, name: Name) -> Status? is
+            if !name.may_be_link then
+                return case LINUX.status_of(directory, name.name) when ok: Result.OK[Status, int] then ok.value else null esac
+            fi
+
+            case _open(if path.length == 0 then name.name else "{path}/{name.name}" fi, LINUX.O_PATH)
+            when failed: Result.ERROR[int, Failure] then return null
+            when opened: Result.OK[int, Failure] then
+                let status = LINUX.status(opened.value)
+                let _ = LINUX.close(opened.value)
+
+                return case status when ok: Result.OK[Status, int] then ok.value else null esac
+            esac
+        si
+
+        /// Reads a file.
+        get(path: string) -> Result[(version: Version, bytes: LIST[ubyte]), Failure] is
+            // Opening a pipe would wait for a writer otherwise.
+            let file = _open(path, LINUX.O_NONBLOCK | LINUX.O_NOCTTY)
+
+            for i in 0.._READS do
+                let read = _get(if i == 0 then file! else _open(path, LINUX.O_NONBLOCK | LINUX.O_NOCTTY)! fi)!
+
+                if read? then
+                    return Result.OK(read)
+                fi
+            od
+
+            return Result.ERROR(Failure(Outcome.FAILED, "something else is writing to the file"))
+        si
+
+        // Reads an open file and closes it. Returns null if it changed in the meantime.
+        _get(file: int) -> Result[(version: Version, bytes: LIST[ubyte])?, Failure] is
+            try
+                let status = _checked(LINUX.status(file))!
+
+                if status.is_directory then
+                    return Result.ERROR(Failure(Outcome.IS_A_DIRECTORY, ""))
+                elif !status.is_file then
+                    return Result.ERROR(Failure(Outcome.FAILED, "it isn't an ordinary file"))
+                elif status.version.length > long(MAX_READ) then
+                    return Result.ERROR(Failure(Outcome.FAILED, "a file can have {MAX_READ / 0x10_0000} MB at most"))
+                fi
+
+                let bytes = _checked(LINUX.read_all(file, MAX_READ))!
+                let after = _checked(LINUX.status(file))!
+
+                if after.version !~ status.version \/ long(bytes.count) != status.version.length then
+                    return Result.OK(null)
+                fi
+
+                return Result.OK((version = status.version, bytes = bytes))
+            finally
+                let _ = LINUX.close(file)
+            yrt
+        si
+
+        /// Writes a whole file, if the one that is there still has the version `base`. Somebody who reads the file sees either the old
+        /// one or the new one. Returns the new version.
+        ///
+        /// If the file already has these bytes, that also counts as written. The request could have been done already, without the
+        /// client hearing about it.
+        put(path: string, base: Version, bytes: LIST[ubyte]) -> Result[Version, Failure] =>
+            _at[Version](path, (place: Place) -> Result[Version, Failure] is
+                let old = _old_file(place)!
+
+                if (old?.version ?? Version.MISSING) !~ base then
+                    return if _has_bytes(path, old, bytes) then Result.OK(old!.version) else Result.ERROR(Failure(Outcome.CHANGED, "")) fi
+                fi
+
+                on_step()
+
+                let _ = LINUX.remove_file(place.directory, PART)
+                let file = _checked(LINUX.make_file(place.directory, PART, old?.permissions ?? 0x1B6u))!
+                let is_done mut = false
+
+                try
+                    on_step()
+
+                    if old? then
+                        let _ = _checked(LINUX.set_permissions(file, old.permissions))!
+                    fi
+
+                    let _ = _checked(LINUX.write_all(file, bytes))!
+
+                    on_step()
+
+                    let _ = _checked(LINUX.sync(file))!
+
+                    on_step()
+
+                    // Check again, because writing can take a while.
+                    let now = _old_file(place)!
+
+                    if (now?.version ?? Version.MISSING) !~ base then
+                        return Result.ERROR(Failure(Outcome.CHANGED, ""))
+                    fi
+
+                    case LINUX.rename(place.directory, PART, place.directory, place.name, old?)
+                    when ok: Result.OK[int, int] then is_done = true
+                    when failed: Result.ERROR[int, int] then
+                        return if failed.error == LINUX.EEXIST then Result.ERROR(Failure(Outcome.CHANGED, "")) else _failed[Version](failed.error) fi
+                    esac
+
+                    on_step()
+
+                    let _ = _checked(LINUX.sync(place.directory))!
+
+                    return Result.OK(_checked(LINUX.status(file))!.version)
+                finally
+                    let _ = LINUX.close(file)
+
+                    if !is_done then
+                        let _ = LINUX.remove_file(place.directory, PART)
+                    fi
+                yrt
+            si)
+
+        // Returns the status of the file at a place, or null if there isn't one. Anything else is a failure.
+        _old_file(place: Place) -> Result[Status?, Failure] static is
+            let status = _status(place)!
+
+            if status? /\ status.is_directory then
+                return Result.ERROR(Failure(Outcome.IS_A_DIRECTORY, ""))
+            elif status? /\ !status.is_file then
+                return Result.ERROR(Failure(Outcome.FAILED, "it isn't an ordinary file"))
+            fi
+
+            return Result.OK(status)
+        si
+
+        _has_bytes(path: string, status: Status?, bytes: LIST[ubyte]) -> bool is
+            if !status? \/ status.version.length != long(bytes.count) then
+                return false
+            fi
+
+            return case get(path) when ok: Result.OK[(version: Version, bytes: LIST[ubyte]), Failure] then ok.value.bytes =~ bytes else false esac
+        si
+
+        /// Makes a directory. If this is sent again, a directory that is already there counts as made.
+        make_directory(path: string, is_again: bool) -> Result[Version, Failure] =>
+            _at[Version](path, (place: Place) -> Result[Version, Failure] is
+                if let failed: Result.ERROR[int, int] = LINUX.make_directory(place.directory, place.name, 0x1FFu) then
+                    if failed.error != LINUX.EEXIST \/ !is_again then
+                        return _failed(failed.error)
+                    fi
+                fi
+
+                let status = _status(place)!
+
+                return if status? /\ status.is_directory then Result.OK(status.version) else Result.ERROR(Failure(Outcome.EXISTS, "")) fi
+            si)
+
+        /// Removes an empty directory, or a file that still has the version `base`. If this is sent again, it counts as done if nothing is there.
+        remove(path: string, base: Version, is_again: bool) -> Result[int, Failure] =>
+            _at[int](path, (place: Place) -> Result[int, Failure] is
+                let status = _status(place)!
+
+                if !status? then
+                    return if is_again then Result.OK(0) else Result.ERROR(Failure(Outcome.NOT_FOUND, "")) fi
+                elif status.is_directory then
+                    return _checked(LINUX.remove_directory(place.directory, place.name))
+                elif status.version !~ base then
+                    return Result.ERROR(Failure(Outcome.CHANGED, ""))
+                fi
+
+                return _checked(LINUX.remove_file(place.directory, place.name))
+            si)
+
+        /// Moves or renames something. A file has to still have the version `base`. It can replace another file, if that has the version
+        /// `new_base`. If this is sent again, it counts as done if the inode is already at the new path. Returns the version.
+        move(path: string, base: Version, new_path: string, new_base: Version, is_again: bool) -> Result[Version, Failure] =>
+            _at[Version](path, (from: Place) => _at[Version](new_path, (to: Place) -> Result[Version, Failure] is
+                let status = _status(from)!
+                let other = _status(to)!
+
+                if !status? then
+                    return if is_again /\ other? /\ other.version.inode == base.inode then Result.OK(other.version) else Result.ERROR(Failure(Outcome.NOT_FOUND, "")) fi
+                elif !status.is_directory /\ status.version !~ base then
+                    return Result.ERROR(Failure(Outcome.CHANGED, ""))
+                elif other? /\ (!other.is_file \/ !status.is_file \/ new_base.is_missing) then
+                    return Result.ERROR(Failure(Outcome.EXISTS, ""))
+                elif other? /\ other.version !~ new_base then
+                    return Result.ERROR(Failure(Outcome.CHANGED, ""))
+                fi
+
+                let _ = _checked(LINUX.rename(from.directory, from.name, to.directory, to.name, other?))!
+
+                return Result.OK(status.version)
+            si))
+    si
+si

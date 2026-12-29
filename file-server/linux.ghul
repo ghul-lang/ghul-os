@@ -1,0 +1,242 @@
+// The calls of Linux's C library that the file server uses.
+namespace FileServer is
+    use default
+    use Ghul.Interop.read
+    use Ghul.Result
+
+    /// What `statx` says about a file.
+    struct Status(mode: int public, version: Version public) is
+        is_file: bool => (mode & 0xF000) == 0x8000
+        is_directory: bool => (mode & 0xF000) == 0x4000
+        is_link: bool => (mode & 0xF000) == 0xA000
+
+        /// Who can read and write it, without the bits that run a program as another user.
+        permissions: uint => uint(mode & 0x1FF)
+    si
+
+    /// A name in a directory, and whether it is, or could be, a symbolic link.
+    struct Name(name: string public, may_be_link: bool public);
+
+    /// The calls. An ERROR has the C library's error number.
+    class LINUX is
+        O_WRONLY: int static => 1
+        O_CREAT: int static => 0x40
+        O_EXCL: int static => 0x80
+        O_NOCTTY: int static => 0x100
+        O_NONBLOCK: int static => 0x800
+        O_DIRECTORY: int static => 0x1_0000
+        O_NOFOLLOW: int static => 0x2_0000
+        O_CLOEXEC: int static => 0x8_0000
+        O_PATH: int static => 0x20_0000
+
+        ENOENT: int static => 2
+        EAGAIN: int static => 11
+        EEXIST: int static => 17
+        EXDEV: int static => 18
+        ENOTDIR: int static => 20
+        EISDIR: int static => 21
+        ENAMETOOLONG: int static => 36
+        ENOTEMPTY: int static => 39
+        ELOOP: int static => 40
+
+        _AT_REMOVEDIR: int static => 0x200
+        _AT_SYMLINK_NOFOLLOW: int static => 0x100
+        _AT_EMPTY_PATH: int static => 0x1000
+        _RENAME_NOREPLACE: uint static => 1u
+
+        // The number of the system call, and its flags: don't leave the directory, don't follow links in /proc, and don't follow
+        // any links.
+        _OPENAT2: long static => 437L
+        _RESOLVE_BENEATH: long static => 8L
+        _RESOLVE_NO_MAGICLINKS: long static => 2L
+        _RESOLVE_NO_SYMLINKS: long static => 4L
+
+        // The type of a symbolic link in a directory, and that of a name whose type the file system doesn't say.
+        _DT_LNK: ubyte static => 10ub
+        _DT_UNKNOWN: ubyte static => 0ub
+
+        @extern("libc", "syscall", variadic = 1, errno = -1)
+        _openat2(number: long, directory: int, path: string, how: ARRAY[ubyte], size: long) -> Result[long, int] static
+
+        @extern("libc", "open", variadic = 2, errno = -1)
+        _open(path: string, flags: int, mode: uint) -> Result[int, int] static
+
+        @extern("libc", "openat", variadic = 3, errno = -1)
+        _openat(directory: int, name: string, flags: int, mode: uint) -> Result[int, int] static
+
+        @extern("libc", "close")
+        close(file: int) -> int static
+
+        @extern("libc", "statx", errno = -1)
+        _statx(directory: int, path: string, flags: int, mask: uint, to: ARRAY[ubyte]) -> Result[int, int] static
+
+        @extern("libc", "read", errno = -1)
+        _read(file: int, to: ARRAY[ubyte], count: long) -> Result[long, int] static
+
+        @extern("libc", "write", errno = -1)
+        _write(file: int, from: ARRAY[ubyte], count: long) -> Result[long, int] static
+
+        /// Returns once everything that was written to a file is on the disk.
+        @extern("libc", "fsync", errno = -1)
+        sync(file: int) -> Result[int, int] static
+
+        @extern("libc", "fchmod", errno = -1)
+        set_permissions(file: int, mode: uint) -> Result[int, int] static
+
+        @extern("libc", "mkdirat", errno = -1)
+        make_directory(directory: int, name: string, mode: uint) -> Result[int, int] static
+
+        @extern("libc", "unlinkat", errno = -1)
+        _unlinkat(directory: int, name: string, flags: int) -> Result[int, int] static
+
+        @extern("libc", "renameat2", errno = -1)
+        _renameat2(directory: int, name: string, new_directory: int, new_name: string, flags: uint) -> Result[int, int] static
+
+        @extern("libc", "readlink", errno = -1)
+        _readlink(path: string, to: ARRAY[ubyte], size: long) -> Result[long, int] static
+
+        @extern("libc", "fdopendir", errno = 0)
+        _fdopendir(file: int) -> Result[word, int] static
+
+        @extern("libc", "readdir")
+        _readdir(directory: word) -> word static
+
+        @extern("libc", "closedir")
+        _closedir(directory: word) -> int static
+
+        @extern("libc", "strerror")
+        _strerror(error: int) -> word static
+
+        /// Opens a file by its path in a directory. If `follows_links` is true, this follows symbolic links, but only those that stay in
+        /// the directory.
+        open_beneath(directory: int, path: string, flags: int, follows_links: bool) -> Result[int, int] static is
+            let resolve = _RESOLVE_BENEATH | _RESOLVE_NO_MAGICLINKS | (if follows_links then 0L else _RESOLVE_NO_SYMLINKS fi)
+            let how = [long(flags | O_CLOEXEC), 0L, resolve] |> flat_map((n: long) => BitConverter.get_bytes(n)) |> ARRAY()
+
+            // If something else renames a directory at the same time, Linux can't tell whether the path stays inside.
+            for i in 0..10 do
+                case _openat2(_OPENAT2, directory, path, how, 24L)
+                when ok: Result.OK[long, int] then return Result.OK(int(ok.value))
+                when failed: Result.ERROR[long, int] then
+                    if failed.error != EAGAIN then return Result.ERROR(failed.error) fi
+                esac
+            od
+
+            return Result.ERROR(EAGAIN)
+        si
+
+        /// Opens a directory by its path, for `open_beneath` and the others.
+        open_directory(path: string) -> Result[int, int] static => _open(path, O_PATH | O_DIRECTORY | O_CLOEXEC, 0u)
+
+        /// Makes a file that only its owner can read, and opens it for writing. It is an error if something has that path.
+        make_private_file(path: string) -> Result[int, int] static => _open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0x180u)
+
+        /// Makes a file in a directory, and opens it for writing. It is an error if something has that name.
+        make_file(directory: int, name: string, mode: uint) -> Result[int, int] static =>
+            _openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
+
+        /// Returns the status of an open file.
+        status(file: int) -> Result[Status, int] static => _status(file, "", _AT_EMPTY_PATH)
+
+        /// Returns the status of what has a name in a directory. For a symbolic link, that is the link's own.
+        status_of(directory: int, name: string) -> Result[Status, int] static => _status(directory, name, _AT_SYMLINK_NOFOLLOW)
+
+        _status(directory: int, path: string, flags: int) -> Result[Status, int] static is
+            let about = _buffer(256)
+
+            // The basic fields.
+            if let failed: Result.ERROR[int, int] = _statx(directory, path, flags, 0x7FFu, about) then
+                return Result.ERROR(failed.error)
+            fi
+
+            let modified = BitConverter.to_int64(about, 112) * 1_000_000_000L + long(BitConverter.to_int32(about, 120))
+
+            return Result.OK(Status(int(BitConverter.to_u_int16(about, 28)), Version(BitConverter.to_int64(about, 40), modified, BitConverter.to_int64(about, 32))))
+        si
+
+        _buffer(size: int) -> ARRAY[ubyte] static => LIST[ubyte](repeat(0ub, size)) |> ARRAY()
+
+        /// Returns the path of an open file.
+        path_of(file: int) -> Result[string, int] static is
+            let to = _buffer(4096)
+
+            return case _readlink("/proc/self/fd/{file}", to, 4096L)
+            when ok: Result.OK[long, int] then Result.OK[string, int](Requests.bytes_to_text(to |> take(int(ok.value)) |> LIST()))
+            when failed: Result.ERROR[long, int] then Result.ERROR[string, int](failed.error)
+            esac
+        si
+
+        /// Reads the rest of a file, but at most one byte more than `max_length`.
+        read_all(file: int, max_length: int) -> Result[LIST[ubyte], int] static is
+            let result = LIST[ubyte]()
+            let piece = _buffer(0x1_0000)
+
+            while result.count <= max_length do
+                case _read(file, piece, long(piece.count))
+                when failed: Result.ERROR[long, int] then return Result.ERROR(failed.error)
+                when ok: Result.OK[long, int] then
+                    if ok.value == 0L then
+                        break
+                    fi
+
+                    for i in 0..int(ok.value) do
+                        result.add(piece[i])
+                    od
+                esac
+            od
+
+            return Result.OK(result)
+        si
+
+        write_all(file: int, bytes: LIST[ubyte]) -> Result[int, int] static is
+            let at mut = 0
+
+            while at < bytes.count do
+                let piece = Requests.slice(bytes, at, min(bytes.count - at, 0x1_0000)) |> ARRAY()
+
+                case _write(file, piece, long(piece.count))
+                when failed: Result.ERROR[long, int] then return Result.ERROR(failed.error)
+                when ok: Result.OK[long, int] then at = at + int(ok.value)
+                esac
+            od
+
+            return Result.OK(at)
+        si
+
+        remove_file(directory: int, name: string) -> Result[int, int] static => _unlinkat(directory, name, 0)
+        remove_directory(directory: int, name: string) -> Result[int, int] static => _unlinkat(directory, name, _AT_REMOVEDIR)
+
+        /// Renames something. If `replaces` is false, it is an error if there is something with the new name.
+        rename(directory: int, name: string, new_directory: int, new_name: string, replaces: bool) -> Result[int, int] static =>
+            _renameat2(directory, name, new_directory, new_name, if replaces then 0u else _RENAME_NOREPLACE fi)
+
+        /// Returns the names in an open directory, and closes it.
+        names(file: int) -> Result[LIST[Name], int] static is
+            let opened = _fdopendir(file)
+
+            if let failed: Result.ERROR[word, int] = opened then
+                let _ = close(file)
+                return Result.ERROR(failed.error)
+            fi
+
+            let result = LIST[Name]()
+
+            do
+                let entry = _readdir(opened!)
+
+                if entry == 0w then break fi
+
+                let kind = read[ubyte](entry, 18)
+
+                result.add(Name(Ghul.Interop.read_utf8(entry + 19w) ?? "", kind == _DT_LNK \/ kind == _DT_UNKNOWN))
+            od
+
+            let _ = _closedir(opened!)
+
+            return Result.OK(result)
+        si
+
+        /// Returns the C library's text for an error number.
+        text_of(error: int) -> string static => Ghul.Interop.read_utf8(_strerror(error)) ?? "error {error}"
+    si
+si

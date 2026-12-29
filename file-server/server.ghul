@@ -1,0 +1,102 @@
+// Answers the packets that arrive, with the operations on files.
+namespace FileServer is
+    use default
+    use Concurrency.Future
+    use Ghul.Result
+    use Requests.REPLY
+    use Requests.Start
+
+    log(text: string) is
+        write_line("{Time.DateTime.now:HH:mm:ss} {text}")
+        IO.Std.out.flush()
+    si
+
+    // Sends the result of an operation, which `write` writes. Logs it if it is a change, or if the reason for a failure isn't in the reply's status.
+    _answer[T](reply: REPLY, what: string, is_change: bool, result: Result[T, Failure], write: (WRITER, T) -> void) is
+        let writer = WRITER()
+
+        case result
+        when ok: Result.OK[T, Failure] then
+            write(writer, ok.value)
+            reply.start(Start(cast int(Outcome.OK), -1))
+            if is_change then log(what) fi
+        when failed: Result.ERROR[T, Failure] then
+            writer.bytes.add_range(Requests.text_to_bytes(failed.error.why))
+            reply.start(Start(cast int(failed.error.outcome), -1))
+            if is_change \/ failed.error.outcome == Outcome.FAILED then log("{what}: {failed.error.message}") fi
+        esac
+
+        reply.add(writer.bytes)
+        reply.end()
+    si
+
+    /// Does one request, and replies. It logs each change, and what can't be read.
+    handle(files: FILES, operation: string, body: LIST[ubyte], reply: REPLY) is
+        let what mut = operation
+
+        try
+            let from = READER(body)
+            let path = from.text()
+
+            what = "{operation} {path}"
+
+            case operation
+            when LIST_FILES then _answer(reply, what, false, files.list(path), (to: WRITER, items: LIST[Item]) is for item in items do to.put(item) od si)
+            when GET then _answer(reply, what, false, files.get(path), (to: WRITER, read: (version: Version, bytes: LIST[ubyte])) is to.put(read.version); to.bytes.add_range(read.bytes) si)
+            when PUT then
+                let base = from.version()
+
+                _answer(reply, what, true, files.put(path, base, from.rest()), (to: WRITER, version: Version) is to.put(version) si)
+            when MAKE_DIRECTORY then _answer(reply, what, true, files.make_directory(path, from.flag()), (to: WRITER, version: Version) is to.put(version) si)
+            when REMOVE then
+                let base = from.version()
+
+                _answer(reply, what, true, files.remove(path, base, from.flag()), (_: WRITER, _: int) is si)
+            when MOVE then
+                let base = from.version()
+                let new_path = from.text()
+                let new_base = from.version()
+
+                what = "{what} to {new_path}"
+                _answer(reply, what, true, files.move(path, base, new_path, new_base, from.flag()), (to: WRITER, version: Version) is to.put(version) si)
+            else
+                reply.fail(Requests.Problem.NO_SERVICE, "the file server doesn't have an operation {operation}")
+            esac
+        catch e: Ghul.Exception
+            log("{what}: {e.message}")
+            reply.fail(Requests.Problem.FAILED, e.message)
+        yrt
+    si
+
+    _tick(server: Requests.SERVER) -> Future is
+        do
+            await Concurrency.sleep(1000)
+            server.tick()
+        od
+    si
+
+    /// Answers the packets that arrive at the socket, until the program ends. It ignores a packet from an address that isn't in the settings, and
+    /// one without the right authentication code.
+    run(settings: SETTINGS, files: FILES, socket: SOCKET) -> Future is
+        let watch = Time.Stopwatch.start_new()
+        let authenticator = Requests.AUTHENTICATOR(settings.key!)
+        let refused = SET[uint]()
+        let server = Requests.SERVER(Requests.random_word(), (operation, body, reply) => handle(files, operation, body, reply), () => word(watch.elapsed_milliseconds))
+        let arrived = receive_all(socket)
+
+        server.remembers_clients = true
+        Concurrency.detach(_tick(server))
+
+        do
+            let (from, sealed) = await arrived.receive()
+
+            if sealed? /\ settings.allowed.contains(from.address) then
+                if let bytes = authenticator.open(sealed) then
+                    server.arrived(bytes, answer => socket.send(from, authenticator.seal(answer)))
+                elif refused.add(from.address) then
+                    log("ignored a packet that wasn't made with the key. This is only logged once for each address")
+                fi
+            fi
+        od
+    si
+si
