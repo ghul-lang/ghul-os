@@ -692,7 +692,7 @@ Each project has an analyser of its own, which only has the files of that projec
 The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
 2,304 MB. An analyser is either for shells, where each line is a cell with a namespace of its own, or for editors, where the files of a
 project share their names. If another project needs an analyser after that, the pool takes the one that was used longest ago, and prefers
-one of the right kind. It takes the analyser of a project that is open in an editor last, and it doesn't take one that is working, or that
+one of the right kind. It takes the analyser of a shell, or of a project that is open in an editor, last, and it doesn't take one that is working, or that
 somebody used in the last 2 seconds. One of the right kind stays running. The pool only replaces its files, which is faster than a start.
 Otherwise it stops, and another one starts. When an analyser gets another project, the pool renames its process. After you close the last
 editor of a project, its analyser keeps the project until another one needs it.
@@ -701,6 +701,9 @@ The project that lost its analyser gets one again when you next type there or pr
 the pool can't give a project an analyser, the editor shows `other projects are using the memory` or
 `there isn't enough memory to check this file`, and asks again every second. When a program needs memory that isn't free, the pool stops
 analysers until there is enough (`make_room`). With 7 GB or more, the pool also keeps one of each kind running, for the next shell and the next editor.
+
+The first check of a shell's session takes seconds, so a shell asks for it as soon as it has started, after any lines that you enter in that time. The
+pool only does that with the shell's own analyser, a spare one, or a new one if there is room, and not with less than 4 GB of memory.
 
 Shells and editors ask through the service `analyser` (`shell/answers.ghul`). Each one gets a service handle of its own, and an editor's can only be used
 for files in the editor's directory. A request is a line of JSON, which `shell/pool/projects.ghul` describes. A request or a reply can be longer than
