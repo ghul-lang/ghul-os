@@ -743,14 +743,19 @@ The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in 
 |---|---|
 | `files` | the directory in the call, which is `/` for the agent |
 | `console` | its terminal window |
-| `proxy` | sending requests to the model, with the proxy's service `gemma` |
+| `proxy` | sending requests to the model, and getting the settings for it from the proxy's service `agent-settings` |
 | `analyser` | checking the source and looking up names, in the same way as an editor |
-| `runner` | compiling and running the program |
-| `guides` | reading `system/guides`, which has a guide to ghūl for the model and the language reference |
+| `runner` | compiling and running the program, and evaluating code that uses its functions |
+| `guides` | reading `system/guides`, which has examples of ghūl for the model and the language reference |
 
-The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`), which can only run the program in the agent's directory.
+The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
 That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
+
+For the agent's tool `evaluate`, the runner compiles the program's files with one more file, which has the code in a function with the pragma `@entry`. That function runs
+instead of the program's own entry function or top-level statements. The compiler process compiles all of this as one cell, as it does for `run`. The code runs with the same limits as the
+program, and the runner doesn't keep anything between calls. If the code's value is a picture, the code writes a PNG file in its `/tmp`, and the agent reads the file from the runner in parts,
+because it doesn't fit in one message. The agent only sends the picture to the model if the proxy's settings say that the model accepts images.
 
 A program whose manifest has `"opens": "window"` also gets a handle for the display (`shell/window_programs.ghul`), and has a copy of the compiled program in a directory of
 its own. The runner asks the display for that handle with the operation `one_window`. A process can only have one window open with it, and the window doesn't get the

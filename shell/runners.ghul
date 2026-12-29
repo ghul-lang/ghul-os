@@ -35,16 +35,22 @@ namespace Shell is
         // The program that is running.
         _running: Running?
 
+        // The picture from each agent's last `evaluate`, if there is one.
+        _pictures: MAP[word, LIST[ubyte]]
+
         init(..) is
             let operations = Connections.OPERATIONS()
 
             _output = OUTPUT()
             _input = INPUT()
             _directories = MAP[word, string]()
+            _pictures = MAP[word, LIST[ubyte]]()
             _turn = Concurrency.Mutex()
             _port = Messages.PORT.open()
             operations.operation[int, string]("build", (client, _) => _build(client.opener))
             operations.operation[Runners.Run, Runners.Ran]("run", (client, run) => _run(client.opener, run))
+            operations.operation[string, Runners.Evaluated]("evaluate", (client, source) => _evaluate(client.opener, source))
+            operations.operation[int, Runners.PictureBytes]("picture", (client, start) => Future.from_result(_picture(client.opener, start)))
 
             let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
 
@@ -65,6 +71,7 @@ namespace Shell is
         // Stops what an agent that has gone was doing.
         _remove(number: word) is
             _directories.remove(number)
+            _pictures.remove(number)
             Concurrency.detach(windows.stop(number))
 
             if _user == number then
@@ -139,6 +146,61 @@ namespace Shell is
             finally
                 _end()
             yrt
+        si
+
+        // Runs code with the definitions of an agent's program.
+        _evaluate(number: word, source: string) -> Future[Result[Runners.Evaluated, Error]] is
+            await _begin(number)
+
+            try
+                // This uses the same files as the agent's program.
+                _built = 0w
+                _pictures.remove(number)
+
+                if !_directories.contains_key(number) then
+                    return Result.ERROR(Error.FAILED("the agent has gone"))
+                fi
+
+                let lines = LIST[string]()
+                let prepared = await programs.prepare_with(source, "the project", _directories[number], line => lines.add(line))
+
+                if let failed: Result.ERROR[READY, string] = prepared then
+                    lines.add(failed.error)
+
+                    return Result.OK(
+                        Runners.Evaluated(shortened(lines |> Ghul.Pipes.join("\n")), Runners.Ran("", 0, false, false, false), 0L))
+                fi
+
+                let ran = await _start(prepared!, Runners.Run(LIST[Runners.Argument](), ""))
+
+                if let failed: Result.ERROR[Runners.Ran, Error] = ran then
+                    return Result.ERROR(failed.error)
+                fi
+
+                let path = "{programs.temporary}/{Runners.PICTURE}"
+                let written = await files.about(path)
+                let size = if written? /\ !written!.is_directory then written!.length else 0L fi
+
+                if size > 0L /\ size <= long(Runners.MAX_PICTURE_BYTES) then
+                    if let ok: Result.OK[LIST[ubyte], Error] = await FileSystems.read_all(files, path, Runners.MAX_PICTURE_BYTES) then
+                        _pictures[number] = ok.value
+                    fi
+                fi
+
+                return Result.OK(Runners.Evaluated("", ran!, size))
+            finally
+                _end()
+            yrt
+        si
+
+        _picture(number: word, start: int) -> Result[Runners.PictureBytes, Error] is
+            if start < 0 \/ !_pictures.contains_key(number) \/ start >= _pictures[number].count then
+                return Result.OK(Runners.PictureBytes(LIST[ubyte]()))
+            fi
+
+            let picture = _pictures[number]
+
+            return Result.OK(Runners.PictureBytes(picture.get_range(start, Ghul.Math.min(picture.count - start, FileSystems.MAX_BYTES))))
         si
 
         _start(ready: READY, run: Runners.Run) -> Future[Result[Runners.Ran, Error]] is

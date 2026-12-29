@@ -21,7 +21,9 @@ until [[ -s "$out/model-port" ]]; do
     kill -0 "$model" 2> /dev/null || { tail -5 "$out/model.log"; exit 1; }
     sleep 0.1
 done
-proxy="$("$root/proxy/start.sh" "$out" "service gemma http://127.0.0.1:$(head -1 "$out/model-port")/v1/messages")" || { tail -5 "$out/proxy.log"; exit 1; }
+proxy="$("$root/proxy/start.sh" "$out" "agent model" "service model http://127.0.0.1:$(head -1 "$out/model-port")/v1/messages" \
+    "model a-model" "thinking adaptive" "effort medium" "max-output 32000" "cache-prompt yes" "accepts-images yes" \
+    "service text http://127.0.0.1:$(head -1 "$out/model-port")/v1/messages" "model b-model" "thinking adaptive")" || { tail -5 "$out/proxy.log"; exit 1; }
 trap 'kill "$model" "$proxy" 2> /dev/null' EXIT
 mkdir -p "$out/for-disk"
 cp "$out/network.txt" "$out/for-disk/network"

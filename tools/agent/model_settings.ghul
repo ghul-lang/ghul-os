@@ -1,0 +1,69 @@
+use default
+use Concurrency.Future
+use Ghul.Result
+use Json.Value
+
+/// What the proxy's settings say about the model that the agent uses.
+class MODEL_SETTINGS(settings: Value) is
+    // How many tokens a model without adaptive thinking can think for before it has to reply, if the settings don't say.
+    // Without a limit, a small model can think for minutes.
+    THINKING_TOKENS: int static => 800
+
+    _settings
+
+    /// The proxy's name for the model's service.
+    service: string => _text("service") ?? "gemma"
+
+    /// The model's name, for the service.
+    model: string => _text("model") ?? "default"
+
+    thinking_tokens: int => _number("thinking_tokens") ?? THINKING_TOKENS
+
+    /// The most tokens that a response can have, or null for the agent's default.
+    max_output_tokens: int? => _number("max_output_tokens")
+
+    has_adaptive_thinking: bool => _is_set("has_adaptive_thinking")
+    effort: string? => _text("effort")
+    caches_prompt: bool => _is_set("caches_prompt")
+    accepts_images: bool => _is_set("accepts_images")
+
+    _text(name: string) -> string? => if let value = Json.get(_settings, name) then Json.as_string(value) else null fi
+
+    _number(name: string) -> int? is
+        if let value = Json.get(_settings, name), number = Json.as_long(value) then
+            return int(number)
+        fi
+
+        return null
+    si
+
+    _is_set(name: string) -> bool => if let value = Json.get(_settings, name) then Json.write(value) =~ "true" else false fi
+
+    /// Asks the proxy for the settings. An older proxy doesn't have them. Without a service's name, the settings then have their defaults.
+    ///
+    /// - service: the service to use, or an empty string for the one that the proxy's settings name
+    read(proxy: Proxies.REMOTE, service: string) -> Future[Result[MODEL_SETTINGS, Proxies.Failure]] static is
+        let read = await _read(proxy, service)
+
+        return case read
+            when text: Result.OK[string, Proxies.Failure] then Result.OK[MODEL_SETTINGS, Proxies.Failure](MODEL_SETTINGS(Json.parse(text.value)))
+            when failed: Result.ERROR[string, Proxies.Failure] then
+                if service.length == 0 then
+                    Result.OK[MODEL_SETTINGS, Proxies.Failure](MODEL_SETTINGS(Json.object()))
+                else
+                    Result.ERROR[MODEL_SETTINGS, Proxies.Failure](failed.error)
+                fi
+            esac
+    si
+
+    _read(proxy: Proxies.REMOTE, service: string) -> Future[Result[string, Proxies.Failure]] static is
+        let reply = await proxy.send("agent-settings", service)!
+        let bytes = LIST[ubyte]()
+
+        while let part = await reply.next()! do
+            bytes.add_range(part)
+        od
+
+        return Result.OK(Text.Encoding.utf8.get_string(bytes |> ARRAY()))
+    si
+si

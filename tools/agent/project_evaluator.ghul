@@ -1,0 +1,49 @@
+use default
+use Concurrency.Future
+
+/// Evaluates code with the project's definitions, with the shell's service "runner".
+class PROJECT_EVALUATOR(connection: Connections.CONNECTION): Agent.Evaluator is
+    restrictions: string =>
+        "The code doesn't have a network or a screen. It can read the project's files, and can only write files in /tmp. It is terminated after "
+        "{Runners.MILLISECONDS / 1000} seconds."
+
+    evaluate(code: string) -> Future[Agent.Evaluation] is
+        let source = Agent.EVALUATION_SOURCE(code, "\"/tmp/{Runners.PICTURE}\"")
+
+        if Text.Encoding.utf8.get_bytes(source.text).count > Runners.MAX_BYTES then
+            throw Agent.ToolException("the code is too long")
+        fi
+
+        let evaluated = PROJECT_RUNNER.result_of(await connection.call[string, Runners.Evaluated]("evaluate", source.text))
+
+        if evaluated.report !~ "" then
+            return Agent.Evaluation.REJECTED(source.reported(evaluated.report, Runners.CODE))
+        fi
+
+        let result = PROJECT_RUNNER.as_result(evaluated.ran)
+
+        if evaluated.picture_bytes == 0L then
+            return Agent.Evaluation.RAN(result, null)
+        fi
+
+        if evaluated.picture_bytes > long(Runners.MAX_PICTURE_BYTES) then
+            let why = "The value is a picture, but you can't get it. Its PNG file has {evaluated.picture_bytes} bytes, and the maximum is {Runners.MAX_PICTURE_BYTES}. Make a smaller one."
+
+            return Agent.Evaluation.RAN(Agent.RUN_RESULT("{result.standard_output}{why}", result.standard_error, result.exit_code, result.is_timed_out), null)
+        fi
+
+        let png = LIST[ubyte]()
+
+        while png.count < int(evaluated.picture_bytes) do
+            let part = PROJECT_RUNNER.result_of(await connection.call[int, Runners.PictureBytes]("picture", png.count)).bytes
+
+            if part.count == 0 then
+                throw Agent.ToolException("the picture can't be read")
+            fi
+
+            png.add_range(part)
+        od
+
+        return Agent.Evaluation.RAN(result, png |> ARRAY())
+    si
+si

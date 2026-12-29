@@ -33,6 +33,9 @@ namespace Shell is
         // The name in a compiled program for the function that it starts with.
         ENTRY: string static => "$ghul_entry"
 
+        /// The code of the warning that a program's own statements don't run, because there is a function with the pragma `@entry`.
+        NOT_RUN: string static => "top-level-statements-not-run"
+
         // The maximum number of bytes of a compiled program.
         MAX_CODE_LENGTH: int static => 0x100_0000
 
@@ -119,8 +122,11 @@ namespace Shell is
         ///
         /// - name: the name for the compiled program, in the directory of the cells
         /// - sources: the paths of the source files, from SYSTEM
+        /// - is_evaluated: whether the last source file has code that runs instead of the program. Warnings, and a value that a cell would
+        ///   show, don't matter then. This leaves out the warning that the program itself doesn't run, because the compiler process can't
+        ///   compile with other options than the ones it was started with
         compile_program(
-            name: string, sources: Collections.Iterable[string]
+            name: string, sources: Collections.Iterable[string], is_evaluated: bool
         ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
             if (await write_arguments(FIRST, 1, name, true, [FIRST_SOURCE] |> Ghul.Pipes.cat(sources)))? then
                 return null
@@ -132,7 +138,8 @@ namespace Shell is
                 return null
             fi
 
-            let diagnostics = diagnostics_in(made.report)
+            let all = diagnostics_in(made.report)
+            let diagnostics = if is_evaluated then all |> Ghul.Pipes.filter(d => d.code !~ NOT_RUN) |> LIST() else all fi
 
             if !made.is_made then
                 let is_certain = diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
@@ -141,7 +148,7 @@ namespace Shell is
             fi
 
             // A warning can also be only about cells.
-            if diagnostics.count > 0 then
+            if diagnostics.count > 0 /\ !is_evaluated then
                 return null
             fi
 
@@ -149,7 +156,8 @@ namespace Shell is
             // its last line, to show it.
             let report = await read("{path_of(name)}.cells.json")
             let code = await FileSystems.read_all(files, path_of(name), MAX_CODE_LENGTH)
-            let is_usable = report? /\ !CELL_REPORT.has_value(report!) /\ code? /\ Encoding.utf8.get_string(code! |> ARRAY()).contains(ENTRY)
+            let is_usable =
+                report? /\ (is_evaluated \/ !CELL_REPORT.has_value(report!)) /\ code? /\ Encoding.utf8.get_string(code! |> ARRAY()).contains(ENTRY)
 
             return if is_usable then (is_made = true, diagnostics = diagnostics) else null fi
         si

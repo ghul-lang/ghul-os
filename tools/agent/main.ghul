@@ -1,21 +1,15 @@
 // The coding agent. In the shell, type agent("examples/clock") to open it in a window. The model runs on another computer, and the
 // proxy passes the requests on.
 //
-// Its only argument is the path of the project's directory, to show. That directory is the only one that it can use, so its own
-// name for it is /. Besides the console and the files, it has these services:
-// - proxy: sends requests to the model
+// Its first argument is the path of the project's directory, to show. That directory is the only one that it can use, so its own
+// name for it is /. The second one is the proxy's name for the model's service. Without it, the proxy's settings choose one. Besides the console and the files, it has these services:
+// - proxy: sends requests to the model, and has the settings for it
 // - analyser: checks the source
-// - runner: compiles and runs the project's program
+// - runner: compiles and runs the project's program, and code that the model evaluates
 // - guides: the directory with what it tells the model about the language
 use default
 use Concurrency.Future
 use Ghul.Result
-
-/// The proxy's name for the model's service.
-MODEL: string => "gemma"
-
-/// How many tokens the model can think for before it has to reply. Without a limit, it can think for minutes.
-THINKING_TOKENS: int => 800
 
 /// The directory with the project, as the model has to write it.
 PROJECT: string => "/"
@@ -81,14 +75,14 @@ class GUIDES(texts: string[], reference: string?) is
 si
 
 entry(args: string[]) -> Future[int] is
-    if args.count != 1 then
+    if args.count < 1 \/ args.count > 2 then
         write_line("name one directory, as in agent(\"examples/clock\")")
         return 2
     fi
 
     let console = (await Terminals.connect(Program.service("console")))!
     let analyser = PROJECT_ANALYSER((await Connections.connect(Program.service("analyser"), Analysis.operations()))!)
-    let runner = PROJECT_RUNNER((await Connections.connect(Program.service("runner"), Runners.operations()))!)
+    let runner = (await Connections.connect(Program.service("runner"), Runners.operations()))!
     let guides = (await GUIDES.read(Program.service("guides")))!
     let proxy = await Proxies.connect()
 
@@ -104,22 +98,38 @@ entry(args: string[]) -> Future[int] is
 
     tools.add_range(Agent.FileTools.all(sources, compiler))
     tools.add_range(Agent.CompilerTools.all(compiler))
-    tools.add(Agent.RUN_PROGRAM(runner))
+    tools.add(Agent.RUN_PROGRAM(PROJECT_RUNNER(runner)))
+
+    let read = await MODEL_SETTINGS.read(proxy!, if args.count > 1 then args[1] else "" fi)
+
+    if let failed: Result.ERROR[MODEL_SETTINGS, Proxies.Failure] = read then
+        write_line("the agent can't start: {failed.error.why}")
+        return 1
+    fi
+
+    let settings = read!
+
+    tools.add(Agent.EVALUATE(PROJECT_EVALUATOR(runner), settings.accepts_images))
 
     if let text = guides.reference then
         tools.add(Agent.READ_REFERENCE(text))
     fi
 
-    let model = Agent.MESSAGES_MODEL(PROXY_TRANSPORT(proxy!, MODEL), "default")
+    let model = Agent.MESSAGES_MODEL(PROXY_TRANSPORT(proxy!, settings.service), settings.model)
 
-    model.thinking_tokens = THINKING_TOKENS
+    model.thinking_tokens = settings.thinking_tokens
+    model.has_adaptive_thinking = settings.has_adaptive_thinking
+    model.effort = settings.effort
+    model.caches_prompt = settings.caches_prompt
+    model.accepts_images = settings.accepts_images
 
     let agent = Agent.AGENT(
         Agent.GEMMA_MODEL(model), tools,
-        Agent.SystemPrompt.write(PROJECT, ["the whole project"], true, [SYSTEM_GUIDE] ++ guides.texts |> list()), terminal)
+        Agent.SystemPrompt.write(PROJECT, [PROJECT], tools, [SYSTEM_GUIDE] ++ guides.texts |> list()), terminal)
 
+    agent.max_output_tokens = settings.max_output_tokens ?? agent.max_output_tokens
     Concurrency.detach(stop_on_interrupt(console, agent))
-    terminal.write_line(Agent.TERMINAL_DISPLAY.GRAY, "The agent can change the files in /{args[0]}. It sends what it reads to the proxy's service {MODEL}.")
+    terminal.write_line(Agent.TERMINAL_DISPLAY.GRAY, "The agent can change the files in /{args[0]}. It sends what it reads to the proxy's service {settings.service}.")
     await Agent.CHAT(agent, sources, terminal).run(prompt => read_line(console, prompt))
 
     return 0

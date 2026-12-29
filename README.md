@@ -386,17 +386,23 @@ with `run` or `start` can't.
 ### the coding agent
 
 `agent("examples/clock")` opens a coding agent in a window. It is [ghul-agent](https://github.com/ghul-lang/ghul-agent) with an LLM that runs on another
-computer. It can read and change the files in that directory, look up names, check the source with the compiler, and run the program.
+computer. It can read and change the files in that directory, look up names, check the source with the compiler, run the program, and run a few lines of code that
+use the program's functions.
 
 1. Start a model on your Linux computer, with a server that has the Anthropic Messages API, such as llama.cpp's `llama-server`. The agent has only been
-   tried with Gemma 4 12B.
+   tried with Gemma 4 12B. To use a service that needs an API key instead, see [the settings for a Claude model](proxy/README.md#the-coding-agents-model).
 2. Add the model to [the proxy's settings file](proxy/README.md#settings), with the name `gemma`:
 
    ```
    service gemma http://127.0.0.1:8080/v1/messages
      header anthropic-version: 2023-06-01
+     accepts-images yes
    ```
+
+   If your model doesn't accept images, leave out the last line.
 3. Start the proxy with that file, and start the system as in [the section above](#sending-requests-to-an-http-service).
+
+If the proxy has several services for models, you can name one, as in `agent("examples/clock", "gemma")`.
 
 Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply, and
 `/quit` closes the window.
@@ -404,6 +410,8 @@ Type what you want it to do. The agent changes files without asking you first, a
 - The agent can't use files outside the directory. It sends what it reads to the model.
 - A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
   the shell terminates it after 10 seconds.
+- Code that the agent runs to try a function has the same limits, and each time it starts afresh. If its last line is a picture, such as a `Raster.IMAGE`, and the model accepts
+  images, the agent sends the picture to the model. In this way it can check what a drawing function draws.
 - If the program's `ghul-project.json` has `"opens": "window"` in its section `shell`, the program can open one window, and the time limit ends when the window opens. You can
   keep typing to the agent, because the window doesn't get the keyboard focus until you click it. The agent can't see the window, so tell it what is wrong. The program
   runs until you close its window, the agent runs it again, or the agent ends.

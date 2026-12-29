@@ -4,6 +4,41 @@ use Requests.Problem
 
 ECHO: string => "echo"
 
+/// Returns the settings for the coding agent, as JSON. A request can name a service, and otherwise they are for the agent's default
+/// service. They don't include the service's address or headers.
+AGENT_SETTINGS: string => "agent-settings"
+
+/// - name: the service
+agent_settings(settings: SETTINGS, name: string) -> string is
+    let result = Json.object()
+
+    Json.set(result, "service", Json.of(name))
+
+    if let service = settings.find(name) then
+        Json.set(result, "accepts_images", Json.of(service.accepts_images))
+        Json.set(result, "caches_prompt", Json.of(service.caches_prompt))
+        Json.set(result, "has_adaptive_thinking", Json.of(service.has_adaptive_thinking))
+
+        if let model = service.model then
+            Json.set(result, "model", Json.of(model))
+        fi
+
+        if let effort = service.effort then
+            Json.set(result, "effort", Json.of(effort))
+        fi
+
+        if let tokens = service.thinking_tokens then
+            Json.set(result, "thinking_tokens", Json.of(tokens))
+        fi
+
+        if let tokens = service.max_output then
+            Json.set(result, "max_output_tokens", Json.of(tokens))
+        fi
+    fi
+
+    Json.write(result)
+si
+
 log(text: string) is
     write_line("{Time.DateTime.now:HH:mm:ss} {text}")
     IO.Std.out.flush()
@@ -23,6 +58,18 @@ handle(settings: SETTINGS, name: string, body: LIST[ubyte], reply: Requests.REPL
     elif name =~ ECHO then
         log("{name}: {count} bytes")
         await echo(body, reply)
+    elif name =~ AGENT_SETTINGS then
+        log("{name}: {count} bytes")
+
+        let named = Requests.bytes_to_text(body).trim()
+
+        if named.length > 0 /\ !settings.find(named)? then
+            reply.fail(Problem.NO_SERVICE, "the proxy doesn't have a service called {named}")
+        else
+            reply.start(Requests.Start(200, -1))
+            reply.add(Requests.text_to_bytes(agent_settings(settings, if named.length > 0 then named else settings.agent fi)))
+            reply.end()
+        fi
     else
         log("a request for a service that isn't in the settings")
         reply.fail(Problem.NO_SERVICE, "the proxy doesn't have a service called {name}")
