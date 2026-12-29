@@ -230,8 +230,13 @@ These are ordinary ghūl functions, so you can pass any expressions as the argum
 for hour in 1::3 do clock("0{hour}:00:00") od
 ```
 
-A function returns the exit status of its program if the shell waits for that program to end. A function for a program with a window returns
-nothing, and doesn't wait.
+A function returns the exit status of its program if the shell waits for that program to end. A function for a program with a window doesn't
+wait. It returns the number that `stop` takes:
+
+```ghul
+let face = clock()
+stop(face)
+```
 
 The shell's own calls, such as `run`, `start` and `list`, are functions too:
 

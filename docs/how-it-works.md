@@ -529,7 +529,8 @@ functions.
 - Such a function doesn't start the program itself. It sends a request to the shell (`call` in `shell/cells/steps.ghul`), and waits for the
   reply.
 - The function returns the program's exit status for `console`, or null if the program was terminated or didn't start. For `window` and
-  `terminal`, it doesn't return a value. If a line only calls such a function, the shell doesn't show the exit status.
+  `terminal`, it returns the number that `stop` takes, or null if the program didn't start. Without a screen, a function for `terminal` returns
+  the exit status. If a line only calls such a function, the shell doesn't show the value.
 - If you press Ctrl-C while a line waits for a program, the program ends. If the line does more than call that program, the line ends too. The
   time that a program takes doesn't count towards a line's one-minute limit.
 - `opens` in the manifest decides what happens next. For `console`, the shell does the same as for `run`, and for `window` the same as for `start`. For
