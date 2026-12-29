@@ -13,11 +13,13 @@ namespace Shell is
     /// - EDITOR: the text editor
     /// - SHELL: another shell
     /// - AGENT: a coding agent
+    /// - RUN: a program that an editor runs, whose text goes to the editor
     enum StartedKind is
         PROGRAM,
         EDITOR,
         SHELL,
         AGENT,
+        RUN,
     si
 
     /// The number and the directory of a program that is about to start. Nothing else can use the directory.
@@ -34,6 +36,9 @@ namespace Shell is
     ) is
         /// Whether `stop` ended it, so that the shell doesn't report how it ended.
         was_stopped: bool public
+
+        /// How it ended, or null while it is running.
+        exit_status: Processes.ExitStatus? public
 
         /// Completes when the program has ended and its files are removed.
         is_over: Future? public
@@ -159,7 +164,10 @@ namespace Shell is
         _has_prompt(kind: StartedKind) -> bool => kind == StartedKind.SHELL \/ kind == StartedKind.AGENT
 
         _watch(program: STARTED) -> Future is
-            let problem = TOOLS.problem_of(await program.process.wait())
+            let exit_status = await program.process.wait()
+            let problem = TOOLS.problem_of(exit_status)
+
+            program.exit_status = exit_status
 
             if let window = program.window then
                 // A shell or an agent that ends as it should doesn't leave anything to read.
@@ -168,14 +176,14 @@ namespace Shell is
                 elif !window.was_closed then
                     await window.finish(problem)
                 fi
-            else
+            elif program.kind != StartedKind.RUN then
                 await output.finish(program.number)
             fi
 
             await remove_all(files, _directory_of(program.number))
             _programs.remove(program)
 
-            if problem? /\ !program.window? /\ !program.was_stopped then
+            if problem? /\ program.kind != StartedKind.RUN /\ !program.window? /\ !program.was_stopped then
                 output.write_line("{program.number}: {program.path} {problem}")
             fi
         si

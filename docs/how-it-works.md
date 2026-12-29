@@ -501,6 +501,11 @@ If an editor is already open on that project, `edit` shows the file there. The e
 (`shell/editor_requests.ghul`, `tools/edit/requests.ghul`). The shell then asks the terminal to bring its window to the front. A program can't ask
 its terminal to do that. If you name a directory, the editor lists the project's files.
 
+The editor runs programs with the service `runs` (`shell/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The shell compiles and
+starts the program as `start` does, but the program's console is a service of the shell. The service keeps up to 64 KB of the output until
+the editor asks for it. If the editor is slower than the program, the program waits when it writes. If the program reads single keys, the shell
+stops it and starts it again in a window of its own. Each editor can only run programs in the directory that it can use.
+
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
 [README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as
 [the analysers](#the-analysers) describes.

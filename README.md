@@ -192,9 +192,15 @@ underlines errors and warnings, and shows the message for the line that the curs
 | Ctrl-D or F12 | go to the declaration of the name at the cursor, also if it's in another file |
 | Ctrl-B | go back to where you were before that |
 | Ctrl-O | list the files of the project, and open the one that you choose |
+| F5 | save, compile and run the program |
+| F6 | type the program's input |
 | Ctrl-K | list the editor's actions, each with a letter that chooses it |
 
 [The editor's README](https://github.com/ghul-lang/ghul-edit#keys) lists the other keys.
+
+F5 shows the program's output in a panel under the text. Escape stops the program or closes the panel. If the project has a file
+`run.in`, the program reads it as its input, and if it has `run.expected`, the editor compares the output with it. A program that reads
+single keys runs in its own window instead.
 
 The first check takes a few seconds. If the editor shows `there isn't enough memory to check this file`, close some programs, or start the system
 with more memory, as in `MEMORY=4096`. You can still edit the file, and the editor checks it when there is enough memory.

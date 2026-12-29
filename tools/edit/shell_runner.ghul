@@ -1,0 +1,151 @@
+use default
+use Connections.CONNECTION
+use Connections.Error
+use Editing.RunEnding
+use Editing.RUN_TEXT
+use Ghul.Result
+
+/// Runs programs with the shell's service "runs".
+///
+/// - service: the service
+class SHELL_RUNNER(service: Messages.SERVICE): Editing.Runner is
+    // How many parts can wait to be shown. After that, the program waits when it writes more.
+    MAX_WAITING: int static => 20
+
+    _connection: CONNECTION?
+    _parts: LIST[RUN_TEXT]
+    _has_ended: bool
+
+    // Changes each time that a program starts or is stopped, so that what belongs to the one before is left out.
+    _number: int
+
+    // Held by the call that is being sent, so that the shell receives them in order.
+    _turn: Concurrency.Mutex
+
+    ending: RunEnding
+
+    init(..) is
+        _parts = LIST[RUN_TEXT]()
+        _turn = Concurrency.Mutex()
+        _has_ended = true
+        ending = RunEnding.STOPPED("wasn't started")
+    si
+
+    is_running: bool => !_has_ended \/ _parts.count > 0
+
+    start(path: string, input: string?) is
+        _number = _number + 1
+        _parts.clear()
+        _has_ended = false
+        Concurrency.detach(_run(_number, EditorRuns.Start(path, input?)))
+    si
+
+    take() -> RUN_TEXT? is
+        Concurrency.SCHEDULER.run_ready(0L)
+
+        if _parts.count == 0 then
+            return null
+        fi
+
+        let result = _parts[0]
+
+        _parts.remove_at(0)
+
+        return result
+    si
+
+    send(line: string) is Concurrency.detach(_call(EditorRuns.SEND, line)); si
+    end_input() is Concurrency.detach(_call(EditorRuns.END_INPUT, 0)); si
+
+    stop() is
+        if !_has_ended then
+            _number = _number + 1
+            _has_ended = true
+            ending = RunEnding.STOPPED("was stopped")
+            Concurrency.detach(_call(EditorRuns.STOP, 0))
+        fi
+    si
+
+    _connected() -> Concurrency.Future[CONNECTION?] is
+        if !_connection? then
+            if let ok: Result.OK[CONNECTION, Error] = await EditorRuns.connect(service) then
+                _connection = ok.value
+            fi
+        fi
+
+        return _connection
+    si
+
+    // Calls an operation that doesn't return anything. Gives the reason if it can't.
+    _call[T](operation: string, value: T) -> Concurrency.Future[string?] is
+        await _turn.acquire()
+
+        try
+            let connection = await _connected()
+
+            if !connection? then
+                return "can't run, because the shell doesn't reply"
+            fi
+
+            return case await connection.call[T, int](operation, value)
+            when ok: Result.OK[int, Error] then null
+            when failed: Result.ERROR[int, Error] then "can't run: {failed.error}"
+            esac
+        finally
+            _turn.release()
+        yrt
+    si
+
+    _run(number: int, start: EditorRuns.Start) -> Concurrency.Future is
+        if let why = await _call(EditorRuns.START, start) then
+            _end(number, RunEnding.STOPPED(why))
+            return
+        fi
+
+        let connection = _connection!
+        let decoder = Editing.DECODER()
+
+        while number == _number do
+            let taken = await connection.call[int, EditorRuns.Part](EditorRuns.TAKE, 0)
+
+            if let failed: Result.ERROR[EditorRuns.Part, Error] = taken then
+                _end(number, RunEnding.STOPPED("can't run: {failed.error}"))
+                return
+            fi
+
+            let part = taken!
+
+            if number == _number /\ part.bytes.count > 0 then
+                _parts.add(RUN_TEXT(decoder.decode(part.bytes |> ARRAY()), part.is_output))
+            fi
+
+            if part.is_last then
+                break
+            fi
+
+            while _parts.count >= MAX_WAITING /\ number == _number do
+                await Concurrency.sleep(1)
+            od
+        od
+
+        if number != _number then
+            return
+        fi
+
+        case await connection.call[int, EditorRuns.Ending](EditorRuns.ENDING, 0)
+        when failed: Result.ERROR[EditorRuns.Ending, Error] then _end(number, RunEnding.STOPPED("can't run: {failed.error}"))
+        when ok: Result.OK[EditorRuns.Ending, Error] then
+            let e = ok.value
+            let status = e.status
+
+            _end(number, if !e.is_compiled then RunEnding.NOT_COMPILED elif status? then RunEnding.ENDED(status) else RunEnding.STOPPED(e.why) fi)
+        esac
+    si
+
+    _end(number: int, ending: RunEnding) is
+        if number == _number then
+            self.ending = ending
+            _has_ended = true
+        fi
+    si
+si
