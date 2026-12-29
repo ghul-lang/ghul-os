@@ -31,8 +31,9 @@
 #                     The system needs the service `usb` for it, and uses the PS/2 mouse without that
 #   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
-#                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. The
-#                     second can be:
+#                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. It
+#                     looks for the text after what the last line waited for, or with any: before the text, in the whole
+#                     output. The second can be:
 #                       text to type, with \n and other escapes as in printf
 #                       @name, to take a screenshot, as out/name.ppm
 #                       !command, to give QEMU's monitor a command, such as !quit to turn the machine off at once
@@ -226,6 +227,13 @@ type_from() {
             wait=
         fi
         # For as long as the machine runs, because what it does first can take minutes.
+        if [[ "$wait" == any:* ]]; then
+            until LC_ALL=C grep -aqF -- "${wait#any:}" "$out/serial"; do
+                [[ -e "$out/typing" ]] || return
+                sleep 0.1
+            done
+            wait=
+        fi
         [[ -n "$wait" ]] && while true; do
             found="$(tail -c +$((at + 1)) "$out/serial" | LC_ALL=C grep -abo -F -m1 -- "$wait" | head -1)"
             [[ -n "$found" ]] && break
