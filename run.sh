@@ -240,14 +240,28 @@ type_from() {
     while [[ -e "$out/typing" ]]; do sleep 0.1; done
 }
 
+# read_screen: prints the text on the screen. It also keeps that in screen-now, and the text that was there before it changed in
+# screen-before. When the kernel stops, its own text replaces what the processes wrote, which could have the reason.
+read_screen() {
+    { take_one_screenshot "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm"; } > "$out/screen-read" 2> /dev/null || return
+    if ! cmp -s "$out/screen-read" "$out/screen-now"; then
+        mv "$out/screen-now" "$out/screen-before"
+        mv "$out/screen-read" "$out/screen-now"
+        [[ ! -e "$out/screen-now.ppm" ]] || mv "$out/screen-now.ppm" "$out/screen-before.ppm"
+        cp "$out/now.ppm" "$out/screen-now.ppm"
+    fi
+    cat "$out/screen-now"
+}
+
 # act_on_screen <file>: does what each line of the file says, once the text that it waits for is on the screen. Then it
 # stops the machine.
 act_on_screen() {
     local line wait text
+    : > "$out/screen-now"; : > "$out/screen-before"
     while IFS= read -r line; do
         wait="${line%%=>*}"; text="${line#*=>}"
-        while [[ -n "$wait" ]] && ! { take_one_screenshot "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm"; } 2> /dev/null | grep -qF -- "$wait"; do
-            [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the screen had '$wait'" >&2; return; }
+        while [[ -n "$wait" ]] && ! read_screen | grep -qF -- "$wait"; do
+            [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the screen had '$wait'. The last screens were:" >&2; cat "$out"/screen-{before,now} >&2; return; }
             sleep 0.3
         done
         if [[ "$text" == "@ "* ]]; then
