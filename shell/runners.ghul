@@ -8,11 +8,12 @@ namespace Shell is
     use Messages.SERVICE
 
     /// Gives each coding agent a service that can only run the program in the agent's own directory. That program can read the files in
-    /// the directory, but not change them. It doesn't have the network or the screen.
+    /// the directory, but not change them. It doesn't have the network. It only has the screen if its manifest says that it opens a window.
     ///
     /// - tools: starts the programs. Nothing else uses it
     /// - programs: compiles the programs. Nothing else uses it
-    class RUNNERS(files: FileSystems.Directory, tools: TOOLS, programs: PROGRAMS) is
+    /// - windows: runs the programs that open a window
+    class RUNNERS(files: FileSystems.Directory, tools: TOOLS, programs: PROGRAMS, windows: WINDOW_PROGRAMS) is
         // The console of the programs, and what they can read.
         _output: OUTPUT
         _input: INPUT
@@ -64,6 +65,7 @@ namespace Shell is
         // Stops what an agent that has gone was doing.
         _remove(number: word) is
             _directories.remove(number)
+            Concurrency.detach(windows.stop(number))
 
             if _user == number then
                 programs.interrupt()
@@ -123,7 +125,17 @@ namespace Shell is
                     fi
                 fi
 
-                return await _start(_ready!, run)
+                let ready = _ready!
+
+                if await opens_of(files, ready.path) == Opens.WINDOW then
+                    return await windows.run(
+                        number, ready, run, () => _directories.contains_key(number), process is _running = process si)
+                fi
+
+                // The agent can have changed the manifest.
+                await windows.stop(number)
+
+                return await _start(ready, run)
             finally
                 _end()
             yrt
@@ -172,14 +184,17 @@ namespace Shell is
 
             _running = null
 
-            let output = shortened(_readable(await _output.take()))
+            let output = shown(await _output.take())
 
             return Result.OK(
                 case status
-                when e: Processes.ExitStatus.EXITED then Runners.Ran(output, e.status, false, false)
-                when t: Processes.ExitStatus.TERMINATED then Runners.Ran(output, 0, true, is_late)
+                when e: Processes.ExitStatus.EXITED then Runners.Ran(output, e.status, false, false, false)
+                when t: Processes.ExitStatus.TERMINATED then Runners.Ran(output, 0, true, is_late, false)
                 esac)
         si
+
+        /// Returns a program's output as the agent gets it.
+        shown(output: string) -> string static => shortened(_readable(output))
 
         // Leaves out the addresses of the functions that an exception went through, because the model can't use them.
         _readable(output: string) -> string static =>

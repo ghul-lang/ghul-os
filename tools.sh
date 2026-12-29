@@ -53,10 +53,10 @@ export SYSTEM_VERSION="${SYSTEM_VERSION%%-*}"
 # The oldest compiler that compiles the lines of a session, and the programs that `run` starts, correctly. With an older
 # one, `run` can't start a program that has several files, some errors of the file service aren't returned, and an analyser
 # runs out of memory or loses types after some edits.
-COMPILER_VERSION=97.29.10
+COMPILER_VERSION=97.29.11
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
-RUNTIME_VERSION=64.8.0
+RUNTIME_VERSION=64.9.0
 
 # The address where every program starts. It has to be the same as in src/processes.ghul.
 PROGRAM_BASE=0x8000000000
@@ -271,9 +271,19 @@ make_without_llvm() {
 # - HEAP_PERCENT: how much of the program's memory its heap can use before the collector runs. Don't set it for a
 #   program that starts others, because their memory comes out of its own
 build_program() {
+    mkdir -p "$1"
+    # Two tests can build the same program in the same directory at once. The second one waits, and then builds it from
+    # what the first one kept.
+    (
+        flock 9
+        build_program_here "$@"
+    ) 9> "$1/lock"
+}
+
+# build_program_here <directory> <folder, source or assembly>...: does the work of build_program.
+build_program_here() {
     local directory="$1" file object given=() all=() assembly=() objects=() sources fetched_libraries libraries_given=(); shift
     local machine="$root/machine/x86-64"
-    mkdir -p "$directory"
 
     for file in "$@"; do
         if [[ -d "$file" ]]; then
@@ -316,7 +326,9 @@ build_program() {
     NO_ALLOCATE_EXTERNS="system_call" LIBRARIES="$libraries" \
         compile_object "$directory" "${libraries_given[@]}" "${all[@]}" "${given[@]}" "${flags[@]}"
 
-    "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$directory/program.elf" "${objects[@]}" "$directory/program.o"
+    # Something else can be copying the program from before, so replace it only when the new one is complete.
+    "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$directory/linking.elf" "${objects[@]}" "$directory/program.o" &&
+        mv "$directory/linking.elf" "$directory/program.elf"
 }
 
 # build_modules <directory> <program> <line>...: builds a program as the first cell of a session, and each line as a

@@ -4,7 +4,7 @@ namespace Displays is
     use Ghul.Interop.read
 
     /// A window's small picture, and when to make it again. This is the only place that decides what the picture is and how often it
-    /// changes.
+    /// changes. It is a thumbnail that the process drew, or the window's surface at a smaller size until the process gives it one.
     ///
     /// - max_size: the size of the place for it
     class SMALL_PICTURE(max_size: Size) is
@@ -19,6 +19,15 @@ namespace Displays is
 
         /// Its pixels, in the screen's format, with the top line first.
         pixels: uint[]
+
+        /// Whether the process draws thumbnails.
+        is_drawn: bool public
+
+        // The last thumbnail that the process drew, if it isn't shown yet.
+        _drawn: (size: Size, pixels: uint[])?
+
+        // Whether it is a thumbnail that the process drew.
+        _is_thumbnail: bool
 
         // When it was last made, or 0.
         _made_at: word
@@ -35,19 +44,48 @@ namespace Displays is
             return if _made_at == 0w \/ now >= next then 0w else next - now fi
         si
 
-        /// Makes it from a surface.
+        /// Keeps a thumbnail that the process drew, until the picture is made again. Returns false if it doesn't fit.
+        ///
+        /// - bytes: its pixels, with 4 bytes for each and the top line first
+        draw(drawn: Size, bytes: Collections.List[ubyte]) -> bool is
+            if drawn.width < 1 \/ drawn.height < 1 \/ drawn.width > max_size.width \/ drawn.height > max_size.height \/ bytes.count != drawn.width * drawn.height * 4 then
+                return false
+            fi
+
+            let byte = (i: int) => uint(bytes[i])
+
+            _drawn = (drawn, [byte(i) | (byte(i + 1) << 8) | (byte(i + 2) << 16) | (byte(i + 3) << 24) for i in 0..bytes.count if i % 4 == 0])
+
+            true
+        si
+
+        /// Makes it from the last thumbnail, or from a surface if there isn't one. Returns whether it has changed.
         ///
         /// - address: the address of the surface, which has 4 bytes for each pixel and no space between lines
         /// - surface: the size of the surface
         /// - now: the time in milliseconds
-        make(address: word, surface: Size, now: word) is
+        make(address: word, surface: Size, now: word) -> bool is
             _made_at = now
+
+            if let drawn = _drawn then
+                size = drawn.size
+                pixels = drawn.pixels
+                _drawn = null
+                _is_thumbnail = true
+
+                return true
+            elif _is_thumbnail then
+                return false
+            fi
+
             size = _fit(surface)
 
             let columns = _samples(surface.width, size.width), rows = _samples(surface.height, size.height)
             let line = word(surface.width) * 4w
 
             pixels = [_average(address, line, columns, rows, x, y) for y in 0..size.height for x in 0..size.width]
+
+            true
         si
 
         // Returns the maximum size that has the surface's shape and fits. It isn't larger than the surface.

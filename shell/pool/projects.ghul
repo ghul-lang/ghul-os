@@ -25,8 +25,9 @@ namespace Analysers is
     ///
     /// - number: the number of its service handle
     /// - directory: the directory that its paths start from, or null for a shell, which sends all the files of its session
-    /// - may_take_pinned: whether it can take the analyser of a project that is open in an editor
-    class CLIENT(number: word public, directory: string? public, may_take_pinned: bool public) is
+    /// - may_take_pinned: whether it can take the analyser of a shell, or of a project that is open in an editor
+    /// - name: what people call the shell. For other clients, this isn't used
+    class CLIENT(number: word public, directory: string? public, may_take_pinned: bool public, name: string public) is
         /// The project of its directory, or null if it doesn't have a file open there.
         project: PROJECT? public
 
@@ -71,7 +72,8 @@ namespace Analysers is
     /// `references`, `symbols`, `definition`, `rename` and `compile`, it can be one of these:
     ///
     /// - edit: gives the text of some files, as the compiler's `edit` does. The files are then open: their text counts, and not what is
-    ///   on the disk, until the client has gone
+    ///   on the disk, until the client has gone. A shell can add `is_ahead` as true, to have its session checked before the user asks
+    ///   about it. The reply is "unavailable" if that would take the analyser of another project, or if there is little memory
     /// - changed: says that the file at `path` has changed on the disk. Ask `source` before you change a file, because the text on the disk
     ///   then counts instead of any changes in an editor
     /// - source: asks for the text of the file at `path` that counts. The reply has it as `text`, unless there isn't a file.
@@ -149,7 +151,7 @@ namespace Analysers is
             _clients.values |> Ghul.Pipes.filter(c => c.projects |> Ghul.Pipes.any(p => p == project))
 
         _is_used(project: PROJECT) -> bool => _users(project) |> Ghul.Pipes.any(_ => true)
-        _is_pinned(project: PROJECT) -> bool => _users(project) |> Ghul.Pipes.any(c => c.open_in(project) |> Ghul.Pipes.any(_ => true))
+        _is_pinned(project: PROJECT) -> bool => _users(project) |> Ghul.Pipes.any(c => c.is_session \/ (c.open_in(project) |> Ghul.Pipes.any(_ => true)))
 
         /// Stops the analyser that is working on a session's request. The reply is then "unavailable".
         stop(number: word) -> Future is
@@ -251,14 +253,14 @@ namespace Analysers is
             let directory = client.directory
 
             if !directory? then
-                let session = _enter(client, _opened("session {client.number}"))
+                let session = _enter(client, _opened("session {client.number}", client.name))
 
                 session.is_session = true
                 return session
             fi
 
             let above = await _directory_of(directory, path)
-            let project = _enter(client, _opened("/{above.path}"))
+            let project = _enter(client, _opened("/{above.path}", "/{above.path}"))
 
             await project.turn.acquire()
 
@@ -271,9 +273,9 @@ namespace Analysers is
             return project
         si
 
-        _opened(key: string) -> PROJECT is
+        _opened(key: string, name: string) -> PROJECT is
             if !_projects.contains_key(key) then
-                _projects[key] = PROJECT(key)
+                _projects[key] = PROJECT(key, name)
             fi
 
             _projects[key]
@@ -409,6 +411,10 @@ namespace Analysers is
                 return ERROR
             fi
 
+            if _is_ahead(value) /\ !(client.is_session /\ pool.can_check_ahead(client.project)) then
+                return _unavailable("the session isn't checked now")
+            fi
+
             let first = edited[0].path
             let project mut = await _project(client, first)
 
@@ -453,6 +459,8 @@ namespace Analysers is
             return await _ask(client, first, null, "diagnostics")
         si
 
+        _is_ahead(edit: Value) -> bool static => if let given = ANALYSIS_MESSAGES.member(edit, "is_ahead") then Json.as_bool(given) ?? false else false fi
+
         _has_opened(project: PROJECT, client: CLIENT, path: string) -> bool =>
             _users(project) |> Ghul.Pipes.any(c => c != client /\ c.open.contains(path))
 
@@ -473,7 +481,7 @@ namespace Analysers is
                 return false
             fi
 
-            let alone = PROJECT("file {path}")
+            let alone = PROJECT("file {path}", "/{path}")
 
             alone.set_text(path, project.texts[path])
             alone.analyser = project.analyser
@@ -529,7 +537,7 @@ namespace Analysers is
 
         // Makes a project of only one file, and gives it the analyser of the project that the file was in.
         _separate(client: CLIENT, project: PROJECT, path: string) -> Future[PROJECT] is
-            let result = _opened("file {path}")
+            let result = _opened("file {path}", "/{path}")
 
             result.set_text(path, project.texts[path])
             result.is_pinned = true

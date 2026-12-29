@@ -35,7 +35,8 @@ namespace Windows is
         let is_resizable = features |> any(f => f == WindowFeature.RESIZABLE)
 
         return case Displays.open(service, Displays.Wanted(title, size, false, is_sharp, is_resizable, size, 0w)).result
-        when ok: Result.OK[Displays.View, Connections.Error] then Result.OK(WINDOW(ok.value, scale))
+        when ok: Result.OK[Displays.View, Connections.Error] then
+            Result.OK(WINDOW(ok.value, scale, features |> any(f => f == WindowFeature.THUMBNAIL)))
         when failed: Result.ERROR[Displays.View, Connections.Error] then Result.ERROR(IO.Error.UNSUPPORTED(Connections.why(failed.error)))
         esac
     si
@@ -43,7 +44,7 @@ namespace Windows is
     // More pixels than any screen is wide or high.
     MAX_SIZE: int => 1_000_000
 
-    class WINDOW(view: Displays.View, scale: int): Gui.Window is
+    class WINDOW(view: Displays.View, scale: int, draws_thumbnails: bool): Gui.Window is
         _events: Collections.QUEUE[Event]
 
         // The call to the display for the next events, if there is one.
@@ -55,7 +56,15 @@ namespace Windows is
         // Completes when that call does, or when the time to wait is over.
         _wait: Future?
 
-        init(..) is _events = Collections.QUEUE[Event]() si
+        init(..) is
+            _events = Collections.QUEUE[Event]()
+
+            if draws_thumbnails then
+                if let size: Result.OK[Displays.Size, Connections.Error] = view.draw_thumbnails().result then
+                    _events.enqueue(Event.THUMBNAIL(size.value.width, size.value.height))
+                fi
+            fi
+        si
 
         width: int => view.surface.width
         height: int => view.surface.height
@@ -95,6 +104,25 @@ namespace Windows is
             // Do this even if nothing has changed, because the wait keeps a program that draws in a loop from using all of a processor.
             // Ignore an error here. If the display is gone, reading the next event reports it.
             view.show(changed |> map(a => Displays.Area(a.left, a.top, a.width, a.height)) |> LIST()).wait()
+        si
+
+        present_thumbnail(image: Raster.IMAGE) is
+            if draws_thumbnails then
+                let pixels = LIST[ubyte]()
+
+                for y in 0..image.height do
+                    for x in 0..image.width do
+                        let pixel = image.pixel(x, y)
+
+                        pixels.add(if view.surface.has_red_first then pixel.red else pixel.blue fi)
+                        pixels.add(pixel.green)
+                        pixels.add(if view.surface.has_red_first then pixel.blue else pixel.red fi)
+                        pixels.add(0ub)
+                    od
+                od
+
+                view.show_thumbnail(Displays.Thumbnail(Displays.Size(image.width, image.height), pixels)).wait()
+            fi
         si
 
         next_event() -> Event is
@@ -194,6 +222,8 @@ namespace Windows is
             when press: Displays.Input.POINTER_DOWN then Event.POINTER_DOWN(press.x, press.y, press.button)
             when release: Displays.Input.POINTER_UP then Event.POINTER_UP(release.x, release.y, release.button)
             when resized: Displays.Input.RESIZED then Event.RESIZED(resized.width, resized.height)
+            when _: Displays.Input.MINIMIZED then Event.MINIMIZED
+            when _: Displays.Input.RESTORED then Event.RESTORED
             when closed: Displays.Input.CLOSE then Event.CLOSE
             esac
 

@@ -157,6 +157,73 @@ namespace Displays is
         si
     si
 
+    /// Handles for one window each, which `one_window` gives out.
+    ///
+    /// - make_service: makes a handle with a number for the display service
+    class ONE_WINDOWS(make_service: (word) -> Messages.SERVICE) is
+        // Their numbers start above those of all other handles for the service.
+        FIRST: word static => 0x1_0000w
+
+        _last: word
+
+        // What completes when the window of each one opens. It has the number until the process that asked for the handle closes its connection.
+        _opened: MAP[word, Future]
+
+        init(..) is
+            _last = FIRST
+            _opened = MAP[word, Future]()
+        si
+
+        /// Whether a handle is one of these.
+        has(number: word) -> bool => number > FIRST
+
+        /// Makes a handle, for the "one_window" operation.
+        make(client: CLIENT) -> Future[Ghul.Result[OneWindow, Error]] is
+            if has(client.opener) \/ client.on_closed? then
+                return await fail[OneWindow]("the connection can't have a handle for a window")
+            fi
+
+            _last = _last + 1w
+
+            let number = _last
+            let service = make_service(number)
+
+            _opened[number] = Future()
+
+            // This handle is kept until then, so that closing it doesn't close the one in the message first.
+            client.on_closed = () is
+                service.close()
+                add(number)
+                _opened.remove(number)
+            si
+
+            return Ghul.Result.OK(OneWindow(service, number))
+        si
+
+        /// Whether a window can still open with a handle.
+        is_valid(number: word) -> bool => _opened.contains_key(number)
+
+        /// A window has opened, or can't open any more.
+        add(number: word) is
+            let opened = _opened[number]
+
+            if !opened.is_completed then
+                opened.state.complete()
+            fi
+        si
+
+        /// Waits until a window opens, for the "opened" operation.
+        wait(number: word) -> Future[Ghul.Result[int, Error]] is
+            if !_opened.contains_key(number) then
+                return await fail[int]("there isn't a handle with this number")
+            fi
+
+            await _opened[number]
+
+            return Ghul.Result.OK(0)
+        si
+    si
+
     /// One of the screen's framebuffers, and what draws in it.
     class TARGET(screen: Machine.Screen, font: Fonts.FONT) is
         frames: FRAMES
@@ -171,7 +238,8 @@ namespace Displays is
     /// The screen, and the views on it.
     ///
     /// - handle: the handle for the screen
-    class SHARED_DISPLAY(handle: word, screen: Machine.Screen) is
+    /// - one_windows: the handles that can only open one window
+    class SHARED_DISPLAY(handle: word, screen: Machine.Screen, one_windows: ONE_WINDOWS) is
         // What a window's title bar says when there isn't enough memory to make it another size.
         NO_ROOM: string static => "not enough memory to resize"
 
@@ -380,9 +448,12 @@ namespace Displays is
             let size = if wanted.is_background then Size(_windows.workspace.width, _windows.workspace.height) else wanted.size fi
             let scale = scale_for(screen.width)
             let zoom = if wanted.is_background \/ wanted.is_full_size then 1 else scale fi
+            let is_only_one = one_windows.has(client.opener)
 
             if _of(client)? then
                 return await fail[Opened]("the connection has a view already")
+            elif is_only_one /\ (wanted.is_background \/ !one_windows.is_valid(client.opener) \/ (_views |> any(v => v.client.opener == client.opener))) then
+                return await fail[Opened]("the process can only have one window")
             elif wanted.is_background /\ _windows.has_background then
                 return await fail[Opened]("there is a background already")
             elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
@@ -403,7 +474,12 @@ namespace Displays is
 
             client.on_closed = () is _close(view) si
             _views.add(view)
-            _windows.add(view.window, SystemCalls.milliseconds(), wanted.behind_since)
+            _windows.add(view.window, SystemCalls.milliseconds(), wanted.behind_since, !is_only_one)
+
+            if is_only_one then
+                one_windows.add(client.opener)
+            fi
+
             update()
 
             return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, scale, Messages.SERVICE(region.handle), 0))
@@ -556,6 +632,34 @@ namespace Displays is
             return Ghul.Result.OK(0)
         si
 
+        /// Says that the process draws a view's picture in the dock, for the "draw_thumbnails" operation. Returns the maximum size.
+        draw_thumbnails(client: CLIENT) -> Future[Ghul.Result[Size, Error]] is
+            if let view = _of(client) then
+                let picture = view.window.picture
+
+                picture.is_drawn = true
+                return Ghul.Result.OK(picture.max_size)
+            fi
+
+            return await fail[Size]("the connection has no view")
+        si
+
+        /// Shows a thumbnail in the dock, for the "show_thumbnail" operation.
+        show_thumbnail(client: CLIENT, thumbnail: Thumbnail) -> Future[Ghul.Result[int, Error]] is
+            let view = _of(client)
+
+            if !view? then
+                return await fail[int]("the connection has no view")
+            elif !view.window.picture.draw(thumbnail.size, thumbnail.pixels) then
+                return await fail[int]("the thumbnail has the wrong size")
+            fi
+
+            _change_picture(view)
+            update()
+
+            return Ghul.Result.OK(0)
+        si
+
         /// Waits for input, for the "inputs" operation.
         inputs(client: CLIENT) -> Future[Ghul.Result[Inputs, Error]] is
             let view = _of(client)
@@ -625,7 +729,9 @@ namespace Displays is
     /// Shares the screen that the process was given as "screen", and answers calls until its port is closed.
     run() -> Future is
         let handle = Program.handle("screen")
-        let display = SHARED_DISPLAY(handle, Machine.screen(handle)!)
+        let port = Program.port("port")
+        let one_windows = ONE_WINDOWS(number => port.service(number))
+        let display = SHARED_DISPLAY(handle, Machine.screen(handle)!, one_windows)
         let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.key(input, number))
 
         let make_mouse = (move: (int, int) -> void) => MOUSE(
@@ -673,7 +779,11 @@ namespace Displays is
         operations.operation[int, int]("keep_size", (client, used) => display.keep_size(client, used))
         operations.operation[Show, int]("show", (client, what) => display.show(client, what))
         operations.operation[int, int]("bring_to_front", (client, _) => display.bring_to_front(client))
+        operations.operation[int, Size]("draw_thumbnails", (client, _) => display.draw_thumbnails(client))
+        operations.operation[Thumbnail, int]("show_thumbnail", (client, thumbnail) => display.show_thumbnail(client, thumbnail))
         operations.operation[int, Inputs]("inputs", (client, _) => display.inputs(client))
+        operations.operation[int, OneWindow]("one_window", (client, _) => one_windows.make(client))
+        operations.operation[word, int]("opened", (_, number) => one_windows.wait(number))
 
         // Calls `use_it` with each byte that a driver sent.
         let take_sent = (client: CLIENT, sent: Sent, use_it: (ubyte) -> void) -> Future[Ghul.Result[int, Error]] is
@@ -707,6 +817,6 @@ namespace Displays is
             return Ghul.Result.OK(0)
         si)
 
-        await Connections.SERVER(Program.port("port"), operations, (_: ubyte[]) is si).serve()
+        await Connections.SERVER(port, operations, (_: ubyte[]) is si).serve()
     si
 si

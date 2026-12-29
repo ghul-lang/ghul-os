@@ -28,6 +28,11 @@ class FAKE: Worker is
     is_running: bool public
     stopped: STOPPED? public
 
+    /// The project that it shows, or "spare".
+    shows: string
+
+    show_project(name: string?) is shows = name ?? "spare" si
+
     /// If this isn't null, the next request makes it stop with this reason.
     stops: STOPPED? public
 
@@ -37,6 +42,7 @@ class FAKE: Worker is
     init() is
         files = MAP[string, string]()
         requests = LIST[string]()
+        shows = ""
     si
 
     start() -> Future[string?] is
@@ -169,9 +175,9 @@ class SYSTEM(max_count: int, keeps_spare: bool) is
         projects = PROJECTS(disk, pool)
     si
 
-    editor(number: word, directory: string) is projects.add(CLIENT(number, directory, true)) si
-    agent(number: word, directory: string) is projects.add(CLIENT(number, directory, false)) si
-    session(number: word) is projects.add(CLIENT(number, null, true)) si
+    editor(number: word, directory: string) is projects.add(CLIENT(number, directory, true, "")) si
+    agent(number: word, directory: string) is projects.add(CLIENT(number, directory, false, "")) si
+    session(number: word) is projects.add(CLIENT(number, null, true, "shell {number}")) si
 
     ask(number: word, request: string) -> string => projects.answer(number, request).result
     edit(number: word, path: string, text: string) -> string => ask(number, ANALYSIS_MESSAGES.edit([(path = path, source = text)]))
@@ -196,6 +202,54 @@ check("a pinned one isn't taken for the agent", chosen([USE(1, 1L, true, false)]
 check("one that is in use isn't taken", chosen([USE(1, 99_000L, false, false), USE(2, 1L, false, true)], true) == 0)
 check("a busy one is only stopped last", to_stop([USE(1, 1L, false, true), USE(2, 90_000L, true, false)])!.number == 2)
 check("a busy one is stopped if it is the only one", to_stop([USE(1, 1L, false, true)])!.number == 1)
+
+// A shell's edit that has its session checked before the user asks about it.
+ahead(s: SYSTEM, number: word, text: string) -> string is
+    let edit = ANALYSIS_MESSAGES.parse(ANALYSIS_MESSAGES.edit([(path = "input.ghul", source = text)]))!
+
+    Json.set(edit, "is_ahead", Json.of(true))
+    s.ask(number, Json.write(edit))
+si
+
+checks_ahead() is
+    let s = SYSTEM(2, true)
+
+    s.session(1w)
+    s.pool.prepare().wait()
+    check("a session isn't checked ahead if there is little memory", kind(ahead(s, 1w, "declares x")) =~ "unavailable")
+
+    s.pool.checks_ahead = true
+    check("a session is checked ahead with the spare analyser", kind(ahead(s, 1w, "declares x")) =~ "diagnostics" /\ s.workers[0].requests.count == 1)
+
+    s.hover(1w, "input.ghul")
+    check("the question after that doesn't check it again", s.workers[0].requests.count == 2)
+
+    s.editor(2w, "a")
+    s.edit(2w, "/one.ghul", "one")
+    s.session(3w)
+    s.pass(60_000L)
+    check("a check ahead doesn't take an analyser", kind(ahead(s, 3w, "declares y")) =~ "unavailable" /\ s.workers |> count(w => w.is_running) == 2)
+    check("nor does that lose what the others have", s.workers[0].has =~ "input.ghul" /\ s.workers[1].has =~ "a/one.ghul")
+si
+
+shells_and_editors() is
+    let s = SYSTEM(2, true)
+
+    s.session(1w)
+    s.editor(2w, "a")
+    s.editor(3w, "b")
+    s.pool.prepare().wait()
+    s.edit(1w, "input.ghul", "one")
+    s.edit(2w, "/one.ghul", "one")
+    s.pass(60_000L)
+    s.edit(1w, "input.ghul", "two")
+    s.pass(10_000L)
+    s.edit(3w, "/one.ghul", "one")
+    check("an editor gets the analyser of the editor that wasn't used for longer, and not the shell's", s.workers[0].has =~ "input.ghul" /\ s.workers[1].has =~ "b/one.ghul")
+
+    s.pool.free_one().wait()
+    check("a shell's analyser is stopped if it wasn't used for longest", !s.workers[0].is_running /\ s.workers[1].is_running)
+si
 
 two_projects() is
     let s = SYSTEM(2, false)
@@ -224,8 +278,10 @@ taking() is
     s.pass(3_000L)
     check("a second project gets the only analyser", kind(s.edit(2w, "/two.ghul", "two")) =~ "diagnostics" /\ s.workers.count == 1)
     check("it doesn't have the files of the first any more", s.workers[0].has =~ "b/two.ghul")
+    check("it shows the project that it works for", s.workers[0].shows =~ "/b")
     s.pass(3_000L)
     check("the first gets it back with its text", kind(s.hover(1w, "/one.ghul")) =~ "hover" /\ s.workers[0].has =~ "a/one.ghul")
+    check("it shows that one again", s.workers[0].shows =~ "/a")
 
     // An editor that asks again by itself waits longer than a user's action.
     let t = SYSTEM(1, false)
@@ -286,9 +342,13 @@ memory() is
 
     spare.pool.prepare().wait()
     check("one of each kind is ready before the first request", spare.workers.count == 2 /\ spare.workers[0].is_for_cells /\ !spare.workers[1].is_for_cells)
+    check("they show that they are spare", spare.workers |> all(w => w.shows =~ "spare"))
     spare.session(1w)
     spare.edit(1w, "input", "x")
     check("no more than the maximum are started", spare.workers.count == 2 /\ spare.workers[0].has =~ "input")
+    check("one shows the shell that it works for", spare.workers[0].shows =~ "shell 1" /\ spare.workers[1].shows =~ "spare")
+    spare.projects.remove(1w).wait()
+    check("it is spare again when the shell has ended", spare.workers[0].shows =~ "spare")
 
     let more = SYSTEM(4, true)
 
@@ -459,6 +519,8 @@ sessions() is
     check("a request that doesn't make sense is an error", kind(s.ask(3w, "x")) =~ "error" /\ kind(s.ask(9w, "{{\"kind\":\"compile\"}}")) =~ "error")
 si
 
+checks_ahead()
+shells_and_editors()
 two_projects()
 taking()
 memory()

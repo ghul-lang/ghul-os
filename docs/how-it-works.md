@@ -28,7 +28,20 @@ other programs can change, so that one doesn't get the handle. The handle is rea
 process. The kernel rounds the times down to 10 ms, so that a process can't use them for precise timing of what another one does.
 
 The parent chooses a process's name. `FileSystems.load` sets it to the path of the executable. For a program that the shell compiled, the shell
-sets it to the path of the source. The kernel replaces characters that aren't printable ASCII.
+sets it to the path of the source. The parent can change the name later with `rename` (`program/processes.ghul`), because the system call for that
+needs the handle that only the parent has. A name is printable ASCII, and has a question mark in place of any other character. The maximum length is 64
+characters, and `start` and `rename` cut a longer name to its last 64.
+
+The compiler runs as several processes, and the shell names each one after what it does:
+
+| name | process |
+| --- | --- |
+| `build server` | stays running, and compiles lines and programs for all the shells |
+| `analyser: shell` | the [analyser](#the-analysers) for the first shell's lines. For another shell, the name has the title of its window, such as `analyser: shell 2` |
+| `analyser: /examples/clock` | the analyser for that project |
+| `analyser: spare` | an analyser that doesn't have a project now |
+| `compiler: /examples/clock` | compiles that program and exits. The shell only starts it if the build server can't compile the program |
+| `compiler: a line` | compiles a line and exits, if the build server can't |
 
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
 that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
@@ -225,6 +238,10 @@ folder of a USB stick instead. The USB service reads the file when it finds the 
 stick doesn't have the file, or the settings are wrong, the first process writes the reason to the console and doesn't start the network service. If the only thing wrong is a name that it doesn't know,
 it ignores that line and writes a warning, so a file with settings for a newer version of the system still works.
 
+The USB service also reads `ghul-os.settings` from the stick, for itself (`services/usb/settings.ghul`). Each `invert-wheel` line has the vendor and the product of
+a mouse, and the service changes the sign of the wheel's steps in that mouse's reports before it sends them to the display service. It ignores the lines that
+it can't use, and writes the reason to the log.
+
 A process that has a handle for the service can open UDP sockets, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its sockets.
 
@@ -309,7 +326,8 @@ waits for input events: a key or button is pressed or released, the mouse moves,
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
-One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus. If you
+One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus, except
+for a program that [the coding agent](#the-coding-agent) runs. If you
 click a window, it comes to the front and gets the focus. A process can do the same with its own window, by calling `bring_to_front`. If you click the console, you can type there, and the windows stay in front of it.
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
@@ -330,15 +348,20 @@ order that they were opened. If you click an entry, its window comes to the fron
 If you click the console's entry, the display minimizes all windows. If they are all minimized already, it restores the ones that it minimized the last time.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
 
-Each entry has a small picture of its window, which the display makes from the window's surface. It is at most 64 by 40 pixels, or twice that on a screen that is at least 2560 pixels wide. When a process shows
+Each entry has a thumbnail of its window, which the display makes from the window's surface. It is at most 64 by 40 pixels, or twice that on a screen that is at least 2560 pixels wide. When a process shows
 a change, the display makes the picture again, but at most once a second for each window. Each pixel of the picture is the average of up to 16 pixels
 of the surface. The code is in `services/display/small_picture.ghul`.
 
-A minimized window keeps its surface and its size, and its process keeps running. The process isn't told. Each call to `show` waits until the picture in the dock changes, so a program
+A program can draw the thumbnail itself, as the clock and the monitor do. It opens its window with `WindowFeature.THUMBNAIL`, and gets the event
+`THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size and calls `present_thumbnail`. The display copies the image
+to the dock without scaling it, whether or not the window is minimized. It still changes the thumbnail at most once a second.
+
+A minimized window keeps its surface and its size, and its process keeps running. If the program draws its own thumbnail, it gets the event `MINIMIZED`, and later
+`RESTORED`. It can stop drawing the window's contents in between. Each call to `show` waits until the picture in the dock changes, so a program
 that waits for `show` before it draws the next picture draws only one picture a second and uses less CPU time. If a window is only
 covered by others, `show` waits for 16 milliseconds.
 
-Except for the small pictures, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
+Except for the thumbnails, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
 
 On a screen that is at least 2560 pixels wide, the display shows each pixel of a window's surface as a square of four pixels, so that windows
 aren't too small. A process can ask for a window that has a pixel for each pixel of the screen instead, and draw everything twice as large. The
@@ -497,8 +520,8 @@ your manifest, and write `use Pictures.show`. `show` puts the pixels in shared m
 
 You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor takes the keyboard while you type (`shell/typing.ghul`). You can
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
-still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and Shift-Tab shows what a name
-is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
+still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and F1 or Shift-Tab shows what a
+name is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
 `start_with_memory`, it shows only directories and files whose names end with `.ghul`. The shell has the names and parameters of its own calls,
 such as `cd` and `run`, in `shell/own_calls.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
@@ -578,7 +601,7 @@ functions.
   left out, and the manifests that it can't use.
 - A program can normally only use its own directory. If the function has a parameter of type `file` or `directory`, the program can use the
   directory that you pass, or the one that contains the file, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
-  the manifest. `programs()` and Shift-Tab show which functions have that.
+  the manifest. `programs()` and F1 show which functions have that.
 
 The shell handles its own calls, such as `run("clock")`, without the compiler if a line is only that call and its arguments are literals. In any
 other line, they are ordinary functions (`shell/cells/calls.ghul`), so you can pass variables and use the results:
@@ -654,7 +677,7 @@ on the disk stay.
 If a line declares a type again, earlier functions and variables go on using the type as it was. The shell lists those that do.
 
 The commands that start with `:` and the search for names come from the same library, so they are the same as in ghūl's REPL. The shell
-doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab, or use `:type`, `:hover` or `:complete`, the shell asks an analyser.
+doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab or F1, or use `:type`, the shell asks an analyser.
 
 ### the analysers
 
@@ -673,14 +696,18 @@ Each project has an analyser of its own, which only has the files of that projec
 The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
 2,304 MB. An analyser is either for shells, where each line is a cell with a namespace of its own, or for editors, where the files of a
 project share their names. If another project needs an analyser after that, the pool takes the one that was used longest ago, and prefers
-one of the right kind. It takes the analyser of a project that is open in an editor last, and it doesn't take one that is working, or that
+one of the right kind. It takes the analyser of a shell, or of a project that is open in an editor, last, and it doesn't take one that is working, or that
 somebody used in the last 2 seconds. One of the right kind stays running. The pool only replaces its files, which is faster than a start.
-Otherwise it stops, and another one starts.
+Otherwise it stops, and another one starts. When an analyser gets another project, the pool renames its process. After you close the last
+editor of a project, its analyser keeps the project until another one needs it.
 
 The project that lost its analyser gets one again when you next type there or press Tab. Until then, an editor keeps the errors that it had. If
 the pool can't give a project an analyser, the editor shows `other projects are using the memory` or
 `there isn't enough memory to check this file`, and asks again every second. When a program needs memory that isn't free, the pool stops
 analysers until there is enough (`make_room`). With 7 GB or more, the pool also keeps one of each kind running, for the next shell and the next editor.
+
+The first check of a shell's session takes seconds, so a shell asks for it as soon as it has started, after any lines that you enter in that time. The
+pool only does that with the shell's own analyser, a spare one, or a new one if there is room, and not with less than 4 GB of memory.
 
 Shells and editors ask through the service `analyser` (`shell/answers.ghul`). Each one gets a service handle of its own, and an editor's can only be used
 for files in the editor's directory. A request is a line of JSON, which `shell/pool/projects.ghul` describes. A request or a reply can be longer than
@@ -710,8 +737,13 @@ The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in 
 | `guides` | reading `system/guides`, which has a guide to ghūl for the model and the language reference |
 
 The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`), which can only run the program in the agent's directory.
-That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the display or the proxy. The runner
+That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
+
+A program whose manifest has `"opens": "window"` also gets a handle for the display (`shell/window_programs.ghul`), and has a copy of the compiled program in a directory of
+its own. The runner asks the display for that handle with the operation `one_window`. A process can only have one window open with it, and the window doesn't get the
+keyboard focus when it opens. The display tells the runner when the window opens, and the program then doesn't have a time limit. If the program is still running a second later, the agent
+gets the output until then and continues. The runner terminates the program before the same agent runs its program again, and when the agent's process ends.
 
 Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
 unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.

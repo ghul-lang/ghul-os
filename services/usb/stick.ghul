@@ -415,7 +415,7 @@ namespace Usb is
         MIN_WAIT: word static => 1500w
         MAX_WAIT: word static => 15_000w
 
-        // The maximum length of the file with the network's settings.
+        // The maximum length of each file with settings.
         MAX_SETTINGS: int static => 4096
 
         // The network's settings from the first stick that had them, or why they can't be read.
@@ -429,6 +429,9 @@ namespace Usb is
         // changed while it is unplugged. So a connection never gets another disk than its first.
         _used: MAP[CLIENT, STICK_DISK]
 
+        /// The settings for USB devices, from the last stick that had them.
+        settings: SETTINGS
+
         /// Whether something that is plugged in is still being started.
         is_busy: () -> bool public
 
@@ -438,6 +441,7 @@ namespace Usb is
         init() is
             _start = SystemCalls.milliseconds()
             _used = MAP[CLIENT, STICK_DISK]()
+            settings = SETTINGS("")
             is_busy = () => true
         si
 
@@ -448,6 +452,7 @@ namespace Usb is
             fi
 
             await _read_settings(stick)
+            await _read_network_settings(stick)
 
             let size = "a stick with {stick.sectors / 2048L} MB"
             let found: Fat.FILE_EXTENTS? mut = null
@@ -479,6 +484,21 @@ namespace Usb is
         si
 
         _read_settings(stick: STICK) -> Future is
+            let say = (text: string) is write_line("usb: {stick.device.port_path.name}: {SETTINGS.NAME}: {text}") si
+
+            try
+                if let bytes = await Fat.read(stick, SETTINGS.NAME, MAX_SETTINGS) then
+                    settings = SETTINGS(Text.Encoding.utf8.get_string(bytes |> ARRAY()))
+
+                    for device in settings.inverted_wheels do say("the wheel of {device} is inverted") od
+                    for problem in settings.problems do say(problem) od
+                fi
+            catch e: Fat.FAT_EXCEPTION
+                say("it can't be read, because {e.message}")
+            yrt
+        si
+
+        _read_network_settings(stick: STICK) -> Future is
             if _settings? then
                 return
             fi

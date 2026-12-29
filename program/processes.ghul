@@ -161,6 +161,24 @@ namespace Processes is
         /// Makes the process roll back to its checkpoint. Returns false if it can't roll back.
         roll_back() -> bool => !_exit_status? /\ SystemCalls.roll_back_child(handle)
 
+        /// Changes what the list of processes calls the process. If it has already exited, this doesn't do anything.
+        rename(name: string) is
+            let page = if _exit_status? then 0w else SystemCalls.map_memory(Memory.PAGE) fi
+
+            if page == 0w then
+                return
+            fi
+
+            let bytes = ProcessList.bytes_of(name)
+
+            for i in 0..bytes.count do
+                write(page, i, bytes[i])
+            od
+
+            SystemCalls.rename_child(handle, page, word(bytes.count))
+            SystemCalls.unmap_memory(page, Memory.PAGE)
+        si
+
         /// Terminates the process and those that it started. If it has already exited, this doesn't do anything.
         terminate() is
             if !_exit_status? then
@@ -264,15 +282,15 @@ namespace Processes is
             write(page + NAMES, i, names[i])
         od
 
-        let name = if file.name.length > ProcessList.MAX_NAME then file.name.substring(file.name.length - ProcessList.MAX_NAME) else file.name fi
+        let name = ProcessList.bytes_of(file.name)
 
-        for i in 0..name.length do
-            write(page + NAME, i, if int(name[i]) < 127 then ubyte(name[i]) else 63ub fi)
+        for i in 0..name.count do
+            write(page + NAME, i, name[i])
         od
 
         for (i, value) in [
             file.address, word(file.length), held, word(texts.count), limits.memory, limits.time,
-            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved, page + NAME, word(name.length)
+            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved, page + NAME, word(name.count)
         ] |> Ghul.Pipes.index() do
             write(page, i * 8, value)
         od

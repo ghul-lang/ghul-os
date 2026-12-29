@@ -1,0 +1,61 @@
+// The settings for USB devices, and the file on a stick that people write them in.
+namespace Usb is
+    use default
+
+    /// The settings in the text of a file. Each line has a name and a value:
+    ///
+    /// - `invert-wheel`: the vendor and the product of a mouse whose wheel scrolls the other way, such as `1234:abcd`. There can be
+    ///   more than one of these lines
+    ///
+    /// Empty lines, and lines that start with `#`, are ignored. So are lines that are wrong, but `problems` says why.
+    class SETTINGS(text: string) is
+        /// The name of the file, which is in the top folder of the stick.
+        NAME: string static => "ghul-os.settings"
+
+        /// The vendors and products of the mice whose wheels are inverted, in lower case.
+        inverted_wheels: SET[string]
+
+        /// What is wrong with the lines that are ignored.
+        problems: LIST[string]
+
+        init(..) is
+            inverted_wheels = SET[string]()
+            problems = LIST[string]()
+
+            let number mut = 0
+
+            for line in text.split(['\n']) do
+                // Some editors on Windows put U+FEFF at the start.
+                let words = line.split([' ', '\t', '\r', '\uFEFF']) |> filter(w => w.length > 0) |> LIST()
+
+                number = number + 1
+
+                if words.count == 0 \/ words[0].starts_with('#') then
+                    continue
+                fi
+
+                if !(words[0] =~ "invert-wheel") then
+                    problems.add("line {number} is ignored, because this version doesn't know its name")
+                elif words.count != 2 \/ !_is_device(words[1]) then
+                    problems.add("line {number} is ignored, because invert-wheel needs a device such as 1234:abcd")
+                else
+                    inverted_wheels.add(words[1].to_lower())
+                fi
+            od
+        si
+
+        _is_device(text: string) -> bool static =>
+            text.length == 9 /\ text[4] == ':' /\
+                (0..9 |> all(i => i == 4 \/ (text[i] >= '0' /\ text[i] <= '9') \/ (text[i] >= 'a' /\ text[i] <= 'f') \/ (text[i] >= 'A' /\ text[i] <= 'F')))
+
+        /// Returns what a mouse did, with the wheel inverted if the settings say that.
+        ///
+        /// - device: the vendor and the product of the mouse, as `DEVICE.name` has them
+        apply(device: string, movement: MOVEMENT) -> MOVEMENT =>
+            if inverted_wheels.contains(device) then
+                MOVEMENT(movement.buttons, movement.right, movement.down, -movement.turned)
+            else
+                movement
+            fi
+    si
+si

@@ -12,11 +12,15 @@ namespace Shell is
         /// The service to give to the program, with the name "input".
         service: SERVICE
 
+        _port: Messages.PORT
         _lines: string[]
         _next: int
 
         init() is
             let port = Messages.PORT.open()
+
+            _port = port
+
             let operations = Connections.OPERATIONS()
 
             operations.operation[string, string]("read_input", (client, prompt) => Future.from_result(_read()))
@@ -24,6 +28,12 @@ namespace Shell is
             _lines = []
 
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+        si
+
+        /// Call this when nobody reads from it any more.
+        close() is
+            service.close()
+            _port.close()
         si
 
         /// Starts again with a different text.
@@ -153,6 +163,14 @@ namespace Shell is
             fi
         si
 
+        /// Copies the program that was compiled last to `directory`, if the first cell has to load it. Returns the reason if it can't, or null.
+        copy_loaded(directory: string) -> Future[string?] is
+            return case await FileSystems.read_all(files, "{loaded_in}/{LOADED}", MAX_BYTES)
+            when failed: Result.ERROR[LIST[ubyte], Error] then "{failed.error}"
+            when ok: Result.OK[LIST[ubyte], Error] then await write_all(files, "{directory}/{LOADED}", ok.value)
+            esac
+        si
+
         /// Compiles a program from its file or directory. If that goes wrong, the result has the reason.
         ///
         /// - say: writes a line for the user, such as one of the compiler's errors
@@ -206,7 +224,7 @@ namespace Shell is
                 if !quick.is_made then
                     return Result.ERROR(CANNOT_COMPILE)
                 fi
-            elif let why = await _build(names, say) then
+            elif let why = await _build(path, names, say) then
                 return Result.ERROR(why)
             fi
 
@@ -304,7 +322,9 @@ namespace Shell is
 
         // Compiles the copied files with the libraries, and shows what the compiler reports. Returns the reason if
         // there isn't a program afterwards, or null.
-        _build(names: LIST[string], say: (string) -> void) -> Future[string?] is
+        //
+        // - path: the program's file or directory
+        _build(path: string, names: LIST[string], say: (string) -> void) -> Future[string?] is
             case await FileSystems.read_all(files, "{CELL_BUILDS.SYSTEM}/{LIBRARIES}", MAX_BYTES)
             when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
             when ok: Result.OK[LIST[ubyte], Error] then
@@ -321,8 +341,11 @@ namespace Shell is
             _output.clear()
             await tools.starter.make_room(EXPECTED_BUILD_MEMORY)
 
-            let problem = await tools.start(
-                "{CELL_BUILDS.SYSTEM}/compiler", ["@{own}{ARGUMENTS}"], USES(CELL_BUILDS.SYSTEM, true, BUILD_MEMORY, 0w, _output.service))
+            let uses = USES(CELL_BUILDS.SYSTEM, true, BUILD_MEMORY, 0w, _output.service)
+
+            uses.name = ProcessList.name_for("compiler", path)
+
+            let problem = await tools.start("{CELL_BUILDS.SYSTEM}/compiler", ["@{own}{ARGUMENTS}"], uses)
 
             _show((await _output.take()).split(['\n']), say)
 

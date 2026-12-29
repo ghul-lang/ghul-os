@@ -87,6 +87,23 @@ has room for 64 MB. The system doesn't write to any other part of the stick.
 If the folder `saved` isn't there, look at the lines that start with `usb:` above the first prompt. They show whether the system found the stick and
 the file.
 
+## if the mouse wheel scrolls the wrong way
+
+Some trackpads and mice scroll in the opposite direction to the one that you expect. To invert the wheel of one device:
+
+1. Look at the lines that start with `usb:` above the first prompt, and find the one for your mouse, such as `usb: port 2: 1234:abcd is a mouse`. `1234:abcd`
+   is the device's vendor and product. If a keyboard and a trackpad share a receiver, the line says `is a keyboard and a mouse`.
+2. Put a text file called `ghul-os.settings` in the top folder of the USB stick, with your own device in place of this one:
+
+   ```
+   invert-wheel 1234:abcd
+   ```
+
+   To invert more than one device, add a line for each.
+3. Restart the PC. The system then shows a line that ends with `the wheel of 1234:abcd is inverted`.
+
+Other mice aren't affected.
+
 ## sending requests to an HTTP service
 
 You can send a request from the prompt to an HTTP service, such as a language model (LLM), and the proxy streams the reply back. ghul-os doesn't have TCP, so

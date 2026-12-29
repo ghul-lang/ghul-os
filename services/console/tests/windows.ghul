@@ -35,10 +35,15 @@ namespace WindowTests is
         add(name: string, width: int, height: int, is_background: bool, now: word, behind_since: word) -> WINDOW =>
             add(name, width, height, is_background, null, now, behind_since)
 
-        add(name: string, width: int, height: int, is_background: bool, min_size: Size?, now: word, behind_since: word) -> WINDOW is
+        add(name: string, width: int, height: int, is_background: bool, min_size: Size?, now: word, behind_since: word) -> WINDOW =>
+            add(name, width, height, is_background, min_size, now, behind_since, true)
+
+        add(
+            name: string, width: int, height: int, is_background: bool, min_size: Size?, now: word, behind_since: word, takes_keyboard: bool
+        ) -> WINDOW is
             let window = WINDOW(name, Size(width, height), is_background, false, min_size, 0w, scale, input => log.add("{name} {describe(input)}"))
 
-            windows.add(window, now, behind_since)
+            windows.add(window, now, behind_since, takes_keyboard)
             return window
         si
 
@@ -50,6 +55,8 @@ namespace WindowTests is
             when down: Input.POINTER_DOWN then "{if down.button > 3 then "wheel {down.button}" else "down" fi} {down.x} {down.y}"
             when up: Input.POINTER_UP then "up {up.x} {up.y}"
             when resized: Input.RESIZED then "resized {resized.width} {resized.height}"
+            when Input.MINIMIZED then "minimized"
+            when Input.RESTORED then "restored"
             when Input.CLOSE then "close"
             esac
 
@@ -127,6 +134,10 @@ namespace WindowTests is
 
         desk.add("late", 200, 100, false, 40w, 35w)
         check("windows: without a later one, it opens in front", desk.focused, "late")
+
+        desk.add("quiet", 200, 100, false, null, 50w, 0w, false)
+        check("windows: one that doesn't take the keyboard", desk.focused, "late")
+        check("windows: it is in front", desk.windows.at(220, 210).window?.title ?? "none", "quiet")
     si
 
     run(check: (string, string, string) -> void) is
@@ -391,6 +402,15 @@ namespace WindowTests is
         check("dock: a minimized window", "{two.is_minimized} {desk.focused}", "false two")
         click_entry(1)
         check("dock: a window without the keyboard", "{two.is_minimized} {desk.focused}", "false one")
+
+        // Only a process that draws thumbnails is told.
+        desk.take()
+        one.picture.is_drawn = true
+        desk.keys(alt(KeyCode.F9, false))
+        check("minimize: a process that draws thumbnails is told", desk.take(), "one minimized")
+        click_entry(1)
+        check("restore: it is told that too", desk.take(), "one restored")
+        one.picture.is_drawn = false
         click_entry(1)
         check("dock: the window with the keyboard", "{one.is_minimized} {desk.focused}", "true two")
         click_entry(0)
@@ -546,6 +566,13 @@ namespace WindowTests is
 
         check("small picture: lines become gray", "{lines.pixels[0]:X6}", "7F7F7F")
         check("small picture: when it can be made again", "{lines.wait(5000w)} {lines.wait(5999w)} {lines.wait(6000w)} {Displays.SMALL_PICTURE(Size(1, 1)).wait(3w)}", "1000 1 0 0")
+
+        let bytes = (count: int) => 0..count |> map(i => ubyte(i % 4 + 1)) |> LIST()
+
+        check("thumbnail: one that doesn't fit is refused", "{plain.draw(Size(65, 40), bytes(65 * 40 * 4))} {plain.draw(Size(0, 0), bytes(0))} {plain.draw(Size(2, 2), bytes(12))}", "false false false")
+        check("thumbnail: it waits until the picture is made again", "{plain.draw(Size(2, 1), bytes(8))} {plain.size.width}", "true 63")
+        check("thumbnail: it is shown as it is", "{plain.make(0w, Size(333, 211), 6000w)} {plain.size.width} {plain.size.height} {plain.pixels[0]:X8} {plain.pixels[1]:X8}", "true 2 1 04030201 04030201")
+        check("thumbnail: the surface isn't used after that", "{plain.make(0w, Size(333, 211), 7000w)} {plain.size.width} {plain.wait(7000w)}", "false 2 1000")
         check("dock: where a picture is", "{DESK(Size(1280, 800), 1, true).area(Displays.DOCK(Size(1280, 800), 1).picture(1, Size(4, 40)))}", "194 752 4 40")
     si
 

@@ -1,0 +1,206 @@
+// Runs the programs of coding agents that open a window.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// A program of an agent that runs while its window is open.
+    ///
+    /// - program: what the user can stop with `stop`
+    class WINDOW_PROGRAM(program: STARTED);
+
+    /// Runs the programs of coding agents that open a window. Each agent can have one of them, with one window. It ends when the user
+    /// closes the window, when the agent runs its program again, or when the agent ends.
+    ///
+    /// A program has the display, but otherwise only what every program of an agent has. Its window doesn't take the keyboard, because the
+    /// user is typing in another one.
+    ///
+    /// - tools, programs: the same as for `RUNNERS`
+    /// - display: the display service, or null if there isn't a screen
+    /// - started: keeps the programs
+    class WINDOW_PROGRAMS(
+        files: FileSystems.Directory, tools: TOOLS, programs: PROGRAMS, terminals: TERMINALS, display: SERVICE?, started: STARTED_PROGRAMS
+    ) is
+        // How long a program has to keep running after its window opens, in milliseconds. If it ends before that, the agent gets its output
+        // and its exit status.
+        SETTLES: int static => 1000
+
+        // The program of each agent, by the agent's number.
+        _running: MAP[word, WINDOW_PROGRAM]
+
+        init(..) is _running = MAP[word, WINDOW_PROGRAM]() si
+
+        /// Stops an agent's program, if it has one, and waits until its window is closed.
+        stop(agent: word) -> Future is
+            if _running.contains_key(agent) then
+                let old = _running[agent]
+
+                _running.remove(agent)
+                await started.end(old.program)
+            fi
+        si
+
+        /// Runs a program until it has a window, or ends.
+        ///
+        /// - agent: the agent's number
+        /// - is_wanted: whether the agent is still there
+        /// - on_started: gets the process, so that it can be stopped
+        run(
+            agent: word, ready: READY, run: Runners.Run, is_wanted: () -> bool, on_started: (Running?) -> void
+        ) -> Future[Result[Runners.Ran, Error]] is
+            await stop(agent)
+
+            let screen = display
+
+            if !screen? then
+                return Result.ERROR(Error.FAILED("the program can't open a window, because there isn't a screen"))
+            fi
+
+            if let why = await terminals.why_full() then
+                return Result.ERROR(Error.FAILED("the program {why}"))
+            fi
+
+            let made = await Displays.one_window(screen)
+
+            if let failed: Result.ERROR[Displays.ONE_WINDOW, Error] = made then
+                return Result.ERROR(failed.error)
+            fi
+
+            let one_window = made!
+            let own = await started.make_run_directory()
+            let output = OUTPUT()
+            let input = INPUT()
+
+            input.use_text(run.input)
+
+            let result = await _run(own, one_window, output, ready, run, input.service, on_started)
+
+            on_started(null)
+
+            let process = result.process
+
+            if !result.ran? \/ !result.ran!.is_open \/ !process? then
+                output.close()
+                input.close()
+                one_window.close()
+                await started.give_up(own)
+                return result.ran
+            fi
+
+            // It writes to nobody from now on, but the console has to be there until it ends.
+            let program = started.add(own, ready.path, process, null, StartedKind.PROGRAM, _ is si)
+
+            _running[agent] = WINDOW_PROGRAM(program)
+            Concurrency.detach(_watch(agent, _running[agent], one_window, output, input))
+
+            if !is_wanted() then
+                await stop(agent)
+            fi
+
+            return result.ran
+        si
+
+        // Forgets a program when it has ended.
+        _watch(agent: word, running: WINDOW_PROGRAM, one_window: Displays.ONE_WINDOW, output: OUTPUT, input: INPUT) -> Future is
+            await running.program.process.wait()
+            output.close()
+            input.close()
+            one_window.close()
+
+            if _running.contains_key(agent) /\ _running[agent] == running then
+                _running.remove(agent)
+            fi
+        si
+
+        _run(
+            own: RUN_DIRECTORY, one_window: Displays.ONE_WINDOW, output: OUTPUT, ready: READY, run: Runners.Run, input: SERVICE,
+            on_started: (Running?) -> void
+        ) -> Future[(process: Running?, ran: Result[Runners.Ran, Error])] is
+            let more = LIST[(name: string, service: SERVICE)]()
+            let failed = (why: string) => (process = cast Running?(null), ran = Result.ERROR[Runners.Ran, Error](Error.FAILED(why)))
+
+            more.add((name = "display", service = one_window.service))
+            more.add((name = "input", service = input))
+            await programs.add_temporary("{own.directory}/{STARTS.TEMPORARY}", more)
+
+            // Another program can be compiled while this one runs, so it needs its own copy.
+            if ready.is_quick then
+                if let why = await programs.copy_loaded(own.directory) then
+                    return failed("can't use the compiled program: {why}")
+                fi
+
+                more.add((name = Sessions.PROGRAM, service = await files.share(own.directory, false)!))
+            fi
+
+            await tools.starter.make_room(Runners.MEMORY)
+
+            let uses = USES(ready.directory, false, Runners.MEMORY, 0w, output.service)
+
+            uses.name = ready.path
+
+            let begun = await tools.starter.begin(
+                if ready.is_quick then CELL_BUILDS.FIRST_CELL else programs.made fi, run.arguments |> Ghul.Pipes.map(a => a.text), uses, more)
+
+            if let refused: Result.ERROR[Running, Processes.Refusal] = begun then
+                return failed(refused.error.why)
+            fi
+
+            let process = begun!
+            let ends = _status_of(process)
+
+            on_started(process)
+
+            let opened = one_window.opened()
+
+            await _wait(opened, ends, Runners.MILLISECONDS)
+
+            let is_open = opened.is_completed /\ opened.result?
+            let is_late = !is_open /\ !ends.is_completed
+
+            if is_late then
+                process.terminate()
+            elif is_open then
+                await _wait(ends, ends, SETTLES)
+            fi
+
+            if is_open /\ !ends.is_completed then
+                return (process = process, ran = Result.OK(Runners.Ran(RUNNERS.shown(await output.take()), 0, false, false, true)))
+            fi
+
+            let status = await ends
+            let text = RUNNERS.shown(await output.take())
+
+            return (
+                process = null,
+                ran = Result.OK(
+                    case status
+                    when e: Processes.ExitStatus.EXITED then Runners.Ran(text, e.status, false, false, false)
+                    when t: Processes.ExitStatus.TERMINATED then Runners.Ran(text, 0, true, is_late, false)
+                    esac))
+        si
+
+        _status_of(process: Running) -> Future[Processes.ExitStatus] is
+            return await process.wait()
+        si
+
+        // Waits until one of two futures completes, but not longer than `limit` milliseconds.
+        _wait(a: Future, b: Future, limit: int) -> Future static is
+            let any = Future()
+            let finish = (each: Future) -> Future is
+                await each
+
+                if !any.is_completed then
+                    any.state.complete()
+                fi
+            si
+
+            Concurrency.detach(finish(a))
+            Concurrency.detach(finish(b))
+            Concurrency.detach(finish(Concurrency.sleep(limit)))
+            await any
+        si
+    si
+si
