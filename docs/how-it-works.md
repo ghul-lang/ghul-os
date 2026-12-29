@@ -411,6 +411,11 @@ would otherwise reach past the right or the bottom edge. If you have resized the
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
 
+The display allows 7 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`). If there are that many, `edit`, `monitor`,
+`explore` and `shell` don't start anything, and show the reason. The same is true for a program whose manifest says that it opens a window or
+needs a terminal. The shell starts any other program, because it might not write anything. If a terminal window can't open when it is
+needed, the shell stops its program. The first shell then shows the program's number and the reason above its prompt.
+
 When you resize the window, its columns and rows change. Lines that were split because they were too long are split again to fit
 (`services/console/wrapping.ghul`), also those in the scrollback buffer. A program that uses the alternate screen, such as the editor, has to read the
 new size and draw again.

@@ -14,23 +14,40 @@ namespace Shell is
         /// Whether the user closed the window, so that the shell doesn't report how the program ended.
         was_closed: bool
 
-        /// Stops the program when the user closes the window.
+        // The exit statuses of the process if its window can't open. They have to be the same as in services/terminal/main.ghul.
+        TOO_MANY_WINDOWS: int static => 10
+        NO_WINDOW: int static => 11
+
+        /// Stops the program when the user closes the window, or if the window can't open.
         ///
         /// - ends_at_control_c: whether control-C stops the program too
-        watch(program: Running, ends_at_control_c: bool) is
-            Concurrency.detach(_watch_window(program))
+        /// - failed: gets the reason if the window can't open or its process fails. The program can have ended before that
+        watch(program: Running, ends_at_control_c: bool, failed: (string) -> void) is
+            Concurrency.detach(_watch_window(program, failed))
 
             if ends_at_control_c then
                 Concurrency.detach(_watch_keys(program))
             fi
         si
 
-        _watch_window(program: Running) -> Future is
-            let _ = await process.wait()
+        _watch_window(program: Running, failed: (string) -> void) -> Future is
+            let exit_status = await process.wait()
 
             was_closed = true
             program.terminate()
+
+            if let ended: Processes.ExitStatus.EXITED = exit_status /\ ended.status != 0 then
+                failed(_why(ended.status))
+            fi
         si
+
+        // Says why the window's process ended with an exit status that isn't 0.
+        _why(status: int) -> string static =>
+            case status
+            when TOO_MANY_WINDOWS then Displays.TOO_MANY_WINDOWS
+            when NO_WINDOW, Memory.SHORT then "there might not be enough memory for its window. Close a window, or stop a program with stop()"
+            else "its window's process exited with status {status}"
+            esac
 
         _watch_keys(program: Running) -> Future is
             if let ok: Result.OK[Terminals.Terminal, Error] = await Terminals.connect(own) then
@@ -88,6 +105,17 @@ namespace Shell is
 
         /// Whether there is a screen for the windows.
         has_screen: bool => display?
+
+        /// Returns why another window can't open now, or null if it can. A window can still fail to open later, if others open first.
+        why_full() -> Future[string?] is
+            if !display? then
+                return null
+            fi
+
+            let room = await Displays.room(display)
+
+            return if room? /\ room!.is_full then "can't open a window: {Displays.TOO_MANY_WINDOWS}" else null fi
+        si
 
         /// Starts a console for a program that starts after this. Its window opens when the program writes or reads something,
         /// behind any window that the program has opened by then.

@@ -283,6 +283,9 @@ resized it yourself.
 limit is higher if your screen is larger than about 1280 by 800 pixels. If a program needs more, use
 `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
+The screen can have 7 windows. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
+program with a window of its own can need a second one for the text that it writes.
+
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
 
 ### opening another shell
