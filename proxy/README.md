@@ -76,7 +76,7 @@ You can record what a service gets and sends back, for example to see how the co
   record /home/me/ghul-os-recordings
 ```
 
-The proxy then writes three files for each request, whose names start with its UTC time:
+The proxy then writes three files for each request. The file names start with the request's UTC time:
 
 | file | what is in it |
 |---|---|
@@ -84,7 +84,7 @@ The proxy then writes three files for each request, whose names start with its U
 | `.reply` | the body of the reply, as far as it arrived |
 | `.about.json` | the service, the time, the HTTP status, how many milliseconds it took, and `whole`, `stopped` or `failed` |
 
-A stopped reply is one that the program on ghul-os canceled. The coding agent does that when it has the end of the model's message.
+A stopped reply is one that the program on ghul-os canceled. The coding agent does that when it receives the end of the model's message.
 
 **The recordings have everything that the agent sends, such as your source code.** The proxy creates them so that only you can read them. They don't have
 the request's headers, so your API keys aren't in them. Each request of the agent has the whole conversation, and the proxy doesn't delete old
