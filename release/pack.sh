@@ -7,6 +7,7 @@
 #   KERNEL   the kernel to use (default: this builds it)
 #   BUILT    where the compiler for the system is. If it isn't there, this builds it, which takes minutes and 5 GB of
 #            memory (default: out/compiler)
+#   SMP      as for build.sh, but the default is "all"
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
@@ -17,7 +18,7 @@ trap 'rm -rf "${work:?}"' EXIT
 export BUILT="${BUILT:-$root/out/compiler}"
 
 if [[ -z "${KERNEL:-}" ]]; then
-    OUT="$work/kernel" SERVICES="first display console disk files usb" PROGRAM="$root/src" RTTI=1 "$root/build.sh"
+    SMP="${SMP:-all}" OUT="$work/kernel" SERVICES="first display console disk files usb" PROGRAM="$root/src" RTTI=1 "$root/build.sh"
     KERNEL="$work/kernel/esp/EFI/BOOT/BOOTX64.EFI"
 fi
 

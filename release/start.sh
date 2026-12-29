@@ -4,6 +4,8 @@
 #
 #   MEMORY=<number>   how many megabytes of memory the machine has (default: 3072). With less than 1792, there might not
 #                     be enough for the text editor to check ghūl source while other programs are running
+#   PROCESSORS=<...>  the machine's processors (default: 1). This can be a number, such as 4, or say how many cores and
+#                     hardware threads there are, such as 8,cores=4,threads=2. Don't use more than your computer has
 #   SCREEN=<display>  gtk shows the system's screen in a window, and none doesn't. By default, there is a window if you are in a
 #                     desktop session and QEMU can open one, which needs the package qemu-system-gui. Without a window, the
 #                     system doesn't have a screen, so it can't show pictures. With spice, you can view the screen from
@@ -93,7 +95,7 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
     -drive if=none,format=raw,read-only=on,aio=io_uring,file=vars.fd <<< quit > /dev/null 2>&1 && way=io_uring
 
 qemu-system-x86_64 \
-    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -m "${MEMORY:-3072}" "${display[@]}" "${graphics[@]}" -net none -no-reboot \
+    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -smp "${PROCESSORS:-1}" -m "${MEMORY:-3072}" "${display[@]}" "${graphics[@]}" -net none -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=vars.fd \
     -drive if=none,id=boot,format=raw,file=fat:rw:esp -device virtio-blk-pci,drive=boot,disable-legacy=off \

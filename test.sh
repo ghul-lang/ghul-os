@@ -14,7 +14,7 @@
 # - processors-1 to processors-4: the kernel starts the other processors of a machine with that many, and works without one
 #   that doesn't start
 # - multiprocessor: processes run on all the processors, and some are stopped while they run on another one
-# - smp-: a test with 2, 3 or 4 processors that all run processes, or with 4 of which one in each core does (smp-cores-)
+# - smp-: a test with 2, 3, 4 or 8 processors that all run processes, or with 4 of which one in each core does (smp-cores-)
 # - several: several programs run at once, each with its own registers and memory
 # - messages: programs call each other, and some of them do it wrongly
 # - console: programs write and read through the console service. One of them was built with different versions of its
@@ -265,6 +265,7 @@ check() {
             2-*) processors=2,cores=1,threads=2 ;;
             3-*) processors=3,cores=3,threads=1 ;;
             4-*) processors=4,cores=2,threads=2 ;;
+            8-*) processors=8,cores=4,threads=2 ;;
             cores-*) processors=4,cores=2,threads=2; SMP=cores ;;
         esac
         name="${name#*-}"

@@ -10,8 +10,8 @@ it writes a report to the first serial port and to the screen, and halts.
 Each program runs as a process, in user mode, with its own address space, heap and garbage collector. The scheduler is preemptive and
 round-robin, with a time slice of 10 ms.
 
-The kernel starts every processor that the firmware lists in its ACPI tables. By default, only the first one runs processes, and the
-others halt. The build setting `SMP` changes that (`build.sh`). The kernel has one lock, the big kernel lock: a processor takes it when it
+The kernel starts every processor that the firmware lists in its ACPI tables. In the releases, they all run processes.
+`build.sh` has the setting `SMP` for that. Its default is that only the first one runs processes, and the others halt. The kernel has one lock, the big kernel lock: a processor takes it when it
 enters the kernel, and releases it when it returns to a process or halts. The scheduler has one list of processes for all the processors. When
 a process becomes ready, the scheduler wakes an idle processor. If possible, it picks one in a core that isn't busy.
 

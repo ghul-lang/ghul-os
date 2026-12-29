@@ -31,9 +31,9 @@ int: 2
 You run it in QEMU, a virtual machine. It shows its text on the screen and on a serial port, and you can type at the keyboard or at
 the serial port. Programs can also show pictures on the screen.
 
-The system has also run on one real PC. The release for a real PC runs processes on all the processors. The one for QEMU uses one processor,
-because support for multiprocessing (SMP) is new. In QEMU, you can [send requests](#sending-requests-to-an-http-service) from
-the prompt to HTTP services through a UDP proxy. The system doesn't have TCP yet.
+The system has also run on one real PC. It runs processes on all the processors, but support for multiprocessing (SMP) is new, so in
+QEMU the machine only has one processor unless you [set `PROCESSORS`](#running-a-release). In QEMU, you can also
+[send requests](#sending-requests-to-an-http-service) from the prompt to HTTP services through a UDP proxy. The system doesn't have TCP yet.
 
 ## running a release
 
@@ -56,6 +56,8 @@ The system's screen is in a window, and you can type there or in the terminal. I
 The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
 1792, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second
 shell, use at least 1920.
+
+It has one processor. You can change that with `PROCESSORS`, as in `PROCESSORS=4 ghul-os/start.sh`. Don't give it more than your computer has.
 
 ## building it
 
@@ -117,7 +119,7 @@ print. You can read the log from Linux after the restart, as `kept-log.sh` expla
 On a real PC that has a screen, the system doesn't use the serial port. If you connect to that port from another computer, set `SERIAL_PORT=1`
 for `build.sh`.
 
-To run processes on all of the machine's processors, set `SMP=all` for `build.sh`. This is the default for `release/pc.sh`. With
+To run processes on all of the machine's processors, set `SMP=all` for `build.sh`. This is the default for the scripts in `release/`. With
 `SMP=cores`, the kernel uses one hardware thread of each core. In QEMU, you also need `PROCESSORS=4,cores=2,threads=2` for `run.sh`.
 
 With `usb` in `SERVICES`, you can use a USB keyboard and mouse. In QEMU, you also need `USB="usb-kbd usb-mouse"` for `run.sh`.
