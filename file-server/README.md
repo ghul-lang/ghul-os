@@ -53,6 +53,7 @@ The server prints a line for each change that it makes.
 ## what it protects
 
 - **The server only uses files in the directory that you name.** It refuses paths with `..`, and doesn't follow symbolic links that lead out of the directory.
+- **The server doesn't serve names that start with a dot,** such as `.git`. You can't list, read or write them from ghul-os.
 - **Every packet has an authentication code** (HMAC-SHA-256) that is made with the key. The server ignores packets with a wrong code, and doesn't
   accept replayed requests.
 - **The server runs as you,** so it can change any file in the directory that you can change.
