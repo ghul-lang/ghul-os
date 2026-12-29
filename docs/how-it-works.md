@@ -478,8 +478,8 @@ it above the line that you are typing (`shell/background.ghul`). They can't read
 
 ## the console on the screen
 
-If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest of the fonts in `fonts/`
-that leaves room for 160 columns, up to 16x32, or the smallest if every font is too wide for 160 columns. It has a scrollback buffer of 1000 lines.
+If the machine has a framebuffer, the console shows the same text there as on the serial port. It uses the largest font in `fonts/`
+that leaves room for 160 columns, with a maximum of 16x32, or the smallest if every font is too wide for 160 columns. It has a scrollback buffer of 1000 lines.
 
 The console is a terminal emulator. It accepts ANSI escape sequences that move the cursor, clear part of the screen, and set colors. It also
 has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
