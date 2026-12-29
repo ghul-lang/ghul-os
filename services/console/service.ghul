@@ -332,6 +332,18 @@ namespace Terminals is
         /// Whether a process has grabbed the keyboard, and reads the keys.
         is_giving_keys: bool => if let grabbed = _grabbed then !grabbed.is_stuck else false fi
 
+        /// Sends what the mouse did to the process that has grabbed the keyboard. Returns false if it hasn't asked for the mouse.
+        moused(report: MouseReport) -> bool is
+            if let grabbed = _grabbed /\ grabbed.wants_mouse /\ !grabbed.is_stuck then
+                grabbed.add(report)
+                grabbed.give()
+
+                return true
+            fi
+
+            return false
+        si
+
         release_keys(client: CLIENT) -> Ghul.Result[int, Error] is
             if let grabbed = _grabbed /\ grabbed.client == client then
                 _release(grabbed)
@@ -351,6 +363,11 @@ namespace Terminals is
 
             if grabbed.is_on_other_screen then
                 _put("\u001b[?1049l")
+            fi
+
+            // The serial port can have a terminal that sends the mouse too.
+            if grabbed.wants_mouse then
+                _put("\u001b[?1006l\u001b[?1002l\u001b[?1000l")
             fi
 
             _put("\u001b[m\u001b[?25h")
@@ -552,6 +569,10 @@ namespace Terminals is
     /// - resizing: called when the user chose another size for the view, before it changes
     /// - closing: called when the user asks to close the view
     read_view(view: Displays.View, terminal: SHARED_TERMINAL, screen: SCREEN_OUTPUT, typed: (Displays.Key) -> void, resizing: () -> void, closing: () -> void) -> Future is
+        // The button that is down in the view, or 0, and the character that the pointer was at when the terminal last sent it.
+        let held mut = 0
+        let place: (row: int, column: int) mut = (row = 0, column = 0)
+
         while let inputs: Ghul.Result.OK[LIST[Displays.Input], Error] = await view.inputs() do
             for input in inputs.value do
                 if let down: Displays.Input.KEY_DOWN = input then
@@ -565,8 +586,18 @@ namespace Terminals is
                         screen.show_end()
                         typed(down.key)
                     fi
-                elif let turned: Displays.Input.POINTER_DOWN = input then
-                    let count = turns(turned.button)
+                elif let pressed: Displays.Input.POINTER_DOWN = input then
+                    let count = turns(pressed.button)
+                    let (row, column) = screen.place_of(pressed.x, pressed.y)
+
+                    if terminal.moused(MouseReport(pressed.button, row, column, false, false)) then
+                        if count == 0 then
+                            held = pressed.button
+                            place = (row = row, column = column)
+                        fi
+
+                        continue
+                    fi
 
                     // A program on the second screen gets the arrow keys instead, as in other terminals.
                     if count != 0 /\ !screen.turn(count) then
@@ -575,6 +606,20 @@ namespace Terminals is
                         for _ in 0..ROWS_FOR_WHEEL do
                             typed(key)
                         od
+                    fi
+                elif let moved: Displays.Input.POINTER_MOVE = input then
+                    let (row, column) = screen.place_of(moved.x, moved.y)
+
+                    if held != 0 /\ (row != place.row \/ column != place.column) then
+                        place = (row = row, column = column)
+                        terminal.moused(MouseReport(held, row, column, true, false))
+                    fi
+                elif let released: Displays.Input.POINTER_UP = input then
+                    if released.button == held then
+                        let (row, column) = screen.place_of(released.x, released.y)
+
+                        held = 0
+                        terminal.moused(MouseReport(released.button, row, column, false, true))
                     fi
                 elif let resized: Displays.Input.RESIZED = input then
                     resizing()

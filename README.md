@@ -180,6 +180,9 @@ There is one editor for each project. If you call `edit` with another file of th
 have. To switch between files, press Ctrl-O, or start with the list of files by naming a directory, as in `edit("examples/clock")`. The
 project is the nearest directory above the file with a `ghul-project.json`. If you don't have one, it's the directory of the file.
 
+In the editor, a click moves the cursor, and you can drag to select text. The mouse wheel scrolls the text, or the program's output if
+the pointer is over that.
+
 If the file's name ends with `.ghul`, the editor shows the source in color, and the ghūl compiler checks it while you edit. The editor
 underlines errors and warnings, and shows the message for the line that the cursor is in at the bottom. These keys help you write ghūl:
 

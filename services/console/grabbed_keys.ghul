@@ -37,6 +37,15 @@ namespace Terminals is
         /// Whether the process is using the terminal's second screen.
         is_on_other_screen: bool
 
+        // Whether the process has asked for the mouse's buttons, for its moves while a button is down, and for both in the only form that
+        // this terminal can send.
+        _wants_buttons: bool
+        _wants_drags: bool
+        _wants_numbers: bool
+
+        /// Whether the process has asked for the mouse. The terminal then sends the process what the mouse does, as it does with keys.
+        wants_mouse: bool => (_wants_buttons \/ _wants_drags) /\ _wants_numbers
+
         init(..) is
             _keys = LIST[ubyte]()
             _last_read = SystemCalls.milliseconds()
@@ -51,6 +60,16 @@ namespace Terminals is
         add(value: ubyte) is
             if _keys.count < MAX_KEYS then
                 _keys.add(value)
+            fi
+        si
+
+        /// Adds what the mouse did, if the process asked for that.
+        add(report: MouseReport) is
+            let bytes = Text.Encoding.utf8.get_bytes(report.text)
+
+            // A program can't use part of a report, so leave it out if there isn't room.
+            if (_wants_drags \/ !report.is_drag) /\ _keys.count + bytes.count <= MAX_KEYS then
+                _keys.add_range(bytes)
             fi
         si
 
@@ -107,17 +126,23 @@ namespace Terminals is
             fi
         si
 
-        /// Looks for the control sequences that change to the second screen or back, in what the process writes.
+        /// Looks for the control sequences that change to the second screen or back, or that ask for the mouse, in what the process writes.
         wrote(bytes: ubyte[]) is
             let text = "{_written}{string([char(int(b)) for b in bytes])}"
-            let on = text.last_index_of("\u001b[?1049h")
-            let off = text.last_index_of("\u001b[?1049l")
 
-            if on != off then
-                is_on_other_screen = on > off
-            fi
-
+            is_on_other_screen = _mode(text, 1049, is_on_other_screen)
+            _wants_buttons = _mode(text, 1000, _wants_buttons)
+            _wants_drags = _mode(text, 1002, _wants_drags)
+            _wants_numbers = _mode(text, 1006, _wants_numbers)
             _written = text.substring(max(0, text.length - 7))
+        si
+
+        // Returns whether a mode is on after the process writes `text`. The number of the mode has four digits.
+        _mode(text: string, number: int, was_on: bool) -> bool is
+            let on = text.last_index_of("\u001b[?{number}h")
+            let off = text.last_index_of("\u001b[?{number}l")
+
+            return if on != off then on > off else was_on fi
         si
 
         /// Keeps text that another process wrote.
