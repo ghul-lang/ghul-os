@@ -4,61 +4,94 @@
 use default
 use Gui
 
-/// Waits until a time is over, or until the user resizes the window or asks to close it. Returns that event, or null.
-event_within(window: Window, milliseconds: int) -> Event? is
-    let watch = Time.Stopwatch.start_new()
+/// The clock's window, and its thumbnail in the dock.
+class CLOCK(window: Window) is
+    _image: Raster.IMAGE
 
-    do
-        let left = milliseconds - int(watch.elapsed_milliseconds)
+    // The image for the thumbnail, or null if the system doesn't want one, and the minute that it shows.
+    _thumbnail: Raster.IMAGE?
+    _shown: (hour: int, minute: int)?
 
-        if left <= 0 then
-            return null
+    _is_minimized: bool
+
+    init(..) is _image = Raster.IMAGE(window.width, window.height) si
+
+    /// Shows a time. If the window is minimized, this only draws the thumbnail, and only if the minute has changed.
+    show(hour: int, minute: int, second: int) is
+        if !_is_minimized then
+            draw_clock(_image, hour, minute, second)
+            window.present(_image)
         fi
 
-        if let event = window.next_event(left) /\ (event =~ Event.CLOSE \/ isa Event.RESIZED(event)) then
-            return event
+        if let image = _thumbnail /\ !(if let shown = _shown then shown =~ (hour, minute) else false fi) then
+            _shown = (hour, minute)
+            draw_clock_thumbnail(image, hour, minute)
+            window.present_thumbnail(image)
         fi
-    od
+    si
 
-    null
+    /// How many milliseconds there are until the clock shows something else.
+    until_next(now: Time.DateTime) -> int =>
+        if _is_minimized then (60 - now.second) * 1000 - now.millisecond else 1000 - now.millisecond fi
+
+    /// Waits until a time is over, or until the clock has to be drawn again. Returns whether the user hasn't asked to close it.
+    wait(milliseconds: int) -> bool is
+        let watch = Time.Stopwatch.start_new()
+
+        do
+            let left = milliseconds - int(watch.elapsed_milliseconds)
+
+            if left <= 0 then
+                return true
+            fi
+
+            if let event = window.next_event(left) then
+                case event
+                when Event.CLOSE then return false
+                when resized: Event.RESIZED then
+                    _image = Raster.IMAGE(resized.width, resized.height)
+                    return true
+                when wanted: Event.THUMBNAIL then
+                    _thumbnail = Raster.IMAGE(wanted.width, wanted.height)
+                    _shown = null
+                    return true
+                when Event.MINIMIZED then
+                    _is_minimized = true
+                    return true
+                when Event.RESTORED then
+                    _is_minimized = false
+                    return true
+                else
+                esac
+            fi
+        od
+
+        true
+    si
 si
 
 entry(args: string[]) is
-    let window = use open_window("Clock", SIZE, SIZE, [WindowFeature.SHARP, WindowFeature.RESIZABLE])!
-    let image mut = Raster.IMAGE(window.width, window.height)
+    let window = use open_window("Clock", SIZE, SIZE, [WindowFeature.SHARP, WindowFeature.RESIZABLE, WindowFeature.THUMBNAIL])!
+    let clock = CLOCK(window)
 
     if args.count > 0 then
         let parts = args[0].split([':']) |> map(part => int.parse(part)) |> ARRAY()
 
-        draw_clock(image, parts[0], parts[1], parts[2])
-        window.present(image)
+        clock.show(parts[0], parts[1], parts[2])
         write_line("showing {args[0]}")
 
-        do
-            case window.next_event()
-            when resized: Event.RESIZED then
-                image = Raster.IMAGE(resized.width, resized.height)
-                draw_clock(image, parts[0], parts[1], parts[2])
-                window.present(image)
-            when Event.CLOSE then return
-            else
-            esac
-        od
+        while clock.wait(int.max_value) do clock.show(parts[0], parts[1], parts[2]) od
+
+        return
     fi
 
     do
         let now = Time.DateTime.now
 
-        draw_clock(image, now.hour, now.minute, now.second)
-        window.present(image)
+        clock.show(now.hour, now.minute, now.second)
 
-        // Draw it again when the next second starts, or for another size.
-        if let event = event_within(window, 1000 - now.millisecond) then
-            if let resized: Event.RESIZED = event then
-                image = Raster.IMAGE(resized.width, resized.height)
-            else
-                break
-            fi
+        if !clock.wait(clock.until_next(now)) then
+            break
         fi
     od
 si
