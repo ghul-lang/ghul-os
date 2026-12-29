@@ -402,8 +402,11 @@ Type what you want it to do. The agent changes files without asking you first, a
 `/quit` closes the window.
 
 - The agent can't use files outside the directory. It sends what it reads to the model.
-- A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't open a window or use the network. It can use 64 MB of memory, and
+- A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
   the shell terminates it after 10 seconds.
+- If the program's `ghul-project.json` has `"opens": "window"` in its section `shell`, the program can open one window, and the time limit ends when the window opens. You can
+  keep typing to the agent, because the window doesn't get the keyboard focus until you click it. The agent can't see the window, so tell it what is wrong. The program
+  runs until you close its window, the agent runs it again, or the agent ends.
 - If a file has unsaved changes in the editor, the agent can't change it. Otherwise the editor loads the changed file again.
 
 ### using files on your Linux computer

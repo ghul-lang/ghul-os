@@ -51,6 +51,12 @@ namespace Displays is
         number: int public
     );
 
+    /// A handle for one window, which doesn't take the keyboard. See `one_window`.
+    ///
+    /// - number: which one it is
+    @reflected()
+    struct OneWindow(service: Messages.SERVICE public, number: word public);
+
     /// Which parts of a surface to show.
     ///
     /// - surface: its number. If it isn't the one that the window has, the window gets this one and its size
@@ -228,6 +234,47 @@ namespace Displays is
             ok.value.close()
             answer
         esac
+    si
+
+    /// Lets a process open one window, for a program that the user didn't start. The window opens in front of the others, but the keyboard
+    /// stays with the window that has it until the user clicks the new one or changes to it.
+    ///
+    /// - service: the handle to give to the process. It can only have one window open at a time, and can't open the background
+    class ONE_WINDOW(connection: Connections.CONNECTION, service: Messages.SERVICE, number: word) is
+        /// Waits until the process has opened the window. Returns an error if it can't any more, because `close` was called.
+        opened() -> Future[Result[int, Error]] => connection.call[word, int]("opened", number)
+
+        /// Call this when the process has ended. It can't open a window after this.
+        close() is
+            service.close()
+            connection.close()
+        si
+    si
+
+    /// Makes an `ONE_WINDOW`.
+    ///
+    /// - service: the display service
+    one_window(service: Messages.SERVICE) -> Future[Result[ONE_WINDOW, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, OneWindow]("one_window")
+        operations.operation[word, int]("opened")
+
+        let connected = await Connections.connect(service, operations)
+
+        if let failed: Result.ERROR[Connections.CONNECTION, Error] = connected then
+            return Result.ERROR(failed.error)
+        fi
+
+        let connection = connected!
+        let answer = await connection.call[int, OneWindow]("one_window", 0)
+
+        if let failed: Result.ERROR[OneWindow, Error] = answer then
+            connection.close()
+            return Result.ERROR(failed.error)
+        fi
+
+        return Result.OK(ONE_WINDOW(connection, answer!.service, answer!.number))
     si
 
     /// Opens a view that can do anything that `Wanted` has.

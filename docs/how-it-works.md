@@ -322,7 +322,8 @@ waits for input events: a key or button is pressed or released, the mouse moves,
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
 windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
 
-One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus. If you
+One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus, except
+for a program that [the coding agent](#the-coding-agent) runs. If you
 click a window, it comes to the front and gets the focus. A process can do the same with its own window, by calling `bring_to_front`. If you click the console, you can type there, and the windows stay in front of it.
 To move a window, drag its title bar. If a window that has the focus closes, or its process exits, the one that is then in front gets the
 focus. The mouse wheel scrolls the window under the pointer, even if another one has the focus.
@@ -729,8 +730,13 @@ The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in 
 | `guides` | reading `system/guides`, which has a guide to ghūl for the model and the language reference |
 
 The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`), which can only run the program in the agent's directory.
-That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the display or the proxy. The runner
+That program gets a handle that can only read the directory, 64 MB of memory, and input and output as text. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
+
+A program whose manifest has `"opens": "window"` also gets a handle for the display (`shell/window_programs.ghul`), and has a copy of the compiled program in a directory of
+its own. The runner asks the display for that handle with the operation `one_window`. A process can only have one window open with it, and the window doesn't get the
+keyboard focus when it opens. The display tells the runner when the window opens, and the program then doesn't have a time limit. If the program is still running a second later, the agent
+gets the output until then and continues. The runner terminates the program before the same agent runs its program again, and when the agent's process ends.
 
 Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
 unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.
