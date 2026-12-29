@@ -387,6 +387,9 @@ check() {
         tablet)  file="$here/src"; rtti=1; services="first display console disk files usb"; disk="$out/disk.img"; memory=512; tablet=1
                  run="$here/tests/tablet"; type="$here/tests/tablet/typed"
                  mapfile -t expected < "$here/tests/tablet/expected" ;;
+        mouse)   file="$here/src"; rtti=1; services="first display console disk files usb"; disk="$out/disk.img"; memory=512; usb="usb-mouse usb-kbd"
+                 run="$here/tests/tablet"; type="$here/tests/tablet/typed-mouse"
+                 mapfile -t expected < "$here/tests/tablet/expected-mouse" ;;
         hangs)   file="$here/tests/kernels/hangs"; pc=1; type="$here/tests/pc/typed-hangs"; restart=15; limit=5
                  expected=('hangs: started' 'kernel: the time limit ended' 'restarted') ;;
         keys)    file="$here/tests/kernels/keys"; pc=1; type="$here/tests/pc/typed-keys"; port=1; port_is_used=1
@@ -423,7 +426,7 @@ check() {
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == system ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
-        elif [[ "$name" == tablet ]]; then
+        elif [[ "$name" == tablet || "$name" == mouse ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/system/start" || return 1
         elif [[ "$name" == proxy ]]; then
             peer="$("$here/proxy/start.sh" "$out")" || { echo "failed: $name:"; tail -5 "$out/proxy.log"; return 1; }
@@ -606,7 +609,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb tablet keys hangs shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse tablet keys hangs shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

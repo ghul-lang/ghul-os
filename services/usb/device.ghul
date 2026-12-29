@@ -12,7 +12,8 @@ namespace Usb is
     /// - number: the endpoint's number
     /// - size: the maximum number of bytes in one transfer
     /// - interval: how often to ask, as the device says it
-    struct IN_ENDPOINT(interface: int public, protocol: int public, number: int public, size: int public, interval: int public);
+    /// - descriptor_length: how many bytes the interface's report descriptor has, or 0 if it doesn't have one
+    struct IN_ENDPOINT(interface: int public, protocol: int public, number: int public, size: int public, interval: int public, descriptor_length: int public);
 
     /// An endpoint of a USB stick, for bytes in one direction.
     ///
@@ -35,10 +36,11 @@ namespace Usb is
     /// - port_path: where it is
     /// - speed: from `CONTROLLER.turn_on`
     class DEVICE(controller: CONTROLLER, port_path: PORT_PATH public, speed: int public) is
-        // Requests that every device has, and two that keyboards and mice have.
+        // Requests that every device has, and three that keyboards and mice have.
         CLEAR_FEATURE: int static => 1
         GET_DESCRIPTOR: int static => 6
         SET_CONFIGURATION: int static => 9
+        SET_REPORT: int static => 9
         SET_IDLE: int static => 10
         SET_PROTOCOL: int static => 11
 
@@ -47,6 +49,7 @@ namespace Usb is
         TO_DEVICE: int static => 0
         TO_INTERFACE: int static => 0x21
         FROM_DEVICE: int static => 0x80
+        FROM_INTERFACE: int static => 0x81
         TO_ENDPOINT: int static => 2
 
         // The kinds of descriptor.
@@ -55,6 +58,13 @@ namespace Usb is
         INTERFACE_DESCRIPTOR: int static => 4
         ENDPOINT_DESCRIPTOR: int static => 5
         ENDPOINT_COMPANION_DESCRIPTOR: int static => 0x30
+        HID_DESCRIPTOR: int static => 0x21
+        REPORT_DESCRIPTOR: int static => 0x22
+
+        // The values for SET_PROTOCOL, and the kind of report that SET_REPORT names in its upper byte.
+        BOOT_PROTOCOL: int static => 0
+        REPORT_PROTOCOL: int static => 1
+        FEATURE_REPORT: int static => 3
 
         // The class of keyboards and mice, and the subclass of those that can use the simple protocol that firmware
         // uses.
@@ -114,10 +124,14 @@ namespace Usb is
         _transfer: Future[COMPLETION]?
         _entries: LIST[word]
 
+        // The layouts of the reports of mice, by the number of their interface. The others use the boot protocol.
+        _layouts: MAP[int, MOUSE_LAYOUT]
+
         init(..) is
             name = "a device"
             _pages = LIST[(memory: word, physical: word)]()
             _entries = LIST[word]()
+            _layouts = MAP[int, MOUSE_LAYOUT]()
             _input = _page()
             _data = _page()
             _requests = _ring()
@@ -218,23 +232,24 @@ namespace Usb is
             await ask(FROM_DEVICE, GET_DESCRIPTOR, kind << 8, 0, length)
         si
 
-        /// Sends a request, and waits until the device has done it. If it has data, `pair` returns that. Only one
-        /// request can be sent at a time.
+        /// Sends a request, and waits until the device has done it. If the device answers with data, `pair` returns that. If
+        /// the request is to the device and has data, that is what `_data` has. Only one request can be sent at a time.
         ///
         /// - who, what, value, index: as the standard says
-        /// - length: how many bytes of data to ask for
+        /// - length: how many bytes of data to ask for or to send
         ask(who: int, what: int, value: int, index: int, length: int) -> Future is
             if _is_gone then
                 throw USB_EXCEPTION("it was unplugged")
             fi
 
-            let is_from = length > 0
+            let has_data = length > 0
+            let is_from = has_data /\ who & 0x80 != 0
             let request = word(who) | (word(what) << 8) | (word(value) << 16) | (word(index) << 32) | (word(length) << 48)
 
-            _requests.add(request, 8u, uint((Kinds.SETUP << 10) | 0x40 | (if is_from then 3 << 16 else 0 fi)))
+            _requests.add(request, 8u, uint((Kinds.SETUP << 10) | 0x40 | (if is_from then 3 << 16 elif has_data then 2 << 16 else 0 fi)))
 
-            if is_from then
-                _requests.add(_data.physical, uint(length), uint((Kinds.DATA << 10) | (1 << 16)))
+            if has_data then
+                _requests.add(_data.physical, uint(length), uint((Kinds.DATA << 10) | (if is_from then 1 << 16 else 0 fi)))
             fi
 
             _requests.add(0w, 0u, uint((Kinds.STATUS << 10) | 0x20 | (if is_from then 0 else 1 << 16 fi)))
@@ -305,8 +320,8 @@ namespace Usb is
 
             for endpoint in endpoints do
                 // A tablet only has one protocol.
-                if endpoint.protocol != 0 then
-                    await ask(TO_INTERFACE, SET_PROTOCOL, 0, endpoint.interface, 0)
+                if endpoint.protocol == IS_KEYBOARD \/ (endpoint.protocol == IS_MOUSE /\ !await _use_reports(endpoint)) then
+                    await ask(TO_INTERFACE, SET_PROTOCOL, BOOT_PROTOCOL, endpoint.interface, 0)
                 fi
 
                 // Only send something when it changes. A device doesn't have to know this request.
@@ -318,6 +333,78 @@ namespace Usb is
             od
 
             return endpoints
+        si
+
+        /// Returns the layout of a mouse's reports, or null if it uses the boot protocol.
+        mouse_layout(endpoint: IN_ENDPOINT) -> MOUSE_LAYOUT? =>
+            if _layouts.contains_key(endpoint.interface) then _layouts[endpoint.interface] else null fi
+
+        // Selects the report protocol for a mouse, because many mice leave their wheel out of the boot protocol. Returns false
+        // if the mouse has to use the boot protocol.
+        _use_reports(endpoint: IN_ENDPOINT) -> Future[bool] is
+            let problem mut = ""
+
+            try
+                problem = await _try_reports(endpoint)
+            catch e: USB_EXCEPTION
+                problem = e.message
+            yrt
+
+            if let layout = mouse_layout(endpoint) then
+                await _turn_multiplier_off(endpoint, layout)
+                write_line("usb: {port_path.name}: its mouse uses the report protocol: report {layout.id:X2}, {layout.length} bytes, {if layout.wheel? then "with a wheel" else "without a wheel" fi}")
+                return true
+            fi
+
+            write_line("usb: {port_path.name}: its mouse uses the boot protocol: {problem}")
+            return false
+        si
+
+        // Returns why the mouse can't use the report protocol, or an empty string if it does.
+        _try_reports(endpoint: IN_ENDPOINT) -> Future[string] is
+            let length = endpoint.descriptor_length
+
+            if length == 0 \/ length > PAGE then
+                return "it doesn't have a report descriptor that can be read"
+            fi
+
+            _clear(length)
+            await ask(FROM_INTERFACE, GET_DESCRIPTOR, REPORT_DESCRIPTOR << 8, endpoint.interface, length)
+
+            let layout = find_mouse_layout([ubyte(_byte(i)) for i in 0..length] |> LIST())
+
+            if !layout? then
+                return "its report descriptor isn't supported"
+            fi
+
+            if layout.length > endpoint.size then
+                return "its reports are longer than a packet"
+            fi
+
+            await ask(TO_INTERFACE, SET_PROTOCOL, REPORT_PROTOCOL, endpoint.interface, 0)
+            _layouts[endpoint.interface] = layout
+            return ""
+        si
+
+        // Makes the wheel send whole steps. Another system could have left the mouse sending parts of one.
+        _turn_multiplier_off(endpoint: IN_ENDPOINT, layout: MOUSE_LAYOUT) -> Future is
+            if let feature = layout.multiplier then
+                _clear(feature.length)
+                write(_data.memory, 0, ubyte(feature.id))
+
+                try
+                    await ask(TO_INTERFACE, SET_REPORT, (FEATURE_REPORT << 8) | feature.id, endpoint.interface, feature.length)
+                catch e: USB_EXCEPTION
+                    write_line("usb: {name}: its wheel's resolution multiplier: {e.message}")
+                yrt
+            fi
+        si
+
+        // Fills the start of `_data` with zeros.
+        _clear(length: int) is
+            for i in 0..length do
+                write(_data.memory, i, 0ub)
+            od
         si
 
         /// Starts a hub. Returns how many ports it has and how many milliseconds they take to get power. Returns no
@@ -363,18 +450,22 @@ namespace Usb is
             let at mut = 0
             let interface mut = 0
             let protocol mut = 0
+            let descriptor_length mut = 0
             let is_wanted mut = false
 
             while at + 2 <= length /\ _byte(at) >= 2 do
                 if _byte(at + 1) == INTERFACE_DESCRIPTOR then
+                    descriptor_length = 0
                     interface = _byte(at + 2)
                     protocol = _byte(at + 7)
                     is_wanted = _byte(at + 5) == wanted /\ (wanted == HUB_CLASS \/ (_byte(at + 6) == BOOT_SUBCLASS /\ protocol != 0) \/ _is_tablet(at))
+                elif _byte(at + 1) == HID_DESCRIPTOR /\ wanted == HID_CLASS /\ _byte(at) >= 9 /\ at + 9 <= length /\ _byte(at + 6) == REPORT_DESCRIPTOR then
+                    descriptor_length = pair(at + 7)
                 elif _byte(at + 1) == ENDPOINT_DESCRIPTOR /\ is_wanted /\ _byte(at + 2) & 0x80 != 0 /\ _byte(at + 3) & 3 == 3 then
                     let size = pair(at + 4) & 0x7FF
 
                     if size <= MAX_REPORT_LENGTH then
-                        result.add(IN_ENDPOINT(interface, protocol, _byte(at + 2) & 15, size, _byte(at + 6)))
+                        result.add(IN_ENDPOINT(interface, protocol, _byte(at + 2) & 15, size, _byte(at + 6), descriptor_length))
                     fi
 
                     is_wanted = false

@@ -170,6 +170,10 @@ xHCI standard, if the kernel's image contains the service. It translates what th
 send, and passes those to the display service, which only accepts them from a driver. You can plug a keyboard or mouse in at any time, into
 the computer or into a hub (`services/usb/hub.ghul`).
 
+The driver reads a mouse's report descriptor (`services/usb/mouse_layout.ghul`) and uses the report protocol, because many mice leave their
+wheel out of the simpler boot protocol. If it can't use the descriptor, it uses the boot protocol, and the log says why. Keyboards always use
+the boot protocol.
+
 The driver also supports QEMU's USB tablet, which sends the position of the pointer instead of how far it moved. The pointer of the system
 then follows the host's pointer, and QEMU doesn't have to grab the mouse. The driver recognizes the tablet by its vendor and product
 IDs, and passes the position to the display service.

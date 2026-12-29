@@ -1,0 +1,373 @@
+// Finds where a mouse's reports have its buttons, its movement and its wheel, from its report descriptor.
+namespace Usb is
+    use default
+
+    /// What a mouse did since its last report.
+    ///
+    /// - buttons: the buttons that are held: 1 for the left one, 2 for the right one and 4 for the middle one, added up
+    /// - right, down: how far it moved
+    /// - turned: how far its wheel turned away from the user
+    struct MOVEMENT(buttons: int public, right: int public, down: int public, turned: int public);
+
+    /// A number in a report.
+    ///
+    /// - position: the number of its first bit. A report ID is the first eight bits
+    /// - size: how many bits it has
+    struct FIELD(position: int public, size: int public) is
+        /// Returns the number, which has a sign.
+        read(bytes: LIST[ubyte]) -> int is
+            let result mut = 0
+
+            for i in 0..size do
+                let at = position + i
+
+                result = result | (((int(bytes[at / 8]) >> (at % 8)) & 1) << i)
+            od
+
+            let sign = 1 << (size - 1)
+
+            (result ^ sign) - sign
+        si
+    si
+
+    /// A feature report.
+    ///
+    /// - id: its report ID, or 0 if the device doesn't use them
+    /// - length: how many bytes it has, with the ID
+    struct FEATURE(id: int public, length: int public);
+
+    /// The layout of a mouse's reports.
+    ///
+    /// - id: the report ID of those with its movement, or 0 if it doesn't use them
+    /// - length: how many bytes such a report has, with the ID
+    /// - buttons: the positions of the left, the right and the middle button's bits, as far as the mouse has them
+    /// - x, y: how far it moved to the right and down
+    /// - wheel: how far its wheel turned, or null if it doesn't have one
+    /// - multiplier: the feature report that only has resolution multipliers, or null if there isn't one
+    class MOUSE_LAYOUT(
+        id: int public, length: int public, buttons: LIST[int], x: FIELD, y: FIELD, wheel: FIELD? public, multiplier: FEATURE? public
+    ) is
+        /// Returns what the mouse did. Returns null if the report has another ID or is too short.
+        read(bytes: LIST[ubyte]) -> MOVEMENT? is
+            if bytes.count < length \/ (id != 0 /\ int(bytes[0]) != id) then
+                return null
+            fi
+
+            let held mut = 0
+
+            for i in 0..buttons.count do
+                held = held | (((int(bytes[buttons[i] / 8]) >> (buttons[i] % 8)) & 1) << i)
+            od
+
+            let turned = if let place = wheel then place.read(bytes) else 0 fi
+
+            MOVEMENT(held, x.read(bytes), y.read(bytes), turned)
+        si
+    si
+
+    /// Returns the layout of a mouse's reports, or null if the descriptor is wrong or has something that this doesn't
+    /// support. It uses the first report with a movement.
+    ///
+    /// - bytes: a report descriptor
+    find_mouse_layout(bytes: LIST[ubyte]) -> MOUSE_LAYOUT? => LAYOUT_FINDER(bytes).find()
+
+    // The items that apply until they are changed, and that a descriptor can save and restore.
+    struct ITEM_STATE(page: int public, minimum: int public, size: int public, count: int public, id: int public);
+
+    // Reads a report descriptor. The names are the HID specification's.
+    class LAYOUT_FINDER(bytes: LIST[ubyte]) is
+        // The kinds of item, and the tags of each kind.
+        MAIN: int static => 0
+        GLOBAL: int static => 1
+        LOCAL: int static => 2
+
+        INPUT: int static => 8
+        COLLECTION: int static => 10
+        FEATURE_ITEM: int static => 11
+        END_COLLECTION: int static => 12
+
+        USAGE_PAGE: int static => 0
+        LOGICAL_MINIMUM: int static => 1
+        REPORT_SIZE: int static => 7
+        REPORT_ID: int static => 8
+        REPORT_COUNT: int static => 9
+        PUSH: int static => 10
+        POP: int static => 11
+
+        USAGE: int static => 0
+        USAGE_MINIMUM: int static => 1
+        USAGE_MAXIMUM: int static => 2
+
+        LONG_ITEM: int static => 0xFE
+        APPLICATION: int static => 1
+
+        // The flags of an input or a feature.
+        IS_CONSTANT: int static => 1
+        IS_VARIABLE: int static => 2
+        IS_RELATIVE: int static => 4
+
+        // Usages, with their page in the upper 16 bits.
+        MOUSE_USAGE: int static => 0x1_0002
+        X_USAGE: int static => 0x1_0030
+        Y_USAGE: int static => 0x1_0031
+        WHEEL_USAGE: int static => 0x1_0038
+        MULTIPLIER_USAGE: int static => 0x1_0048
+        LEFT_BUTTON: int static => 0x9_0001
+
+        // The buttons that the display service knows.
+        BUTTONS: int static => 3
+
+        // The maximum number of bits in a report, and in a movement.
+        MAX_BITS: int static => 256 * 8
+        MAX_SIZE: int static => 16
+
+        _page: int
+        _minimum: int
+        _size: int
+        _count: int
+        _id: int
+        _saved: LIST[ITEM_STATE]
+
+        // The usages for the next main item, and the first one of a range.
+        _usages: LIST[int]
+        _first: int
+
+        // How many collections are open, and whether the outermost one is a mouse.
+        _depth: int
+        _is_mouse: bool
+
+        // For each report ID, how many bits its input and its feature report have so far.
+        _input_bits: MAP[int, int]
+        _feature_bits: MAP[int, int]
+
+        // The mouse's fields for each report ID and usage.
+        _fields: MAP[(int, int), FIELD]
+
+        // The report ID of the first movement.
+        _moving: int?
+
+        // The feature reports with multipliers, and those with anything else.
+        _multipliers: LIST[int]
+        _others: SET[int]
+
+        init(..) is
+            _saved = LIST[ITEM_STATE]()
+            _usages = LIST[int]()
+            _input_bits = MAP[int, int]()
+            _feature_bits = MAP[int, int]()
+            _fields = MAP[(int, int), FIELD]()
+            _multipliers = LIST[int]()
+            _others = SET[int]()
+        si
+
+        find() -> MOUSE_LAYOUT? is
+            let at mut = 0
+
+            while at < bytes.count do
+                let prefix = int(bytes[at])
+                let length = if prefix & 3 == 3 then 4 else prefix & 3 fi
+
+                if prefix == LONG_ITEM \/ at + 1 + length > bytes.count then
+                    return null
+                fi
+
+                let value mut = 0
+
+                for i in 0..length do
+                    value = value | (int(bytes[at + 1 + i]) << (i * 8))
+                od
+
+                if !_take((prefix >> 2) & 3, prefix >> 4, value, length) then
+                    return null
+                fi
+
+                at = at + 1 + length
+            od
+
+            if _depth != 0 then
+                return null
+            fi
+
+            _result()
+        si
+
+        // Handles an item. Returns false if it is wrong or isn't supported.
+        _take(kind: int, tag: int, value: int, length: int) -> bool is
+            if kind == GLOBAL then
+                return _take_global(tag, value, length)
+            fi
+
+            if kind == LOCAL then
+                _take_local(tag, value, length)
+                return true
+            fi
+
+            if kind != MAIN then
+                return true
+            fi
+
+            let is_right = _take_main(tag, value)
+
+            _usages.clear()
+            _first = 0
+            is_right
+        si
+
+        _take_global(tag: int, value: int, length: int) -> bool is
+            if tag == USAGE_PAGE then
+                _page = value & 0xFFFF
+            elif tag == LOGICAL_MINIMUM then
+                _minimum = if length == 1 then int(byte(value)) elif length == 2 then int(short(value)) else value fi
+            elif tag == REPORT_SIZE then
+                _size = value
+            elif tag == REPORT_ID then
+                _id = value
+                return value > 0 /\ value < 256
+            elif tag == REPORT_COUNT then
+                _count = value
+            elif tag == PUSH then
+                _saved.add(ITEM_STATE(_page, _minimum, _size, _count, _id))
+            elif tag == POP then
+                if _saved.count == 0 then
+                    return false
+                fi
+
+                let state = _saved[_saved.count - 1]
+
+                _saved.remove_at(_saved.count - 1)
+                _page = state.page
+                _minimum = state.minimum
+                _size = state.size
+                _count = state.count
+                _id = state.id
+            fi
+
+            true
+        si
+
+        // A usage of four bytes has its page with it. The others get the page that applies at the main item.
+        _take_local(tag: int, value: int, length: int) is
+            if tag == USAGE then
+                _usages.add(value)
+            elif tag == USAGE_MINIMUM then
+                _first = value
+            elif tag == USAGE_MAXIMUM then
+                for i in 0..max(0, min(value - _first + 1, MAX_BITS)) do
+                    _usages.add(_first + i)
+                od
+            fi
+        si
+
+        _usage(i: int) -> int is
+            if _usages.count == 0 then
+                return 0
+            fi
+
+            let usage = _usages[min(i, _usages.count - 1)]
+
+            if usage & 0xFFFF == usage then (_page << 16) | usage else usage fi
+        si
+
+        _take_main(tag: int, value: int) -> bool is
+            if tag == COLLECTION then
+                if _depth == 0 then
+                    _is_mouse = value == APPLICATION /\ _usage(0) == MOUSE_USAGE
+                fi
+
+                _depth = _depth + 1
+                return true
+            fi
+
+            if tag == END_COLLECTION then
+                _depth = _depth - 1
+                return _depth >= 0
+            fi
+
+            if tag != INPUT /\ tag != FEATURE_ITEM then
+                return true
+            fi
+
+            let bits = if tag == INPUT then _input_bits else _feature_bits fi
+            let start = _bits(bits, _id)
+
+            if _size < 0 \/ _count < 0 \/ _size > MAX_BITS \/ _count > MAX_BITS \/ start + _size * _count > MAX_BITS then
+                return false
+            fi
+
+            bits[_id] = start + _size * _count
+
+            if value & IS_CONSTANT != 0 then
+                return true
+            fi
+
+            if tag == FEATURE_ITEM then
+                _take_feature(value)
+                return true
+            fi
+
+            if _is_mouse /\ value & IS_VARIABLE != 0 /\ _size > 0 then
+                for i in 0.._count do
+                    _take_field(_usage(i), FIELD(start + i * _size, _size), value & IS_RELATIVE != 0)
+                od
+            fi
+
+            true
+        si
+
+        // The bits of a report so far. The ID comes first.
+        _bits(bits: MAP[int, int], id: int) -> int =>
+            if bits.contains_key(id) then bits[id] elif id != 0 then 8 else 0 fi
+
+        _take_field(usage: int, place: FIELD, is_relative: bool) is
+            let is_button = usage >= LEFT_BUTTON /\ usage < LEFT_BUTTON + BUTTONS /\ place.size == 1
+            let is_distance = (usage == X_USAGE \/ usage == Y_USAGE \/ usage == WHEEL_USAGE) /\ is_relative /\ place.size > 1 /\ place.size <= MAX_SIZE
+
+            if (is_button \/ is_distance) /\ !_fields.contains_key((_id, usage)) then
+                _fields[(_id, usage)] = place
+
+                if usage == X_USAGE /\ !_moving? then
+                    _moving = _id
+                fi
+            fi
+        si
+
+        // Whoever turns the multipliers off writes the whole report, so it can't have anything else.
+        _take_feature(value: int) is
+            for i in 0.._count do
+                if _is_mouse /\ value & IS_VARIABLE != 0 /\ _minimum == 0 /\ _usage(i) == MULTIPLIER_USAGE then
+                    if !_multipliers.contains(_id) then
+                        _multipliers.add(_id)
+                    fi
+                else
+                    _others.add(_id)
+                fi
+            od
+        si
+
+        _field(id: int, usage: int) -> FIELD? => if _fields.contains_key((id, usage)) then _fields[(id, usage)] else null fi
+
+        _result() -> MOUSE_LAYOUT? is
+            if let id = _moving, x = _field(id, X_USAGE), y = _field(id, Y_USAGE) then
+                let buttons = LIST[int]()
+
+                for i in 0..BUTTONS do
+                    if let button = _field(id, LEFT_BUTTON + i) /\ buttons.count == i then
+                        buttons.add(button.position)
+                    fi
+                od
+
+                let multiplier: FEATURE? mut = null
+
+                for feature in _multipliers do
+                    if !multiplier? /\ !_others.contains(feature) then
+                        multiplier = FEATURE(feature, (_bits(_feature_bits, feature) + 7) / 8)
+                    fi
+                od
+
+                return MOUSE_LAYOUT(id, (_bits(_input_bits, id) + 7) / 8, buttons, x, y, _field(id, WHEEL_USAGE), multiplier)
+            fi
+
+            null
+        si
+    si
+si
