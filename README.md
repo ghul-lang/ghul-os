@@ -412,12 +412,22 @@ use the program's functions.
 
 If the proxy has several services for models, you can name one, as in `agent("examples/clock", "gemma")`.
 
+The directory in the call is the agent's workspace, which is the only one that it can change. If it needs other projects as examples, list their directories too:
+
+```ghul
+agent("dev-box/viewer", ["dev-box"])
+agent("dev-box/viewer", ["dev-box", "programs"], "gemma")
+```
+
+The agent can only read those. For a new project, make its directory first, with `IO.Directory.create_directory("dev-box/viewer")`.
+
 Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply, and
 `/quit` closes the window.
 
-- The agent can't use files outside the directory, except to read the example programs and the source of the libraries for windows and images. For the agent, those
-  are in `/reference`. It sends what it reads to the model.
-- A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
+- The agent can only use files in its workspace and in the directories that you list. It can also read the example programs and the source of the libraries for
+  windows and images. For the agent, those are in `/reference`. It sends what it reads to the model, so it shows these directories when it starts.
+- In what you type to the agent, a path that starts with `/` is the same as in the shell. Other paths start from the workspace.
+- A program that the agent runs can only read the files in the workspace, with paths that start from there, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
   the shell terminates it after 10 seconds.
 - Code that the agent runs to try a function has the same limits, and each time it starts afresh. If its last line is a picture, such as a `Raster.IMAGE`, and the model accepts
   images, the agent sends the picture to the model. In this way it can check what a drawing function draws.

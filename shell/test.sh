@@ -28,7 +28,7 @@ trap 'kill "$model" "$proxy" 2> /dev/null' EXIT
 mkdir -p "$out/for-disk" "$out/empty"
 cp "$out/network.txt" "$out/for-disk/network"
 
-"$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" "$root/tests/shell/agent/counts" "$out/empty" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
+"$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" "$root/tests/shell/agent/"{counts,several} "$out/empty" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
 
 # The release for QEMU has this kernel, which can use several processors. PROCESSORS sets how many the machine has.
 SMP="${SMP:-all}" OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files network mount" \

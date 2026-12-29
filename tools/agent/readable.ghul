@@ -1,0 +1,146 @@
+use default
+use Agent.ToolException
+use Connections.Error
+use FileSystems.Directory
+use Ghul.Result
+
+/// The workspace's files, and those of other directories, which can only be read.
+///
+/// - workspace: the workspace's files
+/// - others: the other directories, with their paths as the model writes them
+class READABLE(workspace: PROJECT_FILES, others: LIST[(path: string, files: Directory)]): Agent.Files is
+    /// The directory with the libraries.
+    REFERENCE: string static => "/reference"
+
+    /// The directory in it that has the example programs.
+    PROGRAMS: string static => "programs"
+
+    // The data of a font is long, and doesn't tell the model anything.
+    FONT_DATA: string static => "-font-data.ghul"
+
+    MAX_FILE_BYTES: int static => 1_000_000
+
+    _folders: Agent.ALLOWED_DIRECTORIES
+
+    init(..) is
+        _folders = Agent.ALLOWED_DIRECTORIES(workspace.workspace, [o.path for o in others], [workspace.workspace])
+    si
+
+    has_reference: bool => others |> any(o => o.path =~ REFERENCE)
+
+    // The directories to name. The one with the example programs is in the one with the libraries.
+    _named: string[] => others |> map(o => o.path) |> filter(p => p !~ "{REFERENCE}/{PROGRAMS}") |> list()
+
+    /// Whether there is only one directory to name.
+    is_one: bool => _named.count == 1
+
+    /// The other directories in words, such as "the rest of /dev-box, and /reference". If the workspace is in one of them, it is the rest that
+    /// can only be read.
+    shown: string is
+        let names = _named |> map(p => if workspace.workspace.starts_with("{p}/") then "the rest of {p}" else p fi) |> list()
+
+        return
+            if names.count < 2 then
+                names |> join("")
+            else
+                "{names |> take(names.count - 1) |> join(", ")}{if names[0].contains(' ') \/ names.count > 2 then "," else "" fi} and {names[names.count - 1]}"
+            fi
+    si
+
+    list(path: string) -> Agent.DIRECTORY_ENTRY[] is
+        let place = _place(path)
+
+        if !place? then
+            return workspace.list(path)
+        fi
+
+        let result = LIST[Agent.DIRECTORY_ENTRY]()
+        let after mut = ""
+
+        do
+            let some = _done(path, place.files.list(place.path, after).result)
+
+            if some.count == 0 then
+                break
+            fi
+
+            for entry in some do
+                after = entry.name
+
+                if !entry.name.starts_with(".") /\ !entry.name.ends_with(FONT_DATA) then
+                    result.add(Agent.DIRECTORY_ENTRY(entry.name, entry.is_directory))
+                fi
+            od
+        od
+
+        // The example programs are another directory on the disk.
+        if _folders.absolute(path) =~ REFERENCE /\ (others |> any(o => o.path =~ "{REFERENCE}/{PROGRAMS}")) then
+            result.add(Agent.DIRECTORY_ENTRY(PROGRAMS, true))
+        fi
+
+        return result
+    si
+
+    read(path: string) -> ubyte[] is
+        let place = _place(path)
+
+        if !place? then
+            return workspace.read(path)
+        fi
+
+        let about = _done(path, place.files.about(place.path).result)
+
+        if about.is_directory then
+            throw ToolException("{path} isn't a file")
+        elif about.length > MAX_FILE_BYTES then
+            throw ToolException("{path} is too long: it has {about.length} bytes")
+        fi
+
+        return _done(path, FileSystems.read_all(place.files, place.path, MAX_FILE_BYTES).result)
+    si
+
+    write(path: string, bytes: ubyte[]) is
+        _check_can_write(path)
+        workspace.write(path, bytes)
+    si
+
+    create(path: string, bytes: ubyte[]) is
+        _check_can_write(path)
+        workspace.create(path, bytes)
+    si
+
+    delete(path: string) is
+        _check_can_write(path)
+        workspace.delete(path)
+    si
+
+    _check_can_write(path: string) is
+        if _place(path)? then
+            throw ToolException("{path}: you can only change files in {workspace.workspace}")
+        fi
+    si
+
+    // The directory that has a path, and the path there, or null if it's in the workspace. Throws if the model can't read it.
+    _place(path: string) -> (files: Directory, path: string)? is
+        let found = _folders.resolve_for_reading(_folders.absolute(path))
+        let inside = found.components |> join("/")
+
+        if found.root =~ workspace.workspace then
+            return null
+        fi
+
+        for o in others do
+            if o.path =~ found.root then
+                return (files = o.files, path = inside)
+            fi
+        od
+
+        return null
+    si
+
+    _done[T](path: string, result: Result[T, Error]) -> T =>
+        case result
+        when ok: Result.OK[T, Error] then ok.value
+        when failed: Result.ERROR[T, Error] then throw ToolException("{path}: {Connections.why(failed.error)}")
+        esac
+si

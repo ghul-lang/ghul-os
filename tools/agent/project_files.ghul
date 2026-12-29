@@ -1,10 +1,12 @@
 use default
 use Agent.ToolException
 
-/// The project's files. The process can't use any others.
+/// The files of the workspace, which are the only ones that the model can change. For this process they are in /, but the model writes their
+/// paths as the shell does.
 ///
+/// - workspace: the workspace's directory, as the model writes it
 /// - analyser: knows which files are open in an editor
-class PROJECT_FILES(analyser: PROJECT_ANALYSER): Agent.Files is
+class PROJECT_FILES(workspace: string public, analyser: PROJECT_ANALYSER): Agent.Files is
     MAX_FILE_BYTES: long static => 1_000_000L
 
     // What the name of a file that isn't complete yet ends with.
@@ -13,7 +15,7 @@ class PROJECT_FILES(analyser: PROJECT_ANALYSER): Agent.Files is
     _folders: Agent.ALLOWED_DIRECTORIES
 
     init(..) is
-        _folders = Agent.ALLOWED_DIRECTORIES("/", [], ["/"])
+        _folders = Agent.ALLOWED_DIRECTORIES(workspace, [], [workspace])
     si
 
     list(path: string) -> Agent.DIRECTORY_ENTRY[] is
@@ -75,18 +77,13 @@ class PROJECT_FILES(analyser: PROJECT_ANALYSER): Agent.Files is
         _done(path, () => (IO.File.delete(file); true))
     si
 
-    _to_read(path: string) -> string is
-        let result = _folders.absolute(path)
+    _to_read(path: string) -> string => _own(_folders.resolve_for_reading(_folders.absolute(path)))
 
-        _folders.resolve_for_reading(result)
-
-        return result
-    si
+    // The path that this process uses.
+    _own(place: Agent.RESOLVED_PATH) -> string static => "/{place.components |> join("/")}"
 
     _to_write(path: string) -> string is
-        let result = _folders.absolute(path)
-
-        _folders.resolve_for_writing(result)
+        let result = _own(_folders.resolve_for_writing(_folders.absolute(path)))
 
         // An editor without unsaved changes loads the file again. Otherwise the user would have to choose between the two texts.
         if analyser.file(result).result.is_unsaved then
