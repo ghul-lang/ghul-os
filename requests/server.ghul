@@ -14,6 +14,10 @@ namespace Requests is
         /// How long a request can go without a message from its client before it times out.
         IDLE_TIMEOUT: word static => 30_000w
 
+        /// How long to keep a reply that was sent, if there are too many requests and its client doesn't poll any more. A client polls at
+        /// least once every CLIENT.MAX_RETRANSMIT_TIMEOUT until it has the reply.
+        LINGER_TIMEOUT: word static => 3_000w
+
         /// How long to remember a client that doesn't have any requests.
         CLIENT_TIMEOUT: word static => 3_600_000w
 
@@ -82,6 +86,8 @@ namespace Requests is
                     return
                 fi
 
+                if _replies.count >= MAX_REQUESTS then _drop_sent() fi
+
                 if _replies.count >= MAX_REQUESTS then
                     // The client tries again, and fails if there isn't any room for a while.
                     return
@@ -112,6 +118,15 @@ namespace Requests is
                 reply.stop()
             else
             esac
+        si
+
+        // Drops the replies that their clients probably have, although the last message that says so was lost.
+        _drop_sent() is
+            let time = now()
+
+            for reply in _replies |> map(r => r.value) |> filter(r => r.is_sent /\ time - r.last_message_at >= LINGER_TIMEOUT) |> LIST() do
+                reply.stop()
+            od
         si
 
         // Whether a request can start. A duplicate packet can arrive after the request has ended, and mustn't start it again.
@@ -200,6 +215,9 @@ namespace Requests is
 
         /// Whether nobody wants the reply any more. Adding to it then does nothing.
         is_stopped: bool
+
+        /// Whether the last part was sent.
+        is_sent: bool => _sent? /\ _sent.continuation != Continuation.MORE
 
         /// How many bytes were added.
         total: int
@@ -323,7 +341,7 @@ namespace Requests is
             if sequence + 1u == _next then
                 if let sent = _sent then _send(sent.to_bytes()) fi
             elif sequence == _next then
-                if _sent? /\ _sent.continuation != Continuation.MORE then
+                if is_sent then
                     // The client has it all.
                     is_stopped = true
                     owner.remove(key)

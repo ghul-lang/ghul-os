@@ -1,0 +1,311 @@
+// Tests a mount on Linux, with the file server's own code and a simulated network between them that loses and repeats packets.
+use default
+use Concurrency.Future
+use FileServer.Failure
+use FileServer.FILES
+use FileServer.Outcome
+use Ghul.Result
+use Mounts.MOUNTED
+
+class FAILURES is
+    count: int public static
+si
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        write_line("failed: {what}")
+        FAILURES.count = FAILURES.count + 1
+    fi
+si
+
+/// A mount and its server.
+///
+/// - lost: the percentage of packets that are lost, and also of those that arrive twice
+class WORLD(directory: string, lost: int) is
+    mounted: MOUNTED
+    time: word public
+
+    /// The requests that the server got, with their paths.
+    asked: LIST[string]
+
+    /// Whether the server is running.
+    is_up: bool public
+
+    /// Whether the server stops as soon as it has done the next request, so that its reply is lost.
+    stops_after_next: bool public
+
+    _files: FILES
+    _server: Requests.SERVER
+    _sender: Mounts.SENDER
+    _codes: Requests.AUTHENTICATOR
+    _packets: QUEUE[(to_server: bool, bytes: LIST[ubyte])]
+    _random: Ghul.Random
+    _instances: word
+
+    init(..) is
+        time = 1_000w
+        asked = LIST[string]()
+        _files = FILES(directory)
+        _codes = Requests.AUTHENTICATOR([ubyte(i) for i in 0..32] |> LIST())
+        _packets = QUEUE[(to_server: bool, bytes: LIST[ubyte])]()
+        _random = Ghul.Random(7)
+        restart()
+        _sender = Mounts.SENDER(bytes => _send(true, bytes), () => time)
+        mounted = MOUNTED("dev-box", (operation, body) => _sender.ask(operation, body), () => time, 1000L)
+    si
+
+    restart() is
+        is_up = true
+        _instances = _instances + 1w
+        _server = Requests.SERVER(_instances, (name, body, reply) => _handle(name, body, reply), () => time)
+        _server.remembers_clients = true
+    si
+
+    _handle(name: string, body: LIST[ubyte], reply: Requests.REPLY) is
+        asked.add("{name} {FileServer.READER(body).text()}")
+        FileServer.handle(_files, name, body, reply)
+
+        if stops_after_next then
+            stops_after_next = false
+            is_up = false
+        fi
+    si
+
+    _send(to_server: bool, bytes: LIST[ubyte]) is
+        for i in 0..if _random.next(100) < lost then 2 else 1 fi do
+            if _random.next(100) >= lost then _packets.enqueue((to_server = to_server, bytes = _codes.seal(bytes))) fi
+        od
+    si
+
+    /// Lets time pass until an operation ends, and returns its result.
+    run[T](work: Future[T]) -> T is
+        while !work.is_completed do step() od
+
+        return work.result
+    si
+
+    retry() is
+        let work = mounted.retry()
+
+        while !work.is_completed do step() od
+    si
+
+    step() is
+        // Lets the operation continue with what arrived.
+        Concurrency.run(() => Concurrency.sleep(0))
+        time = time + 1w
+
+        for i in 0.._packets.count do
+            let packet = _packets.dequeue()
+
+            if !packet.to_server then
+                if is_up then _sender.client.arrived(_codes.open(packet.bytes)!) fi
+            elif is_up then
+                _server.arrived(_codes.open(packet.bytes)!, bytes => _send(false, bytes))
+            fi
+        od
+
+        _sender.client.tick()
+        if is_up then _server.tick() fi
+    si
+
+    read(path: string) -> string => case run(mounted.read(path, 0L, 0x10_0000))
+        when ok: Result.OK[LIST[ubyte], Failure] then Requests.bytes_to_text(ok.value)
+        when failed: Result.ERROR[LIST[ubyte], Failure] then failed.error.message
+        esac
+
+    write(path: string, start: long, text: string) -> string => said(mounted.write(path, start, Requests.text_to_bytes(text)))
+
+    /// Writes a whole file as programs do. Returns why it failed, or an empty text.
+    save(path: string, text: string) -> string is
+        if run(mounted.find(path))! ? then
+            let emptied = said(mounted.set_length(path, 0L))
+
+            if emptied.length > 0 then return emptied fi
+        fi
+
+        let written = write(path, 0L, text)
+
+        return if written.length > 0 then written else said(mounted.finish(path)) fi
+    si
+
+    said(work: Future[Result[int, Failure]]) -> string => if let failed: Result.ERROR[int, Failure] = run(work) then failed.error.message else "" fi
+
+    names(path: string) -> string => case run(mounted.list(path))
+        when ok: Result.OK[LIST[(name: string, is_directory: bool, length: long)], Failure] then ok.value |> map(e => if e.is_directory then "{e.name}/" else "{e.name}:{e.length}" fi) |> join(" ")
+        when failed: Result.ERROR[LIST[(name: string, is_directory: bool, length: long)], Failure] then failed.error.message
+        esac
+
+    on_server(path: string) -> string => if IO.File.exists("{directory}/{path}") then IO.File.read_all_text("{directory}/{path}") else "nothing" fi
+    change(path: string, text: string) is IO.File.write_all_text("{directory}/{path}", text) si
+si
+
+/// Makes the files for a test.
+prepare(directory: string) is
+    if IO.Directory.exists(directory) then IO.Directory.delete(directory, true) fi
+
+    IO.Directory.create_directory("{directory}/a/b")
+    IO.File.write_all_text("{directory}/a/one", "one")
+    IO.File.write_all_text("{directory}/a/two", "two two")
+si
+
+CONFLICT: string => "dev-box/a/one has changed on the file server. Call remount() to see the new version"
+DOWN: string => "the file server for dev-box doesn't respond"
+
+reading(directory: string) is
+    prepare(directory)
+
+    let w = WORLD(directory, 0)
+
+    check("a list", w.names("a") =~ "b/ one:3 two:7" /\ w.names("") =~ "a/")
+    check("a file", w.read("a/one") =~ "one" /\ w.read("a/one") =~ "one")
+    check("what isn't there", w.read("a/x") =~ "dev-box/a/x isn't there" /\ w.read("x/y/z") =~ "dev-box/x/y/z isn't there" /\ w.names("a/one") =~ "dev-box/a/one isn't a directory, or isn't in one")
+    check("a name with a dot", w.read("a/.git/config") =~ "dev-box/a/.git/config isn't there")
+    check("each thing is asked for once: {w.asked |> join(", ")}", w.asked |> join(", ") =~ "list , list a, get a/one")
+
+    w.change("a/one", "changed")
+    check("what was read is kept", w.read("a/one") =~ "one")
+    check("remount", w.said(w.mounted.remount()) =~ "" /\ w.read("a/one") =~ "changed" /\ w.names("a") =~ "b/ one:7 two:7")
+
+    for i in 0..5 do w.change("a/f{i}", string(repeat('x', 400))) od
+    w.said(w.mounted.remount())
+    for i in 0..5 do let _ = w.read("a/f{i}") od
+    w.asked.clear()
+    let _ = w.read("a/f4")
+    let _ = w.read("a/f0")
+    check("only so much is kept: {w.asked |> join(", ")}", w.asked |> join(", ") =~ "get a/f0")
+si
+
+writing(directory: string) is
+    prepare(directory)
+
+    let w = WORLD(directory, 0)
+
+    check("a file is saved", w.save("a/one", "new text") =~ "" /\ w.on_server("a/one") =~ "new text" /\ w.read("a/one") =~ "new text")
+    check("a file is saved again", w.save("a/one", "newer") =~ "" /\ w.on_server("a/one") =~ "newer" /\ w.names("a") =~ "b/ one:5 two:7")
+    check("a new file", w.save("a/new", "x") =~ "" /\ w.on_server("a/new") =~ "x" /\ w.names("a") =~ "b/ new:1 one:5 two:7")
+    check("part of a file", w.write("a/two", 4L, "TWO!") =~ "" /\ w.on_server("a/two") =~ "two two" /\ w.read("a/two") =~ "two TWO!" /\ w.names("a") =~ "b/ new:1 one:5 two:8")
+    check("nothing is sent too soon", w.run(w.mounted.send_late()).count == 0 /\ w.on_server("a/two") =~ "two two")
+    w.time = w.time + 1_000w
+    check("a file that isn't closed", w.run(w.mounted.send_late()).count == 0 /\ w.on_server("a/two") =~ "two TWO!")
+    check("a file in a directory that isn't there", w.save("x/y", "z") =~ "dev-box/x isn't there")
+    check("a name with a dot", w.save("a/.x", "z").contains("start with a dot"))
+
+    // The editor keeps a copy beside a file while it saves it.
+    w.asked.clear()
+    check("the editor's copy", w.save("a/.one.edit-1", "copy") =~ "" /\ w.read("a/.one.edit-1") =~ "copy" /\ w.names("a").contains(".one.edit-1:4") /\ w.said(w.mounted.remove("a/.one.edit-1")) =~ "" /\ w.asked.count == 0)
+
+    // Another program changes the file on the server.
+    w.change("a/one", "theirs")
+    check("a conflict", w.save("a/one", "mine") =~ CONFLICT /\ w.on_server("a/one") =~ "theirs")
+    check("the old text is back", w.read("a/one") =~ "newer")
+    check("a conflict again", w.save("a/one", "mine") =~ CONFLICT /\ w.on_server("a/one") =~ "theirs")
+    check("after remount", w.said(w.mounted.remount()) =~ "" /\ w.read("a/one") =~ "theirs" /\ w.save("a/one", "mine") =~ "" /\ w.on_server("a/one") =~ "mine")
+
+    w.change("a/one", "theirs")
+    let _ = w.write("a/one", 0L, "x")
+    w.time = w.time + 1_000w
+    check("a conflict when nothing waits for it", w.run(w.mounted.send_late()).count == 1 /\ w.said(w.mounted.finish("a/one")) =~ CONFLICT /\ w.said(w.mounted.finish("a/one")) =~ "" /\ w.on_server("a/one") =~ "theirs")
+
+    w.change("a/other", "theirs")
+    check("a new file that is there already", w.save("a/other", "mine").contains("has changed on the file server") /\ w.on_server("a/other") =~ "theirs")
+    check("which isn't there until remount", w.read("a/other") =~ "dev-box/a/other isn't there" /\ w.said(w.mounted.remount()) =~ "" /\ w.read("a/other") =~ "theirs")
+    check("a file that is too long", w.said(w.mounted.set_length("a/one", long(FileServer.MAX_WRITTEN) + 1L)).contains("is too long"))
+si
+
+changing(directory: string) is
+    prepare(directory)
+
+    let w = WORLD(directory, 0)
+    let m = w.mounted
+
+    check("a directory", w.said(m.make_directory("d")) =~ "" /\ w.said(m.make_directory("d")) =~ "dev-box/d is already there" /\ w.names("") =~ "a/ d/")
+    check("a file in it", w.save("d/x", "x") =~ "" /\ w.said(m.remove("d")) =~ "dev-box/d isn't empty")
+    check("a move", w.said(m.move("d/x", "d/y")) =~ "" /\ w.names("d") =~ "y:1" /\ w.on_server("d/x") =~ "nothing" /\ w.save("d/y", "yy") =~ "" /\ w.on_server("d/y") =~ "yy")
+    check("a move over a file", w.said(m.move("d/y", "a/one")) =~ "" /\ w.names("d") =~ "" /\ w.read("a/one") =~ "yy" /\ w.on_server("a/one") =~ "yy")
+    check("a file that isn't saved yet", w.write("d/z", 0L, "z") =~ "" /\ w.said(m.move("d", "a/d")) =~ "" /\ w.on_server("a/d/z") =~ "z" /\ w.read("a/d/z") =~ "z" /\ w.names("") =~ "a/")
+    check("not into itself", w.said(m.move("a", "a/b/a")) =~ "dev-box/a can't be moved into itself")
+    check("a copy is moved over a file", w.save("a/.one.edit-2", "copy") =~ "" /\ w.said(m.move("a/.one.edit-2", "a/one")) =~ "" /\ w.on_server("a/one") =~ "copy" /\ !w.names("a").contains("edit"))
+    check("a file is removed", w.said(m.remove("a/d/z")) =~ "" /\ w.said(m.remove("a/d")) =~ "" /\ w.names("a") =~ "b/ one:4 two:7" /\ w.on_server("a/d/z") =~ "nothing")
+    check("a file that was never sent", w.write("a/n", 0L, "n") =~ "" /\ w.said(m.remove("a/n")) =~ "" /\ w.on_server("a/n") =~ "nothing" /\ w.read("a/n") =~ "dev-box/a/n isn't there")
+    w.change("a/two", "theirs")
+    check("a file that changed isn't removed", w.said(m.remove("a/two")).contains("has changed") /\ w.on_server("a/two") =~ "theirs")
+si
+
+/// The server stops, and starts again.
+stopping(directory: string) is
+    prepare(directory)
+
+    let w = WORLD(directory, 0)
+
+    check("before", w.read("a/one") =~ "one")
+    w.is_up = false
+
+    let start = w.time
+
+    check("the server is gone", w.save("a/one", "mine") =~ DOWN /\ w.time - start >= 3_000w /\ w.time - start < 4_000w)
+
+    let after = w.time
+
+    check("then it fails at once", w.read("a/two") =~ DOWN /\ w.save("a/one", "mine") =~ DOWN /\ w.time - after < 10w)
+    check("what was read is still there", w.read("a/one") =~ "one")
+    w.retry()
+    check("it is still gone", w.mounted.is_down)
+    w.restart()
+    w.retry()
+    check("it is back", !w.mounted.is_down /\ w.save("a/one", "mine") =~ "" /\ w.on_server("a/one") =~ "mine")
+
+    // The server writes the file, and stops before it can reply.
+    w.stops_after_next = true
+    check("the reply is lost", w.save("a/one", "second") =~ DOWN /\ w.on_server("a/one") =~ "second")
+    w.restart()
+    w.retry()
+    check("that isn't a conflict", w.save("a/one", "third") =~ "" /\ w.on_server("a/one") =~ "third")
+
+    // The same for a new file, and something else changes it before the next save.
+    w.stops_after_next = true
+    check("a new file and no reply", w.save("a/new", "first") =~ DOWN /\ w.on_server("a/new") =~ "first")
+    w.restart()
+    w.change("a/new", "theirs")
+    w.retry()
+    check("that is a conflict", w.save("a/new", "second").contains("has changed") /\ w.on_server("a/new") =~ "theirs")
+
+    // The server is restarted between two requests, so the client only finds out from the next reply.
+    w.restart()
+    check("a restart", w.save("a/one", "fourth") =~ "" /\ w.said(w.mounted.make_directory("d")) =~ "")
+    w.restart()
+    check("another one", w.said(w.mounted.remove("d")) =~ "" /\ w.said(w.mounted.move("a/one", "a/four")) =~ "" /\ w.on_server("a/four") =~ "fourth")
+si
+
+/// Many operations over a bad network. Each has to be done once.
+losing(directory: string) is
+    prepare(directory)
+
+    let w = WORLD(directory, 12)
+
+    for i in 0..60 do
+        let made = w.said(w.mounted.make_directory("d{i}"))
+        check("directory {i}: {made} at {w.time}", made =~ "")
+        check("file {i}", w.save("d{i}/x", "text {i} {string(repeat('x', i * 100))}") =~ "")
+        check("move {i}", w.said(w.mounted.move("d{i}/x", "d{i}/y")) =~ "")
+    od
+
+    w.said(w.mounted.remount())
+    for i in 0..60 do check("the text of {i}", w.read("d{i}/y").starts_with("text {i} ") /\ w.read("d{i}/y") =~ w.on_server("d{i}/y")) od
+si
+
+entry(args: string[]) -> int is
+    reading(args[0])
+    writing(args[0])
+    changing(args[0])
+    stopping(args[0])
+    losing(args[0])
+
+    if FAILURES.count > 0 then
+        write_line("{FAILURES.count} failed")
+        return 1
+    fi
+
+    write_line("all tests passed")
+    return 0
+si
