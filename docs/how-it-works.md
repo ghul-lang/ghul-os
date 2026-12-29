@@ -165,7 +165,7 @@ DMA can write to any physical memory, so a driver could change any other process
 doesn't use it yet.
 
 The kernel gets a linear framebuffer from the firmware, with 32 bits for each pixel. If the firmware chose a width
-of 1280 to 1920 pixels, the kernel keeps its resolution. In a virtual machine, it also keeps a larger one. Otherwise it asks for 1920x1080, or for the largest that the firmware has up to
+of 1280 to 1920 pixels, the kernel keeps its resolution. In a virtual machine, it also keeps a higher resolution. Otherwise it asks for 1920x1080, or for the largest that the firmware has up to
 1920x1200. A process can assign the framebuffer to its child in the same way as the serial port, and the child then draws by writing to it
 (`src/screen.ghul`, `program/screen.ghul`). Some machines don't have a framebuffer like this, and on those a process can't get a handle for
 one.
