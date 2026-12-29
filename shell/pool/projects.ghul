@@ -82,7 +82,7 @@ namespace Analysers is
     /// The reply has the kind "unavailable" if there isn't an analyser now, or the compiler stopped while it checked these files. Its
     /// `message` says why. The client can ask again later.
     class PROJECTS(sources: Sources, pool: POOL) is
-        // A directory with this file is a project.
+        // A directory with this file is a project, unless the file says that it is a collection of projects.
         MANIFEST: string static => "ghul-project.json"
 
         SOURCE: string static => ".ghul"
@@ -288,6 +288,19 @@ namespace Analysers is
             project
         si
 
+        // Whether a directory has the manifest of a project. A manifest that can't be read counts as one.
+        _is_project(directory: string) -> Future[bool] is
+            let path = _joined(directory, MANIFEST)
+
+            if !await sources.exists(path) then
+                return false
+            fi
+
+            let text = await sources.read(path, MAX_LENGTH)
+
+            return !text? \/ (ANALYSIS_MESSAGES.kind_of(text) ?? "") !~ "collection"
+        si
+
         // Finds the directory of the project that a client works on: the nearest one with a manifest, or else the innermost open project
         // that has it, or else the client's own.
         _directory_of(directory: string, path: string?) -> Future[(path: string, has_manifest: bool)] is
@@ -295,7 +308,7 @@ namespace Analysers is
             let at mut = start
 
             do
-                if await sources.exists(_joined(at, MANIFEST)) then
+                if await _is_project(at) then
                     return (path = at, has_manifest = true)
                 elif at.length == 0 then
                     break
@@ -451,7 +464,7 @@ namespace Analysers is
         // Whether a file seems to be a program of its own, because it has fewer errors without the other files in its directory. If the
         // directory has a manifest, or if another client has it open, they belong together. Returns null if it can't be checked now.
         _is_separate(client: CLIENT, project: PROJECT, path: string) -> Future[bool?] is
-            if project.texts.count == 1 \/ (_users(project) |> Ghul.Pipes.count()) > 1 \/ await sources.exists(_joined(project.key.substring(1), MANIFEST)) then
+            if project.texts.count == 1 \/ (_users(project) |> Ghul.Pipes.count()) > 1 \/ await _is_project(project.key.substring(1)) then
                 return false
             fi
 
