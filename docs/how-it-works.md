@@ -499,6 +499,10 @@ You can type at the keyboard as well as at the serial port. The console turns ea
 (`services/console/keys.ghul`). Press Shift with page up or page down to scroll half a screen. On a machine without a
 framebuffer, you can only type at the serial port.
 
+A step of the mouse wheel scrolls three rows. A mouse or trackpad that reports less than a step scrolls one row for each third of a step. If a
+program on the alternate screen hasn't asked for the mouse, it gets an arrow key for each row instead. A program that has asked for the mouse
+gets only whole steps.
+
 Press Ctrl-+ for the next larger font, Ctrl-- for the next smaller one, and Ctrl-0 for the first one again. These work in terminal
 windows too. The window keeps its size, so its columns and rows change.
 
