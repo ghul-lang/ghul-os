@@ -2,6 +2,8 @@
 
 ghul-os is a small operating system for x86-64 PCs, written in [ghūl](https://ghul.dev) with a little assembly.
 
+![The desktop at 3840 by 2160: an editor with ghūl source, windows with pendulums, a clock and a system monitor, the shell's prompt behind them, and a dock at the bottom](docs/desktop.png)
+
 **This is an experimental operating system, provided without warranty of any kind (see [the license](LICENSE)). If you run it on your own
 hardware, you do so entirely at your own risk: it could destroy your files, or damage the computer permanently so that it no longer starts
 (brick it). If you aren't sure, don't run it on a real computer; run it in a virtual machine instead.**
