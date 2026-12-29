@@ -45,6 +45,7 @@
 # - image: a program reads the executables in the kernel's image
 # - modules: a program loads others into itself. They share its types, values and exceptions
 # - screen: processes assign the screen to each other and draw on it. A screenshot is compared with the right one
+# - wide-screen: the same as screen, with the size of a laptop's screen, 2256 by 1504 pixels, which the kernel keeps in a virtual machine
 # - shown: the console on the screen. Screenshots are compared with the checksums of ones that were right
 # - windows: a program with ghul-gui's widgets in a window
 # - two-windows: moves, covers and closes the windows of a program that has two
@@ -224,7 +225,7 @@ check_dev_box() {
 export -f check_dev_box
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= modules= port= port_is_used=0 peer= connected= network_card=
+    local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= first_size= modules= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == file-server || "$name" == mount ]]; then
@@ -336,6 +337,8 @@ check() {
                  mapfile -t expected < "$here/tests/image/expected" ;;
         screen)  file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"
                  mapfile -t expected < "$here/tests/screen/expected" ;;
+        wide-screen) file="$here/tests/kernels/screen"; run="$here/tests/screen"; type="$here/tests/screen/typed"; first_size=2256x1504
+                 mapfile -t expected < <(sed '1s/1280x800/2256x1504/' "$here/tests/screen/expected") ;;
         shares)  file="$here/tests/kernels/shares"; run="$here/tests/shares"
                  mapfile -t expected < "$here/tests/shares/expected" ;;
         processes) file="$here/tests/kernels/processes"; run="$here/tests/processes"
@@ -528,7 +531,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" SIZE="$first_size" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
 
     # Compare only the lines that are left on the terminal, not each step of the typing.
@@ -621,7 +624,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

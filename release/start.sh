@@ -13,8 +13,8 @@
 #                     another computer: README.md, beside this script, says how. That needs the package
 #                     qemu-system-modules-spice
 #   SIZE=<width>x<height>
-#                     the size of the system's screen in pixels, such as 1600x900. The width can be 1280 to 1920, and the
-#                     height 720 to 1440. A width that isn't a multiple of 8 is rounded down. The default is 1280x800
+#                     the size of the system's screen in pixels, such as 1600x900. The width can be 1280 to 3840, and the
+#                     height 720 to 2160. A width that isn't a multiple of 8 is rounded down. The default is 1280x800
 #   SPICE_PORT=<port> the port for SCREEN=spice (default: 5930). Only programs on this computer can connect to it
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
@@ -23,10 +23,10 @@ command -v qemu-system-x86_64 > /dev/null || { echo "QEMU isn't installed. On De
 [[ -e /usr/share/OVMF/OVMF_CODE_4M.fd ]] || { echo "The UEFI firmware isn't installed. On Debian or Ubuntu, install the package ovmf" >&2; exit 1; }
 
 if [[ -n "${SIZE:-}" ]]; then
-    # The system changes the size of a screen that is narrower or wider than this.
+    # The system changes the size of a screen that is narrower than this. A larger one needs more memory than this gives it.
     [[ "$SIZE" =~ ^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$ ]] && width="${BASH_REMATCH[1]}" height="${BASH_REMATCH[2]}" &&
-        ((width >= 1280 && width <= 1920 && height >= 720 && height <= 1440)) || {
-        echo "SIZE is '$SIZE', but it has to be a width from 1280 to 1920 and a height from 720 to 1440, such as 1600x900" >&2
+        ((width >= 1280 && width <= 3840 && height >= 720 && height <= 2160)) || {
+        echo "SIZE is '$SIZE', but it has to be a width from 1280 to 3840 and a height from 720 to 2160, such as 1600x900" >&2
         exit 1
     }
     # QEMU rounds a width down to a multiple of 8, but the firmware doesn't, and the picture is then skewed.
@@ -80,7 +80,8 @@ fi
 # fits a terminal of 80 by 24 characters.
 graphics=()
 [[ "$screen" == none ]] && graphics=(-vga none)
-[[ "$screen" != none && -n "${SIZE:-}" ]] && graphics=(-vga none -device "VGA,xres=$width,yres=$height")
+# Two framebuffers have to fit in the memory, for page flipping.
+[[ "$screen" != none && -n "${SIZE:-}" ]] && graphics=(-vga none -device "VGA,vgamem_mb=64,xres=$width,yres=$height")
 
 # A tablet gives the system the place of the pointer, so that it follows yours and QEMU doesn't have to grab the mouse.
 [[ "$screen" == none ]] || graphics+=(-device qemu-xhci,msix=off,msi=on -device usb-tablet)
