@@ -51,7 +51,7 @@ namespace Shell is
             operations.operation[Runners.Run, Runners.Ran]("run", (client, run) => _stoppable(client.opener, () => _run(client.opener, run)))
             operations.operation[string, Runners.Evaluated]("evaluate", (client, source) => _stoppable(client.opener, () => _evaluate(client.opener, source)))
             operations.operation[int, Runners.PictureBytes]("picture", (client, start) => Future.from_result(_picture(client.opener, start)))
-            operations.operation[int, int]("stop", (client, _) => (_stop(client.opener); Future.from_result[Result[int, Error]](Result.OK(0))))
+            operations.operation[int, unit]("stop", (client, _) => (_stop(client.opener); Future.from_result[Result[unit, Error]](Result.OK(unit()))))
 
             let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
 
@@ -99,8 +99,8 @@ namespace Shell is
             fi
 
             return case await _scopes[number].run(body)
-            when ok: Result.OK[Result[T, Error], Concurrency.Cancelled] then ok.value
-            when stopped: Result.ERROR[Result[T, Error], Concurrency.Cancelled] then Result.ERROR[T, Error](Error.FAILED("it was stopped"))
+            when ok: Result.OK then ok.value
+            when stopped: Result.ERROR then Result.ERROR[T, Error](Error.FAILED("it was stopped"))
             esac
         si
 
@@ -126,11 +126,11 @@ namespace Shell is
             let lines = LIST[string]()
 
             case await programs.prepare("the project", directory, line => lines.add(line))
-            when ok: Result.OK[READY, string] then
+            when ok: Result.OK then
                 _built = number
                 _ready = ok.value
                 return null
-            when failed: Result.ERROR[READY, string] then
+            when failed: Result.ERROR then
                 lines.add(failed.error)
                 return shortened(lines |> Ghul.Pipes.join("\n"))
             esac
@@ -199,21 +199,17 @@ namespace Shell is
                 let lines = LIST[string]()
                 let prepared = await programs.prepare_with(source, "the project", _directories[number], line => lines.add(line))
 
-                if let failed: Result.ERROR[READY, string] = prepared then
+                if let failed: Result.ERROR = prepared then
                     lines.add(failed.error)
 
                     return Result.OK(
                         Runners.Evaluated(shortened(lines |> Ghul.Pipes.join("\n")), Runners.Ran("", 0, false, false, false), 0L))
                 fi
 
-                let ran = await _start(prepared!, Runners.Run(LIST[Runners.Argument](), ""))
+                let ran = await _start(prepared!, Runners.Run(LIST[Runners.Argument](), ""))!
 
-                if let failed: Result.ERROR[Runners.Ran, Error] = ran then
-                    return Result.ERROR(failed.error)
-                fi
-
-                if ran!.was_terminated then
-                    return Result.OK(Runners.Evaluated("", ran!, 0L))
+                if ran.was_terminated then
+                    return Result.OK(Runners.Evaluated("", ran, 0L))
                 fi
 
                 let path = "{programs.temporary}/{Runners.PICTURE}"
@@ -221,12 +217,12 @@ namespace Shell is
                 let size = if written? /\ !written!.is_directory then written!.length else 0L fi
 
                 if size > 0L /\ size <= long(Runners.MAX_PICTURE_BYTES) then
-                    if let ok: Result.OK[LIST[ubyte], Error] = await FileSystems.read_all(files, path, Runners.MAX_PICTURE_BYTES) then
+                    if let ok: Result.OK = await FileSystems.read_all(files, path, Runners.MAX_PICTURE_BYTES) then
                         _pictures[number] = ok.value
                     fi
                 fi
 
-                return Result.OK(Runners.Evaluated("", ran!, size))
+                return Result.OK(Runners.Evaluated("", ran, size))
             finally
                 _turn.release()
             yrt
@@ -261,7 +257,7 @@ namespace Shell is
                 if ready.is_quick then CELL_BUILDS.FIRST_CELL else programs.made fi, run.arguments |> Ghul.Pipes.map(a => a.text),
                 USES(ready.directory, false, Runners.MEMORY, 0w, _output.service), more))
 
-            if let failed: Result.ERROR[Running, Processes.Refusal] = begun then
+            if let failed: Result.ERROR = begun then
                 return Result.ERROR(Error.FAILED(failed.error.why))
             fi
 

@@ -55,7 +55,7 @@ namespace Shell is
 
         // Completes when the compiler has started, with the reason if it couldn't. This is null if the compiler isn't
         // running or starting.
-        _started: Future[string?]?
+        _started: Future[Result[unit, Processes.Refusal]]?
         _process: Running?
 
         // The last change to the libraries before this compiler read them.
@@ -101,8 +101,8 @@ namespace Shell is
             return result
         si
 
-        /// Starts the compiler, if it isn't running. Returns the reason if it can't start, or null.
-        start() -> Future[string?] is
+        /// Starts the compiler, if it isn't running.
+        start() -> Future[Result[unit, Processes.Refusal]] is
             let started = _started ?? _start()
 
             _started = started
@@ -110,7 +110,7 @@ namespace Shell is
             return await started
         si
 
-        _start() -> Future[string?] is
+        _start() -> Future[Result[unit, Processes.Refusal]] is
             let uses = USES(directory, true, MEMORY, 0w, _feed.service)
 
             uses.name = NAME
@@ -119,16 +119,12 @@ namespace Shell is
             _libraries_from = await _last_library_change()
 
             // The compiler would otherwise read all the libraries again for each program.
-            let result = await starter.begin("{directory}/compiler-server", ["--fork-server", "--unchecked-libraries", ARGUMENTS], uses, [])
+            let process = await starter.begin("{directory}/compiler-server", ["--fork-server", "--unchecked-libraries", ARGUMENTS], uses, [])!
 
-            if let failed: Result.ERROR = result then
-                return failed.error.why
-            fi
+            _process = process
+            Concurrency.detach(_watch(process))
 
-            _process = result!
-            Concurrency.detach(_watch(result!))
-
-            return null
+            return Result.OK(unit())
         si
 
         _watch(process: Running) -> Future is
@@ -223,15 +219,15 @@ namespace Shell is
         si
 
         _compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
-            let problem mut = await start()
+            let started mut = await start()
 
-            if !problem? /\ await _last_library_change() != _libraries_from then
+            if started? /\ await _last_library_change() != _libraries_from then
                 await _stop()
                 on_library_change()
-                problem = await start()
+                started = await start()
             fi
 
-            if problem? then
+            if !started? then
                 await _stop()
                 return null
             fi

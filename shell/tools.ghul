@@ -29,6 +29,25 @@ namespace Shell is
         si
     si
 
+    /// Why a program didn't end with exit status 0.
+    union ProgramError: Ghul.Error is
+        /// It didn't start.
+        NOT_STARTED(why: string);
+        EXITED(status: int);
+        TERMINATED;
+    si
+
+    /// What to say about that, after the program's name.
+    words(error: ProgramError) -> string =>
+        case error
+        when e: ProgramError.NOT_STARTED then e.why
+        when e: ProgramError.EXITED then "exited with status {e.status}"
+        when e: ProgramError.TERMINATED then TERMINATED
+        esac
+
+    /// What to say about something that was stopped.
+    TERMINATED: string => "was terminated"
+
     /// Starts programs, and reports how they ended.
     ///
     /// - starter: starts the processes
@@ -187,18 +206,13 @@ namespace Shell is
         has(name: string) -> Future[bool] is
             let entry = await files.about(path_of_tool(name))
 
-            return if let ok: Result.OK[FileSystems.Entry, Error] = entry then !ok.value.is_directory else false fi
+            return if let ok: Result.OK = entry then !ok.value.is_directory else false fi
         si
 
-        /// Runs `body`, which `interrupt` can stop. It returns what went wrong, or null. If it is stopped, the result is `TERMINATED`.
-        stoppable(body: () -> Future[string?]) -> Future[string?] is
-            return await stoppable(body, () => cast string?(TERMINATED))
-        si
-
-        /// Does the same for another kind of result.
+        /// Runs `body`, which `interrupt` can stop.
         ///
-        /// - if_stopped: returns the result if it is stopped
-        stoppable[T](body: () -> Future[T], if_stopped: () -> T) -> Future[T] is
+        /// - if_stopped: the error if it is stopped
+        stoppable[T, E](body: () -> Future[Result[T, E]], if_stopped: E) -> Future[Result[T, E]] is
             // This can be part of something that can be stopped already.
             if _scope? then
                 return await body()
@@ -210,8 +224,8 @@ namespace Shell is
 
             try
                 return case await scope.run(body)
-                when ok: Result.OK[T, Concurrency.Cancelled] then ok.value
-                when stopped: Result.ERROR[T, Concurrency.Cancelled] then if_stopped()
+                when ok: Result.OK then ok.value
+                when stopped: Result.ERROR then Result.ERROR[T, E](if_stopped)
                 esac
             finally
                 _scope = null
@@ -220,12 +234,12 @@ namespace Shell is
 
         /// Runs a tool until it ends. Writes a message if it went wrong.
         run(call: CALL) -> Future is
-            if let problem = await stoppable(() => _run(call)) then
-                IO.Std.write_line("{call.name} {problem}")
+            if let failed: Result.ERROR = await stoppable(() => _run(call), ProgramError.TERMINATED) then
+                IO.Std.write_line("{call.name} {words(failed.error)}")
             fi
         si
 
-        _run(call: CALL) -> Future[string?] is
+        _run(call: CALL) -> Future[Result[unit, ProgramError]] is
             let (arguments, uses) = await given(call)
 
             let path = path_of_tool(call.name)
@@ -237,58 +251,55 @@ namespace Shell is
         /// Stops what `stoppable` runs, if there is anything. A program that is running is terminated.
         interrupt() is _scope?.cancel() si
 
-        /// Runs a program until it ends. Returns what went wrong, or null.
-        start(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[string?] is
+        /// Runs a program until it ends.
+        start(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[Result[unit, ProgramError]] is
             return await run_program(path, arguments, uses, [])
         si
 
         /// Does the same as `start`, and gives the program more services. Each one has a name.
         run_program(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
-        ) -> Future[string?] is
-            return await stoppable(() => _finish(() => starter.begin(path, arguments, uses, more)))
+        ) -> Future[Result[unit, ProgramError]] is
+            return await stoppable(() => _finish(() => starter.begin(path, arguments, uses, more)), ProgramError.TERMINATED)
         si
 
-        // Starts a program and waits for it to end. Returns what went wrong, or null.
-        _finish(begin: () -> Future[Result[Running, Processes.Refusal]]) -> Future[string?] is
+        // Starts a program and waits for it to end.
+        _finish(begin: () -> Future[Result[Running, Processes.Refusal]]) -> Future[Result[unit, ProgramError]] is
             last_status = null
 
             // If this were cancelled halfway, the program could run without anything waiting for it.
-            return case await Waits.whole(begin)
-            when failed: Result.ERROR[Running, Processes.Refusal] then failed.error.why
-            when ok: Result.OK[Running, Processes.Refusal] then await _wait(ok.value)
-            esac
+            let process = await Waits.whole(begin) ||> _not_started()!
+
+            return await _wait(process)
         si
 
-        /// Runs a tool while another program is running. Control-C still stops the other one. Returns what went wrong, or
-        /// null.
-        run_in_background(name: string, arguments: Collections.Iterable[string], uses: USES) -> Future[string?] is
-            return case await starter.begin(path_of_tool(name), arguments, uses, [])
-            when failed: Result.ERROR[Running, Processes.Refusal] then failed.error.why
-            when ok: Result.OK[Running, Processes.Refusal] then problem_of(await ok.value.wait())
-            esac
+        _not_started(refusal: Processes.Refusal) -> ProgramError static => ProgramError.NOT_STARTED(refusal.why)
+
+        /// Runs a tool while another program is running. Control-C still stops the other one.
+        run_in_background(name: string, arguments: Collections.Iterable[string], uses: USES) -> Future[Result[unit, ProgramError]] is
+            let process = await starter.begin(path_of_tool(name), arguments, uses, []) ||> _not_started()!
+
+            return outcome(await process.wait())
         si
 
-        _wait(process: Running) -> Future[string?] is
+        _wait(process: Running) -> Future[Result[unit, ProgramError]] is
             let exit_status = await Waits.stopped_with(() => process.wait(), () is process.terminate() si)
 
             last_status = if let ended: Processes.ExitStatus.EXITED = exit_status then ended.status else null fi
 
-            return problem_of(exit_status)
+            return outcome(exit_status)
         si
 
-        /// What `problem_of` returns for a program that was terminated.
-        TERMINATED: string static => "was terminated"
+        /// Whether a program ran out of memory because others were using it.
+        is_short_of_memory(error: ProgramError) -> bool static =>
+            if let e: ProgramError.EXITED = error then e.status == Memory.SHORT else false fi
 
-        /// What `problem_of` returns for a program that ran out of memory because others were using it.
-        SHORT_OF_MEMORY: string static => "exited with status {Memory.SHORT}"
-
-        /// Returns what went wrong, or null if the exit status is 0.
-        problem_of(exit_status: Processes.ExitStatus) -> string? static is
-            return case exit_status
-            when e: Processes.ExitStatus.EXITED then if e.status == 0 then null else "exited with status {e.status}" fi
-            when s: Processes.ExitStatus.TERMINATED then TERMINATED
+        /// Returns the error for an exit status, unless that is 0.
+        outcome(exit_status: Processes.ExitStatus) -> Result[unit, ProgramError] static =>
+            case exit_status
+            when e: Processes.ExitStatus.EXITED then
+                if e.status == 0 then Result.OK[unit, ProgramError](unit()) else Result.ERROR[unit, ProgramError](ProgramError.EXITED(e.status)) fi
+            when s: Processes.ExitStatus.TERMINATED then Result.ERROR[unit, ProgramError](ProgramError.TERMINATED)
             esac
-        si
     si
 si

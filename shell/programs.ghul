@@ -76,7 +76,7 @@ namespace Shell is
             let port = Messages.PORT.open()
             let operations = Connections.OPERATIONS()
 
-            operations.operation[string, int]("show", (client, path) => _show(path))
+            operations.operation[string, unit]("show", (client, path) => _show(path))
             service = port.service(1w)
 
             let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
@@ -85,14 +85,10 @@ namespace Shell is
             Concurrency.detach(server.serve())
         si
 
-        _show(path: string) -> Future[Result[int, Error]] is
+        _show(path: string) -> Future[Result[unit, Error]] is
             let uses = USES(directory, false, MEMORY, MILLISECONDS, console)
 
-            if let why = await tools.run_in_background(TOOL, [path], uses) then
-                return Result.ERROR(Error.FAILED(why))
-            fi
-
-            return Result.OK(0)
+            return await tools.run_in_background(TOOL, [path], uses) ||> (error => Error.FAILED(words(error)))()
         si
     si
 
@@ -167,17 +163,16 @@ namespace Shell is
         add_temporary(path: string, services: LIST[(name: string, service: SERVICE)]) -> Future is
             let _ = await files.make_directory(path)
 
-            if let shared: Result.OK[SERVICE, Error] = await files.share(path, true) then
+            if let shared: Result.OK = await files.share(path, true) then
                 services.add((name = "temporary", service = shared.value))
             fi
         si
 
-        /// Copies the program that was compiled last to `directory`, if the first cell has to load it. Returns the reason if it can't, or null.
-        copy_loaded(directory: string) -> Future[string?] is
-            return case await FileSystems.read_all(files, "{loaded_in}/{LOADED}", MAX_BYTES)
-            when failed: Result.ERROR[LIST[ubyte], Error] then "{failed.error}"
-            when ok: Result.OK[LIST[ubyte], Error] then await write_all(files, "{directory}/{LOADED}", ok.value)
-            esac
+        /// Copies the program that was compiled last to `directory`, if the first cell has to load it.
+        copy_loaded(directory: string) -> Future[Result[unit, Error]] is
+            let program = await FileSystems.read_all(files, "{loaded_in}/{LOADED}", MAX_BYTES)!
+
+            return await write_all(files, "{directory}/{LOADED}", program)
         si
 
         /// Compiles a program from its file or directory. If that goes wrong, the result has the reason.
@@ -195,7 +190,7 @@ namespace Shell is
             _prepare(given, path, code, say)
 
         _prepare(given: string, path: string, code: string?, say: (string) -> void) -> Future[Result[READY, string]] =>
-            tools.stoppable(() => _prepare_whole(given, path, code, say), () => Result.ERROR[READY, string](TOOLS.TERMINATED))
+            tools.stoppable(() => _prepare_whole(given, path, code, say), TERMINATED)
 
         _prepare_whole(given: string, path: string, code: string?, say: (string) -> void) -> Future[Result[READY, string]] is
             let shown = given.trim_end(['/'])
@@ -211,8 +206,8 @@ namespace Shell is
 
             if entry!.is_directory then
                 case await Analysers.PROJECT_SOURCES(SOURCES(files), directory, MAX_DIRECTORIES).find()
-                when ok: Result.OK[LIST[string], string] then names.add_range(ok.value)
-                when failed: Result.ERROR[LIST[string], string] then return Result.ERROR("can't use {shown}: {failed.error}")
+                when ok: Result.OK then names.add_range(ok.value)
+                when failed: Result.ERROR then return Result.ERROR("can't use {shown}: {failed.error}")
                 esac
 
                 if let outside = names |> Ghul.Pipes.find(n => n.starts_with("../")) /\ is_for_agent then
@@ -229,17 +224,15 @@ namespace Shell is
                 return Result.ERROR("found no .ghul files in {shown}")
             fi
 
-            if let why = await _copy(directory, names) then
-                return Result.ERROR(why)
-            fi
+            await _copy(directory, names)!
 
             if code? then
                 if code.contains("Gui") then
                     _might_open_windows = true
                 fi
 
-                if let why = await write_all(files, "{CELL_BUILDS.SYSTEM}/{_sources}/{Runners.CODE}", Encoding.utf8.get_bytes(code) |> LIST()) then
-                    return Result.ERROR("can't write the code: {why}")
+                if let failed: Result.ERROR = await write_all(files, "{CELL_BUILDS.SYSTEM}/{_sources}/{Runners.CODE}", Encoding.utf8.get_bytes(code) |> LIST()) then
+                    return Result.ERROR("can't write the code: {failed.error}")
                 fi
 
                 names.add(Runners.CODE)
@@ -253,8 +246,8 @@ namespace Shell is
                 if !quick.is_made then
                     return Result.ERROR(CANNOT_COMPILE)
                 fi
-            elif let why = await _build(path, names, code?, say) then
-                return Result.ERROR(why)
+            else
+                await _build(path, names, code?, say)!
             fi
 
             return Result.OK(READY(path, directory, quick?))
@@ -266,8 +259,8 @@ namespace Shell is
         // The path of the copy of a source file, from the directory `system`. A copy can't be above the directory for them.
         _copy_of(name: string) -> string => "{_sources}/{name.replace("../", "{ABOVE}/")}"
 
-        // Copies the files in `directory` to where the compiler can read them. Returns the reason if it can't, or null.
-        _copy(directory: string, names: LIST[string]) -> Future[string?] is
+        // Copies the files in `directory` to where the compiler can read them.
+        _copy(directory: string, names: LIST[string]) -> Future[Result[unit, string]] is
             let copies = "{CELL_BUILDS.SYSTEM}/{_sources}"
 
             _might_open_windows = false
@@ -285,19 +278,19 @@ namespace Shell is
                 od
 
                 case await FileSystems.read_all(files, Analysers.PROJECT_SOURCES.path_of(directory, name), MAX_BYTES)
-                when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read {name}: {failed.error}"
-                when ok: Result.OK[LIST[ubyte], Error] then
+                when failed: Result.ERROR then return Result.ERROR("can't read {name}: {failed.error}")
+                when ok: Result.OK then
                     if Encoding.utf8.get_string(ok.value |> ARRAY()).contains("Gui") then
                         _might_open_windows = true
                     fi
 
-                    if let why = await write_all(files, copy, ok.value) then
-                        return "can't copy {name}: {why}"
+                    if let failed: Result.ERROR = await write_all(files, copy, ok.value) then
+                        return Result.ERROR("can't copy {name}: {failed.error}")
                     fi
                 esac
             od
 
-            return null
+            return Result.OK(unit())
         si
 
         // Writes what the compiler reports, except for the lines that say how the compilation went.
@@ -316,23 +309,23 @@ namespace Shell is
         _rendered(d: Ghul.Repl.CELL_DIAGNOSTIC) -> string =>
             (if d.severity =~ "error" then Ghul.Repl.CELL_DIAGNOSTIC(d.location, d.severity, null, d.message, d.related) else d fi).render()
 
-        // Compiles the copied files with the libraries, and shows what the compiler reports. Returns the reason if
-        // there isn't a program afterwards, or null.
+        // Compiles the copied files with the libraries, and shows what the compiler reports. The result is an error if
+        // there isn't a program afterwards.
         //
         // - path: the program's file or directory
         // - is_evaluated: the same as for `CELL_BUILDS.compile_program`
-        _build(path: string, names: LIST[string], is_evaluated: bool, say: (string) -> void) -> Future[string?] is
+        _build(path: string, names: LIST[string], is_evaluated: bool, say: (string) -> void) -> Future[Result[unit, string]] is
             case await FileSystems.read_all(files, "{CELL_BUILDS.SYSTEM}/{LIBRARIES}", MAX_BYTES)
-            when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
-            when ok: Result.OK[LIST[ubyte], Error] then
+            when failed: Result.ERROR then return Result.ERROR("can't read the compiler's arguments: {failed.error}")
+            when ok: Result.OK then
                 let sources = names |> Ghul.Pipes.map(name => "{_copy_of(name)}\n") |> string()
                 let all = Encoding.utf8.get_string(ok.value |> ARRAY())
                 let libraries = if _might_open_windows then all else all.replace(OPENS_WINDOWS, "") fi
                 let options = if is_evaluated then "--suppress\n{CELL_BUILDS.NOT_RUN}\n" else "" fi
                 let arguments = "{libraries}{options}-o\n{own}{MADE}\n{sources}"
 
-                if let why = await write_all(files, "{builds.directory}{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
-                    return "can't write the compiler's arguments: {why}"
+                if let failed: Result.ERROR = await write_all(files, "{builds.directory}{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
+                    return Result.ERROR("can't write the compiler's arguments: {failed.error}")
                 fi
             esac
 
@@ -343,21 +336,23 @@ namespace Shell is
 
             uses.name = ProcessList.name_for("compiler", path)
 
-            let problem = await tools.start("{CELL_BUILDS.SYSTEM}/compiler", ["@{own}{ARGUMENTS}"], uses)
+            let built = await tools.start("{CELL_BUILDS.SYSTEM}/compiler", ["@{own}{ARGUMENTS}"], uses)
 
             _show(_output.take().split(['\n']), say)
 
-            return
-                if !problem? then null
-                elif problem =~ "exited with status 1" then CANNOT_COMPILE
-                elif problem =~ TOOLS.SHORT_OF_MEMORY then "can't compile it: there isn't enough memory. Stop a program or close an editor first"
-                else "can't compile it: the compiler {problem}"
-                fi
+            return built ||> _why_not_built()
         si
+
+        _why_not_built(error: ProgramError) -> string static =>
+            // The compiler has said why if its exit status is 1.
+            if let e: ProgramError.EXITED = error /\ e.status == 1 then CANNOT_COMPILE
+            elif TOOLS.is_short_of_memory(error) then "can't compile it: there isn't enough memory. Stop a program or close an editor first"
+            else "can't compile it: the compiler {words(error)}"
+            fi
     si
 
-    /// Writes a file, and replaces the one that was there. Returns the reason if it can't, or null.
-    write_all(files: FileSystems.Directory, path: string, bytes: LIST[ubyte]) -> Future[string?] is
+    /// Writes a file, and replaces the one that was there.
+    write_all(files: FileSystems.Directory, path: string, bytes: LIST[ubyte]) -> Future[Result[unit, Error]] is
         // Ignore the error if the file doesn't exist yet.
         let _ = await files.remove(path)
 
@@ -366,14 +361,12 @@ namespace Shell is
         do
             let count = Ghul.Math.min(bytes.count - at, FileSystems.MAX_BYTES)
 
-            if let failed: Result.ERROR = await files.write(path, long(at), bytes.get_range(at, count)) then
-                return "{failed.error}"
-            fi
+            let _ = await files.write(path, long(at), bytes.get_range(at, count))!
 
             at = at + count
 
             if at >= bytes.count then
-                return null
+                return Result.OK(unit())
             fi
         od
     si
