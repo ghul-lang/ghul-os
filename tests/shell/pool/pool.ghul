@@ -597,6 +597,76 @@ sessions() is
     check("a request that doesn't make sense is an error", kind(s.ask(3w, "x")) =~ "error" /\ kind(s.ask(9w, "{{\"kind\":\"compile\"}}")) =~ "error")
 si
 
+class LOADED(text: string) is
+    text: string
+    is_closed: bool public
+si
+
+// A file that is kept while it doesn't change.
+kept() is
+    let text mut = "one", change: Ghul.Result[long, string] mut = Ghul.Result.OK(1L), gate: Future[int]? mut = null
+    let all = LIST[LOADED]()
+
+    let file = Analysers.KEPT[LOADED, string](
+        () -> Future[Ghul.Result[LOADED, string]] is
+            let result = LOADED(text)
+
+            if let wait = gate then
+                await wait
+            fi
+
+            if text =~ "" then
+                return Ghul.Result.ERROR("it isn't there")
+            fi
+
+            all.add(result)
+            return Ghul.Result.OK(result)
+        si,
+        () => Future.from_result(change),
+        loaded => (loaded.is_closed = true;))
+
+    use_it() -> Future[Ghul.Result[string, string]] => file.use_with(loaded => if loaded.is_closed then "closed" else loaded.text fi)
+    open_ones() -> int => all |> count(l => !l.is_closed)
+
+    check("the first use loads the file", (use_it().result ?? "") =~ "one" /\ all.count == 1)
+    check("the next one doesn't", (use_it().result ?? "") =~ "one" /\ all.count == 1)
+
+    text = "two"
+    change = Ghul.Result.OK(2L)
+    check("a changed file is loaded again", (use_it().result ?? "") =~ "two" /\ all.count == 2 /\ open_ones() == 1)
+
+    file.free()
+    check("freeing closes it", open_ones() == 0)
+    check("and the next use loads it", (use_it().result ?? "") =~ "two" /\ all.count == 3)
+
+    // Several at once, while the file changes.
+    text = "three"
+    change = Ghul.Result.OK(3L)
+    gate = Future[int]()
+
+    let first = use_it(), second = use_it()
+
+    text = "four"
+    change = Ghul.Result.OK(4L)
+
+    let third = use_it()
+
+    gate.set_result(0)
+    check("uses at the same time all get an open file", (first.result ?? "") =~ "three" /\ (second.result ?? "") =~ "three" /\ (third.result ?? "") =~ "four")
+    check("only one stays open", open_ones() == 1)
+    check("and the use after them gets the newest", (use_it().result ?? "") =~ "four")
+
+    gate = null
+    change = Ghul.Result.ERROR("no number")
+    check("without a number, the file isn't kept", (use_it().result ?? "") =~ "four" /\ open_ones() == 0)
+
+    text = ""
+    change = Ghul.Result.OK(5L)
+    check("an error is returned", !use_it().result?)
+    text = "five"
+    check("and the next use tries again", (use_it().result ?? "") =~ "five")
+si
+
 checks_ahead()
 shells_and_editors()
 two_projects()
@@ -608,6 +678,7 @@ kinds()
 collections()
 sessions()
 project_sources()
+kept()
 
 if failed > 0 then
     throw Ghul.Exception("{failed} failed")

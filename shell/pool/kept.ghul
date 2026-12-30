@@ -1,0 +1,54 @@
+namespace Analysers is
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// Keeps what was loaded from a file, and loads it again when the file has changed.
+    ///
+    /// - load: loads the file
+    /// - last_change: returns the number of the last change to the file
+    /// - close: frees what `load` returned
+    class KEPT[T, E](load: () -> Future[Result[T, E]], last_change: () -> Future[Result[long, E]], close: T -> void) is
+        _value: T?
+
+        // The number of the last change before `_value` was loaded.
+        _change: long
+
+        /// Calls `work` with what is in the file now, and returns its result, or the error if the file can't be loaded. `work` can't keep
+        /// the value, because another call can close it later.
+        use_with[R](work: T -> R) -> Future[Result[R, E]] is
+            let change = await last_change()
+
+            // Don't wait for anything between here and `work`, because another call can close the value then.
+            if let ok: Result.OK = change /\ ok.value == _change, value = _value then
+                return Result.OK(work(value))
+            fi
+
+            let loaded = await load()
+
+            if let failed: Result.ERROR = loaded then
+                return Result.ERROR(failed.error)
+            fi
+
+            free()
+            _value = loaded!
+            _change = change ?? -1L
+
+            let result = work(loaded!)
+
+            // Without a number, there is no way to know when the file changes.
+            if !change? then
+                free()
+            fi
+
+            return Result.OK(result)
+        si
+
+        /// Closes what is kept. The next call of `use_with` loads the file again.
+        free() is
+            if let value = _value then
+                _value = null
+                close(value)
+            fi
+        si
+    si
+si
