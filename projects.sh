@@ -51,9 +51,10 @@ export -f check_project owned_by read_manifest
 folders=()
 while read -r manifest; do
     folder="$(dirname "${manifest#./}")"
-    # The first two are wrong on purpose, to test what the shell shows for one, and to give the agent something to correct. The agent
-    # finds the others in one directory, and their manifests don't name the runtime library.
-    [[ "$folder" != tests/shell/programs/unclear && "$folder" != tests/shell/agent/counts && "$folder" != tests/shell/agent/several/* ]] || continue
+    # The first three are wrong on purpose, to test what the shell shows for one, to test the warning about a library that isn't listed,
+    # and to give the agent something to correct. The agent finds the others in one directory, and their manifests don't name the
+    # runtime library.
+    [[ "$folder" != tests/shell/programs/unclear && "$folder" != tests/shell/programs/adds/unlisted && "$folder" != tests/shell/agent/counts && "$folder" != tests/shell/agent/several/* ]] || continue
     is_collection "$folder" || folders+=("$folder")
 done < <(find . \( -name out -o -name '.?*' \) -prune -o -name ghul-project.json -print | sort)
 
