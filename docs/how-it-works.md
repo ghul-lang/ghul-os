@@ -503,8 +503,8 @@ The console is a terminal emulator. It accepts ANSI escape sequences that move t
 has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
 doesn't know.
 
-Runs of characters such as `|>`, `->` and `=~` are drawn as one symbol (a ligature), unless the cursor is in them. A program can write these
-to change that:
+Runs of characters such as `|>`, `->` and `=~` are drawn as one symbol (a ligature), unless the cursor is in them. A program can write
+these control sequences to change that:
 
 | Sequence | What it does |
 | --- | --- |
@@ -605,8 +605,8 @@ manifest of the collection that the directory is in can list them (`shell/pool/p
 other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If neither manifest
 lists sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
 directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
-CPU time isn't limited. The compiler warns about each library in `system/reference` that the program uses, but that its manifest doesn't list in
-`dependencies`, with `--undeclared-library`. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
+CPU time isn't limited. If the program uses a library in `system/reference` that its manifest doesn't list in `dependencies`, the compiler warns
+about it. The shell gives the compiler the names of those libraries with `--undeclared-library`. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
 
 If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
 `/saved` and then `/examples` at first, so `run("clock")` finds `/examples/clock` from anywhere. Tab uses them too. `search_path()` lists them, and
@@ -664,9 +664,11 @@ for name in list("programs") do write_line(name) od
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
 serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
 
-Each program that `start` starts can use at least 256 MB of memory. A window's surface takes more memory on a larger screen. So the shell adds the
-size of four surfaces as large as the screen to 48 MB, and uses the result as the limit if it is more than 256 MB. For 3840 by 2160 pixels, it is about
-170 MB. Before the program starts, the shell stops an analyser if less memory than that is free. On a small screen it does this if less than 64 MB is free. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
+Each program that `start` starts can use at least 256 MB of memory. Most programs use much less, so before one starts, the shell only makes sure that
+64 MB is free, besides the memory for its terminal window. If it isn't, the shell stops an analyser. A window's surface takes more memory on a
+larger screen, so the shell also adds the size of four surfaces as large as the screen to 48 MB. If the result is more than 64 MB, it makes sure that
+this much is free instead, and if it is more than 256 MB, it is also the program's limit. For 3840 by 2160 pixels, the result is about 170 MB. The
+process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
 (`shell/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
