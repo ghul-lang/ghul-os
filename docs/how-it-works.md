@@ -665,13 +665,13 @@ for name in list("programs") do write_line(name) od
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
 serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
 
-Each program that `start` starts can use at least 64 MB of memory. A window's surface takes more memory on a larger screen. So the shell adds the
-size of four surfaces as large as the screen to 48 MB, and uses the result as the limit if it is more than 64 MB. For 3840 by 2160 pixels, the limit is
-about 170 MB. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
+Each program that `start` starts can use at least 256 MB of memory. A window's surface takes more memory on a larger screen. So the shell adds the
+size of four surfaces as large as the screen to 48 MB, and uses the result as the limit if it is more than 256 MB. For 3840 by 2160 pixels, it is about
+170 MB. Before the program starts, the shell stops an analyser if less memory than that is free. On a small screen it does this if less than 64 MB is free. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
 (`shell/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
-It reserves half of the limit for the terminal window of such a program, and all of it for an editor's window. The shell keeps 64 MB for itself.
+It reserves half of the limit for the terminal window of such a program, and all of it for an editor's window. The shell keeps 96 MB for itself.
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
 has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
