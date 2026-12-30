@@ -577,8 +577,8 @@ the editor asks for it. If the editor is slower than the program, the program wa
 stops it and starts it again in a window of its own. Each editor can only run programs in the directory that it can use.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
-[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as
-[the analysers](#the-analysers) describes. The editor process can only use the project's directory, so it also asks the analyser service for the
+[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as [the
+analysers](#the-analysers) describes. The editor process can only use the project's directory, so it also asks the analyser service for the
 text of a library's file. In the editor, such a file has a path that starts with `/system/`.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a

@@ -186,8 +186,8 @@ project is the nearest directory above the file with a `ghul-project.json`. If y
 To copy text to another program, select it in the editor and press Ctrl-C. Ctrl-V pastes it in another window that you can type in, or at the prompt. If
 you paste several lines at the prompt, they don't run until you press Enter.
 
-In the editor, a click moves the cursor, and you can drag to select text. Ctrl-click a name to go to its declaration. The mouse wheel scrolls the text, or the program's output if
-the pointer is over that.
+In the editor, a click moves the cursor, and you can drag to select text. Ctrl-click a name to go to its declaration. The mouse wheel
+scrolls the text, or the program's output if the pointer is over that.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, and the ghūl compiler checks it while you edit. The editor
 underlines errors and warnings, and shows the message for the line that the cursor is in at the bottom. If you rest the pointer on a name
