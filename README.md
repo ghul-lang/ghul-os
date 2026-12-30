@@ -54,8 +54,8 @@ The system's screen is in a window, and you can type there or in the terminal. I
 `qemu-system-gui`. The system then doesn't have a screen, so it can't show pictures.
 
 The virtual machine has half as much memory as your computer, but at least 3 GB and at most 6 GB. You can choose the amount with `MEMORY`,
-which is a number of megabytes. If you set it to less than 1792, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second
-shell, use at least 1920.
+which is a number of megabytes. If you set it to less than 1792, there might not be enough memory for the text editor to check your ghūl source
+while other programs are running. If you also open a second shell, use at least 1920.
 
 It has one processor. You can change that with `PROCESSORS`, as in `PROCESSORS=4 ghul-os/start.sh`. Several programs can then run at the same time.
 Don't give it more than your computer has.
