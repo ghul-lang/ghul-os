@@ -10,6 +10,7 @@
 namespace CompilerServer is
     use Analysis.Part
     use Collections.LIST
+    use Concurrency.Future
     use Connections.CONNECTION
     use Connections.Error
     use Ghul.Result
@@ -57,8 +58,13 @@ namespace CompilerServer is
 
     _lines: CONNECTION?
 
-    // Reads a line. Returns the address of a string, or 0 if there aren't any more lines. Each call says how
-    // much memory the process can still have.
+    // The call for the next part of a line, if it was made while the compiler only waited for it.
+    _asked: Future[Result[Part, Error]]?
+
+    // Asks for the next part of a line. The call says how much memory the process can still have.
+    _ask(lines: CONNECTION) -> Future[Result[Part, Error]] => lines.call[string, Part]("read_part", "{Memory.allowed()}")
+
+    // Reads a line. Returns the address of a string, or 0 if there aren't any more lines.
     @export("host_read_line")
     _read_line() -> word is
         if !_lines? then
@@ -73,7 +79,11 @@ namespace CompilerServer is
         let bytes = LIST[ubyte]()
 
         do
-            case _lines.call[string, Part]("read_part", "{Memory.allowed()}").result
+            let part = _asked ?? _ask(_lines)
+
+            _asked = null
+
+            case part.result
             when failed: Result.ERROR[Part, Error] then
                 return 0w
             when ok: Result.OK[Part, Error] then
@@ -86,12 +96,49 @@ namespace CompilerServer is
         od
     si
 
-    // With --analyse, the compiler calls the next two functions before it reads a line, and 0 means no. The next line
-    // is only sent when the compiler asks for it. So there is never a line waiting, and the compiler doesn't wait
-    // before it reads.
+    // With --analyse, the compiler calls the next three functions before it reads a line, and 0 means no. The next line
+    // is only sent when the compiler asks for it, so there is never a line waiting before that.
     @export("host_has_line")
     _has_line() -> int => 0
 
+    // How often to look for a line while the compiler waits for one, in milliseconds.
+    LOOK_EVERY: int => 5
+
+    // Waits for a line. If `milliseconds` is 0, the compiler can wait as long as it takes, which it does when it reads.
     @export("host_wait_for_line")
-    _wait_for_line(milliseconds: int) -> int => 1
+    _wait_for_line(milliseconds: int) -> int is
+        if milliseconds <= 0 \/ !_lines? then
+            return 1
+        fi
+
+        let part = _asked ?? _ask(_lines)
+        let left mut = milliseconds
+
+        _asked = part
+
+        while left > 0 /\ !part.is_completed do
+            Concurrency.sleep(LOOK_EVERY).wait()
+            left = left - LOOK_EVERY
+        od
+
+        if part.is_completed then 1 else 0 fi
+    si
+
+    // How much the heap has to grow after a collection before the next one, in bytes. A request that arrives during a collection waits
+    // for it, up to 0.3 s, so this is about 20 requests. The process has room for more than that before the collector has to run.
+    MIN_GROWTH: long => 0x200_0000L
+
+    // How large the heap was after the last collection that `_collect_when_idle` made.
+    _collected: long
+
+    // Collects while the user isn't waiting for the compiler, so that the next request doesn't have to.
+    @export("host_collect_when_idle")
+    _collect_when_idle() -> int is
+        if Ghul.GC.get_total_memory(false) - _collected >= MIN_GROWTH then
+            Ghul.GC.get_total_memory(true)
+            _collected = Ghul.GC.get_total_memory(false)
+        fi
+
+        1
+    si
 si

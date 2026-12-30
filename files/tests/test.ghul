@@ -512,6 +512,37 @@ overwritten() -> Future is
     check("what was saved is still there", (await opened.read(VOLUME.find(opened.root, "a")!, 0L, 150 * BLOCK))? /\ !opened.why_read_only?)
 si
 
+/// Tests that each change gives a directory a higher number, and that a change somewhere else doesn't.
+last_changes() -> Future is
+    let volume = (await VOLUME.create(Files.MEMORY_BLOCKS(empty(400))))!
+    let library = volume.make(volume.root, "library", true)!
+    let inside = volume.make(library, "inside", true)!
+    let file = volume.make(inside, "a", false)!
+    let other = volume.make(volume.root, "other", false)!
+    let last mut = library.last_change
+
+    is_later(what: string) is
+        check("{what} counts as a change to the directory", library.last_change > last)
+        last = library.last_change
+    si
+
+    (await volume.write(file, 0L, [1ub, 2ub] |> LIST()))!
+    is_later("writing")
+    (await volume.set_length(file, 1L))!
+    is_later("a new length")
+    (await volume.write(other, 0L, [3ub] |> LIST()))!
+    (await volume.save())!
+    check("a change to another file, and saving, don't change the directory", library.last_change == last)
+    (await volume.move(volume.root, "other", volume.root, "library/inside/a"))!
+    is_later("moving a file into it")
+    (await volume.move(volume.root, "library/inside/a", volume.root, "outside"))!
+    is_later("moving a file out of it")
+    volume.make(inside, "b", false)!
+    is_later("a new file")
+    (await volume.remove(volume.root, "library/inside/b"))!
+    is_later("removing a file")
+si
+
 /// A disk that stops working.
 ///
 /// - under: where the blocks are
@@ -601,6 +632,7 @@ entry() -> Future[int] is
     await limits()
     await overwritten()
     await failed_saves()
+    await last_changes()
     await timed()
     write_line("{checks} checks, {failures} failed")
 

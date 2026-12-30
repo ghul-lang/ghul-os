@@ -97,7 +97,9 @@ cd "$tree"
     printf '%s\n' "${options[@]}"
     find "${folders[@]}" os/{format,connection,library,services,windows,shell} -name '*.ghul' | sort
 } > library-arguments
-{ printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE"; cat library-arguments; } > server-arguments
+# Every session runs in the same first cell. The compiler that stays running reads what that defines only once, so each
+# line has to have the same option.
+{ printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE" --first-cell-symbols cells/start.symbols; cat library-arguments; } > server-arguments
 
 # Compile the first cell, which is the program that loads the lines. Optimize it, because the lines and the programs
 # use its code of the libraries.

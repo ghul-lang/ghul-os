@@ -681,14 +681,16 @@ A program runs in a process of its own, separate from the lines that you type, s
 code. The shell then starts another process from the executable that the lines run in, which has the code of the libraries. That process
 loads your program and runs it (`shell/cells/sessions.ghul`).
 
-The compiler has stricter rules for code that is loaded this way. For example, it doesn't allow `await` outside a function.
-So if it reports anything, or your program ends with a value, the shell compiles the program again with the libraries, and shows what the
-compiler reports then. That takes much longer.
-The shell doesn't need to do that if the program only has mistakes in its syntax, or uses names that don't exist.
+The compiler optimizes a program, but not the lines that you type, because compiling a short line would take longer than running it
+without optimization. If the compiler process can't compile the program, for example because there isn't enough memory, the shell compiles
+it together with the libraries in a new process, which takes much longer.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to
 it after each line. Rolling back takes about 50 ms.
+
+The compiler process doesn't read the libraries again for each line. The shell checks whether a file in the libraries' directories has
+changed, and restarts the compiler process if one has.
 
 One process runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
 variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line

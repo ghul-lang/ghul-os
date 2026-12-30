@@ -30,10 +30,13 @@ cp "$KERNEL" "$to/esp/EFI/BOOT/BOOTX64.EFI"
 "$root/shell/system.sh" "$to/shell.img" "$root/tests/shell/notes.txt" "$work/rosetta"
 
 version="$(cat "$BUILT/compiler/from")"
+# With GHUL_SOURCE, that is the path of the checkout instead of a version.
+compiler_source="$root/out/fetched/ghul-$version"
+[[ ! -d "$version" ]] || compiler_source="$version"
 cp "$here/start.sh" "$to"
-sed "s/COMPILER_VERSION/$version/g" "$here/README.md" > "$to/README.md"
+sed "s|COMPILER_VERSION|$version|g" "$here/README.md" > "$to/README.md"
 cp "$root/LICENSE" "$to/licenses/ghul-os"
-cp "$root/out/fetched/ghul-$version/LICENSE" "$to/licenses/ghul"
+cp "$compiler_source/LICENSE" "$to/licenses/ghul"
 cp "$root/fonts/OFL.txt" "$to/licenses/fonts"
 cp "$work/rosetta/LICENSE" "$to/licenses/rosetta"
 
