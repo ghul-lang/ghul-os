@@ -8,6 +8,8 @@ namespace Shell is
     /// It reads its requests as lines from a console service that the shell gives it, and writes there each one's exit
     /// status. The shells and what they start all use it, and it compiles one program at a time.
     ///
+    /// This also keeps the programs that were compiled, and returns one of those if everything that it was compiled from is the same.
+    ///
     /// - now: returns the time in milliseconds
     /// - files: the shell's own files
     /// - directory: the directory with the compiler and the libraries. The compiler can't use anything outside it
@@ -33,6 +35,20 @@ namespace Shell is
         // starts to compile the program. After that, the shell stops the compiler.
         PATIENCE: int static => 2000
 
+        // What else the result depends on: the compiler, its arguments for the libraries, and the executable that loads the programs.
+        TOOLS: string[] static => ["compiler-server", "server-arguments", "cells/start"]
+
+        // What the arguments for a whole program have, and those for a line don't.
+        WHOLE_PROGRAM: string static => "--cell-program"
+
+        // The maximum length of the programs to keep, in bytes. It is less on a machine with less than 512 MB.
+        MAX_KEPT: long static => 0x200_0000L
+
+        // A program is only kept if this much memory is left after that.
+        SPARE: word static => 0x800_0000w
+
+        MAX_FILE: int static => 0x100_0000
+
         // The maximum number of bytes to keep of what the compiler writes about one program.
         MAX_BYTES: int static => 0x4_0000
 
@@ -54,6 +70,9 @@ namespace Shell is
 
         /// Whether it is compiling, or hasn't finished with the libraries yet.
         is_busy: bool => _compiling? \/ _waiting.count > 0 \/ !ready.is_completed
+
+        /// The programs that were compiled.
+        kept: Analysers.KEPT_PROGRAMS[Processes.FILE]
 
         /// Called when a library has changed, before the compiler starts again.
         on_library_change: () -> void public
@@ -78,6 +97,7 @@ namespace Shell is
             _cancelled = Collections.SET[string]()
             _feed = FEED((text: ubyte[]) is _wrote(text) si)
             _bytes = LIST[ubyte]()
+            kept = Analysers.KEPT_PROGRAMS[Processes.FILE](Ghul.Math.min(MAX_KEPT, long(Memory.allowed() / 16w)), (file: Processes.FILE) -> void => file.close())
             on_library_change = () is si
         si
 
@@ -189,6 +209,16 @@ namespace Shell is
 
         compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
             _waiting.add(arguments)
+
+            let source = await _source_of(arguments)
+
+            if source? then
+                if let report = await _use_kept(source) then
+                    _waiting.remove(arguments)
+                    return if _cancelled.remove(arguments) then null else (is_made = true, report = report) fi
+                fi
+            fi
+
             await _turn.acquire()
             _waiting.remove(arguments)
 
@@ -198,12 +228,96 @@ namespace Shell is
                 fi
 
                 _compiling = arguments
-                return await _compile(arguments)
+
+                let result = await _compile(arguments)
+
+                if source? /\ result? /\ result.is_made then
+                    await _keep(source, result.report)
+                fi
+
+                return result
             finally
                 _compiling = null
                 used = now()
                 _turn.release()
             yrt
+        si
+
+        // Returns what a program is compiled from, or null if the arguments are for a line, or a file can't be read. This reads the sources
+        // each time, so a change is always seen.
+        _source_of(arguments: string) -> Future[PROGRAM_SOURCE?] is
+            let text = await FileSystems.read_all(files, "{directory}/{arguments}", MAX_FILE)
+
+            if !text? then
+                return null
+            fi
+
+            let lines = Encoding.utf8.get_string(text! |> ARRAY()).split(['\n']) |> LIST()
+            let at mut = lines.count - 1
+
+            while at >= 0 /\ lines[at] !~ "-o" do at = at - 1 od
+
+            if at < 0 \/ at + 1 >= lines.count \/ !lines.contains(WHOLE_PROGRAM) then
+                return null
+            fi
+
+            let all = LIST[ubyte](text!)
+
+            all.add_range(Encoding.utf8.get_bytes("\n{await _last_library_change()}"))
+
+            for tool in TOOLS do
+                let change = await files.last_change("{directory}/{tool}")
+
+                if !change? then
+                    return null
+                fi
+
+                all.add_range(Encoding.utf8.get_bytes(" {change!}"))
+            od
+
+            // The sources are after the name of the result.
+            for name in lines |> Ghul.Pipes.skip(at + 2) |> Ghul.Pipes.filter(line => line.length > 0) do
+                let source = await FileSystems.read_all(files, "{directory}/{name}", MAX_FILE)
+
+                if !source? then
+                    return null
+                fi
+
+                all.add_range(Encoding.utf8.get_bytes("\n{source!.count}\n"))
+                all.add_range(source!)
+            od
+
+            return PROGRAM_SOURCE(Crypto.sha256(all |> ARRAY()), "{directory}/{lines[at + 1]}")
+        si
+
+        // Writes the program that was compiled from the same source to where the compiler would. Returns what the compiler reported then, or
+        // null if there isn't one.
+        _use_kept(source: PROGRAM_SOURCE) -> Future[string?] is
+            let program = kept.find(source.key)
+
+            if !program? then
+                return null
+            fi
+
+            // Copy it before waiting for the file service, because its memory can be freed in the meantime.
+            let bytes = LIST[ubyte]()
+
+            Memory.add_to(bytes, program.value.address, int(program.length))
+
+            return if (await write_all(files, source.result, bytes))? then program.report else null fi
+        si
+
+        // Keeps the program that the compiler has just written.
+        _keep(source: PROGRAM_SOURCE, report: string) -> Future is
+            let entry = await files.about(source.result)
+
+            if !entry? \/ !(await starter.has_room(word(entry!.length) + SPARE)) then
+                return
+            fi
+
+            if let loaded: Result.OK = await FileSystems.load(files, source.result) then
+                kept.add(Analysers.KEPT_PROGRAM[Processes.FILE](source.key, loaded.value, loaded.value.length, report))
+            fi
         si
 
         cancel(arguments: string) is
@@ -270,4 +384,10 @@ namespace Shell is
             return (is_made = report.contains("{DONE}0\n"), report = report)
         si
     si
+
+    // What a program is compiled from.
+    //
+    // - key: a hash of the compiler's arguments, the sources, and the last changes to the libraries and the compiler
+    // - result: the path of the file that the compiler writes
+    class PROGRAM_SOURCE(key: ubyte[] public, result: string public);
 si
