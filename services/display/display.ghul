@@ -94,32 +94,32 @@ namespace Displays is
 
         /// Shows part of the surface on the screen, and returns when that is done. Don't write to that part before then.
         /// If other windows cover all of it, this doesn't do anything.
-        show(area: Area) -> Future[Result[int, Error]];
+        show(area: Area) -> Future[Result[unit, Error]];
 
         /// Shows several parts of the surface at once, such as the ones that have changed. If there are more than 64, this
         /// shows all of the surface. If there are none, this only waits, for as long as it would to show a change.
-        show(areas: Collections.List[Area]) -> Future[Result[int, Error]];
+        show(areas: Collections.List[Area]) -> Future[Result[unit, Error]];
 
         /// Makes `surface` a new one of another size, for a window that the user can resize. Call this after
         /// `Input.RESIZED`, or at any other time to choose the size yourself. If the window grows past the right or the bottom
         /// of the screen, it moves so that it fits. The window keeps its old size and surface until the next `show`, which shows all of the new
         /// surface. Don't write to the old one after that. If this returns an error, nothing has changed.
-        resize(size: Size) -> Future[Result[int, Error]];
+        resize(size: Size) -> Future[Result[unit, Error]];
 
         /// Brings the window to the front, and gives it the keyboard. If it is minimized, it is on the screen again. Only do this if the
         /// user has just asked for something that this window shows.
-        bring_to_front() -> Future[Result[int, Error]];
+        bring_to_front() -> Future[Result[unit, Error]];
 
         /// Says that this process draws the window's picture in the dock. Without this, the display makes it from the surface. The
         /// process then gets `Input.MINIMIZED` and `Input.RESTORED`. Returns the maximum size of the picture, which doesn't change.
         draw_thumbnails() -> Future[Result[Size, Error]];
 
         /// Says whether this process gets `Input.SCROLL`, which can be less than a step of the wheel, instead of buttons 4 and 5.
-        take_scroll(takes_scroll: bool) -> Future[Result[int, Error]];
+        take_scroll(takes_scroll: bool) -> Future[Result[unit, Error]];
 
         /// Shows a picture in the dock. If the last one was shown less than 100 milliseconds ago, the display shows this one when they
         /// are over, unless another one has replaced it by then. This doesn't wait for that.
-        show_thumbnail(thumbnail: Thumbnail) -> Future[Result[int, Error]];
+        show_thumbnail(thumbnail: Thumbnail) -> Future[Result[unit, Error]];
 
         /// Waits for the user to do something in this view. Returns everything that they did since the last call. The
         /// view that had the keyboard when a key was pressed also gets its release. After a button is pressed in the
@@ -128,7 +128,7 @@ namespace Displays is
 
         /// Puts a text on the clipboard, which all programs share. It stays there after this process ends. This returns an error if
         /// the view doesn't have the keyboard, or if the text is longer than `Clipboards.MAX_LENGTH`.
-        set_clipboard(text: string) -> Future[Result[int, Error]];
+        set_clipboard(text: string) -> Future[Result[unit, Error]];
 
         /// Returns the text that is on the clipboard, which is empty at first. This returns an error if the view doesn't have the
         /// keyboard, so that a program can't read what the user copies in another one.
@@ -148,28 +148,22 @@ namespace Displays is
 
         init(..) is _old = LIST[Shared.REGION]() si
 
-        show(area: Area) -> Future[Result[int, Error]] => show([area])
+        show(area: Area) -> Future[Result[unit, Error]] => show([area])
 
-        show(areas: Collections.List[Area]) -> Future[Result[int, Error]] is
+        show(areas: Collections.List[Area]) -> Future[Result[unit, Error]] is
             let old = _old
 
             _old = LIST[Shared.REGION]()
 
-            let shown = await connection.call[Show, int]("show", Show(_number, LIST[Area](areas)))
+            let shown = await connection.call[Show, unit]("show", Show(_number, LIST[Area](areas)))
 
             for unused in old do unused.close() od
 
             return shown
         si
 
-        resize(size: Size) -> Future[Result[int, Error]] is
-            let answer = await connection.call[Resize, Opened]("resize", Resize(size, _number))
-
-            if let failed: Result.ERROR[Opened, Error] = answer then
-                return Result.ERROR(failed.error)
-            fi
-
-            let opened = answer!
+        resize(size: Size) -> Future[Result[unit, Error]] is
+            let opened = await connection.call[Resize, Opened]("resize", Resize(size, _number))!
 
             if let next = Shared.open(opened.pixels.handle) then
                 _old.add(region)
@@ -177,27 +171,27 @@ namespace Displays is
                 surface = _surface(next, opened)
                 _number = opened.number
 
-                return Result.OK(0)
+                return Result.OK(unit())
             fi
 
             // The display tells the user. If it can't, the window only stays as it is.
-            await connection.call[int, int]("keep_size", _number)
+            await connection.call[int, unit]("keep_size", _number)
 
             return Result.ERROR(Error.FAILED("the process can't have enough memory for the surface"))
         si
 
-        bring_to_front() -> Future[Result[int, Error]] => connection.call[int, int]("bring_to_front", 0)
+        bring_to_front() -> Future[Result[unit, Error]] => connection.call[int, unit]("bring_to_front", 0)
         draw_thumbnails() -> Future[Result[Size, Error]] => connection.call[int, Size]("draw_thumbnails", 0)
-        take_scroll(takes_scroll: bool) -> Future[Result[int, Error]] => connection.call[bool, int]("take_scroll", takes_scroll)
-        show_thumbnail(thumbnail: Thumbnail) -> Future[Result[int, Error]] => connection.call[Thumbnail, int]("show_thumbnail", thumbnail)
+        take_scroll(takes_scroll: bool) -> Future[Result[unit, Error]] => connection.call[bool, unit]("take_scroll", takes_scroll)
+        show_thumbnail(thumbnail: Thumbnail) -> Future[Result[unit, Error]] => connection.call[Thumbnail, unit]("show_thumbnail", thumbnail)
 
-        set_clipboard(text: string) -> Future[Result[int, Error]] => Clipboards.copy(connection, text)
+        set_clipboard(text: string) -> Future[Result[unit, Error]] => Clipboards.copy(connection, text)
         clipboard() -> Future[Result[string, Error]] => Clipboards.paste(connection)
 
         inputs() -> Future[Result[LIST[Input], Error]] is
             return case await connection.call[int, Inputs]("inputs", 0)
-            when ok: Result.OK[Inputs, Error] then Result.OK[LIST[Input], Error](ok.value.inputs)
-            when failed: Result.ERROR[Inputs, Error] then Result.ERROR[LIST[Input], Error](failed.error)
+            when ok: Result.OK then Result.OK[LIST[Input], Error](ok.value.inputs)
+            when failed: Result.ERROR then Result.ERROR[LIST[Input], Error](failed.error)
             esac
         si
 
@@ -241,14 +235,12 @@ namespace Displays is
 
         operations.operation[int, Room]("room")
 
-        return case await Connections.connect(service, operations)
-        when failed: Result.ERROR[Connections.CONNECTION, Error] then Result.ERROR[Room, Error](failed.error)
-        when ok: Result.OK[Connections.CONNECTION, Error] then
-            let answer = await ok.value.call[int, Room]("room", 0)
+        let connection = await Connections.connect(service, operations)!
+        let answer = await connection.call[int, Room]("room", 0)
 
-            ok.value.close()
-            answer
-        esac
+        connection.close()
+
+        return answer
     si
 
     /// Lets a process open one window, for a program that the user didn't start. The window opens in front of the others, but the keyboard
@@ -257,7 +249,7 @@ namespace Displays is
     /// - service: the handle to give to the process. It can only have one window open at a time, and can't open the background
     class ONE_WINDOW(connection: Connections.CONNECTION, service: Messages.SERVICE, number: word) is
         /// Waits until the process has opened the window. Returns an error if it can't any more, because `close` was called.
-        opened() -> Future[Result[int, Error]] => connection.call[word, int]("opened", number)
+        opened() -> Future[Result[unit, Error]] => connection.call[word, unit]("opened", number)
 
         /// Call this when the process has ended. It can't open a window after this.
         close() is
@@ -273,18 +265,12 @@ namespace Displays is
         let operations = Connections.OPERATIONS()
 
         operations.operation[int, OneWindow]("one_window")
-        operations.operation[word, int]("opened")
+        operations.operation[word, unit]("opened")
 
-        let connected = await Connections.connect(service, operations)
-
-        if let failed: Result.ERROR[Connections.CONNECTION, Error] = connected then
-            return Result.ERROR(failed.error)
-        fi
-
-        let connection = connected!
+        let connection = await Connections.connect(service, operations)!
         let answer = await connection.call[int, OneWindow]("one_window", 0)
 
-        if let failed: Result.ERROR[OneWindow, Error] = answer then
+        if let failed: Result.ERROR = answer then
             connection.close()
             return Result.ERROR(failed.error)
         fi
@@ -297,26 +283,20 @@ namespace Displays is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Wanted, Opened]("open")
-        operations.operation[Show, int]("show")
+        operations.operation[Show, unit]("show")
         operations.operation[Resize, Opened]("resize")
-        operations.operation[int, int]("keep_size")
-        operations.operation[int, int]("bring_to_front")
+        operations.operation[int, unit]("keep_size")
+        operations.operation[int, unit]("bring_to_front")
         operations.operation[int, Size]("draw_thumbnails")
-        operations.operation[bool, int]("take_scroll")
-        operations.operation[Thumbnail, int]("show_thumbnail")
+        operations.operation[bool, unit]("take_scroll")
+        operations.operation[Thumbnail, unit]("show_thumbnail")
         operations.operation[int, Inputs]("inputs")
         Clipboards.add_to(operations)
 
-        let connected = await Connections.connect(service, operations)
-
-        if let failed: Result.ERROR[Connections.CONNECTION, Error] = connected then
-            return Result.ERROR(failed.error)
-        fi
-
-        let connection = connected!
+        let connection = await Connections.connect(service, operations)!
         let answer = await connection.call[Wanted, Opened]("open", wanted)
 
-        if let failed: Result.ERROR[Opened, Error] = answer then
+        if let failed: Result.ERROR = answer then
             connection.close()
             return Result.ERROR(failed.error)
         fi

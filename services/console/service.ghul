@@ -38,7 +38,7 @@ namespace Terminals is
         _histories: MAP[CLIENT, HISTORY]
 
         // The processes that are waiting to be told about control-C.
-        _watchers: LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]
+        _watchers: LIST[(client: CLIENT, told: Future[Ghul.Result[unit, Error]])]
 
         // The processes that have been told about a control-C, and haven't waited for the next one yet. Another process's
         // line that the control-C ended is in `_ended` until then. A process that is told can undo what the other one is
@@ -71,7 +71,7 @@ namespace Terminals is
             _unfinished = UNFINISHED_LINE()
             _histories = MAP[CLIENT, HISTORY]()
             _ahead = QUEUE[ubyte]()
-            _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
+            _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[unit, Error]])]()
             _told = LIST[CLIENT]()
             _ended = LIST[READING]()
         si
@@ -179,12 +179,12 @@ namespace Terminals is
             _flush()
         si
 
-        show(client: CLIENT, picture: Picture) -> Ghul.Result[int, Error] is
+        show(client: CLIENT, picture: Picture) -> Ghul.Result[unit, Error] is
             if let why = _show(client, picture) then
                 return Ghul.Result.ERROR(Error.FAILED(why))
             fi
 
-            return Ghul.Result.OK(0)
+            return Ghul.Result.OK(unit())
         si
 
         _show(client: CLIENT, picture: Picture) -> string? is
@@ -211,7 +211,7 @@ namespace Terminals is
             return problems |> find_map(p => p)
         si
 
-        write(client: CLIENT, line: Line) -> int is
+        write(client: CLIENT, line: Line) is
             let indent = repeat(' ', max(0, min(line.indent ?? 0, 200))) |> string()
 
             let text =
@@ -221,8 +221,6 @@ namespace Terminals is
                 esac
 
             write(Text.Encoding.utf8.get_bytes(text), client.opener)
-
-            indent.length + line.text.length
         si
 
         _clear_left() is
@@ -240,8 +238,8 @@ namespace Terminals is
 
         _read_text(reading: READING) -> Future[Ghul.Result[string, Error]] is
             return case await _read(reading)
-            when ok: Ghul.Result.OK[Typed, Error] then Ghul.Result.OK("{ok.value.before}{ok.value.after}")
-            when failed: Ghul.Result.ERROR[Typed, Error] then Ghul.Result.ERROR(failed.error)
+            when ok: Ghul.Result.OK then Ghul.Result.OK("{ok.value.before}{ok.value.after}")
+            when failed: Ghul.Result.ERROR then Ghul.Result.ERROR(failed.error)
             esac
         si
 
@@ -314,9 +312,9 @@ namespace Terminals is
                 Ghul.Result.ERROR(Error.FAILED("the size of the terminal isn't known"))
             fi
 
-        grab_keys(client: CLIENT, keeps_control_c: bool) -> Ghul.Result[int, Error] is
+        grab_keys(client: CLIENT, keeps_control_c: bool) -> Ghul.Result[unit, Error] is
             if let grabbed = _grabbed then
-                return if grabbed.client == client then Ghul.Result.OK(0) else Ghul.Result.ERROR(Error.FAILED("another process has the keyboard")) fi
+                return if grabbed.client == client then Ghul.Result.OK(unit()) else Ghul.Result.ERROR(Error.FAILED("another process has the keyboard")) fi
             fi
 
             client.on_closed = () is _forget(client) si
@@ -331,7 +329,7 @@ namespace Terminals is
 
             _grabbed = grabbed
 
-            return Ghul.Result.OK(0)
+            return Ghul.Result.OK(unit())
         si
 
         read_keys(client: CLIENT, milliseconds: int) -> Future[Ghul.Result[TypedKeys, Error]] is
@@ -369,7 +367,7 @@ namespace Terminals is
             if let grabbed = _grabbed /\ grabbed.client.opener == client.opener then grabbed else null fi
 
         /// Takes a part of a text for the clipboard, for the "set_clipboard" operation.
-        set_clipboard(client: CLIENT, part: Clipboards.Part) -> Future[Ghul.Result[int, Error]] is
+        set_clipboard(client: CLIENT, part: Clipboards.Part) -> Future[Ghul.Result[unit, Error]] is
             let grabbed = _grabbed_by(client)
 
             if !grabbed? then
@@ -384,7 +382,7 @@ namespace Terminals is
                 _clipboard = text
             fi
 
-            return Ghul.Result.OK(0)
+            return Ghul.Result.OK(unit())
         si
 
         /// Returns a part of the text on the clipboard, for the "clipboard" operation.
@@ -413,7 +411,7 @@ namespace Terminals is
             _is_pasting = false
 
             // If the terminal's window doesn't have the keyboard any more, there isn't anything to paste.
-            if let ok: Ghul.Result.OK[string, Error] = copied then
+            if let ok: Ghul.Result.OK = copied then
                 for value in Text.Encoding.utf8.get_bytes(ok.value.replace("\r\n", "\n").replace("\t", " ")) do
                     if _grabbed? then
                         break
@@ -431,12 +429,12 @@ namespace Terminals is
             arrived(later)
         si
 
-        release_keys(client: CLIENT) -> Ghul.Result[int, Error] is
+        release_keys(client: CLIENT) -> Ghul.Result[unit, Error] is
             if let grabbed = _grabbed /\ grabbed.client == client then
                 _release(grabbed)
             fi
 
-            return Ghul.Result.OK(0)
+            return Ghul.Result.OK(unit())
         si
 
         // Releases the keyboard. The process might have exited at any point, so this sets the terminal
@@ -511,8 +509,8 @@ namespace Terminals is
             fi
         si
 
-        interrupted(client: CLIENT) -> Future[Ghul.Result[int, Error]] is
-            let told = Future[Ghul.Result[int, Error]]()
+        interrupted(client: CLIENT) -> Future[Ghul.Result[unit, Error]] is
+            let told = Future[Ghul.Result[unit, Error]]()
 
             client.on_closed = () is _forget(client) si
             _watchers.add((client, told))
@@ -555,7 +553,7 @@ namespace Terminals is
             _typed.take()
             _ahead.clear()
             _readers = LIST[READING]()
-            _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[int, Error]])]()
+            _watchers = LIST[(client: CLIENT, told: Future[Ghul.Result[unit, Error]])]()
 
             // Don't wait any longer for a process that hasn't acted on the last control-C.
             _told.clear()
@@ -565,7 +563,7 @@ namespace Terminals is
             _ended = readers
 
             for watcher in watchers do
-                watcher.told.set_result(Ghul.Result.OK(watchers.count))
+                watcher.told.set_result(Ghul.Result.OK(unit()))
             od
 
             _return_ended()
@@ -676,7 +674,7 @@ namespace Terminals is
         terminal.view = view
         await view.take_scroll(true)
 
-        while let inputs: Ghul.Result.OK[LIST[Displays.Input], Error] = await view.inputs() do
+        while let inputs: Ghul.Result.OK = await view.inputs() do
             for input in inputs.value do
                 if let down: Displays.Input.KEY_DOWN = input then
                     let back = scrolls(down.key)
@@ -743,13 +741,9 @@ namespace Terminals is
         od
     si
 
-    _done(count: int) -> Future[Ghul.Result[int, Error]] is
-        return Ghul.Result.OK(count)
-    si
-
     // Closes the handle for a picture's memory. By now, either the console has another way to use the memory, or it
     // isn't going to show the picture.
-    _showed(result: Ghul.Result[int, Error], picture: Picture) -> Future[Ghul.Result[int, Error]] is
+    _showed(result: Ghul.Result[unit, Error], picture: Picture) -> Future[Ghul.Result[unit, Error]] is
         picture.pixels.handle.close()
         return result
     si
@@ -758,17 +752,20 @@ namespace Terminals is
     operations_for(terminal: SHARED_TERMINAL) -> Connections.OPERATIONS is
         let operations = Connections.OPERATIONS()
 
-        operations.operation[Line, int]("write", (client, line) => _done(terminal.write(client, line)))
-        operations.operation[Picture, int]("show", (client, picture) => _showed(terminal.show(client, picture), picture))
+        operations.operation[Line, unit]("write", (client: CLIENT, line: Line) -> Future[Ghul.Result[unit, Error]] is
+            terminal.write(client, line)
+            return Ghul.Result.OK(unit())
+        si)
+        operations.operation[Picture, unit]("show", (client, picture) => _showed(terminal.show(client, picture), picture))
         operations.operation[string, string]("read_line", (client, prompt) => terminal.read_line(client, prompt, true))
         operations.operation[string, string]("read_line_once", (client, prompt) => terminal.read_line(client, prompt, false))
         operations.operation[string, string]("read_input", (client, prompt) => terminal.read_input(client, prompt))
         operations.operation[Draft, Typed]("edit_line", (client, draft) => terminal.edit_line(client, draft))
-        operations.operation[int, int]("interrupted", (client, _) => terminal.interrupted(client))
-        operations.operation[bool, int]("grab_keys", (client, keeps_control_c) => Future.from_result(terminal.grab_keys(client, keeps_control_c)))
+        operations.operation[int, unit]("interrupted", (client, _) => terminal.interrupted(client))
+        operations.operation[bool, unit]("grab_keys", (client, keeps_control_c) => Future.from_result(terminal.grab_keys(client, keeps_control_c)))
         operations.operation[int, TypedKeys]("read_keys", (client, milliseconds) => terminal.read_keys(client, milliseconds))
-        operations.operation[int, int]("release_keys", (client, _) => Future.from_result(terminal.release_keys(client)))
-        operations.operation[Clipboards.Part, int]("set_clipboard", (client, part) => terminal.set_clipboard(client, part))
+        operations.operation[int, unit]("release_keys", (client, _) => Future.from_result(terminal.release_keys(client)))
+        operations.operation[Clipboards.Part, unit]("set_clipboard", (client, part) => terminal.set_clipboard(client, part))
         operations.operation[bool, Clipboards.Part]("clipboard", (client, is_first) => terminal.clipboard(client, is_first))
         operations.operation[int, Size]("size", (client, _) => Future.from_result(terminal.size()))
 

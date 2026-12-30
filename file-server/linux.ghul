@@ -116,8 +116,8 @@ namespace FileServer is
             // If something else renames a directory at the same time, Linux can't tell whether the path stays inside.
             for i in 0..10 do
                 case _openat2(_OPENAT2, directory, path, how, 24L)
-                when ok: Result.OK[long, int] then return Result.OK(int(ok.value))
-                when failed: Result.ERROR[long, int] then
+                when ok: Result.OK then return Result.OK(int(ok.value))
+                when failed: Result.ERROR then
                     if failed.error != EAGAIN then return Result.ERROR(failed.error) fi
                 esac
             od
@@ -145,9 +145,7 @@ namespace FileServer is
             let about = _buffer(256)
 
             // The basic fields.
-            if let failed: Result.ERROR[int, int] = _statx(directory, path, flags, 0x7FFu, about) then
-                return Result.ERROR(failed.error)
-            fi
+            _statx(directory, path, flags, 0x7FFu, about)!
 
             let modified = BitConverter.to_int64(about, 112) * 1_000_000_000L + long(BitConverter.to_int32(about, 120))
 
@@ -160,10 +158,9 @@ namespace FileServer is
         path_of(file: int) -> Result[string, int] static is
             let to = _buffer(4096)
 
-            return case _readlink("/proc/self/fd/{file}", to, 4096L)
-            when ok: Result.OK[long, int] then Result.OK[string, int](Requests.bytes_to_text(to |> take(int(ok.value)) |> LIST()))
-            when failed: Result.ERROR[long, int] then Result.ERROR[string, int](failed.error)
-            esac
+            let length = _readlink("/proc/self/fd/{file}", to, 4096L)!
+
+            return Result.OK(Requests.bytes_to_text(to |> take(int(length)) |> LIST()))
         si
 
         /// Reads the rest of a file, but at most one byte more than `max_length`.
@@ -172,17 +169,15 @@ namespace FileServer is
             let piece = _buffer(0x1_0000)
 
             while result.count <= max_length do
-                case _read(file, piece, long(piece.count))
-                when failed: Result.ERROR[long, int] then return Result.ERROR(failed.error)
-                when ok: Result.OK[long, int] then
-                    if ok.value == 0L then
-                        break
-                    fi
+                let length = _read(file, piece, long(piece.count))!
 
-                    for i in 0..int(ok.value) do
-                        result.add(piece[i])
-                    od
-                esac
+                if length == 0L then
+                    break
+                fi
+
+                for i in 0..int(length) do
+                    result.add(piece[i])
+                od
             od
 
             return Result.OK(result)
@@ -194,10 +189,7 @@ namespace FileServer is
             while at < bytes.count do
                 let piece = Requests.slice(bytes, at, min(bytes.count - at, 0x1_0000)) |> ARRAY()
 
-                case _write(file, piece, long(piece.count))
-                when failed: Result.ERROR[long, int] then return Result.ERROR(failed.error)
-                when ok: Result.OK[long, int] then at = at + int(ok.value)
-                esac
+                at = at + int(_write(file, piece, long(piece.count))!)
             od
 
             return Result.OK(at)
@@ -214,7 +206,7 @@ namespace FileServer is
         names(file: int) -> Result[LIST[Name], int] static is
             let opened = _fdopendir(file)
 
-            if let failed: Result.ERROR[word, int] = opened then
+            if let failed: Result.ERROR = opened then
                 let _ = close(file)
                 return Result.ERROR(failed.error)
             fi
