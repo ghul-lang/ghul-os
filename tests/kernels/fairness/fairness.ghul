@@ -1,0 +1,152 @@
+// Checks that the scheduler shares the processors fairly between processes, and that those that wait run soon after they are ready.
+namespace Kernel is
+    use default
+    use Processes.LIMITS
+    use Processes.PROCESS
+
+    MB: word => 0x10_0000w
+
+    run() is
+        let held = Memory.free_bytes + Memory.used
+
+        for test in [shared_equally, started_one_after_another, waited_for_long, runs_when_ready, many_ready] do
+            test()
+            assert Memory.free_bytes + Memory.used == held else "memory is lost"
+        od
+
+        Console.write_line("kernel: works")
+    si
+
+    processors: int => Processors.used |> count()
+
+    start_one(what: string) -> PROCESS => Processes.start(Processes.file("program"), [what], LIMITS(4w * MB, 0w), [("serial", serial())])
+
+    serial() -> Messages.Thing => Serial.DEVICE(false)
+
+    stop(processes: Collections.Iterable[PROCESS]) is
+        for process in processes do Processes.terminate(process) od
+    si
+
+    /// Runs processes for a while, and returns how many milliseconds each of these had.
+    times(processes: PROCESS[], milliseconds: word) -> word[] is
+        let before = processes |> map(p => p.time) |> ARRAY()
+
+        Processes.run_for(milliseconds)
+        processes |> index() |> map(p => (p.value.time - before[p.index]) / 1000w) |> ARRAY()
+    si
+
+    report(what: string, is_right: bool, found: string) is
+        Console.write_line("kernel: {what}: {is_right}")
+
+        // A log has the figures only if they are wrong.
+        if !is_right then Console.write_line("fairness: {found}") fi
+    si
+
+    /// One process more than there are processors, so they move between them. Their virtual times must stay equal to the time that they ran.
+    shared_equally() is
+        let all = [start_one("computes") for i in 0..processors + 1]
+
+        Processes.run_for(200w)
+
+        let ahead = all |> map(p => p.virtual_time - p.time) |> ARRAY()
+        let had = times(all, 1000w)
+        let least = had |> reduce(had[0], (a, b) => if a < b then a else b fi)
+        let most = had |> reduce(0w, (a, b) => if a > b then a else b fi)
+        let is_counted = all |> index() |> all(p => p.value.virtual_time - p.value.time == ahead[p.index])
+
+        report("{all.count - processors} process more than processors, and equal shares", most - least <= 40w /\ is_counted, "{had}, counted {is_counted}")
+        stop(all)
+    si
+
+    /// A program that starts one process after another gets as much as one that computes, and not more.
+    started_one_after_another() is
+        let others = [start_one("computes") for i in 0..processors]
+        let parent = Processes.start(Processes.file("program"), ["sleeps"], LIMITS(64w * MB, 0w), [("serial", serial())])
+        let short mut = 0w
+        let count mut = 0
+
+        Processes.run_for(100w)
+
+        let before = others |> map(p => p.time) |> ARRAY()
+        let end = Clock.milliseconds + 1000w
+
+        while Clock.milliseconds < end do
+            let child = child_of(parent, "short")
+
+            Processes.wait_for(child)
+            short = short + child.time / 1000w
+            count = count + 1
+        od
+
+        let had = others |> index() |> map(p => (p.value.time - before[p.index]) / 1000w) |> ARRAY()
+        let least = had |> reduce(had[0], (a, b) => if a < b then a else b fi)
+
+        report("short processes, one after another, don't get more", count > 20 /\ least * 5w > short * 4w, "{count} had {short} ms, the others {had}")
+        stop(others)
+        Processes.terminate(parent)
+    si
+
+    child_of(parent: PROCESS, what: string) -> PROCESS is
+        let bytes = Arguments.encode([what])
+        let held = Memory.allocate_pages(word(bytes.count))
+
+        Arguments.put(bytes, held)
+
+        let process = Processes.load(Processes.file("program"), held, word(bytes.count), LIMITS(4w * MB, 0w), parent, 0w)
+
+        Memory.free_pages(held, word(bytes.count))
+        process.give("serial", serial())
+        Processes.begin(process)
+        process
+    si
+
+    /// A process can't save up time while it waits.
+    waited_for_long() is
+        let others = [start_one("computes") for i in 0..processors]
+        let late = start_one("waits")
+
+        Processes.run_for(1450w)
+
+        let had = times([late] ++ others |> ARRAY(), 350w)
+        let least = had |> reduce(had[0], (a, b) => if a < b then a else b fi)
+
+        report("a process that waited for long doesn't get more", late.time > 50_000w /\ had |> skip(1) |> all(t => t * 10w > had[0] * 8w), "{had}, at least {least}")
+        stop(others)
+        Processes.terminate(late)
+    si
+
+    /// A process that has had less time than the others doesn't wait for the end of their time slices.
+    runs_when_ready() is
+        let others = [start_one("computes") for i in 0..processors + 1]
+        let sleeps = start_one("sleeps")
+
+        Processes.run_for(200w)
+
+        let waited = sleeps.waited
+        let slices = sleeps.slices
+
+        Processes.run_for(1000w)
+
+        let turns = sleeps.slices - slices
+        let average = if turns == 0w then 0w else (sleeps.waited - waited) / turns fi
+
+        report("a process that sleeps runs soon after it wakes", turns > 40w /\ average < 3000w, "{turns} time slices, waited for {average} us on average")
+        stop(others)
+        Processes.terminate(sleeps)
+    si
+
+    /// With 100 processes, each one runs before any of them runs twice.
+    many_ready() is
+        let all = [start_one("computes") for i in 0..100]
+
+        // Let them all start.
+        while all |> any(p => p.slices < 2w) do Processes.run_next() od
+
+        let had = times(all, 2000w)
+        let least = had |> reduce(had[0], (a, b) => if a < b then a else b fi)
+        let most = had |> reduce(0w, (a, b) => if a > b then a else b fi)
+
+        report("100 processes, and equal shares", least > 0w /\ most - least <= 25w, "{had}")
+        stop(all)
+    si
+si

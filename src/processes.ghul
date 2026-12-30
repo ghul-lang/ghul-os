@@ -36,6 +36,9 @@ namespace Processes is
     // The length of a time slice, in milliseconds.
     TIME_SLICE: word => 10w
 
+    /// The shortest time slice, in milliseconds, if a process that has had less time than the running one becomes ready.
+    LEAST_SLICE: word => 2w
+
     /// The limits on what a process can use.
     struct LIMITS(
         /// How many bytes of memory it can have.
@@ -120,6 +123,10 @@ namespace Processes is
         /// The address of the code that runs when it uses a null reference, or 0. While the process is running,
         /// its processor has this instead.
         null_handler: word public
+
+        /// Its virtual time, in microseconds: the processor time that it has used, and what it skipped because it waited. The
+        /// scheduler runs the process that has the least. While it runs, `virtual_time_at` includes its time slice so far.
+        virtual_time: word public
 
         /// Which process it is, for the log. The first one that starts is 1.
         number: int public
@@ -319,6 +326,9 @@ namespace Processes is
 
             given.add((name, handle))
         si
+
+        /// Its virtual time at `now`, in microseconds since the kernel started.
+        virtual_time_at(now: word) -> word => virtual_time + (if processor? then now - processor.runs_since else 0w fi)
 
         /// Queues an event for it. If it is waiting for one, it can run again.
         notify(event: Messages.EVENT) is
@@ -595,6 +605,7 @@ namespace Processes is
             fi
 
             tables.release()
+            _pass_on_time(self)
             _leave()
 
             if let watched = child then
@@ -606,7 +617,7 @@ namespace Processes is
     /// The page tables that the kernel uses when no process is running.
     kernel_tables: Machine.PageTables public
 
-    // The processes that haven't exited and aren't running, in the order that they next run.
+    // The processes that haven't exited and aren't running. Of those with the same virtual time, the first runs first.
     _started: Collections.LIST[PROCESS]
 
     /// The processes that haven't exited.
@@ -624,6 +635,12 @@ namespace Processes is
 
     // The processes that are to be terminated before any process next runs.
     _terminating: Collections.QUEUE[PROCESS]
+
+    // The highest virtual time that a process had when the scheduler chose it. The processes that are ready have about the same.
+    _virtual_time: word
+
+    // When the first of the sleeping processes wakes, in milliseconds, or NEVER. `_find_first` sets this.
+    _wakes_at: word
 
     // Whether a process has become ready to run since a processor last looked for one.
     _has_new: bool
@@ -699,6 +716,13 @@ namespace Processes is
         _last_number = _last_number + 1
         process.number = _last_number
         process.ready_since = Clock.microseconds
+        process.virtual_time = _virtual_time
+
+        // Otherwise, a program could get more than its share by starting one process after another.
+        if let parent = process.parent then
+            process.virtual_time = _later(_virtual_time, parent.virtual_time_at(process.ready_since))
+        fi
+
         _started.add(process)
         _has_new = true
     si
@@ -919,22 +943,60 @@ namespace Processes is
     //
     // - now: the time in milliseconds
     _choose(processor: Processors.PROCESSOR, now: word) -> PROCESS? is
+        let (index, is_only) = _find_first(now)
+
+        if index < 0 then
+            return null
+        fi
+
+        // A process gets more done on a core that it has to itself.
+        if is_only then
+            if let better = Processors.better_than(processor) then
+                Processors.wake(better)
+                return null
+            fi
+        fi
+
+        let process = _started[index]
+
+        _virtual_time = _later(_virtual_time, process.virtual_time)
+        _started.remove_at(index)
+        return process
+    si
+
+    // Finds the process with the least virtual time that can run, and also sets `_wakes_at`. Returns where it is in the list, or
+    // -1, and whether no other one can run.
+    //
+    // - now: the time in milliseconds
+    _find_first(now: word) -> (index: int, is_only: bool) is
+        // A process that waited can't be further behind than this, so it can't save up time.
+        let least = _virtual_time - TIME_SLICE * 1000w
+        let result mut = -1
+        let first mut = 0w
+        let ready mut = 0
+
+        _wakes_at = NEVER
+
         for i in 0.._started.count do
             let process = _started[i]
 
             if process.ready_at <= now then
-                // A process gets more done on a core that it has to itself.
-                if let better = Processors.better_than(processor) /\ !(_started |> Ghul.Pipes.skip(i + 1) |> Ghul.Pipes.any(p => p.ready_at <= now)) then
-                    Processors.wake(better)
-                    return null
+                ready = ready + 1
+
+                if process.virtual_time < least then
+                    process.virtual_time = least
                 fi
 
-                _started.remove_at(i)
-                return process
+                if result < 0 \/ process.virtual_time < first then
+                    result = i
+                    first = process.virtual_time
+                fi
+            elif process.ready_at < _wakes_at then
+                _wakes_at = process.ready_at
             fi
         od
 
-        return null
+        (result, ready == 1)
     si
 
     // Returns the earliest time after `now` that a process stops sleeping, in milliseconds, or NEVER.
@@ -977,8 +1039,74 @@ namespace Processes is
     wake_for_new() is
         if _has_new then
             _has_new = false
-            _wake_others(Clock.milliseconds)
+
+            if Processors.has_idle then
+                _wake_others(Clock.milliseconds)
+            else
+                _take_over(Clock.microseconds)
+            fi
         fi
+    si
+
+    // Ends a time slice early if a process that can run is behind the one that is running. It has to be at least LEAST_SLICE behind, and
+    // the time slice at least that long, so that switching doesn't cost much. With several processors, this chooses the process
+    // that is furthest ahead.
+    //
+    // - now: the time in microseconds
+    _take_over(now: word) is
+        let (index, _) = _find_first(now / 1000w)
+
+        if index < 0 then
+            return
+        fi
+
+        let chosen: Processors.PROCESSOR? mut = null
+        let most mut = _started[index].virtual_time + LEAST_SLICE * 1000w
+
+        for processor in Processors.used do
+            if let process = processor.process /\ now - processor.runs_since >= LEAST_SLICE * 1000w then
+                if process.virtual_time_at(now) >= most then
+                    chosen = processor
+                    most = process.virtual_time_at(now)
+                fi
+            fi
+        od
+
+        if let processor = chosen then
+            if processor == Processors.this then
+                Machine.leave_user_mode()
+            else
+                Machine.interrupt_processor(processor.id)
+            fi
+        fi
+    si
+
+    // When a process ends, the one that started it takes over its virtual time, but by at most one time slice more than the others have.
+    _pass_on_time(process: PROCESS) is
+        if let parent = process.parent then
+            let now = Clock.microseconds
+            let limit = _virtual_time + TIME_SLICE * 1000w
+            let time = if process.virtual_time < limit then process.virtual_time else limit fi
+            let behind = time - parent.virtual_time_at(now)
+
+            if behind > 0w then
+                parent.virtual_time = parent.virtual_time + behind
+            fi
+        fi
+    si
+
+    _later(a: word, b: word) -> word => if a > b then a else b fi
+
+    // How long a process can run for from `now`, in microseconds. If a sleeping process wakes before the end of a full time slice, and no
+    // other processor is idle, this is only until then.
+    _slice_from(now: word) -> word is
+        let full = TIME_SLICE * 1000w
+
+        if Processors.has_idle \/ _wakes_at >= (now + full) / 1000w then
+            return full
+        fi
+
+        _later(_wakes_at * 1000w - now, LEAST_SLICE * 1000w)
     si
 
     // Runs a process until its time slice is over, or until it stops for another reason.
@@ -1008,9 +1136,11 @@ namespace Processes is
 
         // Start the time slice while the processor doesn't accept interrupts. If interrupts used it up before the process
         // ran, `enter_user_mode` would clear the request to stop the process, and nothing would stop it later.
+        let slice = _slice_from(from)
+
         Machine.interrupts_off()
-        processor.slice_left = TIME_SLICE
-        processor.interrupt_after(TIME_SLICE * 1000w)
+        processor.slice_left = (slice + 999w) / 1000w
+        processor.interrupt_after(slice)
         Machine.enter_user_mode(process.state)
         Machine.interrupts_on()
         SchedulerTimes.change(SchedulerTimes.SWITCHING)
@@ -1056,6 +1186,7 @@ namespace Processes is
         let ran = now - processor.runs_since
 
         process.time = process.time + ran
+        process.virtual_time = process.virtual_time + ran
         processor.ran = processor.ran + ran
         processor.runs_since = now
     si
