@@ -1,20 +1,19 @@
 // The coding agent. In the shell, type agent("examples/clock") to open it in a window. The model runs on another computer, and the
 // proxy passes the requests on.
 //
-// Its first argument is the path of the project's directory, to show. That directory is the only one that it can use, so its own
-// name for it is /. The second one is the proxy's name for the model's service. Without it, the proxy's settings choose one. Besides the console and the files, it has these services:
+// Its first argument is the path of the workspace, which is the only directory that it can change. Its own name for that is /, but the model
+// writes the path as the shell does. The second argument is the proxy's name for the model's service, or empty, and then the proxy's settings
+// choose one. The rest are the paths of the directories that the model can only read. Besides the console and the files, it has these services:
 // - proxy: sends requests to the model, and has the settings for it
 // - analyser: checks the source
 // - runner: compiles and runs the project's program, and code that the model evaluates
 // - guides: the directory with what it tells the model about the language
+// - read-0, read-1 and so on: those directories
 // - reference: the directory with the libraries' source, which the model can read
 // - programs: the directory with the example programs, which the model can read
 use default
 use Concurrency.Future
 use Ghul.Result
-
-/// The directory with the project, as the model has to write it.
-PROJECT: string => "/"
 
 /// What the model needs to know about the system.
 SYSTEM_GUIDE: string =>
@@ -23,33 +22,40 @@ SYSTEM_GUIDE: string =>
 
 /// What the model needs to know about the folder that it can only read.
 REFERENCE_GUIDE: string =>
-    "You can read {WITH_REFERENCE.PATH}, but not change it. It has the libraries for windows (ghul-gui) and pictures (ghul-raster), each with a "
-    "README.md and its source. ghul-gui has examples too, and {WITH_REFERENCE.PATH}/programs has whole programs for this system. Before you "
+    "{READABLE.REFERENCE} has the libraries for windows (ghul-gui) and pictures (ghul-raster), each with a "
+    "README.md and its source. ghul-gui has examples too, and {READABLE.REFERENCE}/{READABLE.PROGRAMS} has whole programs for this system. Before you "
     "write a program that uses one of the libraries, read its README and an example. A program can only open a window if its "
     "ghul-project.json has \"shell\": {{ \"opens\": \"window\" }}."
 
-/// The files that the model can use: the project's, and the ones that it can only read. It doesn't get the second ones if the project has a
-/// directory with the same name.
-open_files(project: PROJECT_FILES) -> Future[Agent.Files] is
-    if Program.handle("reference") == 0w \/ IO.Directory.exists(WITH_REFERENCE.PATH) then
-        return project
+/// Opens the directories that the model can only read. It doesn't get one that can't be opened.
+///
+/// - workspace: the directory that it can change
+/// - paths: the ones that the user chose, from the top directory
+open_directories(workspace: string, paths: string[]) -> Future[LIST[(path: string, files: FileSystems.Directory)]] is
+    let result = LIST[(path: string, files: FileSystems.Directory)]()
+    let wanted = LIST[(path: string, service: string)]()
+
+    for i in 0..paths.count do
+        wanted.add((path = "/{paths[i]}", service = "read-{i}"))
+    od
+
+    // The user's own directories come first if they have the same name.
+    let is_in_reference = (path: string) => path =~ READABLE.REFERENCE \/ path.starts_with("{READABLE.REFERENCE}/")
+
+    if !is_in_reference(workspace) /\ !(wanted |> any(w => is_in_reference(w.path))) then
+        wanted.add((path = READABLE.REFERENCE, service = "reference"))
+        wanted.add((path = "{READABLE.REFERENCE}/{READABLE.PROGRAMS}", service = "programs"))
     fi
 
-    let libraries = await FileSystems.connect(Program.service("reference"))
-
-    if !libraries? then
-        return project
-    fi
-
-    let programs: FileSystems.Directory? mut = null
-
-    if Program.handle("programs") != 0w then
-        if let ok: Result.OK[FileSystems.Directory, Connections.Error] = await FileSystems.connect(Program.service("programs")) then
-            programs = ok.value
+    for w in wanted do
+        if Program.handle(w.service) != 0w then
+            if let ok: Result.OK[FileSystems.Directory, Connections.Error] = await FileSystems.connect(Program.service(w.service)) then
+                result.add((path = w.path, files = ok.value))
+            fi
         fi
-    fi
+    od
 
-    return WITH_REFERENCE(project, libraries!, programs)
+    return result
 si
 
 /// Stops the turn whenever the user presses Ctrl-C.
@@ -108,13 +114,14 @@ class GUIDES(texts: string[], reference: string?) is
 si
 
 entry(args: string[]) -> Future[int] is
-    if args.count < 1 \/ args.count > 2 then
+    if args.count < 1 then
         write_line("name one directory, as in agent(\"examples/clock\")")
         return 2
     fi
 
     let console = (await Terminals.connect(Program.service("console")))!
     let analyser = PROJECT_ANALYSER((await Connections.connect(Program.service("analyser"), Analysis.operations()))!)
+    let workspace = "/{args[0]}"
     let runner = (await Connections.connect(Program.service("runner"), Runners.operations()))!
     let guides = (await GUIDES.read(Program.service("guides")))!
     let proxy = await Proxies.connect()
@@ -125,14 +132,15 @@ entry(args: string[]) -> Future[int] is
     fi
 
     let terminal = Agent.TERMINAL_DISPLAY(true, false)
-    let files = await open_files(PROJECT_FILES(analyser))
+    let files = READABLE(PROJECT_FILES(workspace, analyser), await open_directories(workspace, args |> skip(2) |> list()))
     let sources = Agent.TEXT_FILES(files, terminal)
     let compiler = Agent.COMPILER(analyser)
     let tools = LIST[Agent.Tool]()
 
+    compiler.project = workspace
     tools.add_range(Agent.FileTools.all(sources, compiler))
     tools.add_range(Agent.CompilerTools.all(compiler))
-    tools.add(Agent.RUN_PROGRAM(PROJECT_RUNNER(runner)))
+    tools.add(Agent.RUN_PROGRAM(PROJECT_RUNNER(workspace, runner)))
 
     let read = await MODEL_SETTINGS.read(proxy!, if args.count > 1 then args[1] else "" fi)
 
@@ -143,7 +151,7 @@ entry(args: string[]) -> Future[int] is
 
     let settings = read!
 
-    tools.add(Agent.EVALUATE(PROJECT_EVALUATOR(runner), settings.accepts_images))
+    tools.add(Agent.EVALUATE(PROJECT_EVALUATOR(workspace, runner), settings.accepts_images))
 
     if let text = guides.reference then
         tools.add(Agent.READ_REFERENCE(text))
@@ -157,15 +165,27 @@ entry(args: string[]) -> Future[int] is
     model.caches_prompt = settings.caches_prompt
     model.accepts_images = settings.accepts_images
 
-    let system_guides = if isa WITH_REFERENCE(files) then [SYSTEM_GUIDE, REFERENCE_GUIDE] else [SYSTEM_GUIDE] fi
+    let shown = files.shown
+    let system_guides = LIST[string]()
+
+    if shown !~ "" then
+        system_guides.add("You can also read {shown}, but not change {if files.is_one then "it" else "them" fi}.")
+    fi
+
+    system_guides.add(SYSTEM_GUIDE)
+
+    if files.has_reference then
+        system_guides.add(REFERENCE_GUIDE)
+    fi
 
     let agent = Agent.AGENT(
         Agent.GEMMA_MODEL(model), tools,
-        Agent.SystemPrompt.write(PROJECT, [PROJECT], tools, system_guides ++ guides.texts |> list()), terminal)
+        Agent.SystemPrompt.write(workspace, [workspace], tools, system_guides ++ guides.texts |> list()), terminal)
 
     agent.max_output_tokens = settings.max_output_tokens ?? agent.max_output_tokens
     Concurrency.detach(stop_on_interrupt(console, agent))
-    terminal.write_line(Agent.TERMINAL_DISPLAY.GRAY, "The agent can change the files in /{args[0]}. It sends what it reads to the proxy's service {settings.service}.")
+    terminal.write_line(Agent.TERMINAL_DISPLAY.GRAY, 
+        "The model can change {workspace}.{if shown =~ "" then "" else " It can only read {shown}." fi} What it reads goes to the proxy's service {settings.service}.")
     await Agent.CHAT(agent, sources, terminal).run(prompt => read_line(console, prompt))
 
     return 0

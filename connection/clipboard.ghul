@@ -1,0 +1,133 @@
+// How a process and a service send each other the text of the clipboard. It can be longer than a message, so it goes in parts.
+namespace Clipboards is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.CONNECTION
+    use Connections.Error
+    use Ghul.Result
+    use Text.Encoding
+
+    /// The maximum length of the text on the clipboard, in bytes of UTF-8.
+    MAX_LENGTH: int => 0x10_0000
+
+    // The maximum number of bytes in one part.
+    _MAX_PART: int => 0x8000
+
+    /// Some of the bytes of a text.
+    ///
+    /// - is_first: whether these are the first ones
+    /// - is_last: whether there aren't any more
+    @reflected()
+    struct Part(bytes: LIST[ubyte] public, is_first: bool public, is_last: bool public);
+
+    _part_of(bytes: ubyte[], start: int) -> Part is
+        let count = Ghul.Math.min(bytes.count - start, _MAX_PART)
+
+        Part([bytes[start + i] for i in 0..count] |> LIST(), start == 0, start + count == bytes.count)
+    si
+
+    /// Adds the operations that `copy` and `paste` call, for a process.
+    add_to(operations: Connections.OPERATIONS) is
+        operations.operation[Part, int]("set_clipboard")
+        operations.operation[bool, Part]("clipboard")
+    si
+
+    /// Puts a text on the clipboard.
+    copy(connection: CONNECTION, text: string) -> Future[Result[int, Error]] is
+        let bytes = Encoding.utf8.get_bytes(text)
+
+        if bytes.count > MAX_LENGTH then
+            return Result.ERROR(Error.FAILED("the text is longer than {MAX_LENGTH / 0x10_0000} MB"))
+        fi
+
+        let next mut = 0
+
+        do
+            let part = _part_of(bytes, next)
+            let answer = await connection.call[Part, int]("set_clipboard", part)
+
+            if part.is_last \/ isa Result.ERROR[int, Error](answer) then
+                return answer
+            fi
+
+            next = next + part.bytes.count
+        od
+    si
+
+    /// Returns the text that is on the clipboard.
+    paste(connection: CONNECTION) -> Future[Result[string, Error]] is
+        let bytes = LIST[ubyte]()
+        let is_first mut = true
+
+        do
+            let part = await connection.call[bool, Part]("clipboard", is_first)!
+
+            bytes.add_range(part.bytes)
+
+            if part.is_last then
+                return Result.OK(Encoding.utf8.get_string(bytes |> ARRAY()))
+            fi
+
+            is_first = false
+        od
+    si
+
+    /// The parts of the texts that one process copies and pastes, in the service.
+    class PARTS is
+        // What has arrived of a text that the process is copying.
+        _copied: LIST[ubyte]
+
+        // The text that the process is pasting, and how much of it has been sent.
+        _pasted: ubyte[]
+        _sent: int
+
+        init() is
+            _copied = LIST[ubyte]()
+            _pasted = []
+        si
+
+        /// Takes a part for the operation "set_clipboard". Returns the whole text after the last part, and otherwise null.
+        take(part: Part) -> Result[string?, Error] is
+            if part.is_first then
+                _copied = LIST[ubyte]()
+            fi
+
+            if _copied.count + part.bytes.count > MAX_LENGTH then
+                _copied = LIST[ubyte]()
+                return Result.ERROR(Error.FAILED("the text is too long"))
+            fi
+
+            _copied.add_range(part.bytes)
+
+            if !part.is_last then
+                return Result.OK(null)
+            fi
+
+            let text = Encoding.utf8.get_string(_copied |> ARRAY())
+
+            _copied = LIST[ubyte]()
+
+            return Result.OK(text)
+        si
+
+        /// Starts to give the process a text, for the operation "clipboard".
+        start(text: string) is
+            _pasted = Encoding.utf8.get_bytes(text)
+            _sent = 0
+        si
+
+        /// Returns the next part of that text.
+        next() -> Part is
+            let part = _part_of(_pasted, _sent)
+
+            _sent = _sent + part.bytes.count
+
+            if part.is_last then
+                _pasted = []
+                _sent = 0
+            fi
+
+            return part
+        si
+    si
+si

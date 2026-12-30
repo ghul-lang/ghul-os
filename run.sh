@@ -13,7 +13,7 @@
 #                     Type in the window, or with KEYBOARD=1 at the serial port too
 #   SCREEN_MEMORY=<n> how many megabytes of memory the screen has. A screen of 3840 by 2160 pixels needs 64
 #   SIZE=<width>x<height>
-#                     the size of the screen in pixels, such as 1600x900. The kernel only keeps a width from 1280 to 1920. The
+#                     the size of the screen in pixels, such as 1600x900. The width can be 1280 to 3840. The
 #                     default is QEMU's, which is 1280x800. A width that isn't a multiple of 8 is rounded down
 #   NO_SCREEN=1       run it on a machine that doesn't have a screen
 #   PC=1              run it on a machine that is more like a real PC: it has a screen and a keyboard, but no serial
@@ -63,12 +63,14 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
 disk=()
 screen=()
 if [[ -n "${SIZE:-}" ]]; then
-    [[ "$SIZE" =~ ^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$ ]] && ((BASH_REMATCH[1] >= 1280 && BASH_REMATCH[1] <= 1920)) || {
-        echo "run: SIZE is '$SIZE', but it has to be a width from 1280 to 1920 and a height, such as 1600x900" >&2
+    [[ "$SIZE" =~ ^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$ ]] && ((BASH_REMATCH[1] >= 1280 && BASH_REMATCH[1] <= 3840)) || {
+        echo "run: SIZE is '$SIZE', but it has to be a width from 1280 to 3840 and a height, such as 1600x900" >&2
         exit 1
     }
     # QEMU rounds a width down to a multiple of 8, but the firmware doesn't, and the picture is then skewed.
     SIZE="$((BASH_REMATCH[1] / 8 * 8))x${BASH_REMATCH[2]}"
+    # Two framebuffers have to fit, for page flipping.
+    SCREEN_MEMORY="${SCREEN_MEMORY:-64}"
 fi
 [[ -n "${SCREEN_MEMORY:-}${SIZE:-}" ]] && screen=(-vga none -device "VGA${SCREEN_MEMORY:+,vgamem_mb=$SCREEN_MEMORY}${SIZE:+,xres=${SIZE%x*},yres=${SIZE#*x}}")
 [[ -n "${DISK:-}" ]] && disk=(-drive "if=none,id=disk,format=raw,aio=$way,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)

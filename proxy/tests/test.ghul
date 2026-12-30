@@ -241,6 +241,66 @@ an_address_that_is_not_allowed() -> Future is
     check("an address that isn't allowed: {request.why}", request.problem == Problem.TIMED_OUT)
 si
 
+// Returns the text of the only file in the directory whose name ends with this.
+recorded(directory: string, end: string) -> string is
+    let files = IO.Directory.get_files(directory) |> filter(f => f.ends_with(end)) |> LIST()
+
+    check("{files.count} files for {end}", files.count == 1)
+    IO.File.read_all_text(files[0])
+si
+
+recording_a_request(directory: string) -> Future is
+    let recordings = "{directory}/recordings"
+
+    if IO.Directory.exists(recordings) then IO.Directory.delete(recordings, true) fi
+
+    let service = await simulated_service()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/", "  secret x-key: somewhere", "  record {recordings}/of-the-agent"])
+    let request = client.start("model", "the-body-of-the-request")
+
+    await service.accept()
+    await service.send("HTTP/1.1 200 OK\nContent-Length: 21\n\nthe-body-of-the-reply")
+    await client.rest(request)
+    service.close()
+
+    // The client can have the end of the reply before the files are written.
+    let left mut = 100
+
+    while left > 0 /\ !(IO.Directory.exists("{recordings}/of-the-agent") /\ IO.Directory.get_files("{recordings}/of-the-agent").count == 3) do
+        await Concurrency.sleep(20)
+        left = left - 1
+    od
+
+    let files = "{recordings}/of-the-agent"
+    let about = recorded(files, ".about.json")
+
+    check("the recorded request", recorded(files, ".request.json") =~ "the-body-of-the-request\n")
+    check("the recorded reply", recorded(files, ".reply") =~ "the-body-of-the-reply")
+    check("what is recorded about it: {about}", about.contains("\"service\":\"model\"") /\ about.contains("\"status\":200") /\ about.contains("\"end\":\"whole\""))
+
+    for file in IO.Directory.get_files(files) do
+        check("a file with the key", !IO.File.read_all_text(file).contains(KEY))
+        check_private(file)
+    od
+
+    check_private(files)
+    check_private(recordings)
+si
+
+recording_that_fails(directory: string) -> Future is
+    // There is a file where the directory should be.
+    IO.File.write_all_text("{directory}/not-a-directory", "")
+
+    let service = await simulated_service()
+    let client = start_proxy(["service model http://127.0.0.1:{service.port}/", "record {directory}/not-a-directory"])
+    let request = client.start("model", "x")
+
+    await service.accept()
+    await service.send("HTTP/1.1 200 OK\nContent-Length: 5\n\nreply")
+    check("a reply that can't be recorded: {request.why}", (await client.rest(request)) =~ "reply" /\ request.problem == Problem.NONE)
+    service.close()
+si
+
 /// Returns what the settings' error says.
 refused(lines: string[]) -> string is
     try
@@ -292,6 +352,7 @@ mistakes_in_the_settings(directory: string) is
         (["service a http://b", "thinking 0"], "line 2 of the settings: thinking needs adaptive or a number of tokens"),
         (["service a http://b", "max-output many"], "line 2 of the settings: max-output needs a number of tokens"),
         (["service a http://b", "cache-prompt 1"], "line 2 of the settings: cache-prompt needs yes or no"),
+        (["service a http://b", "record"], "line 2 of the settings: record needs a directory"),
         (["service a http://b", "service a http://c"], "line 2 of the settings: there are two services called a"),
         (["service a http://b", "secret x: {secret}"], "line 2 of the settings: other users can read {secret}. Make it private with chmod 600"),
         (["service a http://b", "secret x: {secret}-not"], "line 2 of the settings: {secret}-not can't be read")
@@ -313,7 +374,7 @@ entry(args: string[]) -> Future is
     let tests = [
         a_reply_arrives_in_parts(), an_error_of_the_service_is_a_reply(), a_redirect_is_not_followed(), what_cannot_be_reached(),
         a_reply_that_stops_early(), a_service_that_times_out(), cancelling_closes_the_connection(), an_address_that_is_not_allowed(),
-        the_settings_for_the_coding_agent()
+        the_settings_for_the_coding_agent(), recording_a_request(args[0]), recording_that_fails(args[0])
     ]
 
     for test in tests do

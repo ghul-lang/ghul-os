@@ -165,7 +165,7 @@ DMA can write to any physical memory, so a driver could change any other process
 doesn't use it yet.
 
 The kernel gets a linear framebuffer from the firmware, with 32 bits for each pixel. If the firmware chose a width
-of 1280 to 1920 pixels, the kernel keeps its resolution. Otherwise it asks for 1920x1080, or for the largest that the firmware has up to
+of 1280 to 1920 pixels, the kernel keeps its resolution. In a virtual machine, it also keeps a higher resolution. Otherwise it asks for 1920x1080, or for the largest that the firmware has up to
 1920x1200. A process can assign the framebuffer to its child in the same way as the serial port, and the child then draws by writing to it
 (`src/screen.ghul`, `program/screen.ghul`). Some machines don't have a framebuffer like this, and on those a process can't get a handle for
 one.
@@ -412,6 +412,17 @@ The display translates scan codes into keys, with the US keyboard layout
 
 The shell gives the display to the programs in `tools/`, but not to the lines that you type.
 
+### the clipboard
+
+The display service keeps one text, which all programs share. A view's `set_clipboard` replaces it, and `clipboard` returns it. Only the view that
+has the keyboard can do either, so a program in the background can't read what you copy. For any other view, both return an error. The text can be up to
+1 MB long, and it stays on the clipboard after the program that copied it exits.
+
+A program in a terminal window or the console uses `set_clipboard` and `clipboard` of the console service, which calls the display. To do that, the program has to
+have grabbed the keyboard. If the system doesn't have a screen, the console service keeps the text itself.
+
+A text can be longer than a message, so `connection/clipboard.ghul` sends it in parts.
+
 ## windows
 
 [ghul-gui](https://github.com/ghul-lang/ghul-gui) draws buttons, text fields and other widgets in a window. A program that you start with `run`
@@ -429,6 +440,9 @@ The console service lets you edit the line that you are typing. The left and rig
 so do Ctrl-A, Ctrl-E, Ctrl-K, Ctrl-U and Ctrl-W. The up and down arrows go through the input history, which is the lines that you gave the
 process before. The console keeps a history in memory for each process, until the process exits. If a process reads a line with
 `read_line_once`, the console doesn't add it to the history.
+
+Ctrl-V pastes the text on the clipboard. If that has several lines, the process reads each of them as a line of its own. The shell reads single keys instead of
+lines, so at its prompt all of the text goes into the entry that you are typing, and doesn't run until you press Enter.
 
 Ctrl-C drops the line that you are typing. Every process that was reading a line gets the error `Terminals.INTERRUPTED`. A process can also
 wait for Ctrl-C with `interrupted`. This is how the shell interrupts whatever is running.
@@ -569,7 +583,7 @@ program or open the editor, it sends a request to the shell, which does the same
 running a line. The compiler compiles one program at a time, so a second request waits for the first. On a machine without a screen, `explore()`
 only shows a message.
 
-`agent("examples/clock")` starts [a coding agent](#the-coding-agent) in a terminal window.
+`agent("examples/clock")` starts [a coding agent](#the-coding-agent) in a terminal window. In a second argument, you can list other directories that it can read.
 
 `list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
 the second argument. To list the names in the current directory, leave out both arguments.
@@ -750,9 +764,14 @@ The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in 
 | `reference` | reading `system/reference`, which has the source, the README and the examples of ghul-gui and ghul-raster |
 | `programs` | reading `examples` |
 
-The model can read the directories of `reference` and `programs` in the folder `/reference` (`tools/agent/with_reference.ghul`). The system compiles every
+The model can read the directories of `reference` and `programs` in the folder `/reference` (`tools/agent/readable.ghul`). The system compiles every
 program with the libraries in `system/reference`, so the source that the model reads is always the version that its program uses. The agent leaves out the font
-data. If the project has a folder with the name `reference`, the model gets that one instead.
+data.
+
+The agent's file handle is only for its workspace. For each other directory in the call, the shell gives it one more handle, with the name `read-0`, `read-1` and so on. The file
+service doesn't change anything through these. For the agent's process, the workspace is `/`, but the model writes paths as you type them in the shell, such as
+`/dev-box/viewer/text.ghul`. The agent finds the directory that a path is in, and uses its handle (`tools/agent/project_files.ghul` does this for the workspace). If one
+directory is inside another, the agent uses the handle of the inner one, so the model can change a workspace inside a directory that it can only read.
 
 The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
 That program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner

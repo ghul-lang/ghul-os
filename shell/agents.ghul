@@ -6,8 +6,9 @@ namespace Shell is
     use Ghul.Result
     use Messages.SERVICE
 
-    /// Handles the call `agent("examples/clock")`. The agent can change the files in that directory, and compile and run the program there.
-    /// A second argument is the proxy's name for the model's service.
+    /// Handles the call `agent("examples/clock")`. The agent can change the files in that directory, which is its workspace, and compile and
+    /// run the program there. The call's second argument is the proxy's name for the model's service, or empty. The rest are directories that
+    /// the agent can only read.
     ///
     /// - answers, runners: make the services "analyser" and "runner" for each agent
     /// - for_proxy: the service "proxy", if there is one
@@ -24,6 +25,12 @@ namespace Shell is
         REFERENCE: string static => "system/reference"
         PROGRAMS: string static => "examples"
 
+        // How many other directories an agent can read.
+        MAX_READS: int static => 8
+
+        // How many directories to look for projects in.
+        MAX_DIRECTORIES: int static => 200
+
         // The maximum memory that an agent can use. All of it is reserved, because an agent that runs out of memory loses the conversation.
         MEMORY: word static => 0x400_0000w
 
@@ -36,8 +43,10 @@ namespace Shell is
                 return "needs a screen"
             elif for_proxy.count == 0 then
                 return "needs the network, because the model runs on another computer"
-            elif call.arguments.count < 1 \/ call.arguments.count > 2 then
+            elif call.arguments.count < 1 then
                 return "needs a program's directory"
+            elif call.arguments.count > 2 + MAX_READS then
+                return "can read up to {MAX_READS} other directories"
             fi
 
             let typed = call.arguments[0]
@@ -45,22 +54,42 @@ namespace Shell is
             let entry = await files.about(path)
 
             if !entry? then
-                return "can't find {typed}"
+                return "can't find {typed}. To make a new directory, use IO.Directory.create_directory(\"{typed}\")"
             elif !entry!.is_directory then
                 return "needs a directory, and {typed} is a file"
             elif path.length == 0 then
                 return "can't use the top directory. Choose one in it"
+            elif let projects = await _projects_below(path) then
+                return "needs one project, and these are in {typed}: {projects |> Ghul.Pipes.join(", ")}"
             fi
+
+            let reads = LIST[string]()
+
+            for other in call.arguments |> Ghul.Pipes.skip(2) do
+                let read = FileSystems.path_from(caller.directory, other)
+                let found = await files.about(read)
+
+                if !found? then
+                    return "can't find {other}"
+                elif !found!.is_directory then
+                    return "can only read directories, and {other} is a file"
+                elif read.length == 0 then
+                    return "can't read the top directory. Choose one in it"
+                elif read !~ path /\ !read.starts_with("{path}/") /\ !reads.contains(read) then
+                    reads.add(read)
+                fi
+            od
 
             if let why = await terminals.why_full() then
                 return why
             fi
 
-            let arguments = [path] |> Ghul.Pipes.cat(call.arguments |> Ghul.Pipes.skip(1)) |> Ghul.Pipes.list()
+            let service = if call.arguments.count > 1 then call.arguments[1] else "" fi
+            let arguments = [path, service] |> Ghul.Pipes.cat(reads) |> Ghul.Pipes.list()
 
             await tools.starter.make_room(MEMORY + terminals.memory)
 
-            let opened = await terminals.open("{AGENT} {arguments |> Ghul.Pipes.join(" ")}", "", terminals.memory)
+            let opened = await terminals.open("{AGENT} {path}{if service.length > 0 then " {service}" else "" fi}", "", terminals.memory)
 
             if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
                 return failed.error
@@ -74,7 +103,14 @@ namespace Shell is
             own.add((name = "analyser", service = answers.agent(path)))
             own.add((name = "runner", service = runners.service(path)))
 
-            for (name, directory) in [("guides", GUIDES), ("reference", REFERENCE), ("programs", PROGRAMS)] do
+            let shared = LIST[(name: string, directory: string)]([("guides", GUIDES), ("reference", REFERENCE), ("programs", PROGRAMS)])
+
+            for i in 0..reads.count do
+                shared.add((name = "read-{i}", directory = reads[i]))
+            od
+
+            // The file service doesn't let the agent change anything in these.
+            for (name, directory) in shared do
                 if let ok: Result.OK[SERVICE, Error] = await files.share(directory, false) then
                     own.add((name = name, service = ok.value))
                 fi
@@ -95,6 +131,43 @@ namespace Shell is
             started.add(await started.make_run_directory(), "{AGENT} /{path}", process!, window, StartedKind.AGENT, caller.say)
 
             return null
+        si
+
+        // The projects below a directory that isn't one itself and doesn't have source files of its own, or null if there aren't any.
+        // Their paths start from the directory.
+        _projects_below(path: string) -> Future[LIST[string]?] is
+            let result = LIST[string]()
+            let directories = LIST[string]([""])
+            let next mut = 0
+
+            while next < directories.count /\ next < MAX_DIRECTORIES do
+                let at = directories[next]
+                let entries = LIST[FileSystems.Entry]()
+                let last mut = ""
+
+                next = next + 1
+
+                while let part: Result.OK[LIST[FileSystems.Entry], Error] =
+                    await files.list(if at.length == 0 then path else "{path}/{at}" fi, last) /\ part.value.count > 0
+                do
+                    entries.add_range(part.value)
+                    last = part.value[part.value.count - 1].name
+                od
+
+                let is_project = entries |> Ghul.Pipes.any(e => !e.is_directory /\ e.name =~ Analysers.PROJECT_MANIFEST.NAME)
+
+                if at.length == 0 /\ (is_project \/ (entries |> Ghul.Pipes.any(e => !e.is_directory /\ e.name.ends_with(".ghul")))) then
+                    return null
+                elif is_project then
+                    result.add(at)
+                else
+                    for e in entries |> Ghul.Pipes.filter(e => e.is_directory /\ !e.name.starts_with('.')) do
+                        directories.add(if at.length == 0 then e.name else "{at}/{e.name}" fi)
+                    od
+                fi
+            od
+
+            return if result.count == 0 then null else result fi
         si
     si
 si

@@ -1,0 +1,106 @@
+// What a recording has: a request in the format of the Messages API, and its reply.
+use default
+use Json.Value
+
+/// Returns a text member of a JSON object, or null if it doesn't have that.
+text_of(object: Value, name: string) -> string? => Agent.MESSAGES_READER.text_of(object, name)
+
+/// Returns the content blocks of a message. Its content can also be only a text.
+blocks_of(message: Value) -> LIST[Value] is
+    let content = Json.get(message, "content")
+
+    if !content? then
+        return LIST[Value]()
+    fi
+
+    if let text = Json.as_string(content) then
+        let block = Json.object()
+
+        Json.set(block, "type", Json.of("text"))
+        Json.set(block, "text", Json.of(text))
+
+        return [block] |> LIST()
+    fi
+
+    return Json.as_array(content) ?? LIST[Value]()
+si
+
+/// A recorded request.
+///
+/// - body: its JSON
+/// - messages: the conversation until then
+class REQUEST(body: Value, messages: LIST[Value]) is
+    parse(text: string) -> REQUEST static is
+        let body = Json.parse(text)
+        let messages = if let value = Json.get(body, "messages") then Json.as_array(value) else null fi
+
+        if !messages? then
+            throw Ghul.Exception("this isn't a request in the format of the Messages API")
+        fi
+
+        REQUEST(body, messages)
+    si
+
+    /// What identifies each message. The agent can remove the pictures and the thinking from old messages, so those don't count.
+    keys: string[] => [key_of(m) for m in messages]
+
+    key_of(message: Value) -> string static =>
+        "{text_of(message, "role")}: {[_key_of_block(b) for b in blocks_of(message)] |> join("\n")}"
+
+    _key_of_block(block: Value) -> string static =>
+        case text_of(block, "type") ?? ""
+        when "text" then text_of(block, "text") ?? ""
+        when "tool_use" then text_of(block, "id") ?? ""
+        when "tool_result" then text_of(block, "tool_use_id") ?? ""
+        else ""
+        esac
+si
+
+/// A recorded reply.
+///
+/// - service: the service that the request was for
+/// - time: when the request started, in UTC
+/// - status: the HTTP status, or 0 if there wasn't a reply
+/// - end: `whole`, `stopped` or `failed`, or `not recorded` if the proxy doesn't say
+/// - response: what the model answered, or null if the reply doesn't have all of it
+/// - error: what the service or the reader of the reply says is wrong
+class REPLY(service: string, time: string, status: int, milliseconds: long, end: string, response: Agent.RESPONSE?, error: string?) is
+    /// Whether the agent drops the reply and sends the same request again.
+    is_dropped: bool =>
+        !response? \/ response.stop_reason == Agent.StopReason.MALFORMED_TOOL_CALL \/ response.stop_reason == Agent.StopReason.SCHEMA_ENFORCEMENT_FAILED
+
+    read(about: Value?, bytes: ubyte[]) -> REPLY static =>
+        if about? then _read(about, bytes) else REPLY("", "", 0, 0L, "not recorded", null, null) fi
+
+    _read(about: Value, bytes: ubyte[]) -> REPLY static is
+        let number = (name: string) -> long => (if let value = Json.get(about, name) then Json.as_long(value) else null fi) ?? 0L
+        let status = int(number("status"))
+        let response: Agent.RESPONSE? mut = null
+        let error: string? mut = null
+
+        if status == 200 then
+            try
+                response = _response(bytes)
+            catch e: Agent.AgentException
+                error = e.message
+            yrt
+        elif bytes.count > 0 then
+            error = Text.Encoding.utf8.get_string(bytes |> ARRAY())
+        fi
+
+        REPLY(text_of(about, "service") ?? "", text_of(about, "time") ?? "", status, number("milliseconds"), text_of(about, "end") ?? "", response, error)
+    si
+
+    // Returns null if the reply ends before the message does.
+    _response(bytes: ubyte[]) -> Agent.RESPONSE? static is
+        let reader = Agent.MESSAGES_READER()
+
+        for data in Agent.SSE_PARSER().parse(bytes) do
+            if let end: Agent.ResponseEvent.END = reader.accept(data) then
+                return end.response
+            fi
+        od
+
+        return null
+    si
+si

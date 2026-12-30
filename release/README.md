@@ -22,7 +22,7 @@ The virtual machine has 3 GB of memory. To give it more, start it with `MEMORY=4
 It has one processor. To give it four, start it with `PROCESSORS=4 ./start.sh`. Several programs can then run at the same time. For a computer
 with 4 cores and 8 hardware threads, you can use `PROCESSORS=8,cores=4,threads=2`. Don't give it more than your computer has.
 
-The system's screen is 1280 by 800 pixels. To make it larger, set `SIZE`, as in `SIZE=1920x1080 ./start.sh`. The width can be 1280 to 1920.
+The system's screen is 1280 by 800 pixels. To make it larger, set `SIZE`, as in `SIZE=1920x1080 ./start.sh`. The width can be 1280 to 3840, and the height 720 to 2160.
 
 The firmware clears the terminal when the system starts. If there were messages before that, `start.sh` shows them again when the system stops.
 

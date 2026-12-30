@@ -49,10 +49,23 @@ namespace Terminals is
         // The process that has grabbed the keyboard, if there is one. It gets all the keys.
         _grabbed: GRABBED_KEYS?
 
+        /// The view that shows the terminal, or null. It has the clipboard.
+        view: Displays.View? public
+
+        // The clipboard, if there isn't a view.
+        _clipboard: string
+
+        // Whether a text is on its way from the clipboard to the line that is being typed. The keys that come in the meantime are
+        // in `_later`.
+        _is_pasting: bool
+        _later: LIST[ubyte]
+
         // The keys that were typed when no process was reading.
         _ahead: QUEUE[ubyte]
 
         init(..) is
+            _clipboard = ""
+            _later = LIST[ubyte]()
             _readers = LIST[READING]()
             _typed = EDITED_LINE((bytes: ubyte[]) is _put(bytes) si)
             _unfinished = UNFINISHED_LINE()
@@ -347,6 +360,74 @@ namespace Terminals is
             return false
         si
 
+        // Returns the process that has grabbed the keyboard, if a client belongs to it. The shell reads keys with one connection and uses
+        // another for the rest.
+        _grabbed_by(client: CLIENT) -> GRABBED_KEYS? =>
+            if let grabbed = _grabbed /\ grabbed.client.opener == client.opener then grabbed else null fi
+
+        /// Takes a part of a text for the clipboard, for the "set_clipboard" operation.
+        set_clipboard(client: CLIENT, part: Clipboards.Part) -> Future[Ghul.Result[int, Error]] is
+            let grabbed = _grabbed_by(client)
+
+            if !grabbed? then
+                return Ghul.Result.ERROR(Error.FAILED("the process doesn't have the keyboard"))
+            fi
+
+            if let text = grabbed.parts.take(part)! then
+                if let shown = view then
+                    return await shown.set_clipboard(text)
+                fi
+
+                _clipboard = text
+            fi
+
+            return Ghul.Result.OK(0)
+        si
+
+        /// Returns a part of the text on the clipboard, for the "clipboard" operation.
+        clipboard(client: CLIENT, is_first: bool) -> Future[Ghul.Result[Clipboards.Part, Error]] is
+            let grabbed = _grabbed_by(client)
+
+            if !grabbed? then
+                return Ghul.Result.ERROR(Error.FAILED("the process doesn't have the keyboard"))
+            fi
+
+            if is_first then
+                grabbed.parts.start(await _copied()!)
+            fi
+
+            return Ghul.Result.OK(grabbed.parts.next())
+        si
+
+        _copied() -> Future[Ghul.Result[string, Error]] is
+            return if let shown = view then await shown.clipboard() else Ghul.Result.OK(_clipboard) fi
+        si
+
+        // Types the text on the clipboard. Each line of it goes to the process that reads the next line.
+        _paste() -> Future is
+            let copied = await _copied()
+
+            _is_pasting = false
+
+            // If the terminal's window doesn't have the keyboard any more, there isn't anything to paste.
+            if let ok: Ghul.Result.OK[string, Error] = copied then
+                for value in Text.Encoding.utf8.get_bytes(ok.value.replace("\r\n", "\n").replace("\t", " ")) do
+                    if _grabbed? then
+                        break
+                    elif _readers.count == 0 then
+                        _ahead.enqueue(value)
+                    elif value == 10ub \/ value >= 32ub then
+                        _key(value)
+                    fi
+                od
+            fi
+
+            let later = _later
+
+            _later = LIST[ubyte]()
+            arrived(later)
+        si
+
         release_keys(client: CLIENT) -> Ghul.Result[int, Error] is
             if let grabbed = _grabbed /\ grabbed.client == client then
                 _release(grabbed)
@@ -490,7 +571,11 @@ namespace Terminals is
         /// Handles keys that were typed.
         arrived(bytes: Collections.List[ubyte]) is
             for value in bytes do
-                _typed_one(value)
+                if _is_pasting then
+                    _later.add(value)
+                else
+                    _typed_one(value)
+                fi
             od
 
             _grabbed?.give()
@@ -509,6 +594,9 @@ namespace Terminals is
 
             if value == 3ub then
                 _interrupt()
+            elif value == 22ub /\ _readers.count > 0 then
+                _is_pasting = true
+                Concurrency.detach(_paste())
             elif _readers.count > 0 then
                 _key(value)
             elif _ahead.count < EDITED_LINE.MAX_LENGTH then
@@ -580,6 +668,7 @@ namespace Terminals is
         let rows = SCROLLED(Displays.WHEEL_STEP / ROWS_FOR_WHEEL)
         let steps = SCROLLED(Displays.WHEEL_STEP)
 
+        terminal.view = view
         await view.take_scroll(true)
 
         while let inputs: Ghul.Result.OK[LIST[Displays.Input], Error] = await view.inputs() do
@@ -673,6 +762,8 @@ namespace Terminals is
         operations.operation[bool, int]("grab_keys", (client, keeps_control_c) => Future.from_result(terminal.grab_keys(client, keeps_control_c)))
         operations.operation[int, TypedKeys]("read_keys", (client, milliseconds) => terminal.read_keys(client, milliseconds))
         operations.operation[int, int]("release_keys", (client, _) => Future.from_result(terminal.release_keys(client)))
+        operations.operation[Clipboards.Part, int]("set_clipboard", (client, part) => terminal.set_clipboard(client, part))
+        operations.operation[bool, Clipboards.Part]("clipboard", (client, is_first) => terminal.clipboard(client, is_first))
         operations.operation[int, Size]("size", (client, _) => Future.from_result(terminal.size()))
 
         operations

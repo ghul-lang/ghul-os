@@ -30,11 +30,12 @@ namespace Machine.X86_64.Virtual is
         _in(DATA_PORT)
     si
 
-    /// The card's two framebuffers. The second is right after the first.
+    /// The card's two framebuffers.
     ///
-    /// - height: how many rows a framebuffer has
+    /// - rows: how many rows the second framebuffer is below the first. This can be more than the screen's height, because the second
+    ///   one has to start at the start of a page
     /// - second: the physical address of the second framebuffer
-    class FRAMEBUFFERS(height: int, second: word public) is
+    class FRAMEBUFFERS(rows: int, second: word public) is
         /// Which framebuffer is the front buffer: 0 or 1.
         front_buffer: int
 
@@ -43,7 +44,7 @@ namespace Machine.X86_64.Virtual is
         /// - number: 0 for the first framebuffer, or 1 for the second
         flip_to(number: int) is
             _out(INDEX_PORT, Y_OFFSET)
-            _out(DATA_PORT, number * height)
+            _out(DATA_PORT, number * rows)
             front_buffer = number
         si
     si
@@ -57,17 +58,23 @@ namespace Machine.X86_64.Virtual is
     /// Lets a process use two framebuffers, if the machine has this card, and the card has enough memory and uses the framebuffer
     /// that the firmware chose.
     find_framebuffers() is
-        let length = word(Firmware.screen_line) * word(Firmware.screen_height)
-
-        if Firmware.screen == 0w \/ length % Memory.PAGE != 0w \/ !_has_card() then
+        if Firmware.screen == 0w \/ !_has_card() then
             return
         fi
+
+        let rows mut = Firmware.screen_height
+
+        while word(Firmware.screen_line) * word(rows) % Memory.PAGE != 0w do
+            rows = rows + 1
+        od
+
+        let length = word(Firmware.screen_line) * word(rows)
 
         if
             _get(X_RESOLUTION) == Firmware.screen_width /\ _get(Y_RESOLUTION) == Firmware.screen_height /\
             _get(VIRTUAL_WIDTH) * 4 == Firmware.screen_line /\ _get(Y_OFFSET) == 0 /\ word(_get(VIDEO_MEMORY)) * VIDEO_MEMORY_UNIT >= length * 2w
         then
-            _framebuffers = FRAMEBUFFERS(Firmware.screen_height, Firmware.screen + length)
+            _framebuffers = FRAMEBUFFERS(rows, Firmware.screen + length)
         fi
     si
 

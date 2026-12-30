@@ -183,6 +183,9 @@ There is one editor for each project. If you call `edit` with another file of th
 have. To switch between files, press Ctrl-O, or start with the list of files by naming a directory, as in `edit("examples/clock")`. The
 project is the nearest directory above the file with a `ghul-project.json`. If you don't have one, it's the directory of the file.
 
+To copy text to another program, select it in the editor and press Ctrl-C. Ctrl-V pastes it in another window that you can type in, or at the prompt. If
+you paste several lines at the prompt, they don't run until you press Enter.
+
 In the editor, a click moves the cursor, and you can drag to select text. The mouse wheel scrolls the text, or the program's output if
 the pointer is over that.
 
@@ -197,7 +200,9 @@ underlines errors and warnings, and shows the message for the line that the curs
 | Ctrl-P or F8 | go to the next error or warning |
 | Ctrl-D or F12 | go to the declaration of the name at the cursor, also if it's in another file |
 | Ctrl-B | go back to where you were before that |
+| Ctrl-U or Shift-F12 | list the uses of the name at the cursor |
 | Ctrl-O | list the files of the project, and open the one that you choose |
+| Ctrl-W | close the file. If it's the only one, the editor quits |
 | F5 | save, compile and run the program |
 | F6 | type the program's input |
 | Ctrl-K | list the editor's actions, each with a letter that chooses it |
@@ -407,12 +412,22 @@ use the program's functions.
 
 If the proxy has several services for models, you can name one, as in `agent("examples/clock", "gemma")`.
 
+The directory in the call is the agent's workspace, which is the only one that it can change. If it needs other projects as examples, list their directories too:
+
+```ghul
+agent("dev-box/viewer", ["dev-box"])
+agent("dev-box/viewer", ["dev-box", "programs"], "gemma")
+```
+
+The agent can only read those. For a new project, make its directory first, with `IO.Directory.create_directory("dev-box/viewer")`.
+
 Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply, and
 `/quit` closes the window.
 
-- The agent can't use files outside the directory, except to read the example programs and the source of the libraries for windows and images. For the agent, those
-  are in `/reference`. It sends what it reads to the model.
-- A program that the agent runs can only read the project's files, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
+- The agent can only use files in its workspace and in the directories that you list. It can also read the example programs and the source of the libraries for
+  windows and images. For the agent, those are in `/reference`. It sends what it reads to the model, so it shows these directories when it starts.
+- In what you type to the agent, a path that starts with `/` is the same as in the shell. Other paths start from the workspace.
+- A program that the agent runs can only read the files in the workspace, with paths that start from there, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
   the shell terminates it after 10 seconds.
 - Code that the agent runs to try a function has the same limits, and each time it starts afresh. If its last line is a picture, such as a `Raster.IMAGE`, and the model accepts
   images, the agent sends the picture to the model. In this way it can check what a drawing function draws.

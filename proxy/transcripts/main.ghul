@@ -1,0 +1,66 @@
+// Turns what the proxy recorded of the coding agent into one Markdown file for each session.
+//
+//   ghul-os-transcripts <recordings> <output>    <recordings> is the directory in the proxy's setting `record`
+use default
+
+@extern("c", "umask")
+c_umask(mask: uint) -> uint
+
+/// What is recorded about a request, or null if it is still running or the proxy was stopped before it ended.
+read_about(path: string) -> Json.Value? => if IO.File.exists(path) then Json.parse(IO.File.read_all_text(path)) else null fi
+
+entry(args: string[]) -> int is
+    if args.count != 2 then
+        IO.Std.error.write_line("usage: ghul-os-transcripts <recordings> <output>")
+        return 2
+    fi
+
+    let output = args[1]
+    let end = ".request.json"
+    let sessions = LIST[SESSION]()
+    let failures mut = 0
+
+    // The files have the user's source, so other users can't read them.
+    c_umask(0x3Fu)
+    IO.Directory.create_directory(output)
+
+    // The names start with the time.
+    for file in IO.Directory.get_files(args[0]) |> filter(f => f.ends_with(end)) |> sort() do
+        let start = file.substring(0, file.length - end.length)
+
+        try
+            let request = REQUEST.parse(IO.File.read_all_text(file))
+            let about = read_about("{start}.about.json")
+            let reply = REPLY.read(about, if about? then IO.File.read_all_bytes("{start}.reply") else [] fi)
+
+            // The last session that it can continue, because two agents can run at the same time.
+            let session: SESSION? mut = null
+
+            for s in sessions do
+                if s.is_continued_by(request, reply.service) then session = s fi
+            od
+
+            if session? then
+                session.add(request, reply)
+            else
+                let name = IO.Path.get_file_name(start)!
+                let started = SESSION(name, reply.service, (picture: string, bytes: ARRAY[ubyte]) is IO.File.write_all_bytes("{output}/{picture}", bytes) si)
+
+                sessions.add(started)
+                started.add(request, reply)
+            fi
+        catch e: Ghul.Exception
+            failures = failures + 1
+            IO.Std.error.write_line("{file}: {e.message}")
+        yrt
+    od
+
+    for session in sessions do
+        let path = "{output}/{session.name}.md"
+
+        IO.File.write_all_text(path, session.to_markdown())
+        write_line("{path}: {session.summary}")
+    od
+
+    if failures > 0 then 1 else 0 fi
+si

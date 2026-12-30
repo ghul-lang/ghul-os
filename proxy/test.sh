@@ -13,3 +13,5 @@ if grep -E 'a-secret-key|the-body-of' "$out/written"; then
     echo "failed: proxy/test.sh: the proxy wrote something secret"
     exit 1
 fi
+
+OUT="$out/transcripts" "$here/transcripts/test.sh"

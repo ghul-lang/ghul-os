@@ -5,7 +5,9 @@ use Net.Http
 use Requests.Problem
 
 /// Passes a request on to a service, and its reply back as it arrives. Returns the status, or 0 if there wasn't a reply.
-forward(service: SERVICE, body: LIST[ubyte], reply: Requests.REPLY) -> Future[int] is
+///
+/// - recording: gets a copy of the reply
+forward(service: SERVICE, body: LIST[ubyte], reply: Requests.REPLY, recording: RECORDING?) -> Future[int] is
     let request = Request(service.url)
 
     request.method = "POST"
@@ -22,6 +24,8 @@ forward(service: SERVICE, body: LIST[ubyte], reply: Requests.REPLY) -> Future[in
     let opened = await open(request)
 
     if let failed: Result.ERROR[IncomingResponse, IO.Error] = opened then
+        if recording? then recording.has_failed = true fi
+
         reply.fail(Problem.UNREACHABLE, "the proxy can't use {service.name}: {failed.error}")
         return 0
     fi
@@ -48,6 +52,9 @@ forward(service: SERVICE, body: LIST[ubyte], reply: Requests.REPLY) -> Future[in
             let part = await response.read()
 
             if let failed: Result.ERROR[ubyte[]?, IO.Error] = part then
+                // Closing the response also ends the read.
+                if recording? /\ !reply.is_stopped then recording.has_failed = true fi
+
                 reply.fail(Problem.FAILED, "{service.name} stopped before the end of its reply: {failed.error}")
                 break
             fi
@@ -59,6 +66,7 @@ forward(service: SERVICE, body: LIST[ubyte], reply: Requests.REPLY) -> Future[in
                 break
             fi
 
+            if recording? then recording.reply.add_range(bytes) fi
             reply.add(bytes |> LIST())
         od
     finally

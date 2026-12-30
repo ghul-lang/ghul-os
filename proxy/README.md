@@ -32,6 +32,7 @@ service hosted https://api.example.com/v1/messages
 | `header <name>: <value>` | adds a header to each request to the service above it |
 | `secret <name>: <file>` | does the same, but the value is in a file. The proxy refuses to start if other users can read the file |
 | `idle-timeout <seconds>` | sets the idle timeout for the service above it. The default is 900 |
+| `record <directory>` | records the requests and replies of the service above it in files. [Recordings](#recordings) has the details |
 
 ### the coding agent's model
 
@@ -67,11 +68,41 @@ service claude https://api.anthropic.com/v1/messages
 The agent gets these settings from the proxy's service `agent-settings` when it starts. After you change them, restart the proxy and open a new agent. The proxy doesn't send it
 the service's URL or headers.
 
+## recordings
+
+You can record what a service gets and sends back, for example to see how the coding agent worked with a model. Add `record` to the service, with a full path:
+
+```
+  record /home/me/ghul-os-recordings
+```
+
+The proxy then writes three files for each request. The file names start with the request's UTC time:
+
+| file | what is in it |
+|---|---|
+| `.request.json` | the body of the request |
+| `.reply` | the body of the reply, as far as it arrived |
+| `.about.json` | the service, the time, the HTTP status, how many milliseconds it took, and `whole`, `stopped` or `failed` |
+
+A stopped reply is one that the program on ghul-os canceled. The coding agent does that when it receives the end of the model's message.
+
+**The recordings have everything that the agent sends, such as your source code.** The proxy creates them so that only you can read them. They don't have
+the request's headers, so your API keys aren't in them. Each request of the agent has the whole conversation, and the proxy doesn't delete old
+recordings.
+
+`ghul-os-transcripts` turns the agent's recordings into one Markdown file for each session, with its prompts, replies, tool calls, pictures and tokens:
+
+```sh
+proxy/transcripts/build.sh
+out/proxy/ghul-os-transcripts /home/me/ghul-os-recordings transcripts
+```
+
 ## what it protects
 
 - **The API keys stay on the computer that runs the proxy.** The proxy doesn't send them to ghul-os, and doesn't print them.
 - **A request can only go to a URL in the settings.** It has the name of a service, not a URL or headers, and the proxy doesn't follow redirects.
-- **The proxy prints a line when each request starts and ends,** with the service, the size and the status. It doesn't print what is in a request or a reply.
+- **The proxy prints a line when each request starts and ends,** with the service, the size and the status. It doesn't print what is in a request or a reply. It only writes that to files if you
+  use `record`.
 
 **The packets between ghul-os and the proxy aren't encrypted or authenticated.** Anyone who can read your local network's traffic can read the requests and replies.
 Anyone who can send packets from an allowed address can use your services, which can cost you money. In QEMU, the packets don't leave your
