@@ -25,6 +25,8 @@ USED: ubyte => 7ub
 START: ubyte => 8ub
 STOP: ubyte => 9ub
 FILL: ubyte => 10ub
+// Allocates this many megabytes and keeps none of it. The answer says whether the process then uses at least three quarters of that.
+DISCARD: ubyte => 11ub
 
 /// How many more bytes this process can have.
 allowed() -> word => SystemCalls.any(0x214w, 0w, 0w, 0w)
@@ -68,8 +70,11 @@ class CHILD(process: Processes.PROCESS public, service: SERVICE) is
     si
 si
 
-/// Starts a process with this limit and reservation, in megabytes. If there is a second port, the process can pass it on.
-start(file: Processes.FILE, limit: int, reserved: int, below: PORT?) -> Result[CHILD, Processes.Refusal] is
+start(file: Processes.FILE, limit: int, reserved: int, below: PORT?) -> Result[CHILD, Processes.Refusal] => start(file, limit, reserved, below, 0)
+
+/// Starts a process with this limit and reservation, in megabytes. A limit of 0 is no limit. If there is a second port, the process
+/// can pass it on. The last number is how many megabytes its heap should have before the first collection, or 0.
+start(file: Processes.FILE, limit: int, reserved: int, below: PORT?, heap: int) -> Result[CHILD, Processes.Refusal] is
     let port = PORT.open()
     let service = port.service(1w)
     let given = [(name = "port", port = port)] |> LIST()
@@ -78,7 +83,9 @@ start(file: Processes.FILE, limit: int, reserved: int, below: PORT?) -> Result[C
         given.add((name = "below", port = below))
     fi
 
-    let limits = LIMITS(word(limit) * MB, 0w, word(reserved) * MB)
+    let limits mut = LIMITS(word(limit) * MB, 0w, word(reserved) * MB)
+
+    limits.collects_at = word(heap) * MB
 
     Processes.start(file, ["child", "{limit}"], limits, [console(), files()], given) &|> child_of(service)
 si
@@ -96,6 +103,7 @@ first() -> Future is
 
     write_line("refused: {why(start(file, 8, 60, null))}, {why(start(file, 8, 9, null))}, {why(start(file, 8, -1, null))}")
     await charged(file)
+    await unlimited(file)
     await unmaps(file)
     await generations(file)
     await full(file)
@@ -129,6 +137,24 @@ charged(file: Processes.FILE) -> Future is
     write_line("back to the reservation: {before - allowed() == 8w * MB}")
     await b.stop()
     write_line("nothing after the second ended: {before == allowed()}")
+si
+
+/// A child without a limit can have all that this process has left. A child can also be told how large its heap should get.
+unlimited(file: Processes.FILE) -> Future is
+    let before = allowed()
+    let a = start(file, 0, 0, null)!
+
+    while await a.ask(TAKE, 4) do od
+    write_line("without a limit, it can have everything: {allowed() < 4w * MB}")
+    await a.stop()
+
+    let b = start(file, 48, 0, null)!
+    let c = start(file, 48, 0, null, 40)!
+
+    write_line("its heap can be larger before a collection: {!(await b.ask(DISCARD, 24))}, {await c.ask(DISCARD, 24)}")
+    await b.stop()
+    await c.stop()
+    write_line("nothing after those ended: {before == allowed()}")
 si
 
 /// Each way of giving memory back stops the parent being charged for it.
@@ -317,6 +343,14 @@ child() -> Future is
         elif what == STOP then
             started!.terminate()
             await started!.wait()
+        elif what == DISCARD then
+            let before = allowed_by_own_limit()
+
+            for i in 0..(number * 25) do
+                let some = repeat(i, 10000) |> VECTOR(10000)
+            od
+
+            worked = before - allowed_by_own_limit() >= length / 4w * 3w
         elif what == FILL then
             let all = LIST[int[]]()
 

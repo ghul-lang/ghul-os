@@ -51,6 +51,7 @@ namespace SystemCalls is
     START_NAMED: word => 0x22Bw
     PROCESSES: word => 0x22Cw
     RENAME_CHILD: word => 0x22Dw
+    START_COLLECTING: word => 0x22Ew
 
     // The length in bytes of the buffer that LOAD writes an error message to.
     WHY: word => 0x100w
@@ -279,10 +280,12 @@ namespace SystemCalls is
         elif number == MEMORY_ALLOWED then
             // Returns how many more bytes of memory the process is allowed to have. If `a` is 1, this is by its own limit
             // only, and not by those of the processes above it. If `a` is 2, this is how many bytes there are for another
-            // process that it starts, without what the process keeps for itself.
+            // process that it starts, without what the process keeps for itself. If `a` is 3, this is how large the process that
+            // started it wants its heap to get before the first collection, or 0.
             return
                 if a == 1w then process.limits.memory - process.used
                 elif a == 2w then process.room_for_child
+                elif a == 3w then process.collects_at
                 else process.left
                 fi
         elif number == KEEP_MEMORY then
@@ -292,24 +295,26 @@ namespace SystemCalls is
                 process.kept = a
                 return 1w
             fi
-        elif number == START \/ number == START_RESERVING \/ number == START_NAMED then
+        elif number == START \/ number == START_RESERVING \/ number == START_NAMED \/ number == START_COLLECTING then
             // Starts a process. `Children.start` describes the ten words at `a`. For START_RESERVING, the word after them
             // is how much memory to reserve for it. START reserves as much as its limit. For START_NAMED, two more words are the
-            // address and length of the process's name, for people to read. Returns a handle for the new
-            // process. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
+            // address and length of the process's name, for people to read. For START_COLLECTING, one more word is how large its heap
+            // should get before the first collection, or 0 if it chooses that. Returns a handle for the new process. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
             // bytes, and returns the length of the text as a negative number.
             if
-                !_allows(a, if number == START then 80w elif number == START_RESERVING then 88w else 104w fi, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
+                !_allows(a, if number == START then 80w elif number == START_RESERVING then 88w elif number == START_NAMED then 104w else 112w fi, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
                 !_allows(read[word](a, 16), read[word](a, 24), false, place) \/ !_allows(read[word](a, 48), read[word](a, 56), false, place)
             then
                 return 0w
             fi
 
-            if number == START_NAMED /\ !_allows(read[word](a, 88), read[word](a, 96), false, place) then
+            let has_name = number == START_NAMED \/ number == START_COLLECTING
+
+            if has_name /\ !_allows(read[word](a, 88), read[word](a, 96), false, place) then
                 return 0w
             fi
 
-            let name = if number == START_NAMED then ProcessList.name(read[word](a, 88), read[word](a, 96)) else "" fi
+            let name = if has_name then ProcessList.name(read[word](a, 88), read[word](a, 96)) else "" fi
             let count = read[word](a, 72)
 
             if count < 0w \/ count > word(Messages.MAX_PASSED) \/ read[word](a, 56) > Children.MAX_NAMES_LENGTH then
@@ -321,7 +326,7 @@ namespace SystemCalls is
                 return 0w
             fi
 
-            let (handle, why) = Children.start(process, a, read[word](a, if number == START then 32 else 80 fi), name)
+            let (handle, why) = Children.start(process, a, read[word](a, if number == START then 32 else 80 fi), name, if number == START_COLLECTING then read[word](a, 104) else 0w fi)
 
             return if handle != 0w then handle else -Children.explain(why, b, c) fi
         elif number == EXIT_STATUS then
