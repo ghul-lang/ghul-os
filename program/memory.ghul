@@ -19,7 +19,7 @@ namespace Memory is
     /// in place of the C function `mmap`, and has the same arguments. This ignores all of them except `length`.
     @export("host_allocate")
     allocate(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word is
-        let result = SystemCalls.map_memory(length)
+        let result = map(length)
 
         if result == 0w then
             _refused = length
@@ -27,6 +27,31 @@ namespace Memory is
         fi
 
         result
+    si
+
+    // How long to wait for other processes to end when there isn't enough memory, and the time between two tries, in milliseconds.
+    PATIENCE: word => 5000w
+    TRY_AGAIN: word => 10w
+
+    /// Returns the address of zeroed memory, or 0 if there isn't enough. If the processes above this one can free some, this waits for
+    /// that, but not longer than 5 seconds. Use `SystemCalls.map_memory` if this process shouldn't wait.
+    map(length: word) -> word is
+        let result mut = SystemCalls.map_memory(length)
+
+        if result != 0w \/ !SystemCalls.ask_for_memory(length) then
+            return result
+        fi
+
+        let start = SystemCalls.milliseconds()
+
+        do
+            SystemCalls.sleep(TRY_AGAIN)
+            result = SystemCalls.map_memory(length)
+
+            if result != 0w \/ SystemCalls.milliseconds() - start >= PATIENCE \/ !SystemCalls.ask_for_memory(length) then
+                return result
+            fi
+        od
     si
 
     /// Frees all of the memory from one call of `allocate`. The collector calls this in place of the C function `munmap`.
