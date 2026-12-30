@@ -35,7 +35,7 @@ status=0
 } | { timeout --foreground "${TIMEOUT:-300}" env -u SCREEN -u DISPLAY -u WAYLAND_DISPLAY "$work/ghul-os/start.sh" || echo "$?" > "$work/status"; touch "$work/stopped"; } > "$work/log" 2>&1 || status=$?
 
 [[ ! -e "$work/status" ]] || status="$(cat "$work/status")"
-if [[ $status != 0 ]] || ! grep -aq "shell exited with status 0" "$work/log"; then
+if [[ $status != 0 ]] || ! grep -aq "session-manager exited with status 0" "$work/log"; then
     tail -20 "$work/log" >&2
     echo "failed: release/test.sh, with status $status" >&2
     exit 1

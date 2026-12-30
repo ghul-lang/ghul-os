@@ -110,14 +110,16 @@ put_counter() (
 )
 export -f put_counter
 
-# put_tools <directory> <disk>: puts the shell on the disk, for the system to start, and a tool that the shell can
-# run.
+# put_tools <directory> <disk>: puts the session manager on the disk, for the system to start, and the shell with a tool that it can run.
 put_tools() (
     set -e
     source "$here/tools.sh"
     RTTI=1 build_program "$1/tool" "$here/tests/shell/tool"
-    mkdir -p "$1/tools"
+    RTTI=1 build_program "$1/session-manager" "$here/session-manager"
+    mkdir -p "$1/tools" "$1/system"
+    cp "$1/session-manager/program.elf" "$1/system/session-manager"
     cp "$1/tool/program.elf" "$1/tools/tool"
+    "$here/files/image.sh" "$2" put system "$1/system"
     "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
     "$here/files/image.sh" "$2" put tools "$1/tools"
     for name in start notes.txt; do "$here/files/image.sh" "$2" put "$name" "$here/tests/shell/$name"; done
@@ -146,7 +148,7 @@ check_stick() (
 )
 export -f check_stick
 
-# put_editor <directory> <image>: puts the shell, the editor and a directory with a file on the disk.
+# put_editor <directory> <image>: puts the session manager, the shell, the editor and a directory with a file on the disk.
 put_editor() (
     set -e
     source "$here/tools.sh"
@@ -154,6 +156,8 @@ put_editor() (
     RTTI=1 build_program "$1/terminal" "$here/services/terminal"
     mkdir -p "$1/tools" "$1/system"
     cp "$1/terminal/program.elf" "$1/system/terminal"
+    RTTI=1 build_program "$1/session-manager" "$here/session-manager"
+    cp "$1/session-manager/program.elf" "$1/system/session-manager"
     cp "$1/edit/program.elf" "$1/tools/edit"
     "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
     "$here/files/image.sh" "$2" put tools "$1/tools"

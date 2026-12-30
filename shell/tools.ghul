@@ -70,7 +70,7 @@ namespace Shell is
 
         /// How much memory is reserved for one of those tools, because a tool that runs out of memory loses your changes. Its time isn't
         /// limited.
-        editor_memory: word
+        editor_memory: word public
 
         // It is this much, or twice that if the shell and everything that it starts have at least the second amount, as on a machine
         // with 4 GB.
@@ -80,12 +80,9 @@ namespace Shell is
         /// More services for the tools that change a file, with their names.
         for_editors: (name: string, service: SERVICE)[] public
 
-        /// Makes the service "analyser" for a tool that changes a file, or is null if there isn't one. Its argument is the directory that
-        /// the tool can use.
-        analyser_for: ((string) -> SERVICE)? public
-
-        /// Makes the service "runs" for the editor, or is null if there isn't one. Its argument is the directory that the editor can use.
-        runs_for: ((string) -> SERVICE)? public
+        /// Makes the services "analyser" and "runs" for a tool that changes a file, or is null if there aren't any. Its argument is the
+        /// directory that the tool can use.
+        services_for: ((string) -> Future[Collections.Iterable[(name: string, service: SERVICE)]])? public
 
         /// More services for the lines that you type, with their names. The programs that you start don't get these.
         for_lines: (name: string, service: SERVICE)[] public
@@ -123,26 +120,21 @@ namespace Shell is
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[Result[Running, Processes.Refusal]] is
             let services = LIST[(name: string, service: SERVICE)](others)
-            let analyser = if let make = analyser_for then make(uses.directory) else null fi
+            let made = LIST[(name: string, service: SERVICE)]()
+
+            if let make = services_for then
+                made.add_range(await make(uses.directory))
+            fi
 
             services.add_range(for_editors)
             services.add_range(more)
 
-            if analyser? then
-                services.add((name = "analyser", service = analyser))
-            fi
-
-            let runs = if let make = runs_for then make(uses.directory) else null fi
-
-            if runs? then
-                services.add((name = "runs", service = runs))
-            fi
+            services.add_range(made)
 
             let result = await starter.begin(path, arguments, uses, services)
 
             // Only the tool has these now. When it ends, its files are closed and its program is stopped.
-            analyser?.close()
-            runs?.close()
+            made |> Ghul.Pipes.each(m => m.service.close())
 
             return result
         si

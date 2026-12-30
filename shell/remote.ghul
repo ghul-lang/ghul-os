@@ -1,14 +1,14 @@
-// How a shell in a window uses the first shell, which starts its processes and compiles for it.
+// How a shell uses the session manager, which starts its processes and compiles for it.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
     use Connections.CONNECTION
     use Connections.Error
-    use FirstShell.Ended
+    use SessionManager.Ended
     use Ghul.Result
     use Messages.SERVICE
 
-    /// A process that the first shell started for this one.
+    /// A process that the session manager started for this shell.
     class REMOTE_PROCESS(connection: CONNECTION, number: int): Running is
         _ended: Future[Processes.ExitStatus]
 
@@ -39,17 +39,17 @@ namespace Shell is
         si
     si
 
-    /// Starts processes through the first shell.
+    /// Starts processes through the session manager.
     class REMOTE_STARTER(connection: CONNECTION): Starter is
         begin(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[Result[Running, Processes.Refusal]] is
-            let start = FirstShell.Start(
-                path, FirstShell.texts(arguments), uses.directory, uses.can_write, long(uses.memory), long(uses.reserved),
+            let start = SessionManager.Start(
+                path, SessionManager.texts(arguments), uses.directory, uses.can_write, long(uses.memory), long(uses.reserved),
                 long(uses.milliseconds), uses.starts_in, uses.name,
-                uses.console, more |> Ghul.Pipes.map(m => FirstShell.Named(m.name, m.service)) |> LIST())
+                uses.console, more |> Ghul.Pipes.map(m => SessionManager.Named(m.name, m.service)) |> LIST())
 
-            return case await connection.call[FirstShell.Start, int]("start", start)
+            return case await connection.call[SessionManager.Start, int]("start", start)
             when failed: Result.ERROR then Result.ERROR(Processes.Refusal(Connections.why(failed.error)))
             when ok: Result.OK then Result.OK(cast Running(REMOTE_PROCESS(connection, ok.value)))
             esac
@@ -64,7 +64,7 @@ namespace Shell is
         si
     si
 
-    /// Reads the longer results of the first shell. It can only have one of them at a time.
+    /// Reads the longer results of the session manager. It can only have one of them at a time.
     class REMOTE_TEXTS(connection: CONNECTION) is
         _turn: Concurrency.Mutex
 
@@ -84,16 +84,16 @@ namespace Shell is
         si
     si
 
-    /// The first shell's compiler.
+    /// The session manager's compiler.
     class REMOTE_COMPILER(connection: CONNECTION, texts: REMOTE_TEXTS): Compiler is
         compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
             let result = await texts.text_of("compile", arguments)
 
-            if !result? \/ result!.length == 0 \/ result![0] == FirstShell.CANNOT_COMPILE then
+            if !result? \/ result!.length == 0 \/ result![0] == SessionManager.CANNOT_COMPILE then
                 return null
             fi
 
-            return (is_made = result![0] == FirstShell.MADE, report = result!.substring(1))
+            return (is_made = result![0] == SessionManager.MADE, report = result!.substring(1))
         si
 
         cancel(arguments: string) is Concurrency.detach(_cancel(arguments)) si
@@ -103,15 +103,17 @@ namespace Shell is
         si
     si
 
-    /// The calls that the first shell does for this one.
-    class REMOTE_CALLS(connection: CONNECTION, texts: REMOTE_TEXTS, search_path: SEARCH_PATH): SharedCalls is
+    /// The calls that the session manager does for this shell.
+    ///
+    /// - has_screen: whether there is a screen. Without one, `edit` is a tool that uses the shell's own console
+    class REMOTE_CALLS(connection: CONNECTION, texts: REMOTE_TEXTS, search_path: SEARCH_PATH, has_screen: bool): SharedCalls is
         // An editor needs exactly one argument. Without it, the tool says so.
         has(call: CALL) -> bool =>
             case call.name
-            when STARTS.START, STARTS.START_WITH_MEMORY, STARTED_PROGRAMS.LIST_THEM, STARTED_PROGRAMS.STOP then true
-            when PROCESS_CALLS.LIST_THEM, PROCESS_CALLS.MONITOR then true
-            when EXPLORERS.EXPLORE, AGENTS.AGENT, OTHER_SHELLS.SHELL then true
-            when EDITORS.EDIT then call.arguments.count == 1
+            when SessionManager.START, SessionManager.START_WITH_MEMORY, SessionManager.STARTED, SessionManager.STOP then true
+            when SessionManager.PROCESSES, SessionManager.MONITOR then true
+            when SessionManager.EXPLORE, SessionManager.AGENT, SessionManager.SHELL then true
+            when SessionManager.EDIT then has_screen /\ call.arguments.count == 1
             else false
             esac
 
@@ -129,13 +131,13 @@ namespace Shell is
         si
 
         _ask(call: CALL, wants_text: bool) -> Future[(number: int?, text: string)] is
-            let asked = FirstShell.Call(
-                call.name, FirstShell.texts(call.arguments), current_directory, FirstShell.texts(search_path.directories),
+            let asked = SessionManager.Call(
+                call.name, SessionManager.texts(call.arguments), current_directory, SessionManager.texts(search_path.directories),
                 wants_text, call.gives?, call.gives?.path ?? "", call.gives?.can_write ?? false)
 
             case await texts.text_of("call", asked)
-            when ok: Result.OK then return FirstShell.called(ok.value)
-            when failed: Result.ERROR then IO.Std.write_line("{call.name} can't ask the first shell: {Connections.why(failed.error)}")
+            when ok: Result.OK then return SessionManager.called(ok.value)
+            when failed: Result.ERROR then IO.Std.write_line("{call.name} can't ask the session manager: {Connections.why(failed.error)}")
             esac
 
             return (number = null, text = "")
@@ -146,5 +148,29 @@ namespace Shell is
         _interrupt() -> Future is
             let _ = await connection.call[int, unit]("interrupt", 0)
         si
+    si
+
+    /// Returns the services for an editor that uses the shell's own console. They are missing if the session manager can't make them.
+    services_for_editor(connection: CONNECTION, directory: string) -> Future[Collections.Iterable[(name: string, service: SERVICE)]] is
+        return if let ok: Result.OK = await connection.call[string, SessionManager.EditorServices]("services_for_editor", directory) then
+            [(name = "analyser", service = ok.value.analyser), (name = "runs", service = ok.value.runs)]
+        else
+            []
+        fi
+    si
+
+    /// Asks the session manager to end the system. Returns false if it can't end now, and writes the reason.
+    end_system(texts: REMOTE_TEXTS, background: BACKGROUND_TEXT) -> Future[bool] is
+        let result = await texts.text_of("end", 0)
+
+        if let failed: Result.ERROR = result then
+            IO.Std.write_line("the system can't end: {Connections.why(failed.error)}")
+            return false
+        fi
+
+        let has_ended = result![0] == SessionManager.ENDED
+
+        IO.Std.write("{if has_ended then background.take() else "" fi}{result!.substring(1)}")
+        return has_ended
     si
 si

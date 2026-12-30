@@ -234,24 +234,73 @@ hold(memory: word) -> LIST[(address: word, length: word)] is
     result
 si
 
-/// Starts the process that the file `start` names, and waits for it to exit. Returns its exit status.
-start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)]) -> Future[string] is
+/// The exit status of a process that shouldn't be started again.
+GAVE_UP: int => 4
+
+/// How many times in one minute a process can fail before it isn't started again.
+MAX_FAILURES: int => 3
+MINUTE: long => 60_000L
+
+/// Starts the process that the file `start` names, and waits for it to exit. Returns how it ended. The first line of the file has the path
+/// of the program and its arguments. If the second line is `restart`, the process is started again when it fails.
+///
+/// - terminal: the console, to say why the process is started again
+start_from_disk(
+    files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)], terminal: Terminals.Terminal
+) -> Future[string] is
     let text = await FileSystems.read_all(files, "start", 0x1000)
 
     if let failed: Result.ERROR = text then
         return "the disk doesn't say what to start: {failed.error}"
     fi
 
-    let words = Text.Encoding.utf8.get_string(text! |> ARRAY()).split(['\n'])[0].split([' ']) |> filter(w => w.length > 0) |> LIST()
+    let lines = Text.Encoding.utf8.get_string(text! |> ARRAY()).split(['\n'])
+    let words = lines[0].split([' ']) |> filter(w => w.length > 0) |> LIST()
 
     if words.count == 0 then
         return "the file `start` on the disk is empty"
     fi
 
+    let restarts = lines.count > 1 /\ lines[1].trim() =~ "restart"
+    let clock = Time.Stopwatch.start_new()
+    let failures = LIST[long]()
+
+    do
+        let ended = await start_program(files, services, words)
+
+        if !restarts \/ !ended.has_failed then
+            return ended.how
+        fi
+
+        let now = clock.elapsed_milliseconds
+
+        failures.add(now)
+
+        while now - failures[0] > MINUTE do
+            failures.remove_at(0)
+        od
+
+        if failures.count == MAX_FAILURES then
+            return "{ended.how}, and it failed {MAX_FAILURES} times in a minute"
+        fi
+
+        (await terminal.write(Terminals.Line("first: {ended.how}. It starts again, but the programs that were running have ended", Terminals.Style.PLAIN, null)))!
+    od
+
+    return ""
+si
+
+/// Starts a program with all the memory that is left, and waits for it to exit. Returns how it ended, and whether it was started and then
+/// failed.
+///
+/// - words: the path of the program, and its arguments
+start_program(
+    files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)], words: LIST[string]
+) -> Future[(how: string, has_failed: bool)] is
     let entry = await files.about(words[0])
 
     if let failed: Result.ERROR = entry then
-        return "{words[0]} can't be read: {failed.error}"
+        return (how = "{words[0]} can't be read: {failed.error}", has_failed = false)
     fi
 
     // Give the process all the memory that is left. If there isn't much, this process holds that memory until then.
@@ -261,7 +310,7 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
     let held = hold(to_hold)
 
     if held |> map(h => h.length) |> sum() + MIN_HELD < to_hold then
-        return "there isn't enough memory to start {words[0]}"
+        return (how = "there isn't enough memory to start {words[0]}", has_failed = false)
     fi
 
     let file = await FileSystems.load(files, words[0])
@@ -271,12 +320,15 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
     od
 
     if let failed: Result.ERROR = file then
-        return "{words[0]} can't be read: {failed.error}"
+        return (how = "{words[0]} can't be read: {failed.error}", has_failed = false)
     fi
 
     // Reading the file can take more than OWN_MEMORY, because the collector runs when it needs to. The process then gets less.
     let room = Memory.allowed_for_child - MIN_LEFT
     let limit = if room < memory then room else memory fi
+
+    // The list of processes leaves out the directory, as for the programs that this process starts.
+    file!.name = words[0].substring(words[0].last_index_of('/') + 1)
 
     let started = Processes.start(
         file!, words |> skip(1), Processes.LIMITS(limit, 0w), services, LIST[(name: string, port: PORT)]()
@@ -285,11 +337,11 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
     file!.close()
 
     return case started
-    when failed: Result.ERROR then "{words[0]} wasn't started: {failed.error.why}"
+    when failed: Result.ERROR then (how = "{words[0]} wasn't started: {failed.error.why}", has_failed = false)
     when ok: Result.OK then
         case await ok.value.wait()
-        when e: Processes.ExitStatus.EXITED then "{words[0]} exited with status {e.status}"
-        when s: Processes.ExitStatus.TERMINATED then "{words[0]} was terminated"
+        when e: Processes.ExitStatus.EXITED then (how = "{words[0]} exited with status {e.status}", has_failed = e.status != 0 /\ e.status != GAVE_UP)
+        when s: Processes.ExitStatus.TERMINATED then (how = "{words[0]} was terminated", has_failed = true)
         esac
     esac
 si
@@ -389,7 +441,7 @@ entry() -> Future is
             esac
         fi
 
-        how = await start_from_disk(directory, for_others)
+        how = await start_from_disk(directory, for_others, terminal)
 
         // Save the changes to the disk, because the machine is about to stop.
         if let failed: Result.ERROR = await directory.save() then

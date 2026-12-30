@@ -1,16 +1,16 @@
-// Opens more shells, each in a window, and does for them what only the first shell can do.
+// Starts the shells, on the console and in windows, and does for them what only the session manager can do.
 namespace Shell is
     use Collections.LIST
     use Collections.MAP
     use Concurrency.Future
     use Connections.Error
-    use FirstShell.Ended
+    use SessionManager.Ended
     use Ghul.Result
     use Messages.SERVICE
     use Text.Encoding
 
-    // One of the other shells, as the first one knows it.
-    class OTHER_SHELL is
+    // A shell that is running.
+    class CONNECTED_SHELL is
         // The processes that it started and that haven't ended, by their numbers.
         _processes: MAP[int, Running]
         _last: int
@@ -89,15 +89,19 @@ namespace Shell is
         si
     si
 
-    /// Handles the call `shell()`, which opens another shell. That is a process of its own, with its own session. It asks this
-    /// one to start processes and to compile.
+    /// Starts the shell on the console, and handles the call `shell()`, which opens one in a window. Each is a process of its own, with
+    /// its own session. It asks this process to start processes and to compile.
     ///
     /// - calls: the calls that all the shells share
     /// - answers: makes the service "analyser" for each shell
-    class OTHER_SHELLS(
-        tools: TOOLS, compiler: Compiler, calls: SHARED_CALLS, terminals: TERMINALS, started: STARTED_PROGRAMS, answers: ANSWERS
+    /// - runs: makes the service "runs" for an editor
+    /// - output: what programs without a window write, for the shell on the console
+    /// - ready: completes when the compilers have started
+    class SHELLS(
+        tools: TOOLS, compiler: Compiler, calls: SHARED_CALLS, terminals: TERMINALS, started: STARTED_PROGRAMS, answers: ANSWERS,
+        editors: EDITORS, runs: EDITOR_RUNS, output: BACKGROUND_OUTPUT, ready: Future
     ) is
-        SHELL: string static => "shell"
+        SHELL: string static => SessionManager.SHELL
 
         // How much memory is reserved for the shell itself. Its session has memory of its own.
         MEMORY: word static => 0x400_0000w
@@ -106,16 +110,24 @@ namespace Shell is
         // control-D, which ends the shell.
         LEAVE: string static => "\u0003\u0004"
 
-        _service: SERVICE
-        _shells: MAP[word, OTHER_SHELL]
+        // The numbers of the two service handles.
+        IN_WINDOW: word static => 1w
+        ON_CONSOLE: word static => 2w
+
+        /// Whether the shell on the console has asked to end the system.
+        has_ended: bool
+
+        _port: Messages.PORT
+        _shells: MAP[word, CONNECTED_SHELL]
 
         init(..) is
-            let port = Messages.PORT.open()
+            _port = Messages.PORT.open()
+
             let operations = Connections.OPERATIONS()
 
-            _shells = MAP[word, OTHER_SHELL]()
+            _shells = MAP[word, CONNECTED_SHELL]()
 
-            operations.operation[FirstShell.Start, int]("start", (client, start) => _start(_shell(client), start))
+            operations.operation[SessionManager.Start, int]("start", (client, start) => _start(_shell(client), start))
             operations.operation[int, Ended]("wait", (client, number) => _shell(client).wait(number))
 
             operations.operation[int, unit]("terminate", (client, number) => _terminate(_shell(client).process_of(number)))
@@ -125,18 +137,23 @@ namespace Shell is
             operations.operation[long, unit]("make_room", (client, memory) => _make_room(word(memory)))
             operations.operation[string, Analysis.Part]("compile", (client, arguments) => _compile(_shell(client), arguments))
             operations.operation[string, unit]("cancel", (client, arguments) => _cancel(arguments))
-            operations.operation[FirstShell.Call, Analysis.Part]("call", (client, call) => _call(_shell(client), call))
+            operations.operation[SessionManager.Call, Analysis.Part]("call", (client, call) => _call(_shell(client), call))
             operations.operation[int, Analysis.Part]("more", (client, _) => _more(_shell(client)))
 
             operations.operation[int, unit]("interrupt", (client, _) => _interrupt(_shell(client)))
 
-            _service = port.service(1w)
-            Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+            operations.operation[int, SessionManager.About]("about", (client, _) => _about(client))
+            operations.operation[string, SessionManager.EditorServices]("services_for_editor", (client, directory) => _services_for_editor(directory))
+            operations.operation[int, unit]("wait_until_ready", (client, _) => _wait_until_ready())
+            operations.operation[int, SessionManager.Background]("background", (client, change) => _background(client, change))
+            operations.operation[int, Analysis.Part]("end", (client, _) => _end(client))
+
+            Concurrency.detach(Connections.SERVER(_port, operations, (text: ubyte[]) is si).serve())
         si
 
-        _shell(client: Connections.CLIENT) -> OTHER_SHELL is
+        _shell(client: Connections.CLIENT) -> CONNECTED_SHELL is
             if !_shells.contains_key(client.number) then
-                let shell = OTHER_SHELL()
+                let shell = CONNECTED_SHELL()
 
                 _shells[client.number] = shell
 
@@ -144,14 +161,97 @@ namespace Shell is
                     _shells.remove(client.number)
                     _give_up(shell)
                     shell.close()
+
+                    if _is_on_console(client) then
+                        output.forget_reader()
+                    fi
                 si
             fi
 
             _shells[client.number]
         si
 
+        _is_on_console(client: Connections.CLIENT) -> bool => client.opener == ON_CONSOLE
+
+        _about(client: Connections.CLIENT) -> Future[Result[SessionManager.About, Error]] is
+            return Result.OK(SessionManager.About(_is_on_console(client), long(tools.editor_memory)))
+        si
+
+        _services_for_editor(directory: string) -> Future[Result[SessionManager.EditorServices, Error]] is
+            return Result.OK(SessionManager.EditorServices(answers.editor(directory), runs.add(directory)))
+        si
+
+        _wait_until_ready() -> Future[Result[unit, Error]] is
+            await ready
+            return Result.OK(unit())
+        si
+
+        _only_on_console[T]() -> Result[T, Error] => Result.ERROR(Error.FAILED("only the shell on the console can do that"))
+
+        _background(client: Connections.CLIENT, change: int) -> Future[Result[SessionManager.Background, Error]] is
+            if !_is_on_console(client) then
+                return _only_on_console[SessionManager.Background]()
+            fi
+
+            // The connection has to be known, so that `forget_reader` is called when it ends.
+            let _ = _shell(client)
+
+            return Result.OK(await output.next(change))
+        si
+
+        _end(client: Connections.CLIENT) -> Future[Result[Analysis.Part, Error]] is
+            if !_is_on_console(client) then
+                return _only_on_console[Analysis.Part]()
+            fi
+
+            let why = editors.why_not_end
+
+            if why.length > 0 then
+                return Result.OK(_shell(client).give("{SessionManager.STILL_OPEN}{why}"))
+            fi
+
+            has_ended = true
+            output.hold()
+            await started.stop_all()
+
+            return Result.OK(_shell(client).give("{SessionManager.ENDED}{output.rest()}"))
+        si
+
+        /// Starts the shell on the console, and waits for it to end. Returns the reason if it can't start.
+        run_on_console() -> Future[Result[Processes.ExitStatus, Processes.Refusal]] is
+            let process = await _begin([], tools.console, ON_CONSOLE, SHELL)!
+
+            return Result.OK(await process.wait())
+        si
+
+        // Starts a shell.
+        //
+        // - number: which of the two service handles to give to it
+        // - name: what to call its session when that asks about its lines
+        _begin(arguments: Collections.Iterable[string], console: SERVICE, number: word, name: string) -> Future[Result[Running, Processes.Refusal]] is
+            let services = LIST[(name: string, service: SERVICE)](tools.others)
+            let own = _port.service(number), analyser = answers.session(name)
+
+            services.add_range(tools.for_lines)
+            services.add((name = "session-manager", service = own))
+            services.add((name = "analyser", service = analyser))
+
+            let uses = USES("", true, 0w, 0w, console)
+
+            // A machine with little memory needs some of it for the shell's session and for programs.
+            uses.reserved = if number == ON_CONSOLE /\ OWN_STARTER.left < MEMORY * 2w then OWN_STARTER.left / 2w else MEMORY fi
+
+            let result = await tools.starter.begin(SHELL, arguments, uses, services)
+
+            // Only the shell has these now, so its files are closed when it ends.
+            own.close()
+            analyser.close()
+
+            return result
+        si
+
         // Cancels what is being compiled for a shell.
-        _give_up(shell: OTHER_SHELL) is
+        _give_up(shell: CONNECTED_SHELL) is
             if let arguments = shell.compiling then
                 compiler.cancel(arguments)
             fi
@@ -161,7 +261,7 @@ namespace Shell is
             fi
         si
 
-        _start(shell: OTHER_SHELL, start: FirstShell.Start) -> Future[Result[int, Error]] is
+        _start(shell: CONNECTED_SHELL, start: SessionManager.Start) -> Future[Result[int, Error]] is
             let uses = USES(start.directory, start.can_write, word(start.memory), word(start.milliseconds), start.console)
             let services = start.services |> Ghul.Pipes.map(s => (name = s.name, service = s.service)) |> LIST()
 
@@ -169,7 +269,7 @@ namespace Shell is
             uses.name = start.name
             uses.reserved = word(start.reserved)
 
-            let result = await tools.starter.begin(start.path, FirstShell.strings(start.arguments), uses, services)
+            let result = await tools.starter.begin(start.path, SessionManager.strings(start.arguments), uses, services)
 
             // Only the process has these now, so a service can tell when it ends.
             start.console.close()
@@ -187,7 +287,7 @@ namespace Shell is
             return Result.OK(unit())
         si
 
-        _more(shell: OTHER_SHELL) -> Future[Result[Analysis.Part, Error]] is
+        _more(shell: CONNECTED_SHELL) -> Future[Result[Analysis.Part, Error]] is
             return Result.OK(shell.more())
         si
 
@@ -205,7 +305,7 @@ namespace Shell is
             return Result.OK(unit())
         si
 
-        _compile(shell: OTHER_SHELL, arguments: string) -> Future[Result[Analysis.Part, Error]] is
+        _compile(shell: CONNECTED_SHELL, arguments: string) -> Future[Result[Analysis.Part, Error]] is
             shell.compiling = arguments
 
             let made = await compiler.compile(arguments)
@@ -214,8 +314,8 @@ namespace Shell is
 
             return Result.OK(
                 shell.give(
-                    if !made? then "{FirstShell.CANNOT_COMPILE}"
-                    else "{if made.is_made then FirstShell.MADE else FirstShell.NOT_MADE fi}{made.report}"
+                    if !made? then "{SessionManager.CANNOT_COMPILE}"
+                    else "{if made.is_made then SessionManager.MADE else SessionManager.NOT_MADE fi}{made.report}"
                     fi))
         si
 
@@ -225,11 +325,11 @@ namespace Shell is
             return Result.OK(unit())
         si
 
-        _call(shell: OTHER_SHELL, call: FirstShell.Call) -> Future[Result[Analysis.Part, Error]] is
+        _call(shell: CONNECTED_SHELL, call: SessionManager.Call) -> Future[Result[Analysis.Part, Error]] is
             let text = Text.StringBuilder()
-            let caller = CALLER((line: string) is let _ = text.append(line).append("\n") si, call.directory, FirstShell.strings(call.search_path))
+            let caller = CALLER((line: string) is let _ = text.append(line).append("\n") si, call.directory, SessionManager.strings(call.search_path))
 
-            let made = CALL(call.name, FirstShell.strings(call.arguments))
+            let made = CALL(call.name, SessionManager.strings(call.arguments))
 
             if call.gives_directory then
                 made.gives = GIVEN_DIRECTORY(call.gives, call.can_write)
@@ -238,17 +338,17 @@ namespace Shell is
             if call.wants_text then
                 let listed = await calls.text_of(made)
 
-                return Result.OK(shell.give(FirstShell.called(null, listed)))
+                return Result.OK(shell.give(SessionManager.called(null, listed)))
             fi
 
             shell.caller = caller
             await calls.run(made, caller)
             shell.caller = null
 
-            return Result.OK(shell.give(FirstShell.called(caller.number, text.to_string())))
+            return Result.OK(shell.give(SessionManager.called(caller.number, text.to_string())))
         si
 
-        _interrupt(shell: OTHER_SHELL) -> Future[Result[unit, Error]] is
+        _interrupt(shell: CONNECTED_SHELL) -> Future[Result[unit, Error]] is
             if let caller = shell.caller then
                 calls.interrupt(caller)
             fi
@@ -270,7 +370,7 @@ namespace Shell is
 
             await terminals.check_room()!
 
-            let memory = MEMORY + terminals.memory + SESSION_PROCESS.RESERVED
+            let memory = MEMORY + terminals.memory + SessionManager.SESSION_RESERVED
 
             await tools.starter.make_room(memory)
 
@@ -291,14 +391,6 @@ namespace Shell is
         _open_in(run_directory: RUN_DIRECTORY, caller: CALLER) -> Future[Result[unit, string]] is
             let name = "{SHELL} {run_directory.number}"
             let window = await terminals.open(name, LEAVE, terminals.memory)!
-            let services = LIST[(name: string, service: SERVICE)](tools.others)
-
-            services.add_range(tools.for_lines)
-            services.add((name = "first-shell", service = _service))
-
-            let analyser = answers.session(name)
-
-            services.add((name = "analyser", service = analyser))
 
             // The shell keeps its files in its run directory, so they are removed when it ends.
             let own = "{run_directory.directory.substring(CELL_BUILDS.SYSTEM.length + 1)}/"
@@ -306,14 +398,7 @@ namespace Shell is
 
             arguments.add_range(caller.search_path)
 
-            let uses = USES("", true, 0w, 0w, window.console)
-
-            uses.reserved = MEMORY
-
-            let process = await tools.starter.begin(SHELL, arguments, uses, services)
-
-            // Only the shell has this now, so its files are closed when it ends.
-            analyser.close()
+            let process = await _begin(arguments, window.console, IN_WINDOW, name)
 
             if let failed: Result.ERROR = process then
                 window.close()

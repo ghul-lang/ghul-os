@@ -49,12 +49,12 @@ list_processes() {
     awk '
         / (service|program) +[0-9.]+% / {
             name = $2 " " $3
-            if (name ~ /^(first|display|disk|files) service$/ || name ~ /^(shell|session) program$/) seen[name] = 1
+            if (name ~ /^(first|display|disk|files) service$/ || name ~ /^(shell|session|session-manager) program$/) seen[name] = 1
             listing = 1
             next
         }
         listing && /^$/ {
-            count = split("disk service,display service,files service,first service,session program,shell program", names, ",")
+            count = split("disk service,display service,files service,first service,session program,session-manager program,shell program", names, ",")
             for (i = 1; i <= count; i++) if (names[i] in seen) print "N " names[i]
             split("", seen); listing = 0
         }
