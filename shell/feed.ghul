@@ -14,8 +14,8 @@ namespace Shell is
         /// The service to give to the compiler as its console.
         service: Messages.SERVICE
 
-        /// How many bytes of memory the compiler could still have when it last asked for a line, or "" if it hasn't asked.
-        prompt: string
+        /// Completes with true when the compiler asks for its first line, or with false if it ends before that.
+        has_asked: Future[bool]
 
         // The compiler's call that is waiting for a line, and the line that is waiting for a call.
         _wants: Future[string]?
@@ -29,19 +29,19 @@ namespace Shell is
             let port = Messages.PORT.open()
             let operations = Connections.OPERATIONS()
 
-            operations.operation[string, Part]("read_part", (client, left) => _next(left))
+            operations.operation[string, Part]("read_part", (client, _) => _next())
             service = port.service(1w)
-            prompt = ""
+            has_asked = Future[bool]()
             _bytes = []
 
             Concurrency.detach(Connections.SERVER(port, operations, on_text).serve())
         si
 
-        _next(left: string) -> Future[Result[Part, Error]] is
+        _next() -> Future[Result[Part, Error]] is
             if _at == _bytes.count then
                 let line = Future[string]()
 
-                prompt = left
+                let _ = has_asked.try_set_result(true)
                 _wants = line
                 _send()
                 _bytes = Encoding.utf8.get_bytes(await line)
@@ -75,7 +75,12 @@ namespace Shell is
             _wants = null
             _bytes = []
             _at = 0
-            prompt = ""
+
+            let earlier = has_asked
+
+            has_asked = Future[bool]()
+
+            let _ = earlier.try_set_result(false)
         si
     si
 si
