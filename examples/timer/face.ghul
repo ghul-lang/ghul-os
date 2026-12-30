@@ -1,0 +1,187 @@
+// Draws the timer and the stopwatch. Everything here is in the units of a window that the user hasn't resized.
+use default
+use Raster.IMAGE
+use Raster.Anchor
+
+/// The size of the window when it opens.
+WIDTH: int => 300
+HEIGHT: int => 420
+
+/// The middle of the dial, and its radius.
+DIAL_X: double => 150.0
+DIAL_Y: double => 152.0
+DIAL: double => 112.0
+
+struct Box(left: double public, top: double public, width: double public, height: double public) is
+    contains(x: double, y: double) -> bool => x >= left /\ x < left + width /\ y >= top /\ y < top + height
+si
+
+/// Where one of the three buttons is.
+button_box(index: int) -> Box => Box(14.0 + index * 93.0, 366.0, 86.0, 38.0)
+
+/// What there is to see.
+///
+/// - dial: how far the hand is around the dial, from 0 to 1
+/// - minutes: the same for the small dial of the stopwatch, or null for the timer
+/// - time: the digits below it
+/// - note: a line below those
+/// - is_lit: whether the whole dial is red, when the time is up
+/// - buttons: what is on the buttons
+/// - pressed: the index of the button that is down, or -1
+struct View(
+    dial: double public, minutes: double? public, time: string public, note: string public, is_lit: bool public, buttons: string[] public,
+    pressed: int public
+)
+
+/// Where things are in an image. The timer is as large as there is room for, in the middle.
+class Place(width: int, height: int) is
+    scale: double
+    _left: double
+    _top: double
+
+    init(..) is
+        scale = min(double(width) / WIDTH, double(height) / HEIGHT)
+        _left = (width - WIDTH * scale) / 2.0
+        _top = (height - HEIGHT * scale) / 2.0
+    si
+
+    x(units: double) -> double => _left + units * scale
+    y(units: double) -> double => _top + units * scale
+
+    /// The index of the button at a pixel, or -1.
+    button_at(x: int, y: int) -> int => 0..3 |> find(i => button_box(i).contains(_across(x), _down(y))) ?? -1
+
+    /// Whether a pixel is on the dial.
+    is_on_dial(x: int, y: int) -> bool is
+        let right = _across(x) - DIAL_X, down = _down(y) - DIAL_Y
+
+        return right * right + down * down <= (DIAL + 14.0) * (DIAL + 14.0)
+    si
+
+    /// How far around the dial a pixel is, from 0 at the top to 1.
+    turn_at(x: int, y: int) -> double is
+        let turn = atan2(_across(x) - DIAL_X, DIAL_Y - _down(y)) / (2.0 * pi)
+
+        return if turn < 0.0 then turn + 1.0 else turn fi
+    si
+
+    _across(x: int) -> double => (x - _left) / scale
+    _down(y: int) -> double => (y - _top) / scale
+si
+
+// The colors are the clock's.
+class Face(image: IMAGE) is
+    _image
+    _place: Place
+
+    init(..) is _place = Place(image.width, image.height) si
+
+    draw(view: View) is
+        _image.clear(235ub, 235ub, 230ub)
+        _image.color(255ub, 255ub, 255ub)
+        _disc(DIAL_X, DIAL_Y, DIAL + 14.0)
+
+        if let minutes = view.minutes then
+            _marks()
+            _small_dial(minutes)
+            _image.color(200ub, 50ub, 40ub)
+            _ray(view.dial, -22.0, DIAL - 8.0, 2.0)
+            _disc(DIAL_X, DIAL_Y, 5.0)
+        else
+            _wedge(if view.is_lit then 1.0 else view.dial fi)
+            _marks()
+            _ray(view.dial, 0.0, 82.0, 5.0)
+            _disc(DIAL_X, DIAL_Y, 8.0)
+        fi
+
+        _dark()
+        _image.stroke(4.0 * _place.scale)
+        _image.circle(_place.x(DIAL_X), _place.y(DIAL_Y), (DIAL + 14.0) * _place.scale)
+
+        // This font needs an even height.
+        Gui.MONOSPACED_FONT(Raster.Weight.BOLD, max(2, int(18.0 * _place.scale) * 2)).write(_image, _place.x(150.0), _place.y(322.0), view.time, Anchor.CENTER)
+        _image.sans_text(_place.x(150.0), _place.y(346.0), int(18.0 * _place.scale), view.note, Anchor.CENTER, Raster.Weight.REGULAR)
+
+        for i in 0..3 do
+            _button(button_box(i), view.buttons[i], view.pressed == i)
+        od
+    si
+
+    _dark() is _image.color(40ub, 50ub, 60ub) si
+
+    // The point at a distance from the middle of a dial.
+    _around(x: double, y: double, turn: double, distance: double) -> (x: double, y: double) =>
+        (x = _place.x(x + distance * sin(turn * 2.0 * pi)), y = _place.y(y - distance * cos(turn * 2.0 * pi)))
+
+    _ray(turn: double, from: double, to: double, width: double) is
+        _image.stroke(width * _place.scale)
+        _image.line([_around(DIAL_X, DIAL_Y, turn, from), _around(DIAL_X, DIAL_Y, turn, to)])
+    si
+
+    _marks() is
+        _dark()
+
+        for i in 0..60 do
+            _ray(i / 60.0, if i % 5 == 0 then 108.0 else 114.0 fi, 119.0, if i % 5 == 0 then 3.0 else 1.0 fi)
+        od
+
+        for i in 0..12 do
+            let (x, y) = _around(DIAL_X, DIAL_Y, i / 12.0, 95.0)
+
+            _image.sans_text(x, y + 6.0 * _place.scale, int(20.0 * _place.scale), "{i * 5}", Anchor.CENTER, Raster.Weight.MEDIUM)
+        od
+    si
+
+    // The part of the dial that is left.
+    _wedge(turn: double) is
+        let steps = max(1, int(turn * 120.0))
+
+        _image.color(200ub, 50ub, 40ub)
+
+        if turn >= 1.0 then
+            _disc(DIAL_X, DIAL_Y, 82.0)
+        elif turn > 0.0 then
+            _image.fill([(x = _place.x(DIAL_X), y = _place.y(DIAL_Y))] ++ [_around(DIAL_X, DIAL_Y, turn * i / steps, 82.0) for i in 0::steps] |> LIST())
+        fi
+    si
+
+    // The minutes of the stopwatch.
+    _small_dial(turn: double) is
+        let y = DIAL_Y + 46.0
+
+        _image.stroke(1.5 * _place.scale)
+        _image.circle(_place.x(DIAL_X), _place.y(y), 26.0 * _place.scale)
+
+        for i in 0..12 do
+            _image.line([_around(DIAL_X, y, i / 12.0, 21.0), _around(DIAL_X, y, i / 12.0, 25.0)])
+        od
+
+        _image.stroke(3.0 * _place.scale)
+        _image.line([_around(DIAL_X, y, turn, 0.0), _around(DIAL_X, y, turn, 17.0)])
+    si
+
+    // A button that is down is dark.
+    _button(box: Box, label: string, is_pressed: bool) is
+        let left = _place.x(box.left), top = _place.y(box.top), right = _place.x(box.left + box.width), bottom = _place.y(box.top + box.height)
+
+        if is_pressed then
+            _dark()
+        else
+            _image.color(255ub, 255ub, 255ub)
+        fi
+
+        _image.fill_rectangle(left, top, right, bottom)
+        _dark()
+        _image.stroke(_place.scale)
+        _image.line([(x = left, y = top), (x = right, y = top), (x = right, y = bottom), (x = left, y = bottom), (x = left, y = top)])
+
+        if is_pressed then
+            _image.color(255ub, 255ub, 255ub)
+        fi
+
+        _image.sans_text(
+            _place.x(box.left + box.width / 2.0), _place.y(box.top + box.height / 2.0 + 6.0), int(18.0 * _place.scale), label, Anchor.CENTER, Raster.Weight.MEDIUM)
+    si
+
+    _disc(x: double, y: double, radius: double) is _image.disc(_place.x(x), _place.y(y), radius * _place.scale) si
+si

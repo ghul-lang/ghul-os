@@ -1,0 +1,95 @@
+use default
+use Gui
+use Time.DateTime
+
+check(actual: string, expected: string) is
+    assert actual =~ expected else "'{actual}' and not '{expected}'"
+si
+
+short(day: DateTime) -> string => "{day.year}-{day.month}-{day.day}"
+
+@test()
+a_page_starts_on_a_monday() is
+    let page = page_of(DateTime(2026, 12, 30))
+
+    check(short(page[0]), "2026-11-30")
+    check(short(page[41]), "2027-1-10")
+    // This one is exactly four weeks, from a Monday.
+    check(short(page_of(DateTime(2027, 2, 14))[0]), "2027-2-1")
+    check(short(page_of(DateTime(2026, 11, 1))[0]), "2026-10-26")
+si
+
+@test()
+weeks_have_their_iso_numbers() is
+    check([week_of(day_of(text)!) for text in ["2026-12-31", "2027-01-01", "2027-01-04", "2024-12-30", "2026-01-01", "2021-01-03"]] |> join(" "), "53 53 1 1 1 53")
+si
+
+@test()
+months_that_are_shorter_use_their_last_day() is
+    check(short(month_later(DateTime(2027, 1, 31), 1)), "2027-2-28")
+    check(short(month_later(DateTime(2028, 1, 31), 1)), "2028-2-29")
+    check(short(month_later(DateTime(2027, 1, 31), -2)), "2026-11-30")
+    check(short(month_later(DateTime(2999, 12, 5), 1)), "2999-12-31")
+    check(short(month_later(DateTime(1800, 1, 5), -1)), "1800-1-1")
+si
+
+@test()
+only_real_days_are_accepted() is
+    assert day_of("2028-02-29")? /\ day_of(" 2027-3-1 ")?
+    for text in ["2027-02-29", "2027-13-01", "2027-00-01", "27-01-01", "2027-01", "x", "", "2027-01-01-01"] do
+        assert !day_of(text)? else text
+    od
+si
+
+@test()
+days_are_described_in_words() is
+    let today = DateTime(2026, 12, 30, 17, 0, 0)
+
+    check(long_text(DateTime(2027, 3, 28)), "Sunday 28 March 2027")
+    check([distance_text(DateTime(2026, 12, day), today) for day in [30, 31, 29, 1]] |> join("; "), "today; tomorrow; yesterday; 29 days ago")
+    check(distance_text(DateTime(2027, 12, 30), today), "in 365 days")
+si
+
+run_with(scale: int, events: Event{}) -> string is
+    let window = SCRIPTED_WINDOW(WIDTH * scale, HEIGHT * scale, events)
+
+    window.scale = scale
+    return short(run_calendar(window, DateTime(2026, 12, 30), () => DateTime(2026, 12, 25, 9, 0, 0)))
+si
+
+key(code: IO.KeyCode, shift: bool) -> Event => Event.KEY_DOWN(IO.Key(code, '\u0000', shift, false, false))
+
+@test()
+keys_go_to_other_days() is
+    check(run_with(1, [key(IO.KeyCode.RIGHT, false), key(IO.KeyCode.DOWN, false)]), "2027-1-7")
+    check(run_with(1, [key(IO.KeyCode.PAGE_DOWN, false), key(IO.KeyCode.PAGE_UP, true)]), "2026-1-30")
+    check(run_with(1, [key(IO.KeyCode.UP, false), Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, 't', false, false, false))]), "2026-12-25")
+si
+
+@test()
+clicks_go_to_what_is_there() is
+    for scale in [1, 2] do
+        at(box: Box) -> Event => Event.POINTER_DOWN(int((box.left + box.width / 2.0) * scale), int((box.top + box.height / 2.0) * scale), 1)
+
+        check(run_with(scale, [at(day_box(8))]), "2026-12-8")
+        check(run_with(scale, [at(day_box(41))]), "2027-1-10")
+        check(run_with(scale, [at(arrow_box(true))]), "2027-1-30")
+        check(run_with(scale, [at(arrow_box(false))]), "2026-11-30")
+        check(run_with(scale, [at(TEXT_BOX)]), "2026-12-25")
+        check(run_with(scale, [Event.POINTER_DOWN(5, 5, 5)]), "2027-1-30")
+    od
+si
+
+@test()
+the_longest_text_fits() is
+    let image = Raster.IMAGE(10, 10)
+
+    assert image.sans_text_width(20, "Wednesday 30 September 2026", Raster.Weight.MEDIUM) <= 332
+    assert image.sans_text_width(28, "September 2026", Raster.Weight.BOLD) <= 260
+si
+
+@test()
+it_waits_until_midnight() is
+    assert until_tomorrow(DateTime(2026, 12, 30, 23, 59, 58)) == 2000
+    assert until_tomorrow(DateTime(2026, 12, 30, 0, 0, 0)) == 86_400_000
+si

@@ -1,0 +1,135 @@
+use default
+use Gui
+
+key(code: IO.KeyCode) -> Event => Event.KEY_DOWN(IO.Key(code, '\u0000', false, false, false))
+
+show_in(width: int, height: int, scale: int, text: string, as_markdown: bool, events: Event{}) -> SCRIPTED_WINDOW is
+    // The form draws again after this, and then the window closes.
+    let window = SCRIPTED_WINDOW(width * scale, height * scale, events ++ [Event.KEY_UP(IO.Key(IO.KeyCode.F12, '\u0000', false, false, false))])
+
+    window.scale = scale
+    show(window, text, as_markdown)
+
+    return window
+si
+
+last(window: SCRIPTED_WINDOW) -> Raster.IMAGE => window.frames[window.frames.count - 1]
+
+is_same(a: Raster.IMAGE, b: Raster.IMAGE, left: int, top: int, right: int, bottom: int) -> bool =>
+    top..bottom |> all(y => left..right |> all(x => a.pixel(x, y) =~ b.pixel(x, y)))
+
+laid_out(text: string, width: int) -> Layout is
+    let layout = Layout(Raster.IMAGE(10, 10), width)
+
+    layout.add(blocks_of(text))
+
+    return layout
+si
+
+LONG: string => "Some words with **bold**, `code` and [a link](https://ghul.dev) in them, and a-very-long-word-that-does-not-fit-anywhere-at-all-in-a-narrow-window. "
+
+@test()
+nothing_is_outside_the_width_or_over_something_else() is
+    let text = "# {LONG}\n\n{LONG}\n\n- {LONG}\n  1. {LONG}\n\n> {LONG}\n\n| a | b | c |\n|---|:-:|--:|\n| {LONG} | {LONG} | 1 |\n\n```\n{LONG}{LONG}\n```"
+
+    for width in [300, 624, 1500] do
+        let layout = laid_out(text, width)
+
+        for i in 0..layout.pieces.count do
+            let piece = layout.pieces[i]
+
+            assert piece.x >= 0.0 /\ piece.x + piece.width <= double(width) else "{width}: {piece.text} at {piece.x}"
+            assert piece.top + piece.height <= layout.height
+
+            for j in i + 1..layout.pieces.count do
+                let other = layout.pieces[j]
+
+                assert
+                    other.top >= piece.top + piece.height \/ piece.top >= other.top + other.height \/
+                    other.x >= piece.x + piece.width - 0.01 \/ piece.x >= other.x + other.width - 0.01
+                else
+                    "{width}: {piece.text} and {other.text}"
+            od
+        od
+    od
+si
+
+@test()
+all_the_words_are_there_at_any_width() is
+    words(width: int) -> string => ([piece.text for piece in laid_out(LONG, width).pieces] |> join("")).replace(" ", "")
+
+    assert words(200) =~ words(3000)
+si
+
+@test()
+lines_are_wrapped_after_a_space() is
+    assert (wrap("one two three", 8) |> join("|")) =~ "one two |three"
+    assert wrap("abcdefgh", 3) |> count() == 3
+    assert wrap("", 3) |> count() == 1
+si
+
+@test()
+pointing_at_a_link_shows_where_it_leads() is
+    for scale in [1, 2] do
+        move(x: int, y: int) -> Event => Event.POINTER_MOVE(x * scale, y * scale)
+        let window = show_in(400, 300, scale, "[link](https://ghul.dev)", true, [move(25, 28), move(300, 200)])
+        let before = window.frames[0], over = window.frames[1], after = window.frames[2]
+
+        assert !is_same(before, over, 4 * scale, 276 * scale, 200 * scale, 298 * scale) else "{scale}: nothing is shown"
+        assert is_same(before, after, 0, 0, 400 * scale, 300 * scale) else "{scale}: it is still shown"
+    od
+si
+
+@test()
+the_target_does_not_hide_the_link() is
+    let text = "[link](https://ghul.dev)  \n" |> repeat(40) |> join("")
+    let window = show_in(400, 300, 1, text, true, [Event.POINTER_MOVE(25, 290)])
+
+    // It's at the top now.
+    assert !is_same(window.frames[0], window.frames[1], 4, 4, 150, 24)
+si
+
+@test()
+the_arrow_keys_go_from_link_to_link() is
+    let text = "[one](a)\n\n{"word\n\n" |> repeat(40) |> join("")}[two](b)"
+    let right = key(IO.KeyCode.RIGHT)
+    let one = show_in(400, 300, 1, text, true, [right])
+    let two = show_in(400, 300, 1, text, true, [right, right])
+
+    assert !is_same(one.frames[0], last(one), 4, 276, 200, 298) else "nothing is shown"
+    assert !is_same(last(one), last(two), 4, 4, 380, 200) else "it didn't scroll"
+    assert is_same(last(one), last(show_in(400, 300, 1, text, true, [right, right, key(IO.KeyCode.LEFT)])), 4, 276, 200, 298)
+    show_in(400, 300, 1, "no links", true, [right])
+si
+
+@test()
+the_same_text_is_at_the_top_after_a_resize() is
+    let text = [ "Paragraph {i}. {LONG}" for i in 0..60] |> join("\n\n")
+
+    let page = MarkdownPage(text, Pointer())
+    let image = Raster.IMAGE(10, 10)
+    first_at(layout: Layout, top: int) -> Piece => layout.pieces |> find(piece => piece.top + piece.height > top) !
+
+    page.arrange(image, 400, 0)
+
+    let wide = page.arrange(image, 900, first_at(laid_out(text, 400), 3000).top).top
+
+    assert first_at(laid_out(text, 900), wide).at <= first_at(laid_out(text, 400), 3000).at
+    assert first_at(laid_out(text, 900), wide + 22).at > first_at(laid_out(text, 400), 3000).at
+si
+
+@test()
+any_text_can_be_shown() is
+    for text in ["", "\n", "a", "a\tb\n\n\nc", LONG] do
+        for as_markdown in [true, false] do
+            let window = show_in(300, 200, 1, text, as_markdown, [key(IO.KeyCode.END), key(IO.KeyCode.PAGE_DOWN), Event.RESIZED(500, 400)])
+
+            assert last(window).width == 500
+        od
+    od
+si
+
+@test()
+the_name_says_whether_it_is_markdown() is
+    assert is_markdown("a/README.MD") /\ is_markdown("b.markdown") /\ !is_markdown("md.txt")
+si

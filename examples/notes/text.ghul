@@ -1,0 +1,133 @@
+use default
+
+/// Where a line of wrapped text starts in the text, and where it ends.
+struct Line(start: int public, end: int public)
+
+/// Breaks text into lines that are at most `width` wide, after spaces where that is possible.
+///
+/// - measure: returns the width of a piece of text
+wrap(text: string, width: double, measure: (string) -> double) -> LIST[Line] is
+    let result = LIST[Line]()
+    let start mut = 0
+
+    do
+        let found = text.index_of('\n', start)
+        let end = if found < 0 then text.length else found fi
+
+        while end > start /\ measure(text.substring(start, end - start)) > width do
+            let next = _break(text, start, end, width, measure)
+
+            result.add(Line(start, next))
+            start = next
+        od
+
+        result.add(Line(start, end))
+
+        if found < 0 then
+            return result
+        fi
+
+        start = found + 1
+    od
+
+    return result
+si
+
+// Where to break a line that is too long.
+_break(text: string, start: int, end: int, width: double, measure: (string) -> double) -> int is
+    let fits mut = start + 1
+
+    while fits < end /\ measure(text.substring(start, fits + 1 - start)) <= width do
+        fits = fits + 1
+    od
+
+    // A space at the end of a line doesn't need room.
+    if fits < end /\ text[fits] == ' ' then
+        return fits + 1
+    fi
+
+    let space = text.substring(start, fits - start).last_index_of(' ')
+
+    return if space >= 0 then start + space + 1 else fits fi
+si
+
+/// Text that the user edits, with a caret and a selection.
+class Editor is
+    text: string
+    caret: int
+
+    // The other end of the selection.
+    _anchor: int
+
+    init(text: string) is
+        self.text = text
+        caret = text.length
+        _anchor = caret
+    si
+
+    from: int => min(caret, _anchor)
+    to: int => max(caret, _anchor)
+
+    /// What is selected, which is empty if nothing is.
+    selected: string => text.substring(from, to - from)
+
+    /// Moves the caret, and the start of the selection too unless `selects`.
+    go(to: int, selects: bool) is
+        caret = clamp(to, 0, text.length)
+
+        if !selects then
+            _anchor = caret
+        fi
+    si
+
+    select_all() is
+        _anchor = 0
+        caret = text.length
+    si
+
+    /// Puts text in place of what is selected, or at the caret.
+    insert(added: string) is
+        let start = from
+
+        text = "{text.substring(0, start)}{added}{text.substring(to)}"
+        go(start + added.length, false)
+    si
+
+    /// Removes what is selected, or the character before the caret, or the one after it.
+    erase(is_before: bool) is
+        if from == to then
+            go(if is_before then caret - 1 else caret + 1 fi, true)
+        fi
+
+        insert("")
+    si
+
+    /// The line that the caret is on. Between two lines it is on the second one.
+    line_of(lines: LIST[Line]) -> int => max(0, (lines |> count(line => line.start <= caret)) - 1)
+
+    /// The place in a line that is nearest to `x`.
+    place_at(line: Line, x: double, measure: (string) -> double) -> int is
+        let at mut = line.start
+
+        while at < line.end /\ (measure(text.substring(line.start, at - line.start)) + measure(text.substring(line.start, at + 1 - line.start))) / 2.0 <= x do
+            at = at + 1
+        od
+
+        // The space that a line was broken after belongs to it, but the place after that is on the next line.
+        return if at == line.end /\ at > line.start /\ at < text.length /\ text[at] != '\n' then at - 1 else at fi
+    si
+
+    /// Moves the caret up or down by some lines.
+    go_lines(lines: LIST[Line], by: int, selects: bool, measure: (string) -> double) is
+        let line = line_of(lines)
+        let to = line + by
+
+        if to < 0 then
+            go(0, selects)
+        elif to >= lines.count then
+            go(text.length, selects)
+        else
+            go(place_at(lines[to], measure(text.substring(lines[line].start, caret - lines[line].start)), measure), selects)
+        fi
+    si
+si

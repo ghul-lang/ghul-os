@@ -7,3 +7,6 @@ source "$here/../tools.sh"
 out="${OUT:-$here/../out/examples}"
 build_linux "$out/test" "$here/tests"
 timeout "${TIMEOUT:-60}" "$out/test"
+
+# Some of the programs have tests of their own.
+for tests in "$here"/*/tests; do (cd "$tests" && timeout 300 ghul test); done

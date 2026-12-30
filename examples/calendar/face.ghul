@@ -1,0 +1,136 @@
+// Draws the calendar. Everything here is in the units of a window that the user hasn't resized.
+use default
+use Raster.IMAGE
+use Raster.Anchor
+use Raster.Weight
+use Time.DateTime
+
+/// The size of the window when it opens.
+WIDTH: int => 380
+HEIGHT: int => 384
+
+// The grid of days: where it starts, and the size of a day.
+_LEFT: double => 50.0
+_TOP: double => 96.0
+_ACROSS: double => 43.0
+_DOWN: double => 35.0
+
+struct Box(left: double public, top: double public, width: double public, height: double public) is
+    contains(x: double, y: double) -> bool => x >= left /\ x < left + width /\ y >= top /\ y < top + height
+si
+
+/// Where a day of the page is.
+day_box(index: int) -> Box => Box(_LEFT + (index % 7) * _ACROSS, _TOP + (index / 7) * _DOWN, _ACROSS, _DOWN)
+
+/// Where the arrow to the month before is, and the one to the month after.
+arrow_box(is_after: bool) -> Box => Box(if is_after then 324.0 else 284.0 fi, 18.0, 36.0, 32.0)
+
+/// Where the text about the chosen day is. A click there goes back to today.
+TEXT_BOX: Box => Box(20.0, 322.0, 340.0, 48.0)
+
+/// Where things are in an image. The calendar is as large as there is room for, in the middle.
+class Place(width: int, height: int) is
+    scale: double
+    _left: double
+    _top: double
+
+    init(..) is
+        scale = min(double(width) / WIDTH, double(height) / HEIGHT)
+        _left = (width - WIDTH * scale) / 2.0
+        _top = (height - HEIGHT * scale) / 2.0
+    si
+
+    x(units: double) -> double => _left + units * scale
+    y(units: double) -> double => _top + units * scale
+
+    /// Whether a pixel is in a box.
+    is_in(box: Box, x: int, y: int) -> bool => box.contains((x - _left) / scale, (y - _top) / scale)
+
+    /// The index of the day at a pixel, or -1.
+    day_at(x: int, y: int) -> int => 0..42 |> find(i => is_in(day_box(i), x, y)) ?? -1
+si
+
+class Face(image: IMAGE) is
+    _image
+    _place: Place
+
+    init(..) is _place = Place(image.width, image.height) si
+
+    /// - chosen: the day that the user is at, whose month this shows
+    draw(chosen: DateTime, today: DateTime) is
+        _image.clear(255ub, 255ub, 255ub)
+        _black()
+        _text(20.0, 43.0, 28.0, "{MONTHS[chosen.month - 1]} {chosen.year}", Anchor.LEFT, Weight.BOLD)
+        _arrow(arrow_box(false), -1.0)
+        _arrow(arrow_box(true), 1.0)
+        _gray()
+
+        for i in 0..7 do
+            _text(day_box(i).left + _ACROSS / 2.0, 82.0, 17.0, WEEKDAYS[i].substring(0, 3), Anchor.CENTER, Weight.REGULAR)
+        od
+
+        let page = page_of(chosen)
+
+        // ghūl OS can't compile `|> index()` for days: see FOUND.md.
+        for i in 0..page.count do
+            let day = page[i]
+
+            if i % 7 == 0 then
+                _gray()
+                _text(32.0, day_box(i).top + 23.0, 15.0, "{week_of(day)}", Anchor.CENTER, Weight.REGULAR)
+            fi
+
+            _day(day_box(i), day, day.month == chosen.month, day.date.ticks == today.date.ticks, day.date.ticks == chosen.date.ticks)
+        od
+
+        _black()
+        _image.stroke(_place.scale)
+        _image.line([_at(20.0, 90.0), _at(360.0, 90.0)])
+        _image.line([_at(20.0, 316.0), _at(360.0, 316.0)])
+        _text(20.0, 342.0, 20.0, long_text(chosen), Anchor.LEFT, Weight.MEDIUM)
+        _gray()
+        _text(20.0, 363.0, 17.0, "Week {week_of(chosen)}, day {chosen.day_of_year}, {distance_text(chosen, today)}", Anchor.LEFT, Weight.REGULAR)
+    si
+
+    _black() is _image.color(0ub, 0ub, 0ub) si
+    _gray() is _image.color(130ub, 130ub, 130ub) si
+
+    _arrow(box: Box, way: double) is
+        let x = box.left + box.width / 2.0, y = box.top + box.height / 2.0
+
+        _image.fill([_at(x - way * 4.0, y - 8.0), _at(x + way * 6.0, y), _at(x - way * 4.0, y + 8.0)])
+    si
+
+    // Today is filled with the only color, and the chosen day has an outline.
+    _day(box: Box, day: DateTime, is_in_month: bool, is_today: bool, is_chosen: bool) is
+        let x = box.left + box.width / 2.0, y = box.top + box.height / 2.0
+
+        if is_today then
+            _image.color(42ub, 117ub, 82ub)
+            _image.fill_rectangle(_place.x(x - 15.0), _place.y(y - 12.0), _place.x(x + 15.0), _place.y(y + 12.0))
+        fi
+
+        if is_chosen then
+            _black()
+            _image.stroke(2.0 * _place.scale)
+            _image.line([_at(x - 18.0, y - 15.0), _at(x + 18.0, y - 15.0), _at(x + 18.0, y + 15.0), _at(x - 18.0, y + 15.0), _at(x - 18.0, y - 15.0)])
+        fi
+
+        if is_today then
+            _image.color(255ub, 255ub, 255ub)
+        elif is_in_month then
+            _black()
+        else
+            _image.color(175ub, 175ub, 175ub)
+        fi
+
+        _text(x, y + 6.5, 20.0, "{day.day}", Anchor.CENTER, if is_today then Weight.BOLD else Weight.REGULAR fi)
+    si
+
+    _at(x: double, y: double) -> (x: double, y: double) => (x = _place.x(x), y = _place.y(y))
+
+    // Writes a line of text, whose capital letters stand on `y`.
+    _text(x: double, y: double, height: double, text: string, anchor: Anchor, weight: Weight) is
+        _image.sans_text(_place.x(x), _place.y(y), int(height * _place.scale), text, anchor, weight)
+    si
+si

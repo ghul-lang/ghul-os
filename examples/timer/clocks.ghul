@@ -1,0 +1,105 @@
+use default
+
+/// The most minutes on the dial.
+LONGEST: int => 60
+
+// Times are in milliseconds. The clocks don't read the time themselves, so `now` is what any clock says that only goes forward.
+
+/// A timer that counts down.
+class Countdown is
+    /// The time that it was last set to.
+    length: long
+
+    // What was left when it started or stopped, and when it started. That is null if it isn't running.
+    _left: long
+    _since: long?
+
+    init() is si
+
+    is_running: bool => _since?
+
+    /// How much time is left. Below zero is how long ago it finished.
+    left(now: long) -> long => if let since = _since then _left - (now - since) else _left fi
+
+    is_done(now: long) -> bool => is_running /\ left(now) <= 0L
+
+    /// Sets it, and stops it.
+    set(time: long) is
+        length = clamp(time, 0L, LONGEST * 60_000L)
+        _left = length
+        _since = null
+    si
+
+    start(now: long) is
+        if !is_running /\ _left > 0L then
+            _since = now
+        fi
+    si
+
+    pause(now: long) is
+        _left = max(0L, left(now))
+        _since = null
+    si
+
+    /// Goes back to the time that it was set to.
+    reset() is set(length) si
+
+    /// Gives it more time or less, without stopping it.
+    add(time: long, now: long) is
+        let was_running = is_running
+        let changed = clamp(left(now) + time, 0L, LONGEST * 60_000L)
+
+        if was_running then
+            _left = changed
+            _since = if changed > 0L then now else null fi
+        else
+            set(changed)
+        fi
+    si
+si
+
+/// A stopwatch, with the time of each lap.
+class Watch is
+    laps: LIST[long]
+
+    _before: long
+    _since: long?
+
+    init() is laps = LIST[long]() si
+
+    is_running: bool => _since?
+
+    elapsed(now: long) -> long => _before + if let since = _since then now - since else 0L fi
+
+    toggle(now: long) is
+        if _since? then
+            _before = elapsed(now)
+            _since = null
+        else
+            _since = now
+        fi
+    si
+
+    /// Ends a lap. Its time is from the end of the one before it.
+    lap(now: long) is laps.add(elapsed(now) - (laps |> sum())) si
+
+    reset() is
+        _before = 0L
+        _since = null
+        laps.clear()
+    si
+si
+
+/// A time as minutes and seconds, such as 04:59, with hours before them if there are any.
+clock_text(milliseconds: long) -> string is
+    let seconds = milliseconds / 1000L
+    let rest = "{two_digits(seconds / 60L % 60L)}:{two_digits(seconds % 60L)}"
+
+    return if seconds >= 3600L then "{seconds / 3600L}:{rest}" else rest fi
+si
+
+two_digits(number: long) -> string => "{number}".pad_left(2, '0')
+
+/// What is left as text. It's rounded up, so that a timer for a minute starts at 01:00 and is done at 00:00.
+left_text(milliseconds: long) -> string =>
+    if milliseconds > 0L then clock_text(milliseconds + 999L) else "+{clock_text(-milliseconds)}" fi

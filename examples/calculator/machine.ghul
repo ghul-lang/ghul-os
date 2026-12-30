@@ -1,0 +1,191 @@
+use default
+
+/// How many digits the display has.
+DIGITS: int => 12
+
+/// What is inside the calculator. As on a real one, each operator works out what is there so far: 2 + 3 * 4 is 20.
+class Machine is
+    /// The number on the display.
+    display: string
+
+    /// The operator that waits for its second number: +, -, * or /.
+    pending: string?
+
+    /// The number in the memory.
+    memory: double
+
+    /// Whether the last key had no result, such as a division by zero. Then only C does anything.
+    is_error: bool
+
+    _left: double
+
+    // Whether another digit goes after the ones on the display.
+    _is_typing: bool
+
+    // Whether there is a number after the operator.
+    _has_right: bool
+
+    // What another = does again.
+    _again: (operator: string, right: double)?
+
+    // The number on the display, before it was rounded to fit there. 1 / 3 * 3 is then 1.
+    _value: double
+
+    init() is display = "0" si
+
+    /// Presses the key with this name. The names are those in `KEYS`, and `back`, which removes the last digit.
+    press(key: string) is
+        if is_error /\ !(key =~ "C") then
+            return
+        fi
+
+        case key
+        when "C" then _clear()
+        when "back" then _back()
+        when "." then _point()
+        when "+/-" then _change_sign()
+        when "+", "-", "*", "/" then _operator(key)
+        when "=" then _equals()
+        when "%" then _show(if pending =~ "+" \/ pending =~ "-" then _left * _value / 100.0 else _value / 100.0 fi)
+        when "sqrt" then _show(sqrt(_value))
+        when "M+" then _remember(memory + _value)
+        when "M-" then _remember(memory - _value)
+        when "MR" then _show(memory)
+        when "MC" then _remember(0.0)
+        else _digit(key)
+        esac
+    si
+
+    _digit(key: string) is
+        let before = if _is_typing /\ !(display =~ "0") then display else "" fi
+
+        if (before |> count(c => c >= '0' /\ c <= '9')) < DIGITS then
+            _type("{before}{key}")
+        fi
+    si
+
+    _point() is
+        if !_is_typing then
+            _type("0.")
+        elif !display.contains(".") then
+            _type("{display}.")
+        fi
+    si
+
+    _back() is
+        if _is_typing then
+            let left = display.substring(0, display.length - 1)
+
+            _type(if left =~ "" \/ left =~ "-" then "0" else left fi)
+        fi
+    si
+
+    _type(text: string) is
+        display = text
+        _value = double.parse(text)
+        _is_typing = true
+        _has_right = true
+    si
+
+    _change_sign() is
+        if _value == 0.0 then
+            return
+        fi
+
+        display = if display.starts_with("-") then display.substring(1) else "-{display}" fi
+        _value = -_value
+        _has_right = true
+    si
+
+    // The first C only clears a number after an operator. The next one clears everything but the memory.
+    _clear() is
+        if is_error \/ !pending? \/ !_has_right then
+            pending = null
+            _again = null
+        fi
+
+        display = "0"
+        _value = 0.0
+        is_error = false
+        _is_typing = false
+        _has_right = false
+    si
+
+    _operator(operator: string) is
+        if let waiting = pending /\ _has_right then
+            _show(_result(_left, waiting, _value))
+        fi
+
+        if !is_error then
+            _left = _value
+            pending = operator
+        fi
+
+        _is_typing = false
+        _has_right = false
+        _again = null
+    si
+
+    _equals() is
+        if let waiting = pending then
+            let right = _value
+
+            _again = (waiting, right)
+            pending = null
+            _show(_result(_left, waiting, right))
+        elif let again = _again then
+            _show(_result(_value, again.operator, again.right))
+        fi
+
+        _is_typing = false
+    si
+
+    _result(left: double, operator: string, right: double) -> double =>
+        case operator
+        when "+" then left + right
+        when "-" then left - right
+        when "*" then left * right
+        else left / right
+        esac
+
+    _remember(value: double) is
+        memory = value
+        _is_typing = false
+    si
+
+    _show(value: double) is
+        _is_typing = false
+        _has_right = true
+
+        if let text = text_of(value) then
+            display = text
+            _value = value
+        else
+            display = "0"
+            _value = 0.0
+            pending = null
+            is_error = true
+        fi
+    si
+si
+
+/// A number as the display shows it, or null if there isn't room for it, or if it isn't a number.
+text_of(value: double) -> string? is
+    if double.is_nan(value) \/ abs(value) >= 1.0E12 then
+        return null
+    fi
+
+    let whole = "{floor(abs(value)):F0}".length
+    let text mut = value.to_string("F{DIGITS - whole}")
+
+    if text.contains(".") then
+        text = text.trim_end(['0']).trim_end(['.'])
+    fi
+
+    return
+        if text =~ "-0" then "0"
+        // It was rounded up to one more digit.
+        elif !text.contains(".") /\ text.trim_start(['-']).length > DIGITS then null
+        else text
+        fi
+si

@@ -1,0 +1,152 @@
+use default
+
+/// The size of a new note. A note gets higher when its text needs it.
+NOTE: int => 160
+
+/// The height of the edge at the top of a note, which the user drags it by.
+EDGE: int => 26
+
+/// The height of a line of text, and how far the text is from the sides of the note.
+LINE: int => 20
+INSET: int => 10
+
+/// How many colors of paper there are.
+COLORS: int => 4
+
+/// A sticky note.
+///
+/// - x, y: its top left corner on the board
+/// - color: which paper it is, from 0
+class Note(x: int public, y: int public, color: int public, text: string) is
+    editor: Editor
+    height: int public
+
+    init(..) is
+        editor = Editor(text)
+        height = NOTE
+    si
+
+    contains(x: int, y: int) -> bool => x >= self.x /\ x < self.x + NOTE /\ y >= self.y /\ y < self.y + height
+si
+
+/// The notes on the board. The last one is on top.
+class Board(width: int public, height: int public) is
+    notes: LIST[Note]
+
+    /// The note that the user is writing on. It's always the one on top.
+    current: Note?
+
+    // Earlier states of the board, for Ctrl-Z, and what the last change was.
+    _earlier: LIST[string]
+    _last_change: string
+
+    init(..) is
+        notes = LIST[Note]()
+        _earlier = LIST[string]()
+        _last_change = ""
+    si
+
+    /// Remembers how the board is before a change. Changes of one kind that come after each other are taken back together.
+    ///
+    /// - change: which kind it is, or empty for one that is never together with others
+    will_change(change: string) is
+        if change =~ "" \/ !(change =~ _last_change) then
+            _earlier.add(write_notes(notes))
+
+            if _earlier.count > 200 then
+                _earlier.remove_at(0)
+            fi
+        fi
+
+        _last_change = change
+    si
+
+    /// Keeps the next change apart from the last one, even if they are of the same kind.
+    end_change() is _last_change = "" si
+
+    /// Takes the last change back. Returns whether there was one.
+    undo() -> bool is
+        if _earlier.count == 0 then
+            return false
+        fi
+
+        notes = read_notes(_earlier[_earlier.count - 1])
+        _earlier.remove_at(_earlier.count - 1)
+        _last_change = ""
+        current = if notes.count > 0 then notes[notes.count - 1] else null fi
+        return true
+    si
+
+    /// Puts a note on top, to write on it, or stops writing if it is null. A note that was left empty goes away.
+    choose(note: Note?) is
+        if let left = current /\ left != note /\ left.editor.text.trim().length == 0 then
+            notes.remove(left)
+        fi
+
+        if note? /\ note != current then
+            notes.remove(note)
+            notes.add(note)
+            _last_change = ""
+        fi
+
+        current = note
+    si
+
+    /// The note at a position, or null.
+    note_at(x: int, y: int) -> Note? => notes |> reverse() |> find(note => note.contains(x, y))
+
+    /// Adds an empty note where there is room, or a little below another one if there is none.
+    add(color: int) -> Note is
+        choose(null)
+        will_change("")
+
+        let step = NOTE + 12
+        let places = [(x = 8 + x * step, y = 8 + y * step) for y in 0..max(1, (height - 8) / step) for x in 0..max(1, (width - 8) / step)]
+        let free = places |> find(p => !(notes |> any(n => p.x < n.x + NOTE /\ n.x < p.x + NOTE /\ p.y < n.y + n.height /\ n.y < p.y + NOTE)))
+        let shift = 8 + notes.count % 8 * 24
+        let note = if free? then Note(free.x, free.y, color, "") else Note(shift, shift, color, "") fi
+
+        choose(note)
+        return note
+    si
+
+    /// Removes a note.
+    remove(note: Note) is
+        // An empty one isn't worth taking back.
+        if note.editor.text.trim().length > 0 then
+            will_change("")
+        fi
+
+        notes.remove(note)
+        current = null
+    si
+
+    /// Moves a note, but never off the board.
+    move(note: Note, x: int, y: int) is
+        note.x = clamp(x, 0, max(0, width - NOTE))
+        note.y = clamp(y, 0, max(0, height - note.height))
+    si
+
+    /// Moves notes that aren't on the board, after its size changed.
+    keep_inside() is
+        for note in notes do
+            move(note, note.x, note.y)
+        od
+    si
+
+    /// Goes to the note at the bottom, or back to the one before the current one.
+    next(is_back: bool) is
+        if notes.count == 0 then
+            return
+        elif is_back /\ notes.count > 1 then
+            let top = notes[notes.count - 1]
+
+            notes.remove(top)
+            notes.insert(0, top)
+            current = null
+            choose(notes[notes.count - 1])
+        else
+            choose(notes[0])
+        fi
+    si
+si

@@ -1,0 +1,125 @@
+use default
+use Gui
+use Raster.IMAGE
+
+/// The size of the window when it opens.
+WIDTH: int => 640
+HEIGHT: int => 412
+
+/// The height of the row below the board, which has the pads.
+LEDGE: int => 52
+
+/// The left edge of a pad of paper on the ledge.
+pad_left(color: int) -> int => 8 + color * 44
+
+/// The width and height of a pad.
+PAD: int => 36
+
+/// Where the x is, from the right edge of a note.
+CROSS: int => 24
+
+// The four colors of the style guide, for the edge of the note that the user is writing on, and lighter ones for the paper.
+EDGES: (red: ubyte, green: ubyte, blue: ubyte)[] => [
+    (red = 224ub, green = 163ub, blue = 60ub),
+    (red = 80ub, green = 180ub, blue = 250ub),
+    (red = 76ub, green = 192ub, blue = 140ub),
+    (red = 225ub, green = 120ub, blue = 200ub)
+]
+
+PAPERS: (red: ubyte, green: ubyte, blue: ubyte)[] => EDGES |> map(c => (red = _lighter(c.red), green = _lighter(c.green), blue = _lighter(c.blue))) |> ARRAY()
+
+_lighter(part: ubyte) -> ubyte => ubyte((int(part) + 2 * 255) / 3)
+
+/// Draws the board. Positions are the same as in a window with a scale of 1.
+class Drawing(image: IMAGE, scale: int) is
+    _image
+    _font: Font
+    width: int
+    height: int
+
+    init(..) is
+        _font = SANS_FONT()
+        width = image.width / scale
+        height = image.height / scale
+
+        if scale != 1 then
+            _image.view(0.0, double(height), double(width), 0.0)
+        fi
+    si
+
+    measure(text: string) -> double => _font.width_of(_image, text)
+
+    /// The lines of a note, which also decide its height.
+    lines_of(note: Note) -> LIST[Line] is
+        let lines = wrap(note.editor.text, double(NOTE - 2 * INSET), text => measure(text))
+
+        note.height = max(NOTE, EDGE + 6 + lines.count * LINE + INSET)
+        return lines
+    si
+
+    /// - message: what to say beside the pads
+    draw(board: Board, message: string) is
+        // The desktop is black too.
+        _image.clear(0ub, 0ub, 0ub)
+
+        for note in board.notes do
+            _note(note, note == board.current)
+        od
+
+        _pads(message)
+    si
+
+    _note(note: Note, is_current: bool) is
+        let lines = lines_of(note)
+        let x = note.x, y = note.y
+        let edge = EDGES[note.color]
+        let editor = note.editor
+
+        // A black line, so that a note can be seen on another one of the same color.
+        _fill(x - 1, y - 1, NOTE + 2, note.height + 2, (red = 0ub, green = 0ub, blue = 0ub))
+        _fill(x, y, NOTE, note.height, PAPERS[note.color])
+
+        if is_current then
+            _fill(x, y, NOTE, EDGE, edge)
+            _image.color(0ub, 0ub, 0ub)
+            _image.stroke(1.6 * scale)
+            _image.line(double(x + NOTE - 17), double(y + 9), double(x + NOTE - 9), double(y + 17))
+            _image.line(double(x + NOTE - 17), double(y + 17), double(x + NOTE - 9), double(y + 9))
+        fi
+
+        for (i, line) in lines |> index() do
+            let top = y + EDGE + 6 + i * LINE
+            let start = max(editor.from, line.start), end = min(editor.to, line.end)
+
+            across(place: int) -> double => double(x + INSET) + measure(editor.text.substring(line.start, place - line.start))
+
+            if is_current /\ start < end then
+                _image.color(edge)
+                _image.fill_rectangle(across(start), double(top), across(end), double(top + LINE))
+            fi
+
+            _image.color(0ub, 0ub, 0ub)
+            _font.write(_image, double(x + INSET), double(top + 15), editor.text.substring(line.start, line.end - line.start), Raster.Anchor.LEFT)
+
+            if is_current /\ i == editor.line_of(lines) then
+                let caret = across(editor.caret)
+
+                _image.fill_rectangle(caret, double(top + 2), caret + 1.0, double(top + 18))
+            fi
+        od
+    si
+
+    _pads(message: string) is
+        for color in 0..COLORS do
+            _fill(pad_left(color), height - PAD - 8, PAD, PAD, PAPERS[color])
+        od
+
+        _image.color(210ub, 215ub, 225ub)
+        _font.write(_image, double(pad_left(COLORS) + 8), double(height - 21), message, Raster.Anchor.LEFT)
+    si
+
+    _fill(x: int, y: int, width: int, height: int, color: (red: ubyte, green: ubyte, blue: ubyte)) is
+        _image.color(color)
+        _image.fill_rectangle(double(x), double(y), double(x + width), double(y + height))
+    si
+si

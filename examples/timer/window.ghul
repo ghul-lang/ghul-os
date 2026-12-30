@@ -1,0 +1,238 @@
+use default
+use Gui
+use IO.KeyCode
+
+/// Shows the timer until the user closes it.
+///
+/// - now: a clock that only goes forward, in milliseconds
+/// - minutes: what to start the timer at, or 0
+run_timer(window: Window, now: () -> long, minutes: double) -> Panel is
+    let panel = Panel(window, now)
+
+    if minutes > 0.0 then
+        panel.timer.set(long(minutes * 60_000.0))
+        panel.timer.start(now())
+    fi
+
+    panel.run()
+    return panel
+si
+
+class Panel(window: Window, now: () -> long) is
+    _now
+
+    timer: Countdown
+    watch: Watch
+
+    /// Whether this shows the stopwatch. The other one goes on meanwhile.
+    is_watch: bool
+
+    _image: Raster.IMAGE
+
+    // The button that is down, or -1.
+    _pressed: int
+
+    // Whether the user is turning the dial.
+    _is_winding: bool
+
+    init(..) is
+        timer = Countdown()
+        watch = Watch()
+        _pressed = -1
+        _image = Raster.IMAGE(window.width, window.height)
+    si
+
+    run() is
+        do
+            let time = _now()
+
+            // The timer comes back to the front when it's done, because there is no sound.
+            if timer.is_done(time) then
+                is_watch = false
+            fi
+
+            Face(_image).draw(view(time))
+            window.present(_image)
+
+            let wait = until_next(time)
+            let event = if wait? then window.next_event(wait) else window.next_event() fi
+
+            if event? then
+                if event =~ Event.CLOSE then
+                    return
+                fi
+
+                _handle(event)
+            fi
+        od
+    si
+
+    /// How many milliseconds there are until something else is shown, or null if nothing changes by itself.
+    until_next(time: long) -> int? is
+        if timer.is_done(time) then
+            return 500 - int(-timer.left(time) % 500L)
+        fi
+
+        let next_second = if timer.is_running then int((timer.left(time) - 1L) % 1000L) + 1 else 1000 fi
+
+        if is_watch /\ watch.is_running then
+            return min(100 - int(watch.elapsed(time) % 100L), next_second)
+        fi
+
+        return if timer.is_running then next_second else null fi
+    si
+
+    /// What is shown at a time.
+    view(time: long) -> View is
+        if is_watch then
+            let elapsed = watch.elapsed(time)
+            let laps = watch.laps
+
+            return View(
+                (elapsed % 60_000L) / 60_000.0,
+                (elapsed % 3_600_000L) / 3_600_000.0,
+                "{clock_text(elapsed)}.{elapsed / 100L % 10L}",
+                if laps.count > 0 then "Lap {laps.count}: {clock_text(laps[laps.count - 1])}.{laps[laps.count - 1] / 100L % 10L}" else "Stopwatch" fi,
+                false,
+                [if watch.is_running then "Stop" else "Start" fi, if watch.is_running then "Lap" else "Reset" fi, "Timer"],
+                _pressed
+            )
+        fi
+
+        let left = timer.left(time)
+        let is_done = timer.is_done(time)
+
+        return View(
+            max(0L, left) / (LONGEST * 60_000.0),
+            null,
+            if left == 0L /\ !is_done then "00:00" else left_text(left) fi,
+            if is_done then "Time's up"
+            elif left == 0L then "Drag the dial to set it"
+            elif timer.is_running then "{minutes_text(timer.length)} timer"
+            else "Paused"
+            fi,
+            is_done /\ -left / 500L % 2L == 0L,
+            [if is_done then "OK" elif timer.is_running then "Pause" else "Start" fi, "Reset", "Stopwatch"],
+            _pressed
+        )
+    si
+
+    _handle(event: Event) is
+        let place = Place(_image.width, _image.height)
+
+        case event
+        when resized: Event.RESIZED then
+            _image = Raster.IMAGE(resized.width, resized.height)
+        when down: Event.POINTER_DOWN then
+            if down.button == 1 then
+                _pressed = place.button_at(down.x, down.y)
+
+                if _pressed >= 0 then
+                    press(_pressed)
+                elif !is_watch /\ place.is_on_dial(down.x, down.y) then
+                    _is_winding = true
+                    timer.set(minutes_at(place.turn_at(down.x, down.y), 30) * 60_000L)
+                fi
+            elif !is_watch /\ (down.button == 4 \/ down.button == 5) then
+                _add(if down.button == 4 then 1 else -1 fi)
+            fi
+        when move: Event.POINTER_MOVE then
+            if _is_winding then
+                timer.set(minutes_at(place.turn_at(move.x, move.y), int(timer.length / 60_000L)) * 60_000L)
+            fi
+        when up: Event.POINTER_UP then
+            if _is_winding /\ up.button == 1 then
+                // As on a real one, letting go starts it.
+                _is_winding = false
+                timer.start(_now())
+            fi
+
+            _pressed = -1
+        when down: Event.KEY_DOWN then
+            _key(down.key)
+        when up: Event.KEY_UP then
+            _pressed = -1
+        else
+        esac
+    si
+
+    _key(key: IO.Key) is
+        if key.control \/ key.alt then
+            return
+        fi
+
+        case key.code
+        when KeyCode.ENTER then _push(0)
+        when KeyCode.ESCAPE then _push(1)
+        when KeyCode.TAB then _push(2)
+        when KeyCode.UP then _add(1)
+        when KeyCode.DOWN then _add(-1)
+        when KeyCode.PAGE_UP then _add(5)
+        when KeyCode.PAGE_DOWN then _add(-5)
+        when KeyCode.CHARACTER then
+            case key.character.to_lower()
+            when ' ' then _push(0)
+            when 'r', 'l' then _push(1)
+            else
+            esac
+        else
+        esac
+    si
+
+    _push(button: int) is
+        _pressed = button
+        press(button)
+    si
+
+    _add(minutes: int) is
+        if !is_watch /\ !timer.is_done(_now()) then
+            timer.add(minutes * 60_000L, _now())
+        fi
+    si
+
+    /// Does what a button is for, from the left.
+    press(button: int) is
+        let time = _now()
+
+        if button == 2 then
+            // Leaving a timer that is done also stops it.
+            if timer.is_done(time) then
+                timer.reset()
+            fi
+
+            is_watch = !is_watch
+        elif is_watch then
+            if button == 0 then
+                watch.toggle(time)
+            elif watch.is_running then
+                watch.lap(time)
+            else
+                watch.reset()
+            fi
+        elif button == 1 \/ timer.is_done(time) then
+            timer.reset()
+        elif timer.is_running then
+            timer.pause(time)
+        else
+            timer.start(time)
+        fi
+    si
+si
+
+/// The whole minute at a place on the dial. The dial can't be turned past 0 or 60.
+///
+/// - turn: how far around it is, from 0 to 1
+/// - before: where the dial was
+minutes_at(turn: double, before: int) -> int is
+    let minute = int(turn * LONGEST + 0.5) % LONGEST
+
+    return
+        if before > 45 /\ minute < 15 then LONGEST
+        elif before < 15 /\ minute > 45 then 0
+        else minute
+        fi
+si
+
+/// A time in words, such as `5 minute`.
+minutes_text(time: long) -> string =>
+    if time % 60_000L == 0L then "{time / 60_000L} minute" else clock_text(time) fi

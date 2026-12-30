@@ -1,0 +1,226 @@
+use default
+use Gui
+
+// Gives these kinds one after another, and then the last one again and again.
+kinds(list: int[]) -> () -> int is
+    let at mut = -1
+
+    return () => (at = min(at + 1, list.count - 1); list[at])
+si
+
+row_text(game: Game, y: int) -> string => [if game.at(x, y) == 0 then "." else "{game.at(x, y)}" fi for x in 0..ACROSS] |> join("")
+
+// The rows of the board that aren't empty, from the bottom.
+shown(game: Game) -> string =>
+    [row_text(game, y) for y in HIDDEN..DOWN] |> reverse() |> filter(row => !(row =~ "..........")) |> join(" ")
+
+check(actual: string, expected: string) is
+    assert actual =~ expected else "'{actual}' and not '{expected}'"
+si
+
+@test()
+every_piece_has_four_blocks_however_it_is_turned() is
+    for kind in 1::KINDS do
+        for turn in 0..4 do
+            let blocks = blocks_of(kind, turn)
+
+            assert ([b.y * 4 + b.x for b in blocks] |> distinct() |> count()) == 4 /\ blocks |> all(b => b.x >= 0 /\ b.x < 4 /\ b.y >= 0 /\ b.y < 4) else "{kind} {turn}"
+        od
+    od
+si
+
+@test()
+a_bag_has_each_kind_once() is
+    let bag = Bag(Ghul.Random(5))
+
+    for i in 0..3 do
+        check([bag.next() for i in 0..KINDS] |> sort() |> join(""), "1234567")
+    od
+si
+
+@test()
+a_piece_falls_and_stays() is
+    let game = Game(kinds([2]))
+
+    for i in 0..19 do game.step() od
+    check(shown(game), "")
+    game.step()
+    check(shown(game), "....22.... ....22....")
+    assert game.piece.y == 1 /\ !game.is_over
+si
+
+@test()
+walls_stop_a_piece() is
+    let game = Game(kinds([1]))
+
+    for i in 0..20 do game.move(-1) od
+    game.drop()
+
+    for i in 0..20 do game.move(1) od
+    game.drop()
+    check(shown(game), "1111..1111")
+si
+
+@test()
+a_piece_can_turn_at_a_wall() is
+    let game = Game(kinds([1]))
+
+    game.turn(1)
+    for i in 0..20 do game.move(-1) od
+    game.turn(1)
+    game.drop()
+    check(shown(game), "1111......")
+si
+
+@test()
+full_rows_are_removed() is
+    let game = Game(kinds([1, 1, 2, 2]))
+
+    for by in [-3, 1] do
+        for i in 0..abs(by) do game.move(sign(by)) od
+        game.drop()
+    od
+
+    for i in 0..4 do game.move(1) od
+    game.drop()
+    check(shown(game), "1111111122 ........22")
+    assert game.full.count == 1 /\ game.delay == 150 /\ game.lines == 0
+
+    let before = game.score
+
+    game.drop()
+    game.step()
+    check(shown(game), "........22")
+    assert game.lines == 1 /\ game.score == before + 100 /\ game.full.count == 0
+si
+
+@test()
+four_rows_at_once_give_the_most() is
+    let game = Game(kinds([1]))
+
+    for column in 0..10 do
+        game.turn(1)
+        for i in 0..20 do game.move(-1) od
+        for i in 0..column do game.move(1) od
+        game.drop()
+    od
+
+    let before = game.score
+
+    assert game.full.count == 4 else shown(game)
+    game.step()
+    assert game.score == before + 800 /\ game.lines == 4
+    check(shown(game), "")
+si
+
+@test()
+a_piece_can_be_kept_once() is
+    let game = Game(kinds([1, 2, 3, 4]))
+
+    game.keep()
+    assert game.kept == 1 /\ game.piece.kind == 2
+    game.keep()
+    assert game.kept == 1 /\ game.piece.kind == 2
+    game.drop()
+    game.keep()
+    assert game.kept == 3 /\ game.piece.kind == 1
+si
+
+@test()
+the_game_ends_at_the_top() is
+    let game = Game(kinds([2]))
+
+    for i in 0..11 do
+        assert !game.is_over
+        game.drop()
+    od
+
+    assert game.is_over
+
+    let score = game.score
+
+    game.drop()
+    game.step()
+    assert game.score == score
+si
+
+@test()
+it_gets_faster() is
+    let game = Game(kinds([1]))
+
+    assert game.delay == 800 /\ game.level == 1
+si
+
+key(code: IO.KeyCode) -> Event => Event.KEY_DOWN(IO.Key(code, '\u0000', false, false, false))
+down(c: char) -> Event => Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, c, false, false, false))
+up(c: char) -> Event => Event.KEY_UP(IO.Key(IO.KeyCode.CHARACTER, c, false, false, false))
+
+// - step: how much time passes each time that the game reads the clock
+play_with(scale: int, step: long, path: string, events: Event{}) -> (play: Play, window: SCRIPTED_WINDOW) is
+    let window = SCRIPTED_WINDOW(WIDTH * scale, HEIGHT * scale, events)
+    let time mut = 0L
+
+    window.scale = scale
+
+    let play = Play(window, () => (time = time + step; time), kinds([2]), path)
+
+    play.run()
+    return (play, window)
+si
+
+@test()
+nothing_moves_before_the_game_starts() is
+    assert play_with(1, 100L, "", [down(' '), key(IO.KeyCode.LEFT)]).play.state == State.READY
+si
+
+@test()
+a_held_space_drops_one_piece() is
+    let enter = [key(IO.KeyCode.ENTER)]
+
+    check(shown(play_with(1, 0L, "", enter ++ [down(' '), down(' '), down(' ')]).play.game), "....22.... ....22....")
+    check(shown(play_with(1, 0L, "", enter ++ [down(' '), up(' '), key(IO.KeyCode.LEFT), key(IO.KeyCode.LEFT), down(' ')]).play.game), "..2222.... ..2222....")
+si
+
+@test()
+it_falls_by_itself_but_not_while_it_is_paused() is
+    let other = Event.POINTER_MOVE(1, 1)
+    let falling = play_with(1, 300L, "", [key(IO.KeyCode.ENTER), other, other, other, other]).play
+    let paused = play_with(1, 300L, "", [key(IO.KeyCode.ENTER), Event.MINIMIZED, other, other, other, other]).play
+
+    assert falling.game.piece.y > 1
+    assert paused.game.piece.y == 1 /\ paused.state == State.PAUSED
+si
+
+@test()
+the_best_score_is_kept() is
+    let folder = IO.Path.combine(IO.Path.get_temp_path(), "blocks-tests-{Ghul.Random().next(1_000_000_000)}")
+    let path = "{folder}/best.txt"
+
+    play_with(1, 0L, path, [key(IO.KeyCode.ENTER), down(' ')])
+    check(IO.File.read_all_text(path), "38\n")
+    play_with(1, 0L, path, [key(IO.KeyCode.ENTER)])
+    check(IO.File.read_all_text(path), "38\n")
+    IO.Directory.delete(folder, true)
+si
+
+@test()
+it_draws_at_any_size() is
+    for scale in [1, 2] do
+        let window = play_with(scale, 0L, "", [Event.THUMBNAIL(80, 60), Event.RESIZED(700 * scale, 600 * scale), key(IO.KeyCode.ENTER)]).window
+        let frame = window.frames[window.frames.count - 1]
+
+        assert frame.width == 700 * scale /\ window.thumbnails.count == 3
+        assert frame.pixel(0, 0) =~ (red = 18ub, green = 22ub, blue = 34ub)
+    od
+si
+
+@test()
+the_texts_fit() is
+    let image = Raster.IMAGE(10, 10)
+
+    for line in ["Press Enter to play again", "Your best score yet", "\u2190 \u2192  move"] do
+        assert image.sans_text_width(18, line, Raster.Weight.REGULAR) <= 210 else line
+    od
+
+    assert image.mono_text_width(22, "9999999") <= 116
+si

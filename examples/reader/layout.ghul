@@ -1,0 +1,484 @@
+// Works out where everything in a Markdown document goes, for a width.
+use default
+use Gui
+use Raster.IMAGE
+use Raster.Weight
+
+/// Some text on one line, all in one style.
+///
+/// - top, height: of the line that it's on
+/// - at: how many words of the document are before it, which doesn't depend on the width
+/// - link: which of the document's links it's a part of, or -1
+class Piece(
+    x: double public, top: int public, height: int public, width: double public,
+    text: string public, style: Style public, font: Font public, at: int public, link: int public
+) is
+    // The text is halfway down the line.
+    baseline: double => top + (height + font.capital_height) / 2.0
+
+    contains(x: double, y: double) -> bool => x >= self.x /\ x < self.x + width /\ y >= top /\ y < top + height
+si
+
+/// A filled rectangle: the background of code, a line of a table, and so on.
+struct Box(left: int public, top: int public, right: int public, bottom: int public, shade: ubyte public)
+
+/// Splits a line into parts of at most this many characters, after a space where that's possible.
+wrap(line: string, columns: int) -> LIST[string] is
+    let result = LIST[string]()
+    let start mut = 0
+
+    while line.length - start > columns do
+        let part = line.substring(start, columns)
+        let space = part.last_index_of(' ')
+        let length = if space > 0 then space + 1 else columns fi
+
+        result.add(part.substring(0, length))
+        start = start + length
+    od
+
+    result.add(line.substring(start))
+
+    return result
+si
+
+class Layout(image: IMAGE, width: int) is
+    MARGIN: int static => 16
+    _INDENT: int static => 26
+    _CELL: int static => 8
+
+    _image
+
+    pieces: LIST[Piece]
+
+    /// What is behind the text.
+    boxes: LIST[Box]
+
+    /// Where each link leads.
+    links: LIST[string]
+
+    // Where the next thing goes.
+    _y: int
+
+    _words: int
+    _size: int
+
+    /// The height of all of it.
+    height: int => _y + MARGIN
+
+    init(..) is
+        pieces = LIST[Piece]()
+        boxes = LIST[Box]()
+        links = LIST[string]()
+        _size = usual_text_height
+        _y = MARGIN
+    si
+
+    add(blocks: LIST[Block]) is
+        _add(blocks, MARGIN, max(width - MARGIN, MARGIN + 40), _size * 3 / 5)
+    si
+
+    // Adds blocks between two edges, this far apart.
+    _add(blocks: LIST[Block], left: int, right: int, gap: int) is
+        for i in 0..blocks.count do
+            let block = blocks[i]
+
+            if i > 0 then
+                // There is more space above a heading, because it belongs to what is below it.
+                _y = _y + if isa Block.HEADING(block) then max(gap, _size) else gap fi
+            fi
+
+            _add(block, left, right)
+        od
+    si
+
+    _add(block: Block, left: int, right: int) is
+        case block
+        when heading: Block.HEADING then
+            _flow(heading.spans, left, right, _heading_size(heading.level), true, Align.LEFT)
+        when paragraph: Block.PARAGRAPH then
+            _flow(paragraph.spans, left, right, _size, false, Align.LEFT)
+        when code: Block.CODE then
+            _code(code.lines, left, right)
+        when quote: Block.QUOTE then
+            let top = _y
+
+            _add(quote.blocks, left + 18, max(right, left + 58), _size * 3 / 5)
+            _box(left, top, left + 4, _y, 170ub)
+        when list: Block.ITEMS then
+            _items(list, left, right)
+        when table: Block.TABLE then
+            _table(table, left, right)
+        when Block.RULE then
+            _box(left, _y + 4, right, _y + 5, 150ub)
+            _y = _y + 9
+        esac
+    si
+
+    _box(left: int, top: int, right: int, bottom: int, shade: ubyte) is
+        boxes.add(Box(left, top, right, bottom, shade))
+    si
+
+    _heading_size(level: int) -> int =>
+        case level
+        when 1 then _size * 17 / 10
+        when 2 then _size * 14 / 10
+        when 3 then _size * 12 / 10
+        else _size
+        esac
+
+    // How far apart lines are.
+    _line_height(size: int) -> int => size * 11 / 10
+
+    _font(style: Style, size: int, is_heading: bool) -> Font =>
+        // A monospaced font's height has to be even. There is no font that is both bold and italic.
+        if style.code then MONOSPACED_FONT(if style.bold \/ is_heading then Weight.BOLD else Weight.REGULAR fi, size / 2 * 2)
+        elif style.bold \/ is_heading then SANS_FONT(Weight.BOLD, size)
+        elif style.italic then ITALIC_FONT(size)
+        else SANS_FONT(Weight.REGULAR, size) fi
+
+    _items(list: Block.ITEMS, left: int, right: int) is
+        let font = SANS_FONT(Weight.REGULAR, _size)
+        let widest = [int(font.width_of(_image, item.marker)) for item in list.items] |> max()
+        let indent = max(_INDENT, (widest ?? 0) + 14)
+        let gap = if list.is_loose then _size / 2 else _size / 5 fi
+        let is_first mut = true
+
+        for item in list.items do
+            if !is_first then
+                _y = _y + gap
+            fi
+
+            is_first = false
+
+            let marker_width = font.width_of(_image, item.marker)
+            let top = _y
+
+            pieces.add(Piece(
+                left + indent - 8 - marker_width, top, _line_height(_size), marker_width,
+                item.marker, Style.PLAIN, font, _words, -1
+            ))
+
+            _add(item.blocks, left + indent, max(right, left + indent + 40), gap)
+            _y = max(_y, top + _line_height(_size))
+        od
+    si
+
+    _code(lines: LIST[string], left: int, right: int) is
+        let font = _font(Style.PLAIN.with_code(), _size, false)
+        let character = font.width_of(_image, "m")
+        let columns = max(1, int((right - left - _CELL * 2) / character))
+        let height = _line_height(_size)
+        let top = _y
+
+        _y = _y + _CELL / 2
+
+        for line in lines do
+            for part in wrap(line, columns) do
+                // The box below is the background, so this isn't in the style of code, which has a background of its own.
+                pieces.add(Piece(
+                    double(left + _CELL), _y, height, part.length * character,
+                    part, Style.PLAIN, font, _words, -1
+                ))
+
+                _words = _words + 1
+                _y = _y + height
+            od
+        od
+
+        _y = _y + _CELL / 2
+        _box(left, top, right, _y, 240ub)
+    si
+
+    _table(table: Block.TABLE, left: int, right: int) is
+        let columns = table.aligns.count
+        let widths = _column_widths(table, right - left - 1)
+        let edges = LIST[int]([left])
+
+        for width in widths do
+            edges.add(edges[edges.count - 1] + width)
+        od
+
+        let top = _y
+
+        _box(left, _y, edges[columns] + 1, _y + 1, 170ub)
+
+        for row in table.rows do
+            let start = _y + _CELL / 2 + 1
+            let end mut = start + _line_height(_size)
+
+            for column in 0..columns do
+                _y = start
+                _flow(
+                    row.cells[column].spans, edges[column] + _CELL, edges[column + 1] - _CELL,
+                    _size, row.is_heading, table.aligns[column]
+                )
+                end = max(end, _y)
+            od
+
+            _y = end + _CELL / 2
+            _box(left, _y, edges[columns] + 1, _y + 1, if row.is_heading then 90ub else 170ub fi)
+        od
+
+        _y = _y + 1
+
+        for edge in edges do
+            _box(edge, top, edge + 1, _y, 170ub)
+        od
+    si
+
+    // Gives each column the width of its widest cell. If there isn't room for that, the wide ones share what the others leave.
+    _column_widths(table: Block.TABLE, room: int) -> LIST[int] is
+        let columns = table.aligns.count
+
+        width_of(column: int) -> int =>
+            ([_width_of(row.cells[column].spans, row.is_heading) for row in table.rows] |> max() ?? 0) + _CELL * 2 + 1
+
+        let widths = [width_of(column) for column in 0..columns] |> LIST()
+
+        if (widths |> sum()) <= room then
+            return widths
+        fi
+
+        let most mut = room / columns
+
+        while (widths |> map(width => min(width, most + 1)) |> sum()) <= room do
+            most = most + 1
+        od
+
+        return [max(min(width, most), _CELL * 2 + 20) for width in widths] |> LIST()
+    si
+
+    // How wide a cell is on one line.
+    _width_of(spans: LIST[Span], is_heading: bool) -> int is
+        let widest mut = 0.0
+        let width mut = 0.0
+
+        for span in spans do
+            let font = _font(span.style, _size, is_heading)
+            let lines = span.text.split(['\n'])
+
+            for i in 0..lines.count do
+                if i > 0 then
+                    width = 0.0
+                fi
+
+                width = width + font.width_of(_image, lines[i])
+                widest = max(widest, width)
+            od
+        od
+
+        return int(widest) + 1
+    si
+
+    // Adds text from the left edge to the right one, on as many lines as it needs.
+    _flow(spans: LIST[Span], left: int, right: int, size: int, is_heading: bool, align: Align) is
+        let line = LineBuilder(self, _image, left, right, _line_height(size), align, _y, _words)
+        let link_before: string? mut = null
+
+        for span in spans do
+            let link = span.style.link
+
+            if link? /\ link != link_before then
+                links.add(link)
+            fi
+
+            link_before = link
+            line.start(span.style, _font(span.style, size, is_heading), if link? then links.count - 1 else -1 fi)
+
+            let start mut = 0
+
+            for i in 0::span.text.length do
+                if i == span.text.length \/ span.text[i] == ' ' \/ span.text[i] == '\n' then
+                    line.add(span.text.substring(start, i - start))
+                    start = i + 1
+
+                    if i < span.text.length then
+                        if span.text[i] == ' ' then line.space() else line.break_line() fi
+                    fi
+                fi
+            od
+        od
+
+        line.finish()
+        _y = line.top
+        _words = line.words
+    si
+si
+
+/// Puts words on lines.
+class LineBuilder(
+    layout: Layout, image: IMAGE, left: int, right: int, height: int, align: Align,
+    top: int public, words: int public
+) is
+    _layout
+    _image
+    _left
+    _right
+    _height
+    _align
+
+    _style: Style
+    _font: Font
+    _link: int
+
+    // What is on the line, and where the next thing goes.
+    _line: LIST[Piece]
+    _x: double
+
+    // The word that isn't finished yet, which can have several styles. Their positions aren't set.
+    _word: LIST[Piece]
+    _word_width: double
+
+    // The space before that word, if there is one. It isn't used at the end of a line.
+    _space: Piece?
+
+    init(..) is
+        _style = Style.PLAIN
+        _font = SANS_FONT()
+        _link = -1
+        _line = LIST[Piece]()
+        _word = LIST[Piece]()
+        _x = double(left)
+    si
+
+    /// Sets the style of what comes next.
+    start(style: Style, font: Font, link: int) is
+        _style = style
+        _font = font
+        _link = link
+    si
+
+    _piece(text: string) -> Piece =>
+        Piece(0.0, 0, _height, _font.width_of(_image, text), text, _style, _font, words, _link)
+
+    /// Adds a part of a word.
+    add(text: string) is
+        if text.length > 0 then
+            let piece = _piece(text.replace('\u00a0', ' '))
+
+            _word.add(piece)
+            _word_width = _word_width + piece.width
+        fi
+    si
+
+    /// Ends the word.
+    space() is
+        _end_word()
+
+        if _line.count > 0 /\ !_space? then
+            _space = _piece(" ")
+        fi
+    si
+
+    break_line() is
+        _end_word()
+        _end_line()
+    si
+
+    finish() is
+        _end_word()
+
+        if _line.count > 0 then
+            _end_line()
+        fi
+    si
+
+    _end_word() is
+        if _word.count == 0 then
+            return
+        fi
+
+        let gap = if let space = _space then space.width else 0.0 fi
+
+        if _line.count > 0 /\ _x + gap + _word_width > _right then
+            _end_line()
+        elif let space = _space then
+            _put(space)
+        fi
+
+        _space = null
+
+        for piece in _word do
+            if _x + piece.width <= _right then
+                _put(piece)
+            else
+                _put_parts(piece)
+            fi
+        od
+
+        words = words + 1
+        _word.clear()
+        _word_width = 0.0
+    si
+
+    // Puts a word that is too long for a line, such as an address, on several.
+    _put_parts(piece: Piece) is
+        let start mut = 0
+
+        while start < piece.text.length do
+            let width mut = 0.0
+            let end mut = start
+
+            while end < piece.text.length do
+                let next = piece.font.width_of(_image, piece.text.substring(end, 1))
+
+                // At least one character goes on each line.
+                if _x + width + next > _right /\ (end > start \/ _line.count > 0) then
+                    break
+                fi
+
+                width = width + next
+                end = end + 1
+            od
+
+            if end > start then
+                _put(Piece(
+                    0.0, 0, _height, width, piece.text.substring(start, end - start), piece.style, piece.font, piece.at, piece.link
+                ))
+            fi
+
+            if end < piece.text.length then
+                _end_line()
+            fi
+
+            start = end
+        od
+    si
+
+    // Adds to the line, to the last piece if that has the same style.
+    _put(piece: Piece) is
+        let last = if _line.count > 0 then _line[_line.count - 1] else null fi
+
+        if last? /\ last.font == piece.font /\ last.link == piece.link then
+            last.text = "{last.text}{piece.text}"
+            last.width = last.width + piece.width
+        else
+            piece.x = _x
+            piece.top = top
+            _line.add(piece)
+        fi
+
+        _x = _x + piece.width
+    si
+
+    _end_line() is
+        let room = _right - _x
+
+        let shift =
+            case _align
+            when Align.LEFT then 0.0
+            when Align.CENTER then max(room / 2.0, 0.0)
+            when Align.RIGHT then max(room, 0.0)
+            esac
+
+        for piece in _line do
+            piece.x = piece.x + shift
+            _layout.pieces.add(piece)
+        od
+
+        _line.clear()
+        _space = null
+        _x = double(_left)
+        top = top + _height
+    si
+si

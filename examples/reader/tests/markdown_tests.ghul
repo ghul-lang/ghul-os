@@ -1,0 +1,150 @@
+use default
+
+// Writes spans and blocks in a short form, to compare them with what a test expects.
+
+told(spans: LIST[Span]) -> string => [_told(span) for span in spans] |> join("|")
+
+_told(span: Span) -> string is
+    let style = span.style
+    let marks = "{if style.bold then "b" else "" fi}{if style.italic then "i" else "" fi}{if style.code then "c" else "" fi}{if style.strike then "s" else "" fi}"
+    let link = if let target = style.link then "->{target}" else "" fi
+
+    return if marks.length > 0 \/ link.length > 0 then "{marks}({span.text}){link}" else span.text fi
+si
+
+told_blocks(blocks: LIST[Block]) -> string => [_told_block(block) for block in blocks] |> join(" ")
+
+_told_block(block: Block) -> string =>
+    case block
+    when heading: Block.HEADING then "h{heading.level}<{told(heading.spans)}>"
+    when paragraph: Block.PARAGRAPH then "p<{told(paragraph.spans)}>"
+    when code: Block.CODE then "code<{code.lines |> join("/")}>"
+    when quote: Block.QUOTE then "quote<{told_blocks(quote.blocks)}>"
+    when list: Block.ITEMS then
+        "{if list.is_loose then "loose" else "list" fi}<{["{item.marker} {told_blocks(item.blocks)}" for item in list.items] |> join(", ")}>"
+    when table: Block.TABLE then "table<{table.aligns |> join(",")}: {[_told_row(row) for row in table.rows] |> join("/")}>"
+    when Block.RULE then "rule"
+    esac
+
+_told_row(row: Row) -> string => "{if row.is_heading then "#" else "" fi}{[told(cell.spans) for cell in row.cells] |> join(";")}"
+
+check_spans(source: string, expected: string) is
+    let result = told(spans_of(source, MAP[string, string]()))
+
+    assert result =~ expected else "{source}: {result}"
+si
+
+check(source: string, expected: string) is
+    let result = told_blocks(blocks_of(source))
+
+    assert result =~ expected else "{source}: {result}"
+si
+
+@test()
+bold_and_italic_can_be_nested() is
+    check_spans("a **b** *c* _d_ __e__", "a |b(b)| |i(c)| |i(d)| |b(e)")
+    check_spans("**b *both* b**", "b(b )|bi(both)|b( b)")
+    check_spans("*i **both***", "i(i )|bi(both)")
+    check_spans("***both***", "bi(both)")
+    check_spans("~~gone~~", "s(gone)")
+si
+
+@test()
+marks_that_start_nothing_are_text() is
+    check_spans("2 * 3 * 4", "2 * 3 * 4")
+    check_spans("a snake_case_name", "a snake_case_name")
+    check_spans("**open", "**open")
+    check_spans("*open and `code`", "*open and |c(code)")
+    check_spans("\\*plain\\*", "*plain*")
+    check_spans("C:\\dir", "C:\\dir")
+    check_spans("a ` b", "a ` b")
+    check_spans("[x] (y)", "[x] (y)")
+    check_spans("a < b > c & d", "a < b > c & d")
+    check_spans("", "")
+si
+
+@test()
+code_keeps_its_marks() is
+    check_spans("`a * b * c`", "c(a * b * c)")
+    check_spans("`` a`b ``", "c(a`b)")
+    check_spans("**a `*` b**", "b(a )|bc(*)|b( b)")
+si
+
+@test()
+links_have_their_target() is
+    check_spans("see [the *docs*](docs/a.md \"Docs\").", "see |(the )->docs/a.md|i(docs)->docs/a.md|.")
+    check_spans("[a](b_(c))", "(a)->b_(c)")
+    check_spans("<https://ghul.dev>", "(https://ghul.dev)->https://ghul.dev")
+    check_spans("(at https://ghul.dev/a_b_c.)", "(at |(https://ghul.dev/a_b_c)->https://ghul.dev/a_b_c|.)")
+    check_spans("![a cat](cat.png)", "i([image: a cat])->cat.png")
+    check_spans("[![CI](ci.svg)](https://ci)", "i([image: CI])->https://ci")
+    check_spans("[`f`](x)", "c(f)->x")
+si
+
+@test()
+links_can_use_names_from_elsewhere() is
+    check("[one][A] [a] [b][]\n\n[a]: https://a.example \"A\"\n[B]: <b.md>", "p<(one)->https://a.example| |(a)->https://a.example| |(b)->b.md>")
+    check("[none][x] [y]", "p<[none][x] [y]>")
+si
+
+@test()
+headings_and_rules() is
+    check("# One\n## Two ##\n#no\n### C#", "h1<One> h2<Two> p<#no> h3<C#>")
+    check("One\n===\nTwo\n---\n\n---\n* * *", "h1<One> h2<Two> rule rule")
+si
+
+@test()
+lines_of_a_paragraph_are_joined() is
+    check("a\nb\n\nc  \nd\\\ne", "p<a b> p<c\nd\ne>")
+    check("a\r\nb<br>c", "p<a b|\n|c>")
+    check("in the year\n1984. It was", "p<in the year 1984. It was>")
+    check("", "")
+    check("\n\n", "")
+si
+
+@test()
+blocks_of_code() is
+    check("```ghul\nlet a = 1\n\n  *b*\n```\nafter", "code<let a = 1//  *b*> p<after>")
+    check("    a\n\n    \tb\n\nc", "code<a//    b> p<c>")
+    check("~~~\n```\n~~~", "code<```>")
+    check("```\nnever closed", "code<never closed>")
+si
+
+@test()
+lists_can_be_nested() is
+    check("- a\n- b\n  - c\n    more\n- d", "list<• p<a>, • p<b> list<• p<c more>>, • p<d>>")
+    check("1. a\n2. b\n   ```\n   x\n   ```\n10. c", "list<1. p<a>, 2. p<b> code<x>, 10. p<c>>")
+    check("- a\n\n- b\n\n  more\n\nafter", "loose<• p<a>, • p<b> p<more>> p<after>")
+    check("- a\ncontinued\n* b", "list<• p<a continued>> list<• p<b>>")
+    check("- [ ] a\n- [x] b", "list<☐ p<a>, ☑ p<b>>")
+    check("-\n- a", "list<• , • p<a>>")
+    check("-not a list", "p<-not a list>")
+si
+
+@test()
+quotes_can_have_blocks() is
+    check("> a\nb\n> - c\n>\n> > d\n\ne", "quote<p<a b> list<• p<c>> quote<p<d>>> p<e>")
+    check(">", "quote<>")
+si
+
+@test()
+tables() is
+    check("| a | b |\n|---|:-:|\n| `x\\|y` | **2** |\n| 3 |\n\nafter", "table<LEFT,CENTER: #a;b/c(x|y);b(2)/3;> p<after>")
+    check("a | b\n--- | ---:\n1 | 2", "table<LEFT,RIGHT: #a;b/1;2>")
+    check("a | b\nc | d", "p<a | b c | d>")
+si
+
+@test()
+comments_are_left_out() is
+    check("a\n\n<!-- b\n\nc -->\nd", "p<a> p<d>")
+si
+
+@test()
+text_that_is_cut_off_anywhere_can_be_read() is
+    let source = "# A\n\n> - **b *c* `d`** [e](f \"g\")\n>   1. ![h](i)\n\n| a | b |\n|---|---|\n| \\| | c |\n\n```\nx\n```\n<https://a.b> &amp; [r][s] ~~t~~\n\n[s]: u\n- [ ] v"
+
+    for i in 0::source.length do
+        blocks_of(source.substring(0, i))
+        blocks_of(source.substring(i))
+    od
+si

@@ -1,0 +1,139 @@
+// Draws the calculator. Everything here is in the units of a window that the user hasn't resized.
+use default
+use Raster.IMAGE
+use Raster.Anchor
+
+/// The size of the calculator's window when it opens.
+WIDTH: int => 280
+HEIGHT: int => 360
+
+/// What is on each key, row by row.
+KEYS: string[] => [
+    "MC", "MR", "M-", "M+",
+    "C", "sqrt", "%", "/",
+    "7", "8", "9", "*",
+    "4", "5", "6", "-",
+    "1", "2", "3", "+",
+    "0", ".", "+/-", "="
+]
+
+struct Box(left: double public, top: double public, width: double public, height: double public) is
+    contains(x: double, y: double) -> bool => x >= left /\ x < left + width /\ y >= top /\ y < top + height
+si
+
+/// Where a key is.
+key_box(index: int) -> Box => Box(20.0 + (index % 4) * 62.0, 84.0 + (index / 4) * 44.0, 54.0, 36.0)
+
+/// The place of the calculator in an image: it is as large as there is room for, in the middle.
+class Place(width: int, height: int) is
+    scale: double
+    _left: double
+    _top: double
+
+    init(..) is
+        scale = min(double(width) / WIDTH, double(height) / HEIGHT)
+        _left = (width - WIDTH * scale) / 2.0
+        _top = (height - HEIGHT * scale) / 2.0
+    si
+
+    x(units: double) -> double => _left + units * scale
+    y(units: double) -> double => _top + units * scale
+
+    /// The key at a pixel, or null if none is there.
+    key_at(x: int, y: int) -> string? is
+        let across = (x - _left) / scale, down = (y - _top) / scale
+
+        return if let index = (0..KEYS.count |> find(i => key_box(i).contains(across, down))) then KEYS[index] else null fi
+    si
+si
+
+/// Draws the calculator, with one of its keys down, or none.
+draw_calculator(image: IMAGE, machine: Machine, pressed: string?) is
+    Face(image).draw(machine, pressed)
+si
+
+class Face(image: IMAGE) is
+    _image
+    _place: Place
+
+    init(..) is _place = Place(image.width, image.height) si
+
+    draw(machine: Machine, pressed: string?) is
+        _image.clear(255ub, 255ub, 255ub)
+        _display(machine)
+
+        for i in 0..KEYS.count do
+            _key(key_box(i), KEYS[i], pressed =~ KEYS[i])
+        od
+    si
+
+    _display(machine: Machine) is
+        _image.color(0ub, 0ub, 0ub)
+        _outline(Box(20.0, 20.0, 240.0, 52.0))
+
+        if machine.memory != 0.0 then
+            _text(28.0, 36.0, 16.0, "M", Anchor.LEFT)
+        fi
+
+        if let operator = machine.pending then
+            _text(252.0, 36.0, 16.0, sign_of(operator), Anchor.RIGHT)
+        fi
+
+        Gui.MONOSPACED_FONT(Raster.Weight.BOLD, max(2, int(14.0 * _place.scale) * 2)).write(
+            _image, _place.x(252.0), _place.y(62.0), if machine.is_error then "Error" else machine.display.replace("-", "\u2212") fi, Anchor.RIGHT)
+    si
+
+    // Only = has a color. A key that is down is black.
+    _key(box: Box, label: string, is_pressed: bool) is
+        let is_filled = is_pressed \/ label =~ "="
+
+        if is_pressed then
+            _image.color(0ub, 0ub, 0ub)
+        else
+            _image.color(42ub, 117ub, 82ub)
+        fi
+
+        if is_filled then
+            _image.fill_rectangle(_place.x(box.left), _place.y(box.top), _place.x(box.left + box.width), _place.y(box.top + box.height))
+        else
+            _image.color(0ub, 0ub, 0ub)
+            _outline(box)
+        fi
+
+        let ink = if is_filled then 255ub else 0ub fi
+
+        _image.color(ink, ink, ink)
+
+        let x = box.left + box.width / 2.0, y = box.top + box.height / 2.0
+
+        if label =~ "sqrt" then
+            // The font doesn't have this sign.
+            _image.stroke(1.8 * _place.scale)
+            _image.line([(x = _place.x(x + right), y = _place.y(y + down)) for (right, down) in [(-8.0, 1.0), (-5.5, 0.0), (-2.0, 7.0), (2.0, -7.0), (8.0, -7.0)]])
+        else
+            let is_operator = ["+", "-", "*", "/", "="] |> any(o => o =~ label)
+
+            _text(x, y + if is_operator then 9.0 else 7.0 fi, if is_operator then 28.0 else 20.0 fi, sign_of(label), Anchor.CENTER)
+        fi
+    si
+
+    _outline(box: Box) is
+        let left = _place.x(box.left), top = _place.y(box.top), right = _place.x(box.left + box.width), bottom = _place.y(box.top + box.height)
+
+        _image.stroke(_place.scale)
+        _image.line([(x = left, y = top), (x = right, y = top), (x = right, y = bottom), (x = left, y = bottom), (x = left, y = top)])
+    si
+
+    // Writes a line of text, whose capital letters stand on `y`.
+    _text(x: double, y: double, height: double, text: string, anchor: Anchor) is
+        _image.sans_text(_place.x(x), _place.y(y), int(height * _place.scale), text, anchor, Raster.Weight.MEDIUM)
+    si
+si
+
+/// How a key's name is written.
+sign_of(key: string) -> string =>
+    case key
+    when "*" then "\u00D7"
+    when "/" then "\u00F7"
+    else key.replace("-", "\u2212")
+    esac

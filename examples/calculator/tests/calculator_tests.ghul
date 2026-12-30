@@ -1,0 +1,148 @@
+use default
+use Gui
+
+after(keys: string) -> Machine is
+    let machine = Machine()
+
+    for key in keys.split([' ']) do
+        machine.press(key)
+    od
+
+    return machine
+si
+
+check(keys: string, expected: string) is
+    let machine = after(keys)
+    let shown = if machine.is_error then "Error" else machine.display fi
+
+    assert shown =~ expected else "{keys}: {shown}"
+si
+
+@test()
+numbers_are_typed_as_on_a_real_one() is
+    check("0 0 7", "7")
+    check("1 2 . 5 0 .", "12.50")
+    check(". 5", "0.5")
+    check("1 2 3 back back back back", "0")
+    check("5 +/-", "-5")
+    check("5 +/- back", "0")
+    check("1 2 3 4 5 6 7 8 9 0 1 2 3", "123456789012")
+    check("1 . 2 3 4 5 6 7 8 9 0 1 2 3", "1.23456789012")
+si
+
+@test()
+operators_work_from_left_to_right() is
+    check("2 + 3 =", "5")
+    check("2 + 3 * 4 =", "20")
+    check("2 + 3 *", "5")
+    check("9 - * 2 =", "18")
+    check("1 0 / 4 =", "2.5")
+    check("2 + 3 = 7 =", "10")
+    check("2 + 3 = * 4 =", "20")
+si
+
+@test()
+equals_repeats_the_last_step() is
+    check("2 + 3 = = =", "11")
+    check("5 * =", "25")
+    check("2 * 3 = 4 =", "12")
+    check("5 =", "5")
+si
+
+@test()
+percent_is_of_the_first_number() is
+    check("8 0 + 1 5 %", "12")
+    check("8 0 + 1 5 % =", "92")
+    check("8 0 - 2 5 % =", "60")
+    check("2 0 0 * 1 5 % =", "30")
+si
+
+@test()
+results_fit_the_display() is
+    check(". 1 + . 2 =", "0.3")
+    check("1 / 3 =", "0.33333333333")
+    check("1 / 3 * 3 =", "1")
+    check("2 sqrt", "1.41421356237")
+    check("1 0 0 0 0 0 0 0 / 3 =", "3333333.33333")
+    check("9 9 9 9 9 9 9 9 9 9 9 9 + 1 =", "Error")
+    check("1 / 0 =", "Error")
+    check("0 / 0 + 5", "Error")
+    check("4 +/- sqrt", "Error")
+    check("1 / 0 = 5 C 5", "5")
+    assert (text_of(-0.0) ?? "") =~ "0"
+    assert !text_of(999999999999.9)?
+si
+
+@test()
+c_clears_the_number_and_then_everything() is
+    check("5 + 3 C 4 =", "9")
+    check("5 + 3 C C 4 =", "4")
+    check("5 C", "0")
+si
+
+@test()
+the_memory_keeps_a_sum() is
+    check("5 M+ 3 M+ 2 M- C MR", "6")
+    check("5 M+ 2 * MR =", "10")
+    check("5 M+ MC MR", "0")
+    check("5 M+ 3", "3")
+si
+
+in_window(scale: int, events: Event{}) -> (machine: Machine, window: SCRIPTED_WINDOW) is
+    let window = SCRIPTED_WINDOW(WIDTH * scale, HEIGHT * scale, events)
+
+    window.scale = scale
+    return (run_calculator(window), window)
+si
+
+typed(text: string) -> Event{} => [Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, c, false, false, false)) for c in text]
+
+control(c: char) -> Event => Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, c, false, true, false))
+
+@test()
+every_key_can_be_clicked_at_any_size() is
+    for (width, height) in [(280, 360), (560, 720), (900, 500)] do
+        let place = Place(width, height)
+
+        for i in 0..KEYS.count do
+            let box = key_box(i)
+            let found = place.key_at(int(place.x(box.left + box.width / 2.0)), int(place.y(box.top + box.height / 2.0)))
+
+            assert (found ?? "none") =~ KEYS[i]
+            assert box.left >= 20.0 /\ box.left + box.width <= 260.0 /\ box.top + box.height <= 340.0 else KEYS[i]
+        od
+
+        assert !place.key_at(0, 0)?
+    od
+si
+
+@test()
+a_click_presses_a_key_and_shows_it_down() is
+    for scale in [1, 2] do
+        let (machine, window) = in_window(scale, [Event.POINTER_DOWN(44 * scale, 190 * scale, 1), Event.POINTER_UP(44 * scale, 190 * scale, 1)])
+
+        assert machine.display =~ "7"
+        assert !(window.frames[1].pixel(30 * scale, 180 * scale) =~ window.frames[2].pixel(30 * scale, 180 * scale))
+    od
+si
+
+@test()
+the_keyboard_works_too() is
+    assert in_window(1, typed("6x7=")).machine.display =~ "42"
+    assert in_window(1, typed("9r")).machine.display =~ "3"
+    assert in_window(1, typed("5q")).machine.display =~ "5"
+si
+
+@test()
+numbers_can_be_copied_and_pasted() is
+    let (machine, window) = in_window(1, typed("12") ++ [control('c')] ++ typed("+") ++ [control('v')] ++ typed("="))
+
+    assert machine.display =~ "24" /\ window.clipboard =~ "12"
+si
+
+@test()
+a_resize_makes_a_picture_of_the_new_size() is
+    let frames = in_window(1, [Event.RESIZED(600, 500)]).window.frames
+
+    assert frames[1].width == 600 /\ frames[1].height == 500
+si

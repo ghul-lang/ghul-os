@@ -1,0 +1,182 @@
+use default
+use Gui
+
+// In these, every character is 10 wide.
+wrapped(text: string, width: double) -> string =>
+    wrap(text, width, t => t.length * 10.0) |> map(line => text.substring(line.start, line.end - line.start)) |> join("|")
+
+check(actual: string, expected: string) is
+    assert actual =~ expected else "'{actual}' and not '{expected}'"
+si
+
+@test()
+text_is_wrapped_after_spaces() is
+    check(wrapped("one two three", 80.0), "one two |three")
+    check(wrapped("one two", 70.0), "one two")
+    check(wrapped("one two", 60.0), "one |two")
+    check(wrapped("abcdefgh", 30.0), "abc|def|gh")
+    check(wrapped("a\n\nb\n", 30.0), "a||b|")
+    check(wrapped("", 30.0), "")
+    check(wrapped("abc def", 30.0), "abc |def")
+si
+
+@test()
+the_caret_goes_up_and_down() is
+    let measure = (t: string) -> double => t.length * 10.0
+    let editor = Editor("one two three")
+    let lines = wrap(editor.text, 80.0, measure)
+
+    editor.go(6, false)
+    editor.go_lines(lines, 1, false, measure)
+    assert editor.caret == 13
+    editor.go_lines(lines, -1, true, measure)
+    check(editor.selected, "wo three")
+    editor.go_lines(lines, -1, false, measure)
+    assert editor.caret == 0
+si
+
+@test()
+typing_replaces_what_is_selected() is
+    let editor = Editor("one two")
+
+    editor.go(3, false)
+    editor.go(0, true)
+    editor.insert("six")
+    check(editor.text, "six two")
+    editor.erase(true)
+    check(editor.text, "si two")
+    editor.erase(false)
+    check(editor.text, "sitwo")
+    editor.go(0, false)
+    editor.erase(true)
+    check(editor.text, "sitwo")
+si
+
+@test()
+notes_are_the_same_after_they_are_saved() is
+    let text = "note 10 20 1\n>note 5\n>\n>> x\nnote -3 0 0\n>\n"
+
+    check(write_notes(read_notes(text)), text)
+    check(write_notes(read_notes("junk\n>lost\nnote x 7\n>kept\n")), "note 0 7 0\n>kept\n")
+    assert read_notes("").count == 0
+si
+
+@test()
+new_notes_go_where_there_is_room() is
+    let board = Board(616, 396)
+
+    for i in 0..8 do
+        board.add(i % COLORS).editor.insert("{i}")
+    od
+
+    for i in 0..6 do
+        for j in 0..i do
+            let a = board.notes[i], b = board.notes[j]
+
+            assert a.x >= b.x + NOTE \/ b.x >= a.x + NOTE \/ a.y >= b.y + b.height \/ b.y >= a.y + a.height
+        od
+    od
+
+    assert board.notes |> all(n => n.x >= 0 /\ n.x + NOTE <= 616 /\ n.y >= 0 /\ n.y + NOTE <= 396)
+si
+
+character(c: char, control: bool) -> Event => Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, c, false, control, false))
+
+key(code: IO.KeyCode) -> Event => Event.KEY_DOWN(IO.Key(code, '\u0000', false, false, false))
+
+typed(text: string) -> Event{} => [character(c, false) for c in text]
+
+click(x: int, y: int) -> Event{} => [Event.POINTER_DOWN(x, y, 1), Event.POINTER_UP(x, y, 1)]
+
+// Uses a file of its own, with some notes in it, and gives what is in it at the end.
+saved_after(scale: int, before: string, events: Event{}) -> string is
+    let folder = IO.Path.combine(IO.Path.get_temp_path(), "notes-tests-{Ghul.Random().next(1_000_000_000)}")
+    let path = IO.Path.combine(folder, "notes.txt")
+
+    IO.Directory.create_directory(folder)
+
+    if before.length > 0 then
+        IO.File.write_all_text(path, before)
+    fi
+
+    let window = SCRIPTED_WINDOW(WIDTH * scale, HEIGHT * scale, events)
+
+    window.scale = scale
+    run_notes(window, Store(path))
+
+    let result = if IO.File.exists(path) then IO.File.read_all_text(path) else "no file" fi
+
+    IO.Directory.delete(folder, true)
+    return result
+si
+
+@test()
+a_pad_gives_a_note_of_its_color() is
+    for scale in [1, 2] do
+        let pad = click((pad_left(2) + 10) * scale, (HEIGHT - 20) * scale)
+
+        check(saved_after(scale, "", pad ++ typed("milk")), "note 8 8 2\n>milk\n")
+    od
+si
+
+@test()
+typing_without_a_note_starts_one() is
+    check(saved_after(1, "", typed("a") ++ [key(IO.KeyCode.ENTER)] ++ typed("b")), "note 8 8 0\n>a\n>b\n")
+si
+
+@test()
+an_empty_note_isnt_kept() is
+    check(saved_after(1, "", click(pad_left(0) + 5, HEIGHT - 20) ++ click(400, 300)), "no file")
+si
+
+@test()
+a_note_is_dragged_by_its_edge() is
+    let drag = [Event.POINTER_DOWN(30, 20, 1), Event.POINTER_MOVE(130, 70), Event.POINTER_UP(130, 70, 1), Event.POINTER_MOVE(300, 300)]
+
+    check(saved_after(1, "note 0 0 0\n>x\n", drag), "note 100 50 0\n>x\n")
+    check(saved_after(1, "note 0 0 0\n>x\n", [Event.POINTER_DOWN(30, 20, 1), Event.POINTER_MOVE(-500, 9000)]), "note 0 200 0\n>x\n")
+    check(saved_after(1, "note 0 0 0\n>x\n", drag ++ [character('z', true)]), "note 0 0 0\n>x\n")
+si
+
+@test()
+the_x_only_removes_the_note_in_front() is
+    let two = "note 0 0 0\n>x\nnote 300 0 1\n>y\n"
+    let cross = click(NOTE - 10, 12)
+
+    check(saved_after(1, two, cross), two)
+    check(saved_after(1, two, cross ++ cross), "note 300 0 1\n>y\n")
+    check(saved_after(1, two, cross ++ cross ++ [character('z', true)]), "note 300 0 1\n>y\nnote 0 0 0\n>x\n")
+si
+
+@test()
+text_can_be_selected_cut_and_pasted() is
+    let events = [key(IO.KeyCode.TAB), character('a', true), character('x', true), character('v', true), character('v', true)]
+
+    check(saved_after(1, "note 0 0 0\n>ab\n>c\n", events), "note 0 0 0\n>ab\n>cab\n>c\n")
+si
+
+@test()
+words_are_taken_back_together() is
+    check(saved_after(1, "note 0 0 0\n>x\n", [key(IO.KeyCode.TAB)] ++ typed("yz") ++ [character('z', true)]), "note 0 0 0\n>x\n")
+si
+
+@test()
+a_long_note_gets_higher_and_stays_on_the_board() is
+    let window = SCRIPTED_WINDOW(WIDTH, HEIGHT, [key(IO.KeyCode.TAB)] ++ ([key(IO.KeyCode.ENTER)] |> repeat(10) |> flat_map(k => k)))
+    let store = Store("/nothing/here/notes.txt")
+    let desk = Desk(window, store)
+
+    desk.board.notes.add(Note(0, 230, 0, "x"))
+    desk.run()
+
+    let note = desk.board.notes[0]
+
+    assert note.height == 26 + 6 + 11 * 20 + 10 /\ note.y + note.height <= desk.board.height
+si
+
+@test()
+the_board_can_be_resized() is
+    let text = saved_after(1, "note 2000 2000 0\n>x\n", [Event.RESIZED(900, 700), character('n', true)] ++ typed("y"))
+
+    check(text, "note 480 200 0\n>x\nnote 8 8 1\n>y\n")
+si

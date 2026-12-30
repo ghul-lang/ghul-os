@@ -1,0 +1,64 @@
+// Shows a text file. If its name ends in .md or .markdown, headings, lists, tables, links and so on are formatted.
+//
+// The wheel, the arrows, Page Up, Page Down, Home and End scroll. Point at a link to see where it leads, or go from link to
+// link with the left and right arrows.
+use default
+use Gui
+
+// A program in ghūl OS can have 64 MB of memory, and running out of it can't be caught.
+LARGEST: int => 2_000_000
+
+// Formatting takes much more memory than the text does. A longer document is shown as plain text.
+LONGEST_FORMATTED: int => 300_000
+
+_is_too_large(path: string) -> bool is
+    let file = use IO.File.open_read(path)
+
+    return file.length > LARGEST
+si
+
+/// The text of a file, or why the reader can't show it.
+read_file(path: string) -> Ghul.Result[string, string] is
+    let name = IO.Path.get_file_name(path) ?? path
+
+    if !IO.File.exists(path) then
+        return Ghul.Result.ERROR("There is no file {name} here. Check its name and its folder")
+    fi
+
+    try
+        if _is_too_large(path) then
+            return Ghul.Result.ERROR("{name} is too large. The reader can show files of up to {LARGEST / 1_000_000} MB")
+        fi
+
+        let text = IO.File.read_all_text(path)
+
+        return
+            if text.index_of('\u0000') >= 0 then
+                Ghul.Result.ERROR("{name} isn't a text file")
+            else
+                Ghul.Result.OK(text.trim_start(['\uFEFF']))
+            fi
+    catch e: Ghul.Exception
+        return Ghul.Result.ERROR("{name} can't be read: {e.message}")
+    yrt
+si
+
+entry(args: string[]) is
+    if args.count != 1 then
+        write_line("Name one file, as in reader(\"README.md\")")
+        return
+    fi
+
+    let path = args[0]
+    let name = IO.Path.get_file_name(path) ?? path
+    let file = read_file(path)
+    let text = case file
+        when ok: Ghul.Result.OK[string, string] then ok.value
+        when failed: Ghul.Result.ERROR[string, string] then failed.error
+        esac
+    let is_long = text.length > LONGEST_FORMATTED
+    let title = if is_markdown(path) /\ is_long then "{name} (too long to format)" else name fi
+    let window = use open_window(title, 640, 480, [WindowFeature.SHARP, WindowFeature.RESIZABLE])!
+
+    show(window, text, file? /\ is_markdown(path) /\ !is_long)
+si

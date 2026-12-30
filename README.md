@@ -246,7 +246,21 @@ run("examples/pendulums")
 run("examples/order")
 run("examples/monitor")
 run("examples/logo")
+run("examples/calculator")
+run("examples/calendar")
+run("examples/timer")
+run("examples/blocks")
+run("examples/reader", "examples/clock/face.ghul")
+run("examples/notes")
 ```
+
+- `calculator` is a pocket calculator with a memory.
+- `calendar` is a desk calendar. `calendar("2027-03-28")` opens it at that day.
+- `timer` is a kitchen timer and a stopwatch. `timer(3.5)` starts it with three and a half minutes.
+- `blocks` is a game of falling blocks.
+- `reader` shows a text or Markdown file. You can also call it by name, as in `reader("examples/clock/face.ghul")`.
+- `notes` is a board of sticky notes. It saves them in `examples/notes/saved/notes.txt`. On a PC that you start from a USB stick, only the files in
+  `/saved` are kept, so your notes are gone after a restart.
 
 The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
 `monitor()`, as described in [listing the processes](#listing-the-processes).
@@ -577,7 +591,7 @@ it. Set `KVM=1` to make any of them faster.
 | `file-server/` | [the file server](file-server/README.md), a Linux program that lets ghul-os use the files in one directory |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
-| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, and the ghūl logo |
+| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, the ghūl logo, a calculator, a calendar, a timer, a game, a reader for text and Markdown, and sticky notes |
 | `monitor/` | the manifest of the monitor that `monitor()` opens. Its source is in `examples/monitor/` |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |
