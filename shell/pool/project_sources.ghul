@@ -47,6 +47,51 @@ namespace Analysers is
             return _found()
         si
 
+        /// Returns the libraries among `available` that the project's manifest doesn't list as dependencies, and nor does the collection that
+        /// it is in. This is empty if the project doesn't have a manifest, or if one of the manifests can't be used.
+        undeclared(available: Collections.Iterable[string]) -> Future[LIST[string]] is
+            let read = await _manifest(directory)
+
+            if let own: Result.OK[PROJECT_MANIFEST?, string] = read, manifest = own.value then
+                let declared = manifest.dependencies
+
+                if manifest.inherits then
+                    let collection = await _collection()
+
+                    if collection? then
+                        for given in collection.default_dependencies do
+                            if !declared.contains_key(given.key) then
+                                declared[given.key] = given.value
+                            fi
+                        od
+                    fi
+                fi
+
+                return available |> Ghul.Pipes.filter(name => !(declared.contains_key(name) /\ declared[name])) |> Ghul.Pipes.sort() |> LIST()
+            fi
+
+            return LIST[string]()
+        si
+
+        // Returns the nearest manifest above the project's directory, or null if there isn't one that can be used.
+        _collection() -> Future[PROJECT_MANIFEST?] is
+            let at mut = directory
+
+            while at.length > 0 do
+                at = at.substring(0, Ghul.Math.max(at.last_index_of('/'), 0))
+
+                case await _manifest(at)
+                when wrong: Result.ERROR[PROJECT_MANIFEST?, string] then return null
+                when ok: Result.OK[PROJECT_MANIFEST?, string] then
+                    if ok.value? then
+                        return ok.value
+                    fi
+                esac
+            od
+
+            return null
+        si
+
         _found() -> Result[LIST[string], string] =>
             if _directories > max_directories then
                 Result.ERROR("there are more than {max_directories} directories")
