@@ -25,7 +25,7 @@ the time since the kernel started, and how much memory the machine has and how m
 
 `ProcessList.read_all` (`program/process_list.ghul`) returns the processes, with their names, states, CPU time and memory. A process can only list
 itself and its descendants, unless it has the handle `processes`. The kernel gives that handle to the first process, which passes it to the shell.
-The shell only passes it to the monitor that `monitor()` opens (`shell/processes.ghul`). It compiles the monitor in `examples/` from source that
+The shell only passes it to the monitor that `monitor()` opens (`session-manager/processes.ghul`). It compiles the monitor in `examples/` from source that
 other programs can change, so that one doesn't get the handle. The handle is read-only: to terminate a process, you still need a handle for that
 process. The kernel rounds the times down to 10 ms, so that a process can't use them for precise timing of what another one does.
 
@@ -488,7 +488,7 @@ When you resize the window, its columns and rows change. Lines that were split b
 (`services/console/wrapping.ghul`), also those in the scrollback buffer. A program that uses the alternate screen, such as the editor, has to read the
 new size and draw again.
 
-The shell makes the terminal's port, and gives the program one handle to it as its service `console` (`shell/terminals.ghul`). The shell uses
+The shell makes the terminal's port, and gives the program one handle to it as its service `console` (`session-manager/terminals.ghul`). The shell uses
 another handle to wait for Ctrl-C.
 
 On a machine without a screen, these programs share the shell's console. The shell keeps what they write until the prompt is there, and shows
@@ -561,7 +561,7 @@ If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts
 its limits are 32 MB of memory and a minute of CPU time.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
-`shell/editors.ghul`). The shell doesn't wait for it. To close the editor, press Ctrl-Q or close its window, and it asks whether to save your
+`session-manager/editors.ghul`). The shell doesn't wait for it. To close the editor, press Ctrl-Q or close its window, and it asks whether to save your
 changes. The shell doesn't end while an editor is open. The editor can change files, but can only use the directory of the project that the
 file belongs to: the nearest one above the file with a `ghul-project.json`, or else the file's own directory. Its memory limit is 64 MB,
 or 128 MB on a machine with 4 GB or more, and all of it is reserved. The editor doesn't open another file if that would use nearly all of its
@@ -569,10 +569,10 @@ memory, because it would lose your unsaved changes if it ran out. Its CPU time i
 editor uses the whole console, and the shell waits for it.
 
 If an editor is already open on that project, `edit` shows the file there. The editor waits for the shell's requests with the service `requests`
-(`shell/editor_requests.ghul`, `tools/edit/requests.ghul`). The shell then asks the terminal to bring its window to the front. A program can't ask
+(`session-manager/editor_requests.ghul`, `tools/edit/requests.ghul`). The shell then asks the terminal to bring its window to the front. A program can't ask
 its terminal to do that. If you name a directory, the editor lists the project's files.
 
-The editor runs programs with the service `runs` (`shell/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The shell compiles and
+The editor runs programs with the service `runs` (`session-manager/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The shell compiles and
 starts the program as `start` does, but the program's console is a service of the shell. The service keeps up to 64 KB of the output until
 the editor asks for it. If the editor is slower than the program, the program waits when it writes. If the program reads single keys, the shell
 stops it and starts it again in a window of its own. Each editor can only run programs in the directory that it can use.
@@ -582,7 +582,7 @@ If the file's name ends with `.ghul`, the editor shows the source in color, unde
 analysers](#the-analysers) describes. The editor process can only use the project's directory, so it also asks the analyser service for the
 text of a library's file. In the editor, such a file has a path that starts with `/system/`.
 
-`explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
+`explore()` starts the file explorer, which is a process of its own (`explorer/`, `session-manager/explorers.ghul`). It can only read files. To run a
 program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell does this even while it is
 running a line. The compiler compiles one program at a time, so a second request waits for the first. On a machine without a screen, `explore()`
 only shows a message.
@@ -601,7 +601,7 @@ line, and the process sends it back afterwards. A tool also starts in the curren
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul` and `shell/runs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of the files that `sources` lists in its `ghul-project.json`. If that doesn't list any, the
-manifest of the collection that the directory is in can list them (`shell/pool/project_sources.ghul`). The patterns are the same as in ghul-cli, and can also name files in
+manifest of the collection that the directory is in can list them (`session-manager/pool/project_sources.ghul`). The patterns are the same as in ghul-cli, and can also name files in
 other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If neither manifest
 lists sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
 directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
@@ -660,7 +660,7 @@ for name in list("programs") do write_line(name) od
 `run_with_input("numbers.txt", "adds.ghul")` runs `adds.ghul` as `run` does, but the program reads its input from `numbers.txt`.
 
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
-(`shell/starts.ghul` and `shell/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
+(`session-manager/starts.ghul` and `session-manager/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
 serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
 
@@ -669,7 +669,7 @@ Each program that `start` starts can use at least 256 MB of memory. Most program
 larger screen, so the shell also adds the size of four surfaces as large as the screen to 48 MB. If the result is more than 64 MB, it makes sure that
 this much is free instead, and if it is more than 256 MB, it is also the program's limit. For 3840 by 2160 pixels, the result is about 170 MB. The
 process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
-(`shell/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
+(`session-manager/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
 It reserves half of the limit for the terminal window of such a program, and all of it for an editor's window. The shell keeps 96 MB for itself.
@@ -693,7 +693,7 @@ without optimization. If the compiler process can't compile the program, for exa
 a message, and compiles it together with the libraries in a new process, which takes much longer.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
-expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to
+expression. The compiler stays running (`session-manager/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to
 it after each line. Rolling back takes about 50 ms.
 
 The compiler process uses about 480 MB between lines. While it compiles, the copies of the pages that it changes also count as its memory.
@@ -724,7 +724,7 @@ doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab or F1, or use `:
 ### the analysers
 
 An analyser is a compiler process that stays running and answers questions about source without compiling it to a program
-(`shell/analyser.ghul`). It lists the names that fit at a position, describes a name, and reports errors. Its memory limit is 512 MB, and it
+(`session-manager/analyser.ghul`). It lists the names that fit at a position, describes a name, and reports errors. Its memory limit is 512 MB, and it
 takes about 4 seconds to start.
 
 Each project has an analyser of its own, which only has the files of that project. A project is one of these:
@@ -735,7 +735,7 @@ Each project has an analyser of its own, which only has the files of that projec
 - if there isn't a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
   fewer errors when it's checked by itself, it is a project of its own. An editor can have several such files open
 
-The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
+The first shell has a pool of analysers (`session-manager/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
 2,304 MB. An analyser is either for shells, where each line is a cell with a namespace of its own, or for editors, where the files of a
 project share their names. If another project needs an analyser after that, the pool takes the one that was used longest ago, and prefers
 one of the right kind. It takes the analyser of a shell, or of a project that is open in an editor, last, and it doesn't take one that is working, or that
@@ -751,8 +751,8 @@ analysers until there is enough (`make_room`). With 7 GB or more, the pool also 
 The first check of a shell's session takes seconds, so a shell asks for it as soon as it has started, after any lines that you enter in that time. The
 pool only does that with the shell's own analyser, a spare one, or a new one if there is room, and not with less than 4 GB of memory.
 
-Shells and editors ask through the service `analyser` (`shell/answers.ghul`). Each one gets a service handle of its own, and an editor's can only be used
-for files in the editor's directory. A request is a line of JSON, which `shell/pool/projects.ghul` describes. A request or a reply can be longer than
+Shells and editors ask through the service `analyser` (`session-manager/answers.ghul`). Each one gets a service handle of its own, and an editor's can only be used
+for files in the editor's directory. A request is a line of JSON, which `session-manager/pool/projects.ghul` describes. A request or a reply can be longer than
 a message, so it is sent in parts (`shell/questions.ghul`).
 
 The pool reads a project's files from the disk. The text of a file that is open in an editor counts instead of the file on the disk, before you save it
@@ -766,7 +766,7 @@ same text again. When you change the text, the pool starts another analyser.
 
 ### the coding agent
 
-The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in a process of its own (`tools/agent`, `shell/agents.ghul`). Its memory limit is
+The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in a process of its own (`tools/agent`, `session-manager/agents.ghul`). Its memory limit is
 64 MB, and all of it is reserved. It only has these handles:
 
 | service | what the agent uses it for |
@@ -789,7 +789,7 @@ service doesn't change anything through these. For the agent's process, the work
 `/dev-box/viewer/text.ghul`. The agent finds the directory that a path is in, and uses its handle (`tools/agent/project_files.ghul` does this for the workspace). If one
 directory is inside another, the agent uses the handle of the inner one, so the model can change a workspace inside a directory that it can only read.
 
-The agent can't start a process. It asks the service `runner` in the first shell for that (`shell/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
+The agent can't start a process. It asks the service `runner` in the first shell for that (`session-manager/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
 That program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
 
@@ -798,7 +798,7 @@ instead of the program's own entry function or top-level statements. The compile
 program, and the runner doesn't keep anything between calls. If the code's value is a picture, the code writes a PNG file in its `/tmp`, and the agent reads the file from the runner in parts,
 because it doesn't fit in one message. The agent only sends the picture to the model if the proxy's settings say that the model accepts images.
 
-A program whose manifest has `"opens": "window"` also gets a handle for the display (`shell/window_programs.ghul`), and has a copy of the compiled program in a directory of
+A program whose manifest has `"opens": "window"` also gets a handle for the display (`session-manager/window_programs.ghul`), and has a copy of the compiled program in a directory of
 its own. The runner asks the display for that handle with the operation `one_window`. A process can only have one window open with it, and the window doesn't get the
 keyboard focus when it opens. The display tells the runner when the window opens, and the program then doesn't have a time limit. If the program is still running a second later, the agent
 gets the output until then and continues. The runner terminates the program before the same agent runs its program again, and when the agent's process ends.
@@ -808,7 +808,7 @@ unsaved changes loads the file again. After a change, the agent sends `changed` 
 
 ### more than one shell
 
-`shell()` starts the program `shell` again, in a terminal window (`shell/other_shells.ghul`). It is a process of its own, and starts a session
+`shell()` starts the program `shell` again, in a terminal window (`session-manager/other_shells.ghul`). It is a process of its own, and starts a session
 process of its own for its lines. The shells don't share variables, a current directory or a search path.
 
 The first shell has all the memory that is left, so it starts the processes for the others. It gives each of them the service `first-shell`
@@ -820,7 +820,7 @@ first shell terminates the processes that it started for that one.
 All the shells use the same compiler process for lines and programs, and the first shell keeps a queue of requests for it. The compiler can only use files in `system`, so each shell writes its lines there in a directory of its own, such as `system/started/2`.
 
 The first shell also handles `start`, `started`, `stop`, `edit`, `explore`, `agent` and `shell` for the others, because the programs that they open
-belong to all the shells (`shell/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the first
+belong to all the shells (`session-manager/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the first
 shell returns.
 
 The first shell reserves about 128 MB of memory for another shell: 64 MB for the shell, 32 MB for its session, and 32 MB for the window, or more on
