@@ -7,9 +7,12 @@ use Ghul.Result
 /// Checks the file in the editor and completes names with the shell's service "analyser".
 ///
 /// - service: the service
-class SHELL_ANALYSER(service: Messages.SERVICE): Editing.Analyzer is
+class SHELL_ANALYSER(service: Messages.SERVICE): Editing.AnalyzerConnection is
     _connection: CONNECTION?
     _replies: LIST[string]
+
+    // Whether the editor has the line that says what the compiler can do.
+    _has_abilities: bool
 
     // Held by the request whose parts are being sent.
     _turn: Concurrency.Mutex
@@ -110,11 +113,22 @@ class SHELL_ANALYSER(service: Messages.SERVICE): Editing.Analyzer is
         return result
     si
 
+    // Asks for the line that the compiler wrote when it started, which says what it can do. The service only has it once a compiler has
+    // started for this project, so this asks again after the next reply if it doesn't get it.
+    _ask_abilities(connection: CONNECTION) -> Concurrency.Future is
+        if let ok: Result.OK = await Analysis.ask(connection, Json.write(ANALYSIS_MESSAGES.request("listen"))) /\ ANALYSIS_MESSAGES.kind_of(ok.value) =~ "listen" then
+            _replies.add(ok.value)
+            _has_abilities = true
+        fi
+    si
+
     _send(connection: CONNECTION, request: string) -> Concurrency.Future is
         await _turn.acquire()
 
         case await Analysis.ask(connection, request)
-        when ok: Result.OK then _replies.add(ok.value)
+        when ok: Result.OK then
+            if !_has_abilities then await _ask_abilities(connection) fi
+            _replies.add(ok.value)
         when failed: Result.ERROR then _fail(failed.error)
         esac
 
