@@ -599,10 +599,10 @@ line, and the process sends it back afterwards. A tool also starts in the curren
 (`common/arguments.ghul`). A program from `run` or `start` still starts in the directory of its source, because it can't use any other.
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul` and `shell/runs.ghul`). The arguments after the file's name go to the program. If you
-name a directory instead, the program is made of the files that `sources` in its `ghul-project.json` lists, or else in the manifest of the
-collection that the directory is in (`shell/pool/project_sources.ghul`). The patterns are the same as in ghul-cli, and can also name files in
-other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If the manifest doesn't
-list sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
+name a directory instead, the program is made of the files that `sources` lists in its `ghul-project.json`. If that doesn't list any, the
+manifest of the collection that the directory is in can list them (`shell/pool/project_sources.ghul`). The patterns are the same as in ghul-cli, and can also name files in
+other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If neither manifest
+lists sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
 directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
 CPU time isn't limited. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
 
@@ -724,7 +724,7 @@ Each project has an analyser of its own, which only has the files of that projec
 - the lines of one shell
 - the source files of a directory with a `ghul-project.json`, which are the same ones as for `run`. A file that is open in an editor also
   belongs to it if `sources` doesn't list that file
-- without a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
+- if there isn't a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
   fewer errors when it's checked by itself, it is a project of its own. An editor can have several such files open
 
 The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
