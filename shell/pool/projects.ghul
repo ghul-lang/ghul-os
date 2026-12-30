@@ -394,47 +394,28 @@ namespace Analysers is
             od
         si
 
-        // Reads the source files in a directory and those below it. It leaves out hidden directories, and those with a manifest of their
-        // own. There aren't any if there are too many for one program.
+        // Reads the source files of the project in a directory. There aren't any if there are too many for one program. While its manifest
+        // can't be used, for instance because somebody is editing it, these are the files that it would have if it didn't list any.
         _files_in(directory: string) -> Future[MAP[string, string]] is
             let result = MAP[string, string]()
-            let directories = LIST[string]([directory])
-            let next mut = 0
             let length mut = 0
+            let found mut = await PROJECT_SOURCES(sources, directory, MAX_DIRECTORIES).find()
 
-            while next < directories.count do
-                let at = directories[next]
+            if !found? then
+                found = await PROJECT_SOURCES(sources, directory, MAX_DIRECTORIES).find_all()
+            fi
 
-                next = next + 1
+            for name in found ?? LIST[string]() do
+                let path = PROJECT_SOURCES.path_of(directory, name)
 
-                let entries = await sources.list(at)
+                if let text = await sources.read(path, MAX_LENGTH) then
+                    length = length + text.length
 
-                if next > 1 /\ (entries |> Ghul.Pipes.any(e => !e.is_directory /\ e.name =~ PROJECT_MANIFEST.NAME)) then
-                    continue
-                fi
-
-                for entry in entries do
-                    let path = _joined(at, entry.name)
-
-                    if entry.is_directory then
-                        if !entry.name.starts_with('.') then
-                            directories.add(path)
-                        fi
-                    elif entry.name.ends_with(SOURCE) then
-                        if let text = await sources.read(path, MAX_LENGTH) then
-                            length = length + text.length
-
-                            if result.count == MAX_FILES \/ length > MAX_LENGTH then
-                                return MAP[string, string]()
-                            fi
-
-                            result[path] = text
-                        fi
+                    if result.count == MAX_FILES \/ length > MAX_LENGTH then
+                        return MAP[string, string]()
                     fi
-                od
 
-                if directories.count > MAX_DIRECTORIES then
-                    return MAP[string, string]()
+                    result[path] = text
                 fi
             od
 

@@ -1,0 +1,228 @@
+// Which files are the source of a project.
+namespace Analysers is
+    use Collections.LIST
+    use Collections.SET
+    use Concurrency.Future
+    use Ghul.Pipes.`++
+    use Ghul.Result
+
+    /// Finds the source files of a project. Those are the ones that `sources` in its manifest matches. If it doesn't have that, they are all
+    /// the source files in the directory and those below it, except in hidden directories and in those with a manifest of their own.
+    ///
+    /// - directory: the project's directory, from the top one
+    /// - max_directories: how many directories to look in before giving up
+    class PROJECT_SOURCES(sources: Sources, directory: string, max_directories: int) is
+        // How the names of source files end.
+        END: string static => ".ghul"
+
+        // The names of the files that were found, and their paths from the top directory. Two patterns can match the same file.
+        _names: LIST[string]
+        _paths: SET[string]
+
+        _directories: int
+
+        init(..) is
+            _names = LIST[string]()
+            _paths = SET[string]()
+        si
+
+        /// Returns the paths of the files from the project's directory, or the reason if it can't find them. A path starts with `../` if the
+        /// file isn't in that directory.
+        find() -> Future[Result[LIST[string], string]] is
+            let listed = await _patterns()
+
+            if let wrong: Result.ERROR[LIST[string]?, string] = listed then
+                return Result.ERROR(wrong.error)
+            fi
+
+            if let patterns = listed! then
+                for pattern in patterns do
+                    await _match([], pattern.split(['/']) |> Ghul.Pipes.filter(p => p.length > 0 /\ p !~ ".") |> Ghul.Pipes.list())
+                od
+
+                return _found()
+            fi
+
+            return await find_all()
+        si
+
+        /// Does the same as `find` for a project whose manifest doesn't list source files, whatever is in the manifest.
+        find_all() -> Future[Result[LIST[string], string]] is
+            await _add_all([])
+
+            return _found()
+        si
+
+        _found() -> Result[LIST[string], string] =>
+            if _directories > max_directories then
+                Result.ERROR("there are more than {max_directories} directories")
+            else
+                Result.OK(_names |> Ghul.Pipes.sort() |> LIST())
+            fi
+
+        // Returns the patterns from the project's manifest, or else from the collection that it is in. That is the nearest manifest above it.
+        _patterns() -> Future[Result[LIST[string]?, string]] is
+            let at mut = directory
+
+            do
+                let read = await _manifest(at)
+
+                if let wrong: Result.ERROR[PROJECT_MANIFEST?, string] = read then
+                    return Result.ERROR(wrong.error)
+                fi
+
+                let is_own = at =~ directory
+
+                if let manifest = read! then
+                    let listed = if is_own then manifest.sources else manifest.default_sources fi
+
+                    // The error says which file it is in.
+                    if let wrong: Result.ERROR[LIST[string]?, string] = listed then
+                        return Result.ERROR("/{_manifest_in(at)}: {wrong.error}")
+                    elif !is_own \/ !manifest.inherits_sources then
+                        return listed
+                    fi
+                elif is_own then
+                    return Result.OK(null)
+                fi
+
+                if at.length == 0 then
+                    return Result.OK(null)
+                fi
+
+                at = at.substring(0, Ghul.Math.max(at.last_index_of('/'), 0))
+            od
+        si
+
+        _manifest_in(path: string) -> string static => if path.length == 0 then PROJECT_MANIFEST.NAME else "{path}/{PROJECT_MANIFEST.NAME}" fi
+
+        // Reads the manifest in a directory, or returns null if there isn't one.
+        _manifest(path: string) -> Future[Result[PROJECT_MANIFEST?, string]] is
+            let place = _manifest_in(path)
+
+            if !await sources.exists(place) then
+                return Result.OK(null)
+            fi
+
+            let text = await sources.read(place, PROJECT_MANIFEST.MAX_LENGTH)
+
+            if !text? then
+                return Result.ERROR("can't read /{place}")
+            fi
+
+            return case PROJECT_MANIFEST.parse(text)
+            when ok: Result.OK[PROJECT_MANIFEST, string] then Result.OK(ok.value)
+            when wrong: Result.ERROR[PROJECT_MANIFEST, string] then Result.ERROR("/{place}: {wrong.error}")
+            esac
+        si
+
+        // Adds the files that the rest of a pattern matches. `at` has the names from the project's directory to where that starts.
+        _match(at: string[], pattern: string[]) -> Future is
+            if pattern.count == 0 \/ _directories > max_directories then
+                return
+            fi
+
+            let first = pattern[0]
+            let rest = pattern |> Ghul.Pipes.skip(1) |> Ghul.Pipes.list()
+
+            if first =~ ".." then
+                let is_below = at.count > 0 /\ at[at.count - 1] !~ ".."
+
+                await _match(if is_below then at |> Ghul.Pipes.take(at.count - 1) |> Ghul.Pipes.list() else at ++ [".."] |> Ghul.Pipes.list() fi, rest)
+                return
+            fi
+
+            let is_any_depth = first =~ "**"
+
+            if is_any_depth /\ rest.count > 0 then
+                await _match(at, rest)
+            fi
+
+            for entry in await _list(at) do
+                if entry.is_directory then
+                    if is_any_depth then
+                        await _match(at ++ [entry.name] |> Ghul.Pipes.list(), pattern)
+                    elif rest.count > 0 /\ matches(first, entry.name) then
+                        await _match(at ++ [entry.name] |> Ghul.Pipes.list(), rest)
+                    fi
+                elif rest.count == 0 /\ matches(first, entry.name) then
+                    _add(at, entry.name)
+                fi
+            od
+        si
+
+        // Adds all the files of a project that doesn't list them.
+        _add_all(at: string[]) -> Future is
+            let entries = await _list(at)
+
+            if at.count > 0 /\ (entries |> Ghul.Pipes.any(e => !e.is_directory /\ e.name =~ PROJECT_MANIFEST.NAME)) then
+                return
+            fi
+
+            for entry in entries do
+                if !entry.is_directory then
+                    _add(at, entry.name)
+                elif !entry.name.starts_with('.') then
+                    await _add_all(at ++ [entry.name] |> Ghul.Pipes.list())
+                fi
+            od
+        si
+
+        _add(at: string[], name: string) is
+            if name.ends_with(END) /\ _paths.add("{path_of(directory, at |> Ghul.Pipes.join("/"))}/{name}") then
+                _names.add(at ++ [name] |> Ghul.Pipes.join("/"))
+            fi
+        si
+
+        _list(at: string[]) -> Future[Collections.List[(name: string, is_directory: bool)]] is
+            _directories = _directories + 1
+
+            return if _directories > max_directories then [] else await sources.list(path_of(directory, at |> Ghul.Pipes.join("/"))) fi
+        si
+
+        /// Returns the path from the top directory of a file that `find` returned.
+        path_of(directory: string, name: string) -> string static is
+            let result = LIST[string]()
+
+            for part in "{directory}/{name}".split(['/']) do
+                if part =~ ".." then
+                    if result.count > 0 then
+                        result.remove_at(result.count - 1)
+                    fi
+                elif part.length > 0 then
+                    result.add(part)
+                fi
+            od
+
+            result |> Ghul.Pipes.join("/")
+        si
+
+        /// Whether a name matches a part of a pattern, in which `*` stands for any characters and `?` for one.
+        matches(pattern: string, name: string) -> bool static is
+            // The last `*`, and where the name goes on after the characters that it stands for.
+            let star mut = -1
+            let after_star mut = 0
+            let i mut = 0
+            let at mut = 0
+
+            while at < name.length do
+                if i < pattern.length /\ pattern[i] == '*' then
+                    star = i
+                    after_star = at
+                    i = i + 1
+                elif i < pattern.length /\ (pattern[i] == '?' \/ pattern[i] == name[at]) then
+                    i = i + 1
+                    at = at + 1
+                elif star >= 0 then
+                    after_star = after_star + 1
+                    i = star + 1
+                    at = after_star
+                else
+                    return false
+                fi
+            od
+
+            i >= pattern.length \/ (pattern.substring(i) |> Ghul.Pipes.all(c => c == '*'))
+        si
+    si
+si

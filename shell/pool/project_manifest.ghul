@@ -1,16 +1,142 @@
 // The file that makes a directory a project.
 namespace Analysers is
-    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Collections.LIST
+    use Ghul.Result
+    use Json.Value
 
-    /// The manifest of a project. A directory with one is a project, unless it says that the directory is a collection of projects.
-    class PROJECT_MANIFEST is
+    /// The manifest of a project. A directory with one is a project, unless it says that the directory is a collection of projects. The
+    /// documentation of ghul-cli describes it, in docs/projects.md.
+    class PROJECT_MANIFEST(root: Value) is
         /// The name of the file.
         NAME: string static => "ghul-project.json"
 
         /// The maximum number of bytes to read.
         MAX_LENGTH: int static => 400_000
 
-        /// Whether a directory is a project, from the text of its manifest. The text is null if the file can't be read, and then it counts as one.
-        is_project(text: string?) -> bool static => !text? \/ (ANALYSIS_MESSAGES.kind_of(text) ?? "") !~ "collection"
+        /// Reads the text of a manifest, or returns what is wrong with it. The text can be empty.
+        parse(text: string) -> Result[PROJECT_MANIFEST, string] static is
+            try
+                return Result.OK(PROJECT_MANIFEST(Json.parse(if text.trim().length == 0 then "{{}}" else without_comments(text) fi)))
+            catch e: Json.ParseException
+                return Result.ERROR("it isn't valid JSON: {e.message}")
+            yrt
+        si
+
+        /// Whether a directory is a project, from the text of its manifest. The text is null if the file can't be read. Then it counts as
+        /// one, and also if the text isn't a manifest.
+        is_project(text: string?) -> bool static =>
+            if let ok: Result.OK[PROJECT_MANIFEST, string] = parse(text ?? "") then !ok.value.is_collection else true fi
+
+        /// Whether the directory is a collection of projects.
+        is_collection: bool => if let kind: Value.STRING = _member(root, "kind") then kind.value =~ "collection" else false fi
+
+        /// Whether the project has the source files that its collection says. It doesn't if it has `sources` too, and that can be null.
+        inherits_sources: bool =>
+            if let object: Value.OBJECT = root /\ Json.get(object, "sources")? then false
+            elif let given: Value.BOOLEAN = _member(root, "inherit") then given.value
+            else true
+            fi
+
+        /// The patterns for the project's source files, or null if it doesn't list any.
+        sources: Result[LIST[string]?, string] => _sources(root)
+
+        /// The patterns of the projects in this collection that don't list any, or null.
+        default_sources: Result[LIST[string]?, string] =>
+            if let defaults = _member(root, "defaults") /\ is_collection then _sources(defaults) else Result.OK(null) fi
+
+        _sources(section: Value) -> Result[LIST[string]?, string] static is
+            let value = _member(section, "sources")
+
+            if !value? then
+                return Result.OK(null)
+            fi
+
+            let result = LIST[string]()
+
+            if let array: Value.ARRAY = value then
+                for item in array.items do
+                    if let text: Value.STRING = item then
+                        result.add(text.value)
+                    else
+                        return Result.ERROR("each item of sources must be text")
+                    fi
+                od
+
+                return Result.OK(result)
+            fi
+
+            return Result.ERROR("sources must be a list")
+        si
+
+        // Returns the value of a key, or null if there isn't one or it is JSON's null.
+        _member(value: Value, name: string) -> Value? static is
+            if let object: Value.OBJECT = value then
+                let found = Json.get(object, name)
+
+                return if let nothing: Value.NULL = found then null else found fi
+            fi
+
+            return null
+        si
+
+        /// Removes the comments, and each comma after the last item of a list or an object. Manifests can have both, but
+        /// JSON doesn't.
+        without_comments(text: string) -> string static is
+            let result = LIST[char]()
+
+            // Where the last comma is, if only spaces have followed it.
+            let comma mut = -1
+            let at mut = 0
+
+            while at < text.length do
+                let c = text[at]
+                let next = if at + 1 < text.length then text[at + 1] else ' ' fi
+
+                if c == '"' then
+                    comma = -1
+
+                    do
+                        result.add(text[at])
+                        at = at + 1
+
+                        if at >= text.length then
+                            break
+                        elif text[at] == '\\' /\ at + 1 < text.length then
+                            result.add(text[at])
+                            at = at + 1
+                        elif text[at] == '"' then
+                            result.add('"')
+                            at = at + 1
+                            break
+                        fi
+                    od
+                elif c == '/' /\ next == '/' then
+                    let end = text.index_of('\n', at)
+
+                    at = if end < 0 then text.length else end fi
+                elif c == '/' /\ next == '*' then
+                    let end = text.index_of("*/", at + 2)
+
+                    at = if end < 0 then text.length else end + 2 fi
+                else
+                    if c == ',' then
+                        comma = result.count
+                    elif c == ']' \/ c == '}' then
+                        if comma >= 0 then
+                            result[comma] = ' '
+                        fi
+
+                        comma = -1
+                    elif c > ' ' then
+                        comma = -1
+                    fi
+
+                    result.add(c)
+                    at = at + 1
+                fi
+            od
+
+            result |> string()
+        si
     si
 si
