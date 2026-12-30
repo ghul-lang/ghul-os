@@ -698,7 +698,8 @@ A program runs in a process of its own, separate from the lines that you type, s
 code. The shell then starts another process from the executable that the lines run in, which has the code of the libraries. That process
 loads your program and runs it (`shell/cells/sessions.ghul`).
 
-The session manager keeps the compiled programs in memory until the system restarts, up to 32 MB of them. If you run a program again from the same shell, or
+The session manager keeps the compiled programs in memory until the system restarts, up to 32 MB of them. After a restart, the first start of
+each program compiles it again. If you run a program again from the same shell, or
 start it again with `start`, it doesn't have to be compiled. The session manager compares a hash of the
 sources, the compiler's arguments, and the last changes to the libraries and the compiler. If any of those is different, it compiles the program again.
 
