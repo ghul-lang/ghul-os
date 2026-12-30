@@ -47,10 +47,10 @@ if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/nu
 fi
 
 # This compiler rolls back to a checkpoint after each program that it compiles. Between the checkpoint and the rollback,
-# there are two copies of each page that it writes to, and a collection writes to nearly all of them. So its heap is
-# kept small until the checkpoint, and can then grow without being collected.
+# there are two copies of each page of the heap that it writes to. It writes to most of them, because it uses the free
+# memory in the heap first. So its heap is kept small until the checkpoint, however much memory it can have.
 if [[ ! "$out/compiler/server.elf" -nt "$out/compiler/program.elf" ]]; then
-    as --defsym PROGRAM=1 --defsym COLLECT_EVERY=0 --defsym HEAP_PERCENT=30 --defsym STAYS=1 \
+    as --defsym PROGRAM=1 --defsym COLLECT_EVERY=0 --defsym HEAP_MB=300 --defsym STAYS=1 \
         "$root/machine/x86-64/common/runtime.s" -o "$out/compiler/server-runtime.o"
     "$GHUL_LINK" --base "$PROGRAM_BASE" -o "$out/compiler/linking.elf" \
         "$out"/compiler/{device,library,server-runtime,server,start,program}.o

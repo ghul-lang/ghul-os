@@ -206,6 +206,10 @@ si
 /// The handles of the machine's devices. The kernel numbers them from 0.
 devices() -> LIST[word] => from(0) |> map(i => Program.handle("device{i}")) |> take_while(d => d != 0w) |> LIST()
 
+// The kernel clears the memory that a process takes, which can take seconds in a virtual machine with several gigabytes. With more
+// than this much, don't hold it: this process then uses only a small part before the collector first runs.
+MAX_HELD: word => 0x4000_0000w
+
 // The minimum length of a block to hold.
 MIN_HELD: word => 0x10_0000w
 
@@ -250,12 +254,13 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
         return "{words[0]} can't be read: {failed.error}"
     fi
 
-    // Give the process all the memory that is left. This process holds that memory until then. Otherwise it could use
-    // a lot of it while it reads the file, before the collector first runs.
+    // Give the process all the memory that is left. If there isn't much, this process holds that memory until then.
+    // Otherwise it could use a lot of it while it reads the file, before the collector first runs.
     let memory = Memory.allowed() - OWN_MEMORY - word(entry!.length)
-    let held = hold(memory)
+    let to_hold = if memory > MAX_HELD then 0w else memory fi
+    let held = hold(to_hold)
 
-    if held |> map(h => h.length) |> sum() + MIN_HELD < memory then
+    if held |> map(h => h.length) |> sum() + MIN_HELD < to_hold then
         return "there isn't enough memory to start {words[0]}"
     fi
 

@@ -688,12 +688,16 @@ code. The shell then starts another process from the executable that the lines r
 loads your program and runs it (`shell/cells/sessions.ghul`).
 
 The compiler optimizes a program, but not the lines that you type, because compiling a short line would take longer than running it
-without optimization. If the compiler process can't compile the program, for example because there isn't enough memory, the shell compiles
-it together with the libraries in a new process, which takes much longer.
+without optimization. If the compiler process can't compile the program, for example because there isn't enough memory, the shell says
+that it compiles again, and compiles it together with the libraries in a new process, which takes much longer.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to
 it after each line. Rolling back takes about 50 ms.
+
+The compiler process uses about 510 MB between lines. While it compiles, the copies of the pages that it changes also count as its memory.
+It then needs 740 to 960 MB for most programs, and 1.2 GB for a program with 40 types of list. Its limit is half of the memory that the shell and everything that
+it starts have, but at least 1 GB. None of that is reserved for it.
 
 The compiler process doesn't read the libraries again for each line. The shell checks whether a file in the libraries' directories has
 changed, and restarts the compiler process if one has.
