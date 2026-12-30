@@ -19,7 +19,14 @@ namespace Shell is
         NAME: string static => "input"
         PATH: string static => "input.ghul"
 
+        /// How much memory should be free before one starts. Most of them use less.
         MEMORY: word static => 0x2000_0000w
+
+        // How large its heap gets before the first collection. A collection takes up to 0.3 s, and the user can be waiting then.
+        COLLECTS_AT: word static => 0x1B00_0000w
+
+        // How long an analyser that was asked to end has for that, in milliseconds.
+        PATIENCE: int static => 5000
 
         _feed: FEED
         _process: Running?
@@ -69,9 +76,10 @@ namespace Shell is
 
             arguments.add_range(if is_for_cells then ["--cell-link", "0"] else ["--submission", NAME] fi)
 
-            let uses = USES(directory, false, MEMORY, 0w, _feed.service)
+            let uses = USES(directory, false, 0w, 0w, _feed.service)
 
             uses.name = _shown_name
+            uses.collects_at = COLLECTS_AT
 
             let result = await starter.begin("{directory}/compiler", arguments, uses, [])
 
@@ -117,7 +125,20 @@ namespace Shell is
             _is_stopping = true
 
             if let ending = _ending /\ _process? then
-                _process.terminate()
+                // If it isn't working on a request, it can end by itself.
+                if !_answer? then
+                    _feed.end()
+
+                    for i in 0..(PATIENCE / 10) do
+                        if !_process? then
+                            break
+                        fi
+
+                        await Concurrency.sleep(10)
+                    od
+                fi
+
+                _process?.terminate()
                 await ending
             fi
         si

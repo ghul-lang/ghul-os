@@ -92,16 +92,15 @@ first_shell(
     for_proxy: (name: string, service: Messages.SERVICE)[], search_path: Shell.SEARCH_PATH, background_output: Shell.BACKGROUND_OUTPUT
 ) -> Future[PARTS] is
     let starter = Shell.OWN_STARTER(files)
-    let compiler = Shell.COMPILER(starter, files, Shell.CELL_BUILDS.SYSTEM)
-
     let clock = Time.Stopwatch.start_new()
+    let compiler = Shell.COMPILER(starter, files, Shell.CELL_BUILDS.SYSTEM, () => clock.elapsed_milliseconds)
     let memory = Memory.allowed()
 
     let analysers = Analysers.POOL(
         is_for_cells => cast Analysers.Worker(Shell.ANALYSER_PROCESS(starter, Shell.CELL_BUILDS.SYSTEM, is_for_cells)), max_analysers(memory),
         () => Shell.OWN_STARTER.left >= Shell.ANALYSER_PROCESS.MEMORY, () => clock.elapsed_milliseconds, memory >= MEMORY_FOR_SPARE)
 
-    starter.free_memory = () => analysers.free_one()
+    starter.restartable = Shell.RESTARTABLE(analysers, compiler, () => clock.elapsed_milliseconds)
     compiler.on_library_change = () is Concurrency.detach(analysers.stop_all()) si
     analysers.checks_ahead = memory >= MEMORY_TO_CHECK_AHEAD
 

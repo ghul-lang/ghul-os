@@ -21,8 +21,26 @@ namespace Shell is
         // How much memory the shell keeps for itself. It keeps less on a machine that doesn't have four times as much.
         OWN_MEMORY: word static => 0x600_0000w
 
-        /// Stops an analyser, and waits until its memory is free. Returns false if there aren't any.
-        free_memory: (() -> Future[bool])? public
+        // A process that is short of memory gets it from one that was unused for this long, in milliseconds. If there is only little
+        // memory left, one ends if it was unused for longer.
+        QUIET: long static => 2_000L
+        LONG_QUIET: long static => 20_000L
+
+        // How long to wait before looking again, if there wasn't one, in milliseconds.
+        LOOK_AGAIN: int static => 5_000
+
+        /// The processes that can end when others need memory.
+        restartable: RESTARTABLE? public => _restartable,
+            = value is
+                _restartable = value
+                Events.on_short_of_memory = (size: word) is Concurrency.detach(_free(size)) si
+                SystemCalls.watch_memory(_most / 8w)
+            si
+
+        _restartable: RESTARTABLE?
+
+        // How much memory there was for new processes before any started.
+        _most: word
 
         // The first cell, which most programs run in. Loading its 11 MB takes most of the time of a start.
         _first_cell: Analysers.KEPT[Processes.FILE, Error]
@@ -34,6 +52,25 @@ namespace Shell is
             let quarter = Memory.allowed() / 4w
 
             SystemCalls.keep_memory(if quarter < OWN_MEMORY then quarter else OWN_MEMORY fi)
+            _most = left
+        si
+
+        // Ends processes that can start again, until there is enough memory for one that asked for `size` bytes. If that is 0, there is
+        // only little memory left, and this ends some until a quarter is free.
+        _free(size: word) -> Future is
+            let enough = if size == 0w then _most / 4w else size fi
+            let quiet = if size == 0w then LONG_QUIET else QUIET fi
+
+            while left < enough /\ await _restartable!.end_idle(quiet) do od
+
+            // Until it looks again, a process that asks for memory still gets an answer if this only looked for processes that weren't used
+            // for long. If it looked for all of them, a process that asks doesn't wait.
+            if left < enough then
+                SystemCalls.watch_memory(if size == 0w then 1w else 0w fi)
+                await Concurrency.sleep(LOOK_AGAIN)
+            fi
+
+            SystemCalls.watch_memory(_most / 8w)
         si
 
         /// How much memory there is for new processes, and for those that are running and don't have it reserved.
@@ -46,12 +83,8 @@ namespace Shell is
                 _first_cell.free()
             fi
 
-            if let free = free_memory then
-                while left < memory do
-                    if !await free() then
-                        break
-                    fi
-                od
+            if let others = _restartable then
+                while left < memory /\ await others.end_one(QUIET) do od
             fi
         si
 
@@ -106,7 +139,9 @@ namespace Shell is
                 return Result.ERROR(Processes.Refusal("wasn't started: the shell has too little memory left"))
             fi
 
-            let limits = Processes.LIMITS(uses.memory, uses.milliseconds, if left < uses.reserved then left else uses.reserved fi)
+            let limits mut = Processes.LIMITS(uses.memory, uses.milliseconds, if left < uses.reserved then left else uses.reserved fi)
+
+            limits.collects_at = uses.collects_at
 
             return case Processes.start_in(
                 uses.starts_in, file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)](), LIST[(name: string, handle: word)]())

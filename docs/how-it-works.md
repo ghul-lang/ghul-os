@@ -70,16 +70,21 @@ more by starting others.
 
 When a process allocates memory, the kernel adds the size to what the process uses, then to what its parent uses, and so on up to the first
 process (`src/processes.ghul`). If that would put any of them over its limit, the allocation fails. The kernel only grants an allocation if
-there is physical memory for all of it, and subtracts it again when the process frees it.
+there is physical memory for all of it, and subtracts it again when the process frees it. The physical memory can be in up to 64 pieces.
 
-A process's limit is the most that it can use, but the kernel doesn't guarantee that much. The limits of a process's children can add up to more than its own
-limit, so an allocation can also fail because other processes are using the memory. To guarantee a child some of its memory, the parent
+A memory limit is optional. A process without one can use whatever its parent has left, and the kernel grants allocations in the order that they
+arrive. A limit is the most that a process can use, but the kernel doesn't guarantee that much. The limits of a process's children can add up to
+more than its own limit, so an allocation can also fail because other processes are using the memory. To guarantee a child some of its memory, the parent
 reserves it when it starts the child (`LIMITS` in `program/processes.ghul`). The reservation counts towards the parent's limit from the start,
 even while the child uses less. If the parent doesn't have that much left, the child doesn't start. A process can also keep part of its limit
 for itself with `SystemCalls.keep_memory`, and then its children can't use that part.
 
+A process can ask the kernel for an event when its children are short of memory (`SystemCalls.watch_memory`, and `src/short_memory.ghul` in the
+kernel). The event arrives when less memory is left than the process asked to be told about, or when an allocation of a child fails. The process
+can then end some of its children. Meanwhile, the child tries again for up to 5 seconds.
+
 If a program can't allocate memory, the garbage collector runs and tries again. If that fails too, the program shows `out of memory` and exits.
-Its exit status is 2 if it reached its own limit, and 3 if other programs were using the memory.
+Its exit status is 2 if it reached its own limit, and 3 if there was less memory left than its limit allows.
 
 The kernel tells the parent the exit status of each child. A process can terminate its children, and the kernel terminates any that are
 still running when their parent exits.
@@ -558,14 +563,14 @@ typed before, until the shell ends.
 
 If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts the program
 `tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool has read-only access to every file, and
-its limits are 32 MB of memory and a minute of CPU time.
+its CPU time limit is a minute.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
 `session-manager/editors.ghul`). The shell doesn't wait for it. To close the editor, press Ctrl-Q or close its window, and it asks whether to save your
 changes. The shell doesn't end while an editor is open. The editor can change files, but can only use the directory of the project that the
-file belongs to: the nearest one above the file with a `ghul-project.json`, or else the file's own directory. Its memory limit is 64 MB,
-or 128 MB on a machine with 4 GB or more, and all of it is reserved. The editor doesn't open another file if that would use nearly all of its
-memory, because it would lose your unsaved changes if it ran out. Its CPU time isn't limited. On a machine without a screen, the
+file belongs to: the nearest one above the file with a `ghul-project.json`, or else the file's own directory. The shell
+reserves 64 MB of memory for it, or 128 MB on a machine with 4 GB or more. The editor doesn't open another file if that would use nearly all of
+the memory that is left, because it would lose your unsaved changes if it ran out. Its memory and its CPU time aren't limited. On a machine without a screen, the
 editor uses the whole console, and the shell waits for it.
 
 If an editor is already open on that project, `edit` shows the file there. The editor waits for the shell's requests with the service `requests`
@@ -604,8 +609,8 @@ name a directory instead, the program is made of the files that `sources` lists 
 manifest of the collection that the directory is in can list them (`session-manager/pool/project_sources.ghul`). The patterns are the same as in ghul-cli, and can also name files in
 other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If neither manifest
 lists sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
-directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
-CPU time isn't limited. If the program uses a library in `system/reference` that its manifest doesn't list in `dependencies`, the compiler warns
+directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory and its
+CPU time aren't limited. If the program uses a library in `system/reference` that its manifest doesn't list in `dependencies`, the compiler warns
 about it. The shell gives the compiler the names of those libraries with `--undeclared-library`. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
 
 If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
@@ -664,15 +669,14 @@ for name in list("programs") do write_line(name) od
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
 serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
 
-Each program that `start` starts can use at least 256 MB of memory. Most programs use much less, so before one starts, the shell only makes sure that
-64 MB is free, besides the memory for its terminal window. If it isn't, the shell stops an analyser. A window's surface takes more memory on a
-larger screen, so the shell also adds the size of four surfaces as large as the screen to 48 MB. If the result is more than 64 MB, it makes sure that
-this much is free instead, and if it is more than 256 MB, it is also the program's limit. For 3840 by 2160 pixels, the result is about 170 MB. The
-process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
-(`session-manager/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
+The memory of a program isn't limited, unless you start it with `start_with_memory(200, "examples/clock")`, with the number of megabytes. Before a
+program starts, the shell makes sure that at least 64 MB is free. A window's surface takes more memory on a larger screen, so the shell adds the size
+of four surfaces as large as the screen to 48 MB, and uses the result if it is more than 64 MB. On a screen of 3840 by 2160 pixels, that is about 170 MB. If less than
+that is free, the shell ends some analysers or the build server, as described below. The process with the terminal window usually needs 32 MB. For that
+one, the shell adds two such surfaces to 24 MB (`session-manager/terminals.ghul`).
 
 The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
-It reserves half of the limit for the terminal window of such a program, and all of it for an editor's window. The shell keeps 96 MB for itself.
+It reserves half of what the terminal window of such a program usually needs, and all of it for an editor's window. The shell keeps 96 MB for itself.
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
 has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
@@ -697,8 +701,7 @@ expression. The compiler stays running (`session-manager/compiler.ghul`). It com
 it after each line. Rolling back takes about 50 ms.
 
 The compiler process uses about 480 MB between lines. While it compiles, the copies of the pages that it changes also count as its memory.
-It then needs up to about 900 MB for most programs, and 1.2 GB for a program with 40 types of list. Its limit is half of the memory that the shell
-and everything that it starts have, but at least 1 GB. That memory isn't reserved for it.
+It then needs up to about 900 MB for most programs, and 1.2 GB for a program with 40 types of list. Its memory isn't limited or reserved.
 
 The compiler process doesn't read the libraries again for each line. The shell checks whether a file in the libraries' directories has
 changed, and restarts the compiler process if one has.
@@ -724,8 +727,8 @@ doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab or F1, or use `:
 ### the analysers
 
 An analyser is a compiler process that stays running and answers questions about source without compiling it to a program
-(`session-manager/analyser.ghul`). It lists the names that fit at a position, describes a name, and reports errors. Its memory limit is 512 MB, and it
-takes about 4 seconds to start.
+(`session-manager/analyser.ghul`). It lists the names that fit at a position, describes a name, and reports errors. Its memory
+isn't limited, but it collects garbage when its heap reaches 432 MB. It takes about 4 seconds to start.
 
 Each project has an analyser of its own, which only has the files of that project. A project is one of these:
 
@@ -764,10 +767,21 @@ file of the project.
 If an analyser stops while it checks a file, the editor shows `the compiler stopped while it checked this file`, and the pool doesn't check the
 same text again. When you change the text, the pool starts another analyser.
 
+### when memory is short
+
+The build server, which is the compiler process that stays running, and the analysers can end at any time, because the shell starts them again when it
+next needs them. They only lose what they have cached (`session-manager/restartable.ghul` and `session-manager/starting.ghul`):
+
+- If less than an eighth of the memory is left, the shell asks those that were unused for 20 seconds to end, until a quarter is free.
+- If a program asks for memory and doesn't get it, the shell asks those that were unused for 2 seconds.
+
+The shell starts with the one that was unused for longest, and terminates it if it doesn't end within 5 seconds. If that doesn't free enough, the
+program's allocation fails.
+
 ### the coding agent
 
-The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in a process of its own (`tools/agent`, `session-manager/agents.ghul`). Its memory limit is
-64 MB, and all of it is reserved. It only has these handles:
+The agent is [ghul-agent](https://github.com/ghul-lang/ghul-agent)'s library in a process of its own (`tools/agent`, `session-manager/agents.ghul`). The shell
+reserves 64 MB of memory for it. It only has these handles:
 
 | service | what the agent uses it for |
 |---|---|
@@ -824,7 +838,7 @@ belong to all the shells (`session-manager/shared_calls.ghul`). A shell sends it
 shell returns.
 
 The first shell reserves about 128 MB of memory for another shell: 64 MB for the shell, 32 MB for its session, and 32 MB for the window, or more on
-a large screen. The session can use up to 128 MB if there is enough. If there isn't enough to reserve, `shell()` shows a message. The three
+a large screen. The shell and its session can use more if there is enough. If there isn't enough to reserve, `shell()` shows a message. The three
 processes use about 50 MB when the shell opens. All the shells use the same two compilers, so those don't need more memory.
 
 If you resize a window while you are typing in it, the lines wrap in other places. The shell works out where the text that you are typing starts, so

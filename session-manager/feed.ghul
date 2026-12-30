@@ -18,8 +18,11 @@ namespace Shell is
         has_asked: Future[bool]
 
         // The compiler's call that is waiting for a line, and the line that is waiting for a call.
-        _wants: Future[string]?
+        _wants: Future[string?]?
         _line: string?
+
+        // Whether there are no more lines.
+        _has_ended: bool
 
         // The line that the compiler is reading, and where its next part starts.
         _bytes: ubyte[]
@@ -39,12 +42,19 @@ namespace Shell is
 
         _next() -> Future[Result[Part, Error]] is
             if _at == _bytes.count then
-                let line = Future[string]()
+                let line = Future[string?]()
 
                 let _ = has_asked.try_set_result(true)
                 _wants = line
                 _send()
-                _bytes = Encoding.utf8.get_bytes(await line)
+
+                let text = await line
+
+                if !text? then
+                    return Result.ERROR(Error.FAILED("there are no more lines"))
+                fi
+
+                _bytes = Encoding.utf8.get_bytes(text)
                 _at = 0
             fi
 
@@ -60,7 +70,16 @@ namespace Shell is
                 _line = null
                 _wants = null
                 wants.set_result(line)
+            elif let wants = _wants /\ _has_ended then
+                _wants = null
+                wants.set_result(null)
             fi
+        si
+
+        /// Tells the compiler that there are no more lines, as soon as it asks for one. It then ends.
+        end() is
+            _has_ended = true
+            _send()
         si
 
         /// Sends a line to the compiler, as soon as it asks for one.
@@ -73,6 +92,7 @@ namespace Shell is
         clear() is
             _line = null
             _wants = null
+            _has_ended = false
             _bytes = []
             _at = 0
 

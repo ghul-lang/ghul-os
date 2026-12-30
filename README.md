@@ -316,8 +316,8 @@ window.
 The pictures that a program shows are in its terminal window too. If a picture is too large for the window, the window grows, unless you have
 resized it yourself.
 
-`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use at most 256 MB of memory. If a program needs more, use
-`start_with_memory(400, "examples/clock")`, with the number of megabytes.
+`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use as much memory as there is. To
+set a limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 The screen can have 7 windows. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
 program with a window of its own can need a second one for the text that it writes.
