@@ -30,6 +30,7 @@
 # - reserves: the memory of programs is charged to the ones that started them, and can be reserved
 # - intel-screen: how the kernel changes the size of the screen, with a simulated graphics card. This runs on Linux
 # - shares: programs share memory, and what happens to it when each one ends
+# - pieces: a program gets a block of memory in several pieces, if no free run is long enough
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
 # - network: a process sends messages to a program on this computer through a virtio-net NIC, and compares the answers
@@ -350,6 +351,10 @@ check() {
                  mapfile -t expected < "$here/tests/shares/expected" ;;
         processes) file="$here/tests/kernels/processes"; run="$here/tests/processes"
                  mapfile -t expected < "$here/tests/processes/expected" ;;
+        pieces)  file="$here/tests/kernels/pieces"; run="$here/tests/pieces"; memory=256
+                 expected=('has 20 MB: true, cleared: true' 'each page is its own: true' 'freed: true, and only once: true' 'rolled back: true'
+                     "a part can't be freed: true" 'freed again: true' '80 MB is refused: true' 'has 20 MB again: true, cleared: true'
+                     'kernel: has all its memory: true' 'kernel: works') ;;
         slices)  file="$here/tests/kernels/slices"; run="$here/tests/slices"
                  expected=('kernel: the process is waiting' 'process terminated: it used more CPU time than its limit' 'kernel: works') ;;
         shown)   file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/shown"; type="$here/tests/shown/typed"
@@ -631,7 +636,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

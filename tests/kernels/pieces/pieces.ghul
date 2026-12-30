@@ -1,0 +1,38 @@
+// Runs a program while no run of free memory is longer than 1 MB. A block of the program's memory then has several pieces.
+namespace Kernel is
+    LENGTH: word => 0x10_0000w
+
+    run() is
+        let all = Collections.LIST[word]()
+
+        do
+            let block = Memory.allocate_uncleared_pages(LENGTH)
+
+            if block == 0w then
+                break
+            fi
+
+            all.add(block)
+        od
+
+        // The blocks are next to each other, so freeing every second one leaves runs of 1 MB.
+        let blocks = all |> Ghul.Pipes.sort((a: word, b: word) => if a < b then -1 else 1 fi) |> Ghul.Pipes.list()
+
+        for i in 0..blocks.count do
+            if i % 2 == 0 then
+                Memory.free_pages(blocks[i], LENGTH)
+            fi
+        od
+
+        assert Memory.longest_run < 2w * LENGTH /\ Memory.free_bytes > 90w * LENGTH else "the memory isn't in pieces"
+
+        let before = Memory.free_bytes + Memory.used
+        let serial: Messages.Thing = Serial.DEVICE(false)
+        let process = Processes.start(
+            Processes.file("program"), ["pieces"], Processes.LIMITS(0xA00_0000w, 0w), [("serial", serial)])
+
+        Processes.wait_for(process)
+        Console.write_line("kernel: has all its memory: {Memory.free_bytes + Memory.used == before}")
+        Console.write_line("kernel: works")
+    si
+si

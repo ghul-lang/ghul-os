@@ -1,0 +1,52 @@
+// Uses blocks of memory that are longer than any free run of physical memory, and rolls back after it freed one.
+use default
+use SystemCalls.map_memory
+use SystemCalls.unmap_memory
+use Ghul.Interop.read
+use Ghul.Interop.write
+
+LENGTH: word => 0x140_1000w
+
+// Whether each page starts with its number and `more`, or with 0 if `more` is null.
+has(block: word, more: word?) -> bool is
+    for page in 0..int(LENGTH / Memory.PAGE) do
+        let found = read[word](block + word(page) * Memory.PAGE, 0)
+
+        if found != (if more? then word(page) + more else 0w fi) then
+            return false
+        fi
+    od
+
+    true
+si
+
+fill(block: word, more: word) is
+    for page in 0..int(LENGTH / Memory.PAGE) do
+        write(block + word(page) * Memory.PAGE, 0, word(page) + more)
+    od
+si
+
+let block = map_memory(LENGTH)
+
+write_line("has 20 MB: {block != 0w}, cleared: {has(block, null)}")
+fill(block, 1w)
+write_line("each page is its own: {has(block, 1w)}")
+
+case Checkpoints.create(0w)
+when c: Checkpoints.Return.CREATED then
+    fill(block, 2w)
+    write_line("freed: {unmap_memory(block, LENGTH)}, and only once: {!unmap_memory(block, LENGTH)}")
+    Checkpoints.roll_back(1)
+else
+    write_line("rolled back: {has(block, 1w)}")
+esac
+
+write_line("a part can't be freed: {!unmap_memory(block, Memory.PAGE)}")
+write_line("freed again: {unmap_memory(block, LENGTH)}")
+
+// That would take more than 64 pieces.
+write_line("80 MB is refused: {map_memory(0x500_0000w) == 0w}")
+
+let again = map_memory(LENGTH)
+
+write_line("has 20 MB again: {again != 0w}, cleared: {has(again, null)}")
