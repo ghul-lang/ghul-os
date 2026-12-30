@@ -68,6 +68,9 @@ more by starting others.
 
 ### memory limits
 
+The system starts one process, [the session manager](#the-session-manager), with all the memory that is left. The shells and all the programs that you
+start share that memory, because the session manager starts them.
+
 When a process allocates memory, the kernel adds the size to what the process uses, then to what its parent uses, and so on up to the first
 process (`src/processes.ghul`). If that would put any of them over its limit, the allocation fails. The kernel only grants an allocation if
 there is physical memory for all of it, and subtracts it again when the process frees it. The physical memory can be in up to 64 pieces.
@@ -273,7 +276,8 @@ on paths in it to the mount service. A program can use the files there like any 
 
 - **The first process sends the key to the mount service in a message.** It isn't one of the process's arguments, because any program can read those.
 - **Requests use the same protocol as the proxy's,** with an HMAC-SHA-256 authentication code on each packet. The server runs each request at most once.
-- **The mount service caches directories and files,** up to 32 MB of files, and doesn't check whether they have changed. `remount()` clears the cache.
+- **The mount service caches directories and files,** up to 32 MB of files, and doesn't check whether they have changed. `remount()` clears the cache. Until
+  then, `run` and `start` use the version of a program that was read first.
 - **The mount service sends a whole file when a program closes it,** or about a second after a write if the program keeps it open. The request has the file version that the
   change is based on. If the server's file has another version, the server refuses the request, and closing the file fails.
 - **The server writes a new file beside the old one and then renames it,** so a reader never gets part of a file.
@@ -694,6 +698,10 @@ A program runs in a process of its own, separate from the lines that you type, s
 code. The shell then starts another process from the executable that the lines run in, which has the code of the libraries. That process
 loads your program and runs it (`shell/cells/sessions.ghul`).
 
+The session manager keeps the compiled programs in memory until the system restarts, up to 32 MB of them. If you run a program again from the same shell, or
+start it again with `start`, it doesn't have to be compiled. The session manager compares a hash of the
+sources, the compiler's arguments, and the last changes to the libraries and the compiler. If any of those is different, it compiles the program again.
+
 The compiler optimizes a program, but not the lines that you type, because compiling a short line would take longer than running it
 without optimization. If the compiler process can't compile the program, for example because there isn't enough memory, the shell prints
 a message, and compiles it together with the libraries in a new process, which takes much longer.
@@ -771,13 +779,14 @@ same text again. When you change the text, the pool starts another analyser.
 
 ### when memory is short
 
-The build server, which is the compiler process that stays running, and the analysers can end at any time, because the session manager starts them again when
-they are next needed. They only lose what they have cached (`session-manager/restartable.ghul` and `session-manager/starting.ghul`):
+The build server (the compiler process that stays running) and the analysers can end at any time. The session manager starts them again when
+they are next needed. They only lose what they have cached (`session-manager/restartable.ghul` and `session-manager/starting.ghul`).
+Before it ends any of them, the session manager frees the compiled programs that it keeps.
 
 - If less than an eighth of the memory is left, the session manager asks those that were unused for 20 seconds to end, until a quarter is free.
 - If a program asks for memory and doesn't get it, the session manager asks those that were unused for 2 seconds.
 
-The session manager first asks the one that was unused for longest to end, and terminates it if it doesn't end within 5 seconds. If that doesn't free enough, the
+It asks the one that was unused for longest first, and terminates it if it doesn't end within 5 seconds. If that doesn't free enough, the
 program's allocation fails.
 
 ### the coding agent
