@@ -309,7 +309,7 @@ init process:
 1. starts the display, the console, the disk driver and the file system from the image, and assigns them their devices. It doesn't start the
    display if there isn't a framebuffer
 2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces.
-   With the system on the disk, it is [the session manager](#the-session-manager)
+   On a system disk, that program is [the session manager](#the-session-manager)
 3. starts that program with the services `console`, `files` and `display`, and reserves all the memory that is left for it. If the second line of
    `start` is `restart`, it starts the program again when that fails
 4. commits the file system and exits when that process exits. The machine then halts
@@ -590,7 +590,7 @@ analysers](#the-analysers) describes. The editor process can only use the projec
 text of a library's file. In the editor, such a file has a path that starts with `/system/`.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `session-manager/explorers.ghul`). It can only read files. To run a
-program or open the editor, it sends a request to the session manager, which does the same as for `start` or `edit`. It does this even while it is
+program or open the editor, it sends a request to the session manager, which does the same as for `start` or `edit`. It does this even while a shell is
 running a line. The compiler compiles one program at a time, so a second request waits for the first. On a machine without a screen, `explore()`
 only shows a message.
 
@@ -728,7 +728,7 @@ doesn't have `:ref`, `:nuget` and `:replay`. When you press Tab or F1, or use `:
 
 ### the analysers
 
-An analyser is a compiler process that stays running and answers questions about source without compiling it to a program
+An analyser is a compiler process that stays running and replies to questions about source without compiling it to a program
 (`session-manager/analyser.ghul`). It lists the names that fit at a position, describes a name, and reports errors. Its memory
 isn't limited, but it collects garbage when its heap reaches 432 MB. It takes about 4 seconds to start.
 
@@ -771,13 +771,13 @@ same text again. When you change the text, the pool starts another analyser.
 
 ### when memory is short
 
-The build server, which is the compiler process that stays running, and the analysers can end at any time, because the shell starts them again when it
-next needs them. They only lose what they have cached (`session-manager/restartable.ghul` and `session-manager/starting.ghul`):
+The build server, which is the compiler process that stays running, and the analysers can end at any time, because the session manager starts them again when
+they are next needed. They only lose what they have cached (`session-manager/restartable.ghul` and `session-manager/starting.ghul`):
 
-- If less than an eighth of the memory is left, the shell asks those that were unused for 20 seconds to end, until a quarter is free.
-- If a program asks for memory and doesn't get it, the shell asks those that were unused for 2 seconds.
+- If less than an eighth of the memory is left, the session manager asks those that were unused for 20 seconds to end, until a quarter is free.
+- If a program asks for memory and doesn't get it, the session manager asks those that were unused for 2 seconds.
 
-The shell starts with the one that was unused for longest, and terminates it if it doesn't end within 5 seconds. If that doesn't free enough, the
+The session manager first asks the one that was unused for longest to end, and terminates it if it doesn't end within 5 seconds. If that doesn't free enough, the
 program's allocation fails.
 
 ### the coding agent
@@ -841,8 +841,8 @@ reason. Otherwise it stops your programs, and the machine stops.
 If the shell on the console crashes, the session manager writes the reason and starts it again (`session-manager/main.ghul`). You lose your variables, but your programs and
 editors stay open. After three crashes in a minute, it waits until you press Enter if any programs are open. If not, the machine stops.
 
-If the session manager itself crashes, the kernel ends everything that it started. The first process then starts it again, but not after three failures in a
-minute. It does that because the second line of the file `start` on the disk is `restart`. The first line is the program's path.
+If the session manager itself crashes, the kernel ends everything that it started. The first process then starts it again. After three failures in a minute,
+it gives up. This is set in the file `start` on the disk: its first line is the program's path, and the second is `restart`.
 
 ### more than one shell
 
