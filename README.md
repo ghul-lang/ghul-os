@@ -431,8 +431,8 @@ agent("dev-box/viewer", ["dev-box", "programs"], "gemma")
 
 The agent can only read those. For a new project, make its directory first, with `IO.Directory.create_directory("dev-box/viewer")`.
 
-Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply, and
-`/quit` closes the window.
+Type what you want it to do. The agent changes files without asking you first, and shows each change. `/undo` puts back the changes of the last turn, Ctrl-C stops a reply
+or a program that the agent runs, and `/quit` closes the window.
 
 - The agent can only use files in its workspace and in the directories that you list. It can also read the example programs and the source of the libraries for
   windows and images. For the agent, those are in `/reference`. It sends what it reads to the model, so it shows these directories when it starts.
