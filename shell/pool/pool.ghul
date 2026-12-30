@@ -13,8 +13,8 @@ namespace Analysers is
 
     /// A process that analyses source.
     trait Worker is
-        /// Starts it. Returns the reason if it can't start, or null.
-        start() -> Future[string?];
+        /// Starts it. Returns the reason if it can't start.
+        start() -> Future[Result[unit, string]];
 
         /// Whether it has started and hasn't stopped.
         is_running: bool;
@@ -242,10 +242,10 @@ namespace Analysers is
 
         _spare(is_for_cells: bool) -> ANALYSER? => _analysers |> Ghul.Pipes.find(a => !a.project? /\ a.is_for_cells == is_for_cells)
 
-        // Starts an analyser. Returns the reason if it can't start, or null.
+        // Starts an analyser. Returns the reason if it can't start.
         //
         // - instead: an analyser of the other kind to stop first, or null
-        _start(project: PROJECT?, is_for_cells: bool, instead: ANALYSER?) -> Future[string?] is
+        _start(project: PROJECT?, is_for_cells: bool, instead: ANALYSER?) -> Future[Result[unit, string]] is
             if instead? then
                 _remove(instead)
             fi
@@ -262,15 +262,15 @@ namespace Analysers is
                 await instead.worker.stop()
             fi
 
-            let problem = await result.worker.start()
+            let begun = await result.worker.start()
 
             result.is_busy = false
 
-            if problem? then
+            if !begun? then
                 _remove(result)
             fi
 
-            return problem
+            return begun
         si
 
         _assign(analyser: ANALYSER, project: PROJECT?) is
@@ -291,8 +291,8 @@ namespace Analysers is
             _analysers.remove(analyser)
         si
 
-        // Gives the project an analyser if it doesn't have one. Returns the reason if it can't, or null.
-        _give(project: PROJECT, urgency: URGENCY) -> Future[string?] is
+        // Gives the project an analyser if it doesn't have one. Returns the reason if it can't.
+        _give(project: PROJECT, urgency: URGENCY) -> Future[Result[unit, string]] is
             for stopped in _analysers |> Ghul.Pipes.filter(a => !a.is_busy /\ !a.worker.is_running) |> LIST() do
                 _remove(stopped)
             od
@@ -301,12 +301,12 @@ namespace Analysers is
 
             do
                 if project.analyser? then
-                    return null
+                    return Result.OK(unit())
                 fi
 
                 if let spare = _spare(project.is_session) /\ !spare.is_busy then
                     _assign(spare, project)
-                    return null
+                    return Result.OK(unit())
                 fi
 
                 if _analysers.count < max_count /\ has_room() then
@@ -330,7 +330,7 @@ namespace Analysers is
                     fi
 
                     _assign(taken, project)
-                    return null
+                    return Result.OK(unit())
                 fi
 
                 if !urgency.is_action \/ _analysers.count == 0 \/ now() - start >= WAIT then
@@ -340,7 +340,7 @@ namespace Analysers is
                 await Concurrency.sleep(TRY_AGAIN)
             od
 
-            return if _analysers.count == 0 then "there isn't enough memory to check this file" else "other projects are using the memory" fi
+            return Result.ERROR(if _analysers.count == 0 then "there isn't enough memory to check this file" else "other projects are using the memory" fi)
         si
 
         /// Sends what has changed in a project's files to its analyser, and then a request. The caller has the project's turn.
@@ -353,9 +353,9 @@ namespace Analysers is
                 return Result.ERROR("the compiler stopped while it checked this file")
             fi
 
-            if let why = await _give(project, urgency) then
+            if let failed: Result.ERROR = await _give(project, urgency) then
                 project.refuse()
-                return Result.ERROR(why)
+                return Result.ERROR(failed.error)
             fi
 
             let analyser = project.analyser

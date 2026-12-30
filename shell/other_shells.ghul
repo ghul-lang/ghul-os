@@ -118,17 +118,17 @@ namespace Shell is
             operations.operation[FirstShell.Start, int]("start", (client, start) => _start(_shell(client), start))
             operations.operation[int, Ended]("wait", (client, number) => _shell(client).wait(number))
 
-            operations.operation[int, int]("terminate", (client, number) => _terminate(_shell(client).process_of(number)))
+            operations.operation[int, unit]("terminate", (client, number) => _terminate(_shell(client).process_of(number)))
 
             operations.operation[int, bool]("roll_back", (client, number) => _roll_back(_shell(client).process_of(number)))
             operations.operation[long, bool]("has_room", (client, memory) => _has_room(word(memory)))
-            operations.operation[long, int]("make_room", (client, memory) => _make_room(word(memory)))
+            operations.operation[long, unit]("make_room", (client, memory) => _make_room(word(memory)))
             operations.operation[string, Analysis.Part]("compile", (client, arguments) => _compile(_shell(client), arguments))
-            operations.operation[string, int]("cancel", (client, arguments) => _cancel(arguments))
+            operations.operation[string, unit]("cancel", (client, arguments) => _cancel(arguments))
             operations.operation[FirstShell.Call, Analysis.Part]("call", (client, call) => _call(_shell(client), call))
             operations.operation[int, Analysis.Part]("more", (client, _) => _more(_shell(client)))
 
-            operations.operation[int, int]("interrupt", (client, _) => _interrupt(_shell(client)))
+            operations.operation[int, unit]("interrupt", (client, _) => _interrupt(_shell(client)))
 
             _service = port.service(1w)
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
@@ -176,15 +176,15 @@ namespace Shell is
             start.services |> Ghul.Pipes.each(s => s.service.close())
 
             return case result
-            when failed: Result.ERROR[Running, Processes.Refusal] then Result.ERROR(Error.FAILED(failed.error.why))
-            when ok: Result.OK[Running, Processes.Refusal] then Result.OK(shell.add(ok.value))
+            when failed: Result.ERROR then Result.ERROR(Error.FAILED(failed.error.why))
+            when ok: Result.OK then Result.OK(shell.add(ok.value))
             esac
         si
 
-        _terminate(process: Running?) -> Future[Result[int, Error]] is
+        _terminate(process: Running?) -> Future[Result[unit, Error]] is
             process?.terminate()
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         _more(shell: OTHER_SHELL) -> Future[Result[Analysis.Part, Error]] is
@@ -199,10 +199,10 @@ namespace Shell is
             return Result.OK(await tools.starter.has_room(memory))
         si
 
-        _make_room(memory: word) -> Future[Result[int, Error]] is
+        _make_room(memory: word) -> Future[Result[unit, Error]] is
             await tools.starter.make_room(memory)
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         _compile(shell: OTHER_SHELL, arguments: string) -> Future[Result[Analysis.Part, Error]] is
@@ -219,10 +219,10 @@ namespace Shell is
                     fi))
         si
 
-        _cancel(arguments: string) -> Future[Result[int, Error]] is
+        _cancel(arguments: string) -> Future[Result[unit, Error]] is
             compiler.cancel(arguments)
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         _call(shell: OTHER_SHELL, call: FirstShell.Call) -> Future[Result[Analysis.Part, Error]] is
@@ -248,57 +248,49 @@ namespace Shell is
             return Result.OK(shell.give(FirstShell.called(caller.number, text.to_string())))
         si
 
-        _interrupt(shell: OTHER_SHELL) -> Future[Result[int, Error]] is
+        _interrupt(shell: OTHER_SHELL) -> Future[Result[unit, Error]] is
             if let caller = shell.caller then
                 calls.interrupt(caller)
             fi
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ SHELL
 
         /// Opens a shell. It starts in the caller's current directory, with the caller's search path. Returns the reason if it
-        /// can't, or null.
-        open(call: CALL, caller: CALLER) -> Future[string?] is
+        /// can't.
+        open(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
             if !terminals.has_screen then
-                return "needs a screen"
+                return Result.ERROR("needs a screen")
             elif call.arguments.count > 0 then
-                return "doesn't take arguments"
+                return Result.ERROR("doesn't take arguments")
             fi
 
-            if let why = await terminals.why_full() then
-                return why
-            fi
+            await terminals.check_room()!
 
             let memory = MEMORY + terminals.memory + SESSION_PROCESS.RESERVED
 
             await tools.starter.make_room(memory)
 
             if !await tools.starter.has_room(memory) then
-                return "can't open: there isn't enough memory. Stop a program or close an editor first"
+                return Result.ERROR("can't open: there isn't enough memory. Stop a program or close an editor first")
             fi
 
             let run_directory = await started.make_run_directory()
-            let problem = await _open_in(run_directory, caller)
+            let opened = await _open_in(run_directory, caller)
 
-            if problem? then
+            if !opened? then
                 await started.give_up(run_directory)
             fi
 
-            return problem
+            return opened
         si
 
-        _open_in(run_directory: RUN_DIRECTORY, caller: CALLER) -> Future[string?] is
+        _open_in(run_directory: RUN_DIRECTORY, caller: CALLER) -> Future[Result[unit, string]] is
             let name = "{SHELL} {run_directory.number}"
-            let opened = await terminals.open(name, LEAVE, terminals.memory)
-
-            if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
-                return failed.error
-            fi
-
-            let window = opened!
+            let window = await terminals.open(name, LEAVE, terminals.memory)!
             let services = LIST[(name: string, service: SERVICE)](tools.others)
 
             services.add_range(tools.for_lines)
@@ -323,14 +315,14 @@ namespace Shell is
             // Only the shell has this now, so its files are closed when it ends.
             analyser.close()
 
-            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+            if let failed: Result.ERROR = process then
                 window.close()
-                return failed.error.why
+                return Result.ERROR(failed.error.why)
             fi
 
             started.add(run_directory, SHELL, process!, window, StartedKind.SHELL, caller.say)
 
-            return null
+            return Result.OK(unit())
         si
     si
 si

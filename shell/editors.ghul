@@ -37,8 +37,8 @@ namespace Shell is
         has(call: CALL) -> bool => call.name =~ EDIT /\ call.arguments.count == 1 /\ terminals.has_screen
 
         /// Opens a file, or lists the files of a directory. This uses the editor that is open on the project, if there is one. Returns the
-        /// reason if it can't, or null.
-        open(call: CALL, caller: CALLER) -> Future[string?] is
+        /// reason if it can't.
+        open(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
             await _turn.acquire()
 
             try
@@ -48,7 +48,7 @@ namespace Shell is
             yrt
         si
 
-        _show(path: string, caller: CALLER) -> Future[string?] is
+        _show(path: string, caller: CALLER) -> Future[Result[unit, string]] is
             let (arguments, uses) = await tools.given(CALL(EDIT, LIST[string](["/{path}"])))
             let running = started.editors
 
@@ -67,24 +67,16 @@ namespace Shell is
                     await editor.program.window!.bring_to_front()
                     _tell(editor.program, caller)
 
-                    return null
+                    return Result.OK(unit())
                 fi
             fi
 
-            if let why = await terminals.why_full() then
-                return why
-            fi
+            await terminals.check_room()!
 
             // Do this first, because the window needs memory too.
             await tools.starter.make_room(uses.memory + terminals.memory)
 
-            let opened = await terminals.open(if uses.directory.length == 0 then "/" else uses.directory fi, QUIT, terminals.memory)
-
-            if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
-                return failed.error
-            fi
-
-            let window = opened!
+            let window = await terminals.open(if uses.directory.length == 0 then "/" else uses.directory fi, QUIT, terminals.memory)!
             let (number, service) = _requests.add()
 
             uses.console = window.console
@@ -94,9 +86,9 @@ namespace Shell is
             // Only the editor has this now.
             service.close()
 
-            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+            if let failed: Result.ERROR = process then
                 window.close()
-                return failed.error.why
+                return Result.ERROR(failed.error.why)
             fi
 
             let program = started.add(
@@ -104,7 +96,7 @@ namespace Shell is
 
             _open.add(OPEN_EDITOR(uses.directory, number, program))
 
-            return null
+            return Result.OK(unit())
         si
 
         // Writes which editor shows the file.

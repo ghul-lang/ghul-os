@@ -33,20 +33,20 @@ namespace Shell is
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
         si
 
-        // Returns the answer for an explorer. `problem` says what went wrong, or is null.
-        _result(problem: Future[string?]) -> Future[Result[unit, Error]] is
-            return if let why = await problem then Result.ERROR(Error.FAILED(why)) else Result.OK(unit()) fi
+        // Returns the answer for an explorer.
+        _result(done: Future[Result[unit, string]]) -> Future[Result[unit, Error]]  is
+            return if let failed: Result.ERROR = await done then Result.ERROR(Error.FAILED(failed.error)) else Result.OK(unit()) fi
         si
 
         /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ EXPLORE
 
-        /// Opens an explorer. Returns the reason if it can't, or null.
-        open(call: CALL, caller: CALLER) -> Future[string?] is
+        /// Opens an explorer. Returns the reason if it can't.
+        open(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
             if !terminals.has_screen then
-                return "needs a screen"
+                return Result.ERROR("needs a screen")
             elif call.arguments.count > 1 then
-                return "needs one directory"
+                return Result.ERROR("needs one directory")
             fi
 
             let typed = if call.arguments.count == 0 then "." else call.arguments[0] fi
@@ -54,14 +54,12 @@ namespace Shell is
             let entry = await files.about(path)
 
             if !entry? then
-                return "can't find {typed}"
+                return Result.ERROR("can't find {typed}")
             elif !entry!.is_directory then
-                return "needs a directory, and {typed} is a file"
+                return Result.ERROR("needs a directory, and {typed} is a file")
             fi
 
-            if let why = await terminals.why_full() then
-                return why
-            fi
+            await terminals.check_room()!
 
             await tools.starter.make_room(terminals.program_memory)
 
@@ -75,12 +73,12 @@ namespace Shell is
 
             if let failed: Result.ERROR = process then
                 await started.give_up(run_directory)
-                return failed.error.why
+                return Result.ERROR(failed.error.why)
             fi
 
             started.add(run_directory, "{EXPLORE} /{path}", process!, null, StartedKind.PROGRAM, caller.say)
 
-            return null
+            return Result.OK(unit())
         si
     si
 si
