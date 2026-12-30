@@ -429,6 +429,9 @@ namespace Usb is
         // changed while it is unplugged. So a connection never gets another disk than its first.
         _used: MAP[CLIENT, STICK_DISK]
 
+        // The tags of the calls that wait until something else was found, or everything was looked at.
+        _waiting: SET[word]
+
         /// The settings for USB devices, from the last stick that had them.
         settings: SETTINGS
 
@@ -441,6 +444,7 @@ namespace Usb is
         init() is
             _start = SystemCalls.milliseconds()
             _used = MAP[CLIENT, STICK_DISK]()
+            _waiting = SET[word]()
             settings = SETTINGS("")
             is_busy = () => true
         si
@@ -479,6 +483,7 @@ namespace Usb is
 
             stick.allow(file)
             _disk = STICK_DISK(stick, file)
+            look_again()
 
             return "{size}, and its {NAME} is used for saved/"
         si
@@ -510,6 +515,8 @@ namespace Usb is
             catch e: Fat.FAT_EXCEPTION
                 _settings = Ghul.Result.ERROR(Connections.Error.FAILED(e.message))
             yrt
+
+            look_again()
         si
 
         /// Returns the text of the file with the network's settings. Waits until everything that is plugged in was looked at.
@@ -517,10 +524,36 @@ namespace Usb is
             let asked = SystemCalls.milliseconds()
 
             while !_settings? /\ !_has_looked(asked) do
-                await Concurrency.sleep(50)
+                await _change(asked)
             od
 
             return _settings ?? Ghul.Result.OK(StickSettings.FileText(false, ""))
+        si
+
+        /// Lets the calls that wait look again. Call this when a port was looked at.
+        look_again() is
+            let waiting = _waiting
+
+            _waiting = SET[word]()
+
+            for tag in waiting do
+                Events.finish(tag, Events.EVENT(Events.ANSWERED, 0w, 0w, Messages.MESSAGE([], [])))
+            od
+        si
+
+        // Waits until `look_again` is called, or until `_has_looked` can become true because time has passed.
+        //
+        // - asked: when the call was made
+        _change(asked: word) -> Future is
+            let now = SystemCalls.milliseconds()
+            let from_start = now - _start
+            let left = max(0, int(MAX_WAIT) - int(now - asked))
+            let limit = if !is_virtual /\ from_start <= MIN_WAIT then min(left, int(MIN_WAIT - from_start)) else left fi
+            let (tag, change) = Events.expect(limit + 1)
+
+            _waiting.add(tag)
+            await change
+            _waiting.remove(tag)
         si
 
         // Whether everything that is plugged in was looked at, or a call that was made at `asked` has waited for too long.
@@ -573,7 +606,7 @@ namespace Usb is
                     return Ghul.Result.ERROR(Connections.Error.FAILED(_disk?.why_gone ?? "there isn't a stick with {NAME}"))
                 fi
 
-                await Concurrency.sleep(50)
+                await _change(asked)
             od
         si
     si
