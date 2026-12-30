@@ -19,7 +19,8 @@ class PROJECT_RUNNER(workspace: string, connection: Connections.CONNECTION): Age
         "because {workspace} doesn't exist for it."
 
     build() -> Future[string?] is
-        let report = result_of(await connection.call[int, string]("build", 0))
+        let (called, _) = await stoppable[int, string](connection, "build", 0)
+        let report = result_of(called)
 
         return if report =~ "" then null else report fi
     si
@@ -31,19 +32,43 @@ class PROJECT_RUNNER(workspace: string, connection: Connections.CONNECTION): Age
 
         let run = Runners.Run(arguments |> map(a => Runners.Argument(a)) |> LIST(), input)
 
-        return as_result(result_of(await connection.call[Runners.Run, Runners.Ran]("run", run)))
+        let (called, is_stopped) = await stoppable[Runners.Run, Runners.Ran](connection, "run", run)
+
+        return as_result(result_of(called), is_stopped)
     si
 
     /// A program's result as the agent's library has it.
-    as_result(ran: Runners.Ran) -> Agent.RUN_RESULT static is
+    ///
+    /// - ran: the result
+    /// - is_stopped: whether the user stopped the call
+    as_result(ran: Runners.Ran, is_stopped: bool) -> Agent.RUN_RESULT static is
+        let is_terminated = ran.was_terminated /\ !ran.is_late /\ !is_stopped
+
         // Standard output and standard error are the same here.
-        let result = Agent.RUN_RESULT(ran.output, if ran.was_terminated /\ !ran.is_late then "the system terminated the program" else "" fi, if ran.was_terminated then -1 else ran.status fi, ran.is_late)
+        let result = Agent.RUN_RESULT(ran.output, if is_terminated then "the system terminated the program" else "" fi, if ran.was_terminated then -1 else ran.status fi, ran.is_late)
+
+        result.is_stopped = ran.was_terminated /\ is_stopped
 
         if ran.is_open then
             result.state = "The program is running in a window, which the user can see. You can't see it, so ask the user whether it looks right."
         fi
 
         return result
+    si
+
+    /// Calls an operation. If the call is cancelled, this tells the service to stop, and waits until it has. Returns the call's
+    /// result, and whether it was stopped.
+    stoppable[A, R](connection: Connections.CONNECTION, name: string, value: A) -> Future[(result: Result[R, Connections.Error], is_stopped: bool)] static is
+        let is_stopped mut = false
+
+        let result = await Waits.stopped_with(
+            () => connection.call[A, R](name, value),
+            () is
+                is_stopped = true
+                Concurrency.detach(connection.call[int, int]("stop", 0))
+            si)
+
+        return (result = result, is_stopped = is_stopped)
     si
 
     /// Returns the result of a call, or throws the reason if it failed.

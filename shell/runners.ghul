@@ -27,13 +27,12 @@ namespace Shell is
         // Held while a program is compiled or runs, because they all use the same files for that.
         _turn: Concurrency.Mutex
 
-        // The agent that has the turn, and the one whose program was compiled last.
-        _user: word
+        // What stops the operations of each agent that has called one.
+        _scopes: MAP[word, Concurrency.Scope]
+
+        // The agent whose program was compiled last.
         _built: word
         _ready: READY?
-
-        // The program that is running.
-        _running: Running?
 
         // The picture from each agent's last `evaluate`, if there is one.
         _pictures: MAP[word, LIST[ubyte]]
@@ -45,12 +44,14 @@ namespace Shell is
             _input = INPUT()
             _directories = MAP[word, string]()
             _pictures = MAP[word, LIST[ubyte]]()
+            _scopes = MAP[word, Concurrency.Scope]()
             _turn = Concurrency.Mutex()
             _port = Messages.PORT.open()
-            operations.operation[int, string]("build", (client, _) => _build(client.opener))
-            operations.operation[Runners.Run, Runners.Ran]("run", (client, run) => _run(client.opener, run))
-            operations.operation[string, Runners.Evaluated]("evaluate", (client, source) => _evaluate(client.opener, source))
+            operations.operation[int, string]("build", (client, _) => _stoppable(client.opener, () => _build(client.opener)))
+            operations.operation[Runners.Run, Runners.Ran]("run", (client, run) => _stoppable(client.opener, () => _run(client.opener, run)))
+            operations.operation[string, Runners.Evaluated]("evaluate", (client, source) => _stoppable(client.opener, () => _evaluate(client.opener, source)))
             operations.operation[int, Runners.PictureBytes]("picture", (client, start) => Future.from_result(_picture(client.opener, start)))
+            operations.operation[int, int]("stop", (client, _) => (_stop(client.opener); Future.from_result[Result[int, Error]](Result.OK(0))))
 
             let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
 
@@ -74,30 +75,43 @@ namespace Shell is
             _pictures.remove(number)
             Concurrency.detach(windows.stop(number))
 
-            if _user == number then
-                programs.interrupt()
-                _running?.terminate()
+            _stop(number)
+        si
+
+        _stop(number: word) is
+            if _scopes.contains_key(number) then
+                let scope = _scopes[number]
+
+                // What the agent calls after this isn't stopped.
+                _scopes.remove(number)
+                scope.cancel()
             fi
         si
 
+        // Runs an operation, which `_stop` can stop.
+        _stoppable[T](number: word, body: () -> Future[Result[T, Error]]) -> Future[Result[T, Error]] is
+            if !_directories.contains_key(number) then
+                return Result.ERROR(Error.FAILED("the agent has gone"))
+            fi
+
+            if !_scopes.contains_key(number) then
+                _scopes[number] = Concurrency.Scope()
+            fi
+
+            return case await _scopes[number].run(body)
+            when ok: Result.OK[Result[T, Error], Concurrency.Cancelled] then ok.value
+            when stopped: Result.ERROR[Result[T, Error], Concurrency.Cancelled] then Result.ERROR[T, Error](Error.FAILED("it was stopped"))
+            esac
+        si
+
         _build(number: word) -> Future[Result[string, Error]] is
-            await _begin(number)
+            await _turn.acquire()
 
             try
                 return Result.OK(await _compile(number) ?? "")
             finally
-                _end()
+                _turn.release()
             yrt
-        si
-
-        _begin(number: word) -> Future is
-            await _turn.acquire()
-            _user = number
-        si
-
-        _end() is
-            _user = 0w
-            _turn.release()
         si
 
         // Compiles an agent's program. Returns what the compiler reports if that fails, or null.
@@ -123,7 +137,7 @@ namespace Shell is
         si
 
         _run(number: word, run: Runners.Run) -> Future[Result[Runners.Ran, Error]] is
-            await _begin(number)
+            await _turn.acquire()
 
             try
                 if _built != number then
@@ -135,8 +149,7 @@ namespace Shell is
                 let ready = _ready!
 
                 if await opens_of(files, ready.path) == Opens.WINDOW then
-                    return await windows.run(
-                        number, ready, run, () => _directories.contains_key(number), process is _running = process si)
+                    return await _run_in_window(number, ready, run)
                 fi
 
                 // The agent can have changed the manifest.
@@ -144,13 +157,35 @@ namespace Shell is
 
                 return await _start(ready, run)
             finally
-                _end()
+                _turn.release()
             yrt
+        si
+
+        // If this is stopped, the program ends, also if its window has just opened.
+        _run_in_window(number: word, ready: READY, run: Runners.Run) -> Future[Result[Runners.Ran, Error]] is
+            let running: Running? mut = null
+            let is_stopped mut = false
+
+            let started = (process: Running?) is
+                running = process
+
+                if is_stopped then
+                    process?.terminate()
+                fi
+            si
+
+            let stop = () is
+                is_stopped = true
+                running?.terminate()
+            si
+
+            return await Waits.stopped_with(
+                () => windows.run(number, ready, run, () => !is_stopped /\ _directories.contains_key(number), started), stop)
         si
 
         // Runs code with the definitions of an agent's program.
         _evaluate(number: word, source: string) -> Future[Result[Runners.Evaluated, Error]] is
-            await _begin(number)
+            await _turn.acquire()
 
             try
                 // This uses the same files as the agent's program.
@@ -177,6 +212,10 @@ namespace Shell is
                     return Result.ERROR(failed.error)
                 fi
 
+                if ran!.was_terminated then
+                    return Result.OK(Runners.Evaluated("", ran!, 0L))
+                fi
+
                 let path = "{programs.temporary}/{Runners.PICTURE}"
                 let written = await files.about(path)
                 let size = if written? /\ !written!.is_directory then written!.length else 0L fi
@@ -189,7 +228,7 @@ namespace Shell is
 
                 return Result.OK(Runners.Evaluated("", ran!, size))
             finally
-                _end()
+                _turn.release()
             yrt
         si
 
@@ -218,9 +257,9 @@ namespace Shell is
             _output.clear()
             await tools.starter.make_room(Runners.MEMORY)
 
-            let begun = await tools.starter.begin(
+            let begun = await Waits.whole(() => tools.starter.begin(
                 if ready.is_quick then CELL_BUILDS.FIRST_CELL else programs.made fi, run.arguments |> Ghul.Pipes.map(a => a.text),
-                USES(ready.directory, false, Runners.MEMORY, 0w, _output.service), more)
+                USES(ready.directory, false, Runners.MEMORY, 0w, _output.service), more))
 
             if let failed: Result.ERROR[Running, Processes.Refusal] = begun then
                 return Result.ERROR(Error.FAILED(failed.error.why))
@@ -228,25 +267,26 @@ namespace Shell is
 
             let process = begun!
             let is_late mut = false
+            let has_ended mut = false
 
             // The time that the program waits counts too, so the limit of the process itself isn't enough.
             let limit = () -> Future is
                 await Concurrency.sleep(Runners.MILLISECONDS)
 
-                if _running == process then
+                if !has_ended then
                     is_late = true
                     process.terminate()
                 fi
             si
 
-            _running = process
             Concurrency.detach(limit())
 
-            let status = await process.wait()
+            let status = await Waits.stopped_with(() => process.wait(), () is process.terminate() si)
 
-            _running = null
+            has_ended = true
 
-            let output = shown(await _output.take())
+            // If this is stopped, the agent still gets what the program wrote.
+            let output = shown(await Waits.whole(() => _output.take()))
 
             return Result.OK(
                 case status

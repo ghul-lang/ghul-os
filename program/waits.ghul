@@ -1,0 +1,38 @@
+// Waits for something that has to end properly, in a scope that can be cancelled.
+namespace Waits is
+    use Concurrency.CANCEL_SCOPE
+    use Concurrency.Future
+
+    /// Runs `body` until it ends, even if the scope is cancelled in the meantime. The next wait after this then throws.
+    whole[T](body: () -> Future[T]) -> Future[T] is
+        // Awaiting a future that was started outside the scope isn't cancelled.
+        return await CANCEL_SCOPE.run_in(null, body)
+    si
+
+    /// Does the same, and calls `stop` if the scope is cancelled, so that `body` ends sooner.
+    stopped_with[T](body: () -> Future[T], stop: () -> void) -> Future[T] is
+        let ending = CANCEL_SCOPE.run_in(null, body)
+        let has_ended mut = false
+
+        let watch = () -> Future is
+            try
+                await Concurrency.cancellable(ending)
+            catch _: Concurrency.CancelledException
+                if !has_ended then
+                    // What this starts isn't in the scope, so it isn't cancelled too.
+                    CANCEL_SCOPE.run_in(null, () => (stop(); true))
+                fi
+            catch _: Ghul.Exception
+                // The caller gets this one.
+            yrt
+        si
+
+        Concurrency.detach(watch())
+
+        try
+            return await ending
+        finally
+            has_ended = true
+        yrt
+    si
+si

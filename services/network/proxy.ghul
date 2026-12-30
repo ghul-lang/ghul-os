@@ -34,18 +34,36 @@ namespace Proxies is
 
     /// A connection to the proxy service. All of its requests are cancelled when it is closed.
     class REMOTE(connection: Connections.CONNECTION) is
-        /// Sends a request, and waits until the reply starts.
+        /// Sends a request, and waits until the reply starts. If this is cancelled, the request is too.
         ///
         /// - service: the name that the proxy knows the service by
         /// - body: the request, of up to 4 MB
         send(service: string, body: LIST[ubyte]) -> Future[Result[REPLY, Failure]] is
-            let started = await connection.call[string, int]("start", service)
+            // The service keeps the request from here on, so its number has to arrive.
+            let started = await Waits.whole(() => connection.call[string, int]("start", service))
 
             if let failed: Result.ERROR[int, Connections.Error] = started then
                 return Result.ERROR(_failure(failed.error))
             fi
 
             let reply = REPLY(connection, started!)
+            let has_started mut = false
+
+            try
+                let result = await _send(reply, body)
+
+                has_started = result?
+
+                return result
+            finally
+                if !has_started then
+                    reply.cancel()
+                fi
+            yrt
+        si
+
+        // Sends the body, and waits until the reply starts.
+        _send(reply: REPLY, body: LIST[ubyte]) -> Future[Result[REPLY, Failure]] is
             let from mut = 0
 
             do
@@ -144,7 +162,11 @@ namespace Proxies is
         cancel() is
             if !_is_cancelled then
                 _is_cancelled = true
-                Concurrency.detach(connection.call[int, int]("cancel", request))
+
+                // This has to arrive even if the scope is cancelled.
+                Concurrency.detach(() -> Future is
+                    let _ = await connection.call[int, int]("cancel", request)
+                si)
             fi
         si
     si

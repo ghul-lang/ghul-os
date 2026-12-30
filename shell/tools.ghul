@@ -69,14 +69,11 @@ namespace Shell is
         /// More services for the lines that you type, with their names. The programs that you start don't get these.
         for_lines: (name: string, service: SERVICE)[] public
 
-        /// Whether `interrupt` was called since this was last set to false.
-        was_interrupted: bool public
-
         /// The exit status of the program that ended last, or null if it was terminated or didn't start.
         last_status: int? public
 
-        // The program that is running, or null.
-        _running: Running?
+        // What `interrupt` stops, or null.
+        _scope: Concurrency.Scope?
 
         init(..) is
             for_editors = []
@@ -193,23 +190,52 @@ namespace Shell is
             return if let ok: Result.OK[FileSystems.Entry, Error] = entry then !ok.value.is_directory else false fi
         si
 
+        /// Runs `body`, which `interrupt` can stop. It returns what went wrong, or null. If it is stopped, the result is `TERMINATED`.
+        stoppable(body: () -> Future[string?]) -> Future[string?] is
+            return await stoppable(body, () => cast string?(TERMINATED))
+        si
+
+        /// Does the same for another kind of result.
+        ///
+        /// - if_stopped: returns the result if it is stopped
+        stoppable[T](body: () -> Future[T], if_stopped: () -> T) -> Future[T] is
+            // This can be part of something that can be stopped already.
+            if _scope? then
+                return await body()
+            fi
+
+            let scope = Concurrency.Scope()
+
+            _scope = scope
+
+            try
+                return case await scope.run(body)
+                when ok: Result.OK[T, Concurrency.Cancelled] then ok.value
+                when stopped: Result.ERROR[T, Concurrency.Cancelled] then if_stopped()
+                esac
+            finally
+                _scope = null
+            yrt
+        si
+
         /// Runs a tool until it ends. Writes a message if it went wrong.
         run(call: CALL) -> Future is
-            let (arguments, uses) = await given(call)
-
-            let path = path_of_tool(call.name)
-            let begun = if _is_editor(call) then await begin_editor(path, arguments, uses, []) else await starter.begin(path, arguments, uses, others) fi
-
-            if let problem = await _finish(begun) then
+            if let problem = await stoppable(() => _run(call)) then
                 IO.Std.write_line("{call.name} {problem}")
             fi
         si
 
-        /// Stops the program that is running, if there is one.
-        interrupt() is
-            was_interrupted = true
-            _running?.terminate()
+        _run(call: CALL) -> Future[string?] is
+            let (arguments, uses) = await given(call)
+
+            let path = path_of_tool(call.name)
+
+            return await _finish(
+                () => if _is_editor(call) then begin_editor(path, arguments, uses, []) else starter.begin(path, arguments, uses, others) fi)
         si
+
+        /// Stops what `stoppable` runs, if there is anything. A program that is running is terminated.
+        interrupt() is _scope?.cancel() si
 
         /// Runs a program until it ends. Returns what went wrong, or null.
         start(path: string, arguments: Collections.Iterable[string], uses: USES) -> Future[string?] is
@@ -220,12 +246,15 @@ namespace Shell is
         run_program(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[string?] is
-            return await _finish(await starter.begin(path, arguments, uses, more))
+            return await stoppable(() => _finish(() => starter.begin(path, arguments, uses, more)))
         si
 
-        // Waits for a program that was started to end. Returns what went wrong, or null.
-        _finish(begun: Result[Running, Processes.Refusal]) -> Future[string?] is
-            return case begun
+        // Starts a program and waits for it to end. Returns what went wrong, or null.
+        _finish(begin: () -> Future[Result[Running, Processes.Refusal]]) -> Future[string?] is
+            last_status = null
+
+            // If this were cancelled halfway, the program could run without anything waiting for it.
+            return case await Waits.whole(begin)
             when failed: Result.ERROR[Running, Processes.Refusal] then failed.error.why
             when ok: Result.OK[Running, Processes.Refusal] then await _wait(ok.value)
             esac
@@ -241,15 +270,15 @@ namespace Shell is
         si
 
         _wait(process: Running) -> Future[string?] is
-            _running = process
+            let exit_status = await Waits.stopped_with(() => process.wait(), () is process.terminate() si)
 
-            let exit_status = await process.wait()
-
-            _running = null
             last_status = if let ended: Processes.ExitStatus.EXITED = exit_status then ended.status else null fi
 
             return problem_of(exit_status)
         si
+
+        /// What `problem_of` returns for a program that was terminated.
+        TERMINATED: string static => "was terminated"
 
         /// What `problem_of` returns for a program that ran out of memory because others were using it.
         SHORT_OF_MEMORY: string static => "exited with status {Memory.SHORT}"
@@ -258,7 +287,7 @@ namespace Shell is
         problem_of(exit_status: Processes.ExitStatus) -> string? static is
             return case exit_status
             when e: Processes.ExitStatus.EXITED then if e.status == 0 then null else "exited with status {e.status}" fi
-            when s: Processes.ExitStatus.TERMINATED then "was terminated"
+            when s: Processes.ExitStatus.TERMINATED then TERMINATED
             esac
         si
     si

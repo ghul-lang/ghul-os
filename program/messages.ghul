@@ -111,7 +111,7 @@ namespace Messages is
 
             _send(tag, message)
 
-            return _result(await answer)
+            return _result(await Events.cancellable(tag, answer))
         si
 
         /// Calls the service, and returns its answer. If there isn't an answer within `limit` milliseconds, the
@@ -121,7 +121,7 @@ namespace Messages is
 
             _send(tag, message)
 
-            if let event = await answer then
+            if let event = await Events.cancellable(tag, answer) then
                 return _result(event)
             fi
 
@@ -214,13 +214,28 @@ namespace Messages is
         /// Returns the next call. If there isn't one yet, it waits. Returns null once the port is closed.
         receive() -> Future[CALL?] is
             if _calls.count == 0 /\ !_is_closed then
-                let (tag, arrival) = Events.expect()
-
-                _receivers.enqueue(tag)
-                await arrival
+                await _arrival()
             fi
 
             return if _calls.count > 0 then _calls.dequeue() else null fi
+        si
+
+        // Waits for a call to arrive, or for the port to close.
+        _arrival() -> Future is
+            let (tag, arrival) = Events.expect()
+            let has_come mut = false
+
+            _receivers.enqueue(tag)
+
+            try
+                await Events.cancellable(tag, arrival)
+                has_come = true
+            finally
+                // This wait could have been cancelled just after a call arrived for it. Another one gets the call then.
+                if !has_come /\ _calls.count > 0 then
+                    _wake(Events.EVENT(Events.CALLED, 0w, 0w, MESSAGE([], [])))
+                fi
+            yrt
         si
 
         /// Called when the kernel sends an event for this port: a call, or a service that nobody can call any more.
@@ -233,11 +248,16 @@ namespace Messages is
             fi
         si
 
-        // Completes the oldest call of `receive` that is waiting, if there is one.
+        // Completes the oldest call of `receive` that is waiting, if there is one. This leaves out those that were cancelled.
         _wake(event: Events.EVENT) is
-            if _receivers.count > 0 then
-                Events.finish(_receivers.dequeue(), event)
-            fi
+            while _receivers.count > 0 do
+                let tag = _receivers.dequeue()
+
+                if Events.is_expected(tag) then
+                    Events.finish(tag, event)
+                    return
+                fi
+            od
         si
 
         /// Closes the port. Calls that weren't received fail.
