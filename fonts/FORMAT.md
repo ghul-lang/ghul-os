@@ -21,22 +21,20 @@ The characters are Latin, Greek, Cyrillic, punctuation, arrows, mathematics, box
 
 ## ligatures
 
-A ligature is a run of characters that are drawn joined. It takes as many cells as it has characters, so the rest of the line doesn't move. There are two
-settings for which ligatures are drawn:
-
-- **usual:** the ones that still look like what you type, such as `->`, `|>`, `!=` and `..`
-- **all:** also `=~`, `!~`, `/\` and `\/`, which then look like ≈, ≉, ∧ and ∨
+A ligature is a run of characters that are drawn joined. It takes as many cells as it has characters, so the rest of the line doesn't move. The
+fonts have the ligatures for ghūl's operators and symbols. Most of them still look like what you type, such as `->`, `|>`, `!=` and `..`, but
+`=~`, `!~`, `/\` and `\/` look like ≈, ≉, ∧ and ∨.
 
 ## the file
 
-This is version 1 of the format. A number has 4 bytes, with the lowest byte first, and is never negative. The parts of the file are in this order:
+This is version 2 of the format. A number has 4 bytes, with the lowest byte first, and is never negative. The parts of the file are in this order:
 
 | part | contents |
 |---|---|
-| start | `ghul font 1` and a line feed |
+| start | `ghul font 2` and a line feed |
 | header | six numbers: a cell's width and height in pixels, how many cells there are, how many ranges, how many ligatures, and how many bytes the notice has |
 | ranges | ranges of characters, in order, with three numbers each: the first character, how many characters there are, and the cell of the first |
-| ligatures | the max_ligature_length first, with seven numbers each: 1 if it is in the usual setting or 2 if it is only in all, the first cell, how many characters it has, and the four characters. If there are fewer than four, the rest are 0 |
+| ligatures | the longest first, with six numbers each: the first cell, how many characters it has, and the four characters. If there are fewer than four, the rest are 0 |
 | notice | the copyright and the license, in UTF-8 |
 | cells | the rows of each cell from the top, with two pixels in each byte. The left pixel is in the high four bits. The value of a pixel is how much of it is covered, from 0 to 15 |
 

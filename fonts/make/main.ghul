@@ -3,7 +3,6 @@
 use default
 use Fonts.FILLING
 use Fonts.FONT
-use Fonts.Ligatures
 use Fonts.Point
 use Fonts.TRUE_TYPE
 use Outline = LIST[LIST[Point]]
@@ -13,10 +12,11 @@ WIDTHS: int[] => [8, 10, 12, 16, 20]
 // The characters to include: Latin, Greek and Cyrillic, and then punctuation, arrows, mathematics, boxes and shapes.
 CHARACTERS: (first: int, last: int)[] => [(0x20, 0x17F), (0x370, 0x4FF), (0x2010, 0x25FF)]
 
-struct Joined(text: string public, glyphs: string[] public, level: Ligatures public);
+struct Joined(text: string public, glyphs: string[] public);
 
-// The ligatures: the characters, and the names of the glyphs that draw them. Each glyph is one cell wide. The last
-// one usually draws over the cells before it, whose glyphs are empty.
+// The ligatures: the characters, and the names of the glyphs that draw them. A name of one character is that
+// character's own glyph. Each glyph is one cell wide. The last one usually draws over the cells before it, whose glyphs
+// are empty. Fira Code doesn't join `;;;`, so it has its usual glyphs here. Otherwise the first two would be joined.
 JOINED: Joined[] =>
     [split_joined(line) for line in [
         "|> bar.spacer bar_greater.liga",
@@ -37,6 +37,9 @@ JOINED: Joined[] =>
         ".. period.spacer period_period.liga",
         "... period.spacer period.spacer period_period_period.liga",
         "..< period.spacer period.spacer period_period_less.liga",
+        "..<< period.spacer period_period.liga less.spacer less_less.liga",
+        ";; semicolon.spacer semicolon_semicolon.liga",
+        ";;; ; ; ;",
         "?? question.spacer question_question.liga",
         "?. question.spacer question_period.liga",
         "++ plus.spacer plus_plus.liga",
@@ -46,6 +49,7 @@ JOINED: Joined[] =>
         "/// slash.spacer slash.spacer slash_slash_slash.liga",
         "/* slash.spacer slash_asterisk.liga",
         "*/ asterisk.spacer asterisk_slash.liga",
+        "#! numbersign.spacer numbersign_exclam.liga",
         "=~ equal.spacer equal_asciitilde.ss07",
         "!~ exclam.spacer exclam_asciitilde.ss07",
         "/\\ slash.spacer slash_backslash.liga",
@@ -54,9 +58,8 @@ JOINED: Joined[] =>
 
 split_joined(line: string) -> Joined is
     let words = line.split(' ')
-    let level = if ["=~", "!~", "/\\", "\\/"] |> any(t => t =~ words[0]) then Ligatures.ALL else Ligatures.USUAL fi
 
-    Joined(words[0], words |> skip(1) |> ARRAY(), level)
+    Joined(words[0], words |> skip(1) |> ARRAY())
 si
 
 // The center of the font's plus and equals signs, in the font's units.
@@ -162,7 +165,7 @@ make(font: TRUE_TYPE, width: int) -> ARRAY[ubyte] is
 
     for length in [4, 3, 2] do
         for joined in JOINED |> filter(j => j.text.length == length) do
-            runs.add((joined, cutter.add([font.outline(font.glyph(name)) for name in joined.glyphs])))
+            runs.add((joined, cutter.add([font.outline(if name.length == 1 then font.glyph(int(name[0]))! else font.glyph(name) fi) for name in joined.glyphs])))
         od
     od
 
@@ -181,7 +184,6 @@ make(font: TRUE_TYPE, width: int) -> ARRAY[ubyte] is
     od
 
     for run in runs do
-        put(if run.joined.level == Ligatures.USUAL then 1 else 2 fi)
         put(run.cell)
         put(run.joined.text.length)
         for i in 0..4 do put(if i < run.joined.text.length then int(run.joined.text[i]) else 0 fi) od
@@ -194,7 +196,7 @@ make(font: TRUE_TYPE, width: int) -> ARRAY[ubyte] is
 si
 
 /// Returns a PGM picture of lines of text, with light text on a dark background.
-sample(font: FONT, lines: string[], level: Ligatures) -> ARRAY[ubyte] is
+sample(font: FONT, lines: string[], is_joined: bool) -> ARRAY[ubyte] is
     let columns = lines |> map(l => l.length) |> max() ?? 0
     let across = columns * font.width
     let pixels = repeat(24ub) |> VECTOR(across * lines.count * font.height)
@@ -203,7 +205,7 @@ sample(font: FONT, lines: string[], level: Ligatures) -> ARRAY[ubyte] is
         let cells = LIST[int]()
 
         while cells.count < line.length do
-            let run = font.run_at(i => if i < line.length then int(line[i]) else 0 fi, cells.count, level)
+            let run = if is_joined then font.run_at(i => if i < line.length then int(line[i]) else 0 fi, cells.count) else null fi
 
             if run? then
                 for i in 0..run.text.length do cells.add(run.first_cell + i) od
@@ -238,15 +240,8 @@ entry(arguments: string[]) -> int is
             write_line("{made.width}x{made.height}: {made.count} cells, {bytes.count / 1024} KB")
         od
         0
-    when ["sample", source, text, level, picture] then
-        let ligatures =
-            case level
-            when "off" then Ligatures.OFF
-            when "all" then Ligatures.ALL
-            else Ligatures.USUAL
-            esac
-
-        IO.File.write_all_bytes(picture, sample(FONT(IO.File.read_all_bytes(source)), IO.File.read_all_lines(text), ligatures))
+    when ["sample", source, text, ligatures, picture] then
+        IO.File.write_all_bytes(picture, sample(FONT(IO.File.read_all_bytes(source)), IO.File.read_all_lines(text), !(ligatures =~ "off")))
         0
     else
         write_line("see the top of fonts/make.sh")

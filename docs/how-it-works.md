@@ -503,15 +503,13 @@ The console is a terminal emulator. It accepts ANSI escape sequences that move t
 has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
 doesn't know.
 
-Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol (a ligature), unless the cursor is in them. A program can write these
+Runs of characters such as `|>`, `->` and `=~` are drawn as one symbol (a ligature), unless the cursor is in them. A program can write these
 to change that:
 
 | Sequence | What it does |
 | --- | --- |
 | `ESC[?9100l` | draws every character by itself |
 | `ESC[?9100h` | joins them again |
-| `ESC[?9101h` | also draws `=~`, `/\` and `\/` as ≈, ∧ and ∨ |
-| `ESC[?9101l` | stops that |
 
 You can type at the keyboard as well as at the serial port. The console turns each key into the bytes that a terminal sends for it
 (`services/console/keys.ghul`). Press Shift with page up or page down to scroll half a screen. On a machine without a

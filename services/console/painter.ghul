@@ -2,7 +2,6 @@
 namespace Terminals is
     use default
     use Fonts.FONT
-    use Fonts.Ligatures
     use Ghul.Interop.read
     use Ghul.Interop.write
 
@@ -23,8 +22,8 @@ namespace Terminals is
         _next: LAID_OUT
 
         // For each row of the screen, the row of the grid that it shows, how many changes that row had, the cursor
-        // and the ligatures. If they are all the same as before, the row doesn't have to be laid out again.
-        _known: LIST[(row: ROW?, changes: int, cursor: int, ligatures: Ligatures)]
+        // and whether ligatures are drawn. If they are all the same as before, the row doesn't have to be laid out again.
+        _known: LIST[(row: ROW?, changes: int, cursor: int, is_joined: bool)]
 
         // The pixels of one row of text. They are made here and then copied to the screen.
         _pixels: word
@@ -38,8 +37,8 @@ namespace Terminals is
         init(..) is
             _shown = [LAID_OUT(columns) for _ in 0..rows] |> LIST()
             _next = LAID_OUT(columns)
-            _known = LIST[(row: ROW?, changes: int, cursor: int, ligatures: Ligatures)]()
-            for _ in 0..rows do _known.add((null, 0, -1, Ligatures.OFF)) od
+            _known = LIST[(row: ROW?, changes: int, cursor: int, is_joined: bool)]()
+            for _ in 0..rows do _known.add((null, 0, -1, false)) od
             _pixels = Memory.allocate_or_exit(word(_line * font.height))
             _pairs = Memory.allocate_or_exit(Memory.PAGE)
             _pair_colors = -1L
@@ -77,27 +76,27 @@ namespace Terminals is
 
         /// Draws everything that has changed. Returns the area that it drew, or null if nothing has changed.
         paint(grid: GRID) -> Displays.Area? is
-            let ligatures = if !grid.is_joined then Ligatures.OFF elif grid.is_all_joined then Ligatures.ALL else Ligatures.USUAL fi
+            let is_joined = grid.is_joined
 
             let distance = _scrolled(grid)
 
             for r in 0..rows do
                 let row = grid.shown(r)
                 let cursor = if grid.is_cursor_shown /\ grid.row + grid.back == r then grid.column else -1 fi
-                let is_known = (at: int) => (let known = _known[at]; known.row == row /\ known.changes == row.changes /\ known.cursor == cursor /\ known.ligatures == ligatures)
+                let is_known = (at: int) => (let known = _known[at]; known.row == row /\ known.changes == row.changes /\ known.cursor == cursor /\ known.is_joined == is_joined)
 
                 if !is_known(r) then
                     // The rows below this one still show what they did before.
                     let is_below = distance > 0 /\ r + distance < rows /\ is_known(r + distance)
 
-                    _known[r] = (row, row.changes, cursor, ligatures)
+                    _known[r] = (row, row.changes, cursor, is_joined)
 
                     if is_below then
                         _copy_row(r, r + distance)
                     elif let part = row.picture then
                         _paint_picture(r, part.picture, part.row * font.height)
                     else
-                        _next.lay_out(row, font, ligatures, cursor)
+                        _next.lay_out(row, font, is_joined, cursor)
                         _paint_row(r)
                     fi
                 fi
