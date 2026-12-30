@@ -78,7 +78,7 @@ namespace FileSystems is
 
             _next()
 
-            if let failed: Result.ERROR[int, Files.Error] = result then
+            if let failed: Result.ERROR = result then
                 write_line("files: what was changed can't be saved: {_why_gone ?? Files.words(failed.error)}")
             fi
         si
@@ -156,7 +156,7 @@ namespace FileSystems is
         _has_saved(directory: ENTRY) -> bool => _saved? /\ directory == system.volume.root
 
         /// Adds a directory of another service to the top directory.
-        mount(client: CLIENT, what: Mount) -> Future[Result[int, Error]] is
+        mount(client: CLIENT, what: Mount) -> Future[Result[unit, Error]] is
             if client.opener != _FOR_FIRST then
                 return Result.ERROR(Error.FAILED("only the first process can add a directory"))
             fi
@@ -164,7 +164,7 @@ namespace FileSystems is
             _mounted = await connect(what.service)!
             _mounted_as = what.name
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // Whether the other service's directory is in this one.
@@ -181,8 +181,9 @@ namespace FileSystems is
             return null
         si
 
-        _refuse[T](why: Files.Error) -> Future[Result[T, Error]] static is return Result.ERROR(Error.FAILED(Files.words(why))) si
-        _nothing_to_do() -> Future[Result[int, Error]] static is return Result.OK(0) si
+        _refusal(why: Files.Error) -> Error static => Error.FAILED(Files.words(why))
+        _refuse[T](why: Files.Error) -> Future[Result[T, Error]] static is return Result.ERROR(_refusal(why)) si
+        _nothing_to_do() -> Future[Result[unit, Error]] static is return Result.OK(unit()) si
 
         // Has the other service run an operation, if the path leads there. Otherwise, returns null.
         _pass_on[T](client: CLIENT, path: string, will_change: bool, work: (Directory, string) -> Future[Result[T, Error]]) -> Future[Result[T, Error]]? is
@@ -232,6 +233,8 @@ namespace FileSystems is
             esac
         si
 
+        _failure(error: Files.Error, resolved: RESOLVED_PATH, right: RIGHT) -> Error => Error.FAILED(Files.words(_told(error, resolved, right)))
+
         // Runs an operation once no other is running on the same disk, and has any change saved later.
         //
         // - path: what the operation is for
@@ -266,10 +269,7 @@ namespace FileSystems is
                     return Result.ERROR(Error.FAILED(Files.words(Files.Error.READ_ONLY("the process was only given files to read"))))
                 fi
 
-                return case await work(resolved)
-                when ok: Result.OK[T, Files.Error] then Result.OK[T, Error](ok.value)
-                when failed: Result.ERROR[T, Files.Error] then Result.ERROR[T, Error](Error.FAILED(Files.words(_told(failed.error, resolved, right))))
-                esac
+                return await work(resolved) ||> _failure(resolved, right)
             finally
                 resolved.disk.end()
             yrt
@@ -297,12 +297,12 @@ namespace FileSystems is
             _opening = null
 
             case opened
-            when ok: Result.OK[DISK_FILES, string] then
+            when ok: Result.OK then
                 files.disk.close()
                 _saved = ok.value
                 write_line("files: {SAVED}/ is there again, {_state(ok.value.volume)}")
                 result.set_result(null)
-            when failed: Result.ERROR[DISK_FILES, string] then
+            when failed: Result.ERROR then
                 result.set_result(failed.error)
             esac
 
@@ -332,8 +332,8 @@ namespace FileSystems is
             _pass_on[Entries](client, path, false, (other, rest) => _as_entries(other.find(rest))) ??
             _do[Entries](client, path, false, (at: RESOLVED_PATH) -> Future[Result[Entries, Files.Error]] is
                 return case VOLUME.find(at.directory, at.path)
-                when ok: Result.OK[ENTRY, Files.Error] then Result.OK[Entries, Files.Error](Entries([_entry(ok.value)] |> LIST()))
-                when failed: Result.ERROR[ENTRY, Files.Error] then
+                when ok: Result.OK then Result.OK[Entries, Files.Error](Entries([_entry(ok.value)] |> LIST()))
+                when failed: Result.ERROR then
                     case failed.error
                     when e: Files.Error.NOT_FOUND then Result.OK[Entries, Files.Error](Entries(LIST[Entry]()))
                     when e: Files.Error.NOT_A_DIRECTORY then Result.OK[Entries, Files.Error](Entries(LIST[Entry]()))
@@ -394,13 +394,13 @@ namespace FileSystems is
                 return Result.OK(Bytes(await at.disk.volume.read(VOLUME.find(at.directory, at.path)!, range.start, count)!))
             si)
 
-        write(client: CLIENT, piece: Piece) -> Future[Result[int, Error]] =>
-            _pass_on[int](client, piece.path, true, (other, rest) => other.write(rest, piece.start, piece.bytes)) ??
-            _do[int](client, piece.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
+        write(client: CLIENT, piece: Piece) -> Future[Result[unit, Error]] =>
+            _pass_on[unit](client, piece.path, true, (other, rest) => other.write(rest, piece.start, piece.bytes)) ??
+            _do[unit](client, piece.path, true, (at: RESOLVED_PATH) -> Future[Result[unit, Files.Error]] is
                 let volume = at.disk.volume
                 let found = VOLUME.find(at.directory, at.path)
 
-                if let failed: Result.ERROR[ENTRY, Files.Error] = found /\ !isa Files.Error.NOT_FOUND(failed.error) then
+                if let failed: Result.ERROR = found /\ !isa Files.Error.NOT_FOUND(failed.error) then
                     return Result.ERROR(failed.error)
                 fi
 
@@ -409,33 +409,33 @@ namespace FileSystems is
                 return await volume.write(file, piece.start, piece.bytes)
             si)
 
-        set_length(client: CLIENT, what: Length) -> Future[Result[int, Error]] =>
-            _pass_on[int](client, what.path, true, (other, rest) => other.set_length(rest, what.length)) ??
-            _do[int](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
+        set_length(client: CLIENT, what: Length) -> Future[Result[unit, Error]] =>
+            _pass_on[unit](client, what.path, true, (other, rest) => other.set_length(rest, what.length)) ??
+            _do[unit](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[unit, Files.Error]] is
                 return await at.disk.volume.set_length(VOLUME.find(at.directory, at.path)!, what.length)
             si)
 
-        make_directory(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
-            _pass_on[int](client, path, true, (other, rest) => other.make_directory(rest)) ??
-            _do[int](client, path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
+        make_directory(client: CLIENT, path: string) -> Future[Result[unit, Error]] =>
+            _pass_on[unit](client, path, true, (other, rest) => other.make_directory(rest)) ??
+            _do[unit](client, path, true, (at: RESOLVED_PATH) -> Future[Result[unit, Files.Error]] is
                 at.disk.volume.make(at.directory, at.path, true)!
 
-                return Result.OK(0)
+                return Result.OK(unit())
             si)
 
-        remove(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
-            _pass_on[int](client, path, true, (other, rest) => other.remove(rest)) ??
-            _do[int](client, path, true, at => at.disk.volume.remove(at.directory, at.path))
+        remove(client: CLIENT, path: string) -> Future[Result[unit, Error]] =>
+            _pass_on[unit](client, path, true, (other, rest) => other.remove(rest)) ??
+            _do[unit](client, path, true, at => at.disk.volume.remove(at.directory, at.path))
 
         /// The disks have what a process writes already, so there is nothing to do for them.
-        finish(client: CLIENT, path: string) -> Future[Result[int, Error]] =>
-            _pass_on[int](client, path, true, (other, rest) => other.finish(rest)) ?? _nothing_to_do()
+        finish(client: CLIENT, path: string) -> Future[Result[unit, Error]] =>
+            _pass_on[unit](client, path, true, (other, rest) => other.finish(rest)) ?? _nothing_to_do()
 
-        remount(client: CLIENT) -> Future[Result[int, Error]] =>
-            _pass_on[int](client, _mounted_as, false, (other, _) => other.remount()) ?? _nothing_to_do()
+        remount(client: CLIENT) -> Future[Result[unit, Error]] =>
+            _pass_on[unit](client, _mounted_as, false, (other, _) => other.remount()) ?? _nothing_to_do()
 
         // Moves something if one of the two paths leads to the other service. Otherwise, returns null.
-        _move_mounted(client: CLIENT, what: Move) -> Future[Result[int, Error]]? is
+        _move_mounted(client: CLIENT, what: Move) -> Future[Result[unit, Error]]? is
             let right = _right(client)
 
             if !right? then
@@ -447,15 +447,15 @@ namespace FileSystems is
             if !from? /\ !to? then
                 return null
             elif from? /\ to? then
-                return _pass_on[int](client, what.path, true, (other, rest) => other.move(rest, to))
+                return _pass_on[unit](client, what.path, true, (other, rest) => other.move(rest, to))
             fi
 
-            return _refuse[int](Files.Error.OTHER_DISK)
+            return _refuse[unit](Files.Error.OTHER_DISK)
         si
 
-        move(client: CLIENT, what: Move) -> Future[Result[int, Error]] =>
+        move(client: CLIENT, what: Move) -> Future[Result[unit, Error]] =>
             _move_mounted(client, what) ??
-            _do[int](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[int, Files.Error]] is
+            _do[unit](client, what.path, true, (at: RESOLVED_PATH) -> Future[Result[unit, Files.Error]] is
                 let to = _resolve(_right(client)!, what.new_path)
 
                 if to.disk != at.disk then
@@ -466,7 +466,7 @@ namespace FileSystems is
             si)
 
         /// Saves every disk that the process can use, and sends what was changed to the other service.
-        save(client: CLIENT) -> Future[Result[int, Error]] is
+        save(client: CLIENT) -> Future[Result[unit, Error]] is
             let right = _right(client)
 
             if !right? then
@@ -491,14 +491,11 @@ namespace FileSystems is
             return result
         si
 
-        _save(disk: DISK_FILES) -> Future[Result[int, Error]] is
+        _save(disk: DISK_FILES) -> Future[Result[unit, Error]] is
             await disk.begin()
 
             try
-                return case await disk.volume.save()
-                when ok: Result.OK[int, Files.Error] then Result.OK[int, Error](ok.value)
-                when failed: Result.ERROR[int, Files.Error] then Result.ERROR[int, Error](Error.FAILED(Files.words(failed.error)))
-                esac
+                return await disk.volume.save() ||> _refusal()
             finally
                 disk.end()
             yrt
@@ -539,14 +536,14 @@ namespace FileSystems is
         let disk = await Disks.connect(Program.service(name))
 
         return case disk
-        when failed: Result.ERROR[Disks.REMOTE, Error] then Result.ERROR[DISK_FILES, string](Connections.why(failed.error))
-        when ok: Result.OK[Disks.REMOTE, Error] then
+        when failed: Result.ERROR then Result.ERROR[DISK_FILES, string](Connections.why(failed.error))
+        when ok: Result.OK then
             case await VOLUME.open(ok.value)
-            when failed: Result.ERROR[VOLUME, Files.Error] then (
+            when failed: Result.ERROR then (
                 ok.value.close()
                 Result.ERROR[DISK_FILES, string](Files.words(failed.error))
             )
-            when opened: Result.OK[VOLUME, Files.Error] then Result.OK[DISK_FILES, string](DISK_FILES(opened.value, ok.value))
+            when opened: Result.OK then Result.OK[DISK_FILES, string](DISK_FILES(opened.value, ok.value))
             esac
         esac
     si
@@ -563,7 +560,7 @@ namespace FileSystems is
 
         let opened = await _open(SAVED)
 
-        if let failed: Result.ERROR[DISK_FILES, string] = opened then
+        if let failed: Result.ERROR = opened then
             write_line("files: the disk for {SAVED}/ can't be used: {failed.error}")
             return null
         fi
@@ -585,7 +582,7 @@ namespace FileSystems is
         let port = Program.port("port")
         let opened = await _open("disk")
 
-        if let failed: Result.ERROR[DISK_FILES, string] = opened then
+        if let failed: Result.ERROR = opened then
             write_line("files: {failed.error}")
             return
         fi
@@ -602,15 +599,15 @@ namespace FileSystems is
         operations.operation[string, Entries]("find", (client, path) => system.find(client, path))
         operations.operation[Listing, Entries]("list", (client, what) => system.list(client, what))
         operations.operation[Range, Bytes]("read", (client, range) => system.read(client, range))
-        operations.operation[Piece, int]("write", (client, piece) => system.write(client, piece))
-        operations.operation[Length, int]("set_length", (client, what) => system.set_length(client, what))
-        operations.operation[Mount, int]("mount", (client, what) => system.mount(client, what))
-        operations.operation[string, int]("finish", (client, path) => system.finish(client, path))
-        operations.operation[int, int]("remount", (client, _) => system.remount(client))
-        operations.operation[string, int]("make_directory", (client, path) => system.make_directory(client, path))
-        operations.operation[string, int]("remove", (client, path) => system.remove(client, path))
-        operations.operation[Move, int]("move", (client, what) => system.move(client, what))
-        operations.operation[int, int]("save", (client, _) => system.save(client))
+        operations.operation[Piece, unit]("write", (client, piece) => system.write(client, piece))
+        operations.operation[Length, unit]("set_length", (client, what) => system.set_length(client, what))
+        operations.operation[Mount, unit]("mount", (client, what) => system.mount(client, what))
+        operations.operation[string, unit]("finish", (client, path) => system.finish(client, path))
+        operations.operation[int, unit]("remount", (client, _) => system.remount(client))
+        operations.operation[string, unit]("make_directory", (client, path) => system.make_directory(client, path))
+        operations.operation[string, unit]("remove", (client, path) => system.remove(client, path))
+        operations.operation[Move, unit]("move", (client, what) => system.move(client, what))
+        operations.operation[int, unit]("save", (client, _) => system.save(client))
         operations.operation[Share, Messages.SERVICE]("share", (client, what) => system.share(client, what))
 
         let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)

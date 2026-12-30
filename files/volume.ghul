@@ -200,7 +200,7 @@ namespace Files is
             let block = _get_long(bytes, at + 8)
             let found = await _find_parts(entry, length, block, _get(bytes, at + 16, 8))
 
-            if let failed: Result.ERROR[int, Error] = found then
+            if let failed: Result.ERROR = found then
                 _damaged("{path_of(entry)}: {words(failed.error)}")
             fi
 
@@ -214,9 +214,9 @@ namespace Files is
             fi
 
             case if found? then await _read(entry, 0L, length) else Result.ERROR[LIST[ubyte], Error](Error.FULL) fi
-            when failed: Result.ERROR[LIST[ubyte], Error] then
+            when failed: Result.ERROR then
                 _damaged("{path_of(entry)} can't be read")
-            when ok: Result.OK[LIST[ubyte], Error] then
+            when ok: Result.OK then
                 let records = ok.value
                 let next mut = 0
 
@@ -254,7 +254,7 @@ namespace Files is
         si
 
         // Checks an entry's length and block, and marks the blocks that it uses.
-        _find_parts(entry: ENTRY, length: long, block: long, sum: ulong) -> Future[Result[int, Error]] is
+        _find_parts(entry: ENTRY, length: long, block: long, sum: ulong) -> Future[Result[unit, Error]] is
             if length < 0L \/ (entry.is_directory /\ length > 0x4000_0000L) \/ _level_for(length) > 5 then
                 return Result.ERROR(Error.DAMAGED("its length can't be right"))
             fi
@@ -262,7 +262,7 @@ namespace Files is
             entry.length = length
 
             if block == 0L then
-                return Result.OK(0)
+                return Result.OK(unit())
             fi
 
             if length == 0L \/ block < 2L \/ block >= blocks.count then
@@ -279,7 +279,7 @@ namespace Files is
         si
 
         // Marks the block of a node, and all those that it leads to, as used.
-        _use(node: NODE) -> Future[Result[int, Error]] is
+        _use(node: NODE) -> Future[Result[unit, Error]] is
             if _is_used[int(node.block)] then
                 return Result.ERROR(Error.DAMAGED("a block is used twice"))
             fi
@@ -298,7 +298,7 @@ namespace Files is
                 node.children = null
             fi
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // How many levels of pairs a length needs.
@@ -419,7 +419,7 @@ namespace Files is
         si
 
         // Reads all the pairs under a node, so that `_release_all` can't fail.
-        _load_all(node: NODE) -> Future[Result[int, Error]] is
+        _load_all(node: NODE) -> Future[Result[unit, Error]] is
             if node.level > 0 then
                 for child in await _children(node)! do
                     if let part = child then
@@ -428,7 +428,7 @@ namespace Files is
                 od
             fi
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // Frees the blocks of a node and of everything under it. `_load_all` has to be called first.
@@ -496,8 +496,8 @@ namespace Files is
         si
 
         // Returns an ERROR if the files can't be changed.
-        _can_change() -> Result[int, Error] =>
-            if let why = why_read_only then Result.ERROR(Error.READ_ONLY(why)) else Result.OK(0) fi
+        _can_change() -> Result[unit, Error] =>
+            if let why = why_read_only then Result.ERROR(Error.READ_ONLY(why)) else Result.OK(unit()) fi
 
         /// Whether a file or directory can have this name.
         is_name(name: string) -> bool static =>
@@ -595,7 +595,7 @@ namespace Files is
         max(a: int, b: int) -> int static => if a > b then a else b fi
 
         /// Removes a file, or an empty directory.
-        remove(from: ENTRY, path: string) -> Future[Result[int, Error]] is
+        remove(from: ENTRY, path: string) -> Future[Result[unit, Error]] is
             _can_change()!
 
             let entry = find(from, path)!
@@ -618,7 +618,7 @@ namespace Files is
             parent.entries.remove(entry.name)
             _change(parent)
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         /// Moves or renames a file or directory. If `new_path` is a file and so is what is moved, this replaces it.
@@ -626,7 +626,7 @@ namespace Files is
         ///
         /// - from: the directory that `path` starts from
         /// - to: the directory that `new_path` starts from
-        move(from: ENTRY, path: string, to: ENTRY, new_path: string) -> Future[Result[int, Error]] is
+        move(from: ENTRY, path: string, to: ENTRY, new_path: string) -> Future[Result[unit, Error]] is
             _can_change()!
 
             let entry = find(from, path)!
@@ -654,7 +654,7 @@ namespace Files is
                 let old = place.entries[name]
 
                 if old == entry then
-                    return Result.OK(0)
+                    return Result.OK(unit())
                 fi
 
                 if old.is_directory \/ entry.is_directory then
@@ -671,7 +671,7 @@ namespace Files is
             place.entries[name] = entry
             _change(entry)
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         /// Reads up to `count` bytes of a file, from `start`. The result is only shorter if the file ends first.
@@ -741,7 +741,7 @@ namespace Files is
 
         /// Writes to a file, from `start`. If that is after the end of the file, the bytes in between are zeros.
         /// Returns how many bytes it wrote, which is all of them.
-        write(file: ENTRY, start: long, bytes: LIST[ubyte]) -> Future[Result[int, Error]] is
+        write(file: ENTRY, start: long, bytes: LIST[ubyte]) -> Future[Result[unit, Error]] is
             _can_change()!
 
             if file.is_directory then
@@ -755,7 +755,7 @@ namespace Files is
             fi
 
             if bytes.count == 0 then
-                return Result.OK(0)
+                return Result.OK(unit())
             fi
 
             // How many blocks this could need: those of the bytes, and new blocks for the pairs that lead to them.
@@ -804,7 +804,7 @@ namespace Files is
                 await _write_changed()!
             fi
 
-            return Result.OK(bytes.count)
+            return Result.OK(unit())
         si
 
         // Makes a file longer. The new bytes are zeros, which don't use any blocks.
@@ -822,7 +822,7 @@ namespace Files is
         si
 
         /// Makes a file shorter, or longer with zeros.
-        set_length(file: ENTRY, length: long) -> Future[Result[int, Error]] is
+        set_length(file: ENTRY, length: long) -> Future[Result[unit, Error]] is
             _can_change()!
 
             if file.is_directory then
@@ -870,7 +870,7 @@ namespace Files is
 
             _change(file)
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // Frees the blocks after the new end of a file. `_load_all` has to be called first.
@@ -919,7 +919,7 @@ namespace Files is
         si
 
         // Writes the blocks of files that have changed since they were last written.
-        _write_changed() -> Future[Result[int, Error]] is
+        _write_changed() -> Future[Result[unit, Error]] is
             let changed = _changed
 
             for node in changed do
@@ -937,11 +937,11 @@ namespace Files is
 
             changed.clear()
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // Writes the blocks in `_writes`, in order, and empties it.
-        _write_all() -> Future[Result[int, Error]] is
+        _write_all() -> Future[Result[unit, Error]] is
             let writes = _writes
 
             writes.sort((a, b) => if a.block < b.block then -1 elif a.block > b.block then 1 else 0 fi)
@@ -959,7 +959,7 @@ namespace Files is
                     i = i + 1
                 od
 
-                if let failed: Result.ERROR[int, Error] = await blocks.write(first, bytes) then
+                if let failed: Result.ERROR = await blocks.write(first, bytes) then
                     writes.clear()
                     return Result.ERROR(failed.error)
                 fi
@@ -967,7 +967,7 @@ namespace Files is
 
             writes.clear()
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         /// Whether anything has changed since the last save.
@@ -975,9 +975,9 @@ namespace Files is
 
         /// Saves all the changes. If the power goes off before this finishes, the disk still has what the last save
         /// wrote. If it fails while it is writing, the volume can only be read from then on.
-        save() -> Future[Result[int, Error]] is
+        save() -> Future[Result[unit, Error]] is
             if !root.is_changed then
-                return Result.OK(0)
+                return Result.OK(unit())
             fi
 
             _can_change()!
@@ -992,7 +992,7 @@ namespace Files is
 
             let result = await _finish()
 
-            if let failed: Result.ERROR[int, Error] = result then
+            if let failed: Result.ERROR = result then
                 // The new header could be on the disk or not, so this doesn't know which blocks are free.
                 why_read_only = "a save failed: {words(failed.error)}"
                 root.is_changed = true
@@ -1006,11 +1006,11 @@ namespace Files is
             _later.clear()
             _generation = _generation + 1L
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // Writes the remaining blocks and then the header.
-        _finish() -> Future[Result[int, Error]] is
+        _finish() -> Future[Result[unit, Error]] is
             await _write_all()!
             await blocks.flush()!
 
@@ -1018,7 +1018,7 @@ namespace Files is
         si
 
         // Reads the pairs of all the directories that have changed, because they get new blocks.
-        _load_directories(directory: ENTRY) -> Future[Result[int, Error]] is
+        _load_directories(directory: ENTRY) -> Future[Result[unit, Error]] is
             if let node = directory.root then
                 await _load_all(node)!
             fi
@@ -1029,11 +1029,11 @@ namespace Files is
                 fi
             od
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // Writes the header, over the older of the two.
-        _write_header() -> Future[Result[int, Error]] is
+        _write_header() -> Future[Result[unit, Error]] is
             let header = _zeros(BLOCK)
             let magic = "ghulfile"
 

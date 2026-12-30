@@ -43,7 +43,7 @@ namespace Mounts is
             _last = _FIRST_SHARED
         si
 
-        use_server(client: CLIENT, server: Server) -> Future[Result[int, Error]] is
+        use_server(client: CLIENT, server: Server) -> Future[Result[unit, Error]] is
             if client.opener != _FOR_SETUP \/ _mounted? then
                 return Result.ERROR(Error.FAILED("only the first process can choose the file server"))
             fi
@@ -60,7 +60,7 @@ namespace Mounts is
             _mounted = MOUNTED(NAME, (operation, body) => _ask(sender, operation, body), () => SystemCalls.milliseconds(), MAX_CACHED)
             Concurrency.detach(_receive(socket, server, codes, sender))
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         _send(socket: Sockets.UDP_SOCKET, server: Server, bytes: LIST[ubyte]) -> Future is
@@ -71,10 +71,10 @@ namespace Mounts is
         _receive(socket: Sockets.UDP_SOCKET, server: Server, codes: Requests.AUTHENTICATOR, sender: SENDER) -> Future is
             do
                 case await socket.receive(Sockets.MAX_TIMEOUT)
-                when failed: Result.ERROR[Sockets.IncomingDatagram?, Error] then
+                when failed: Result.ERROR then
                     write_line("mount: the network can't be used: {Connections.why(failed.error)}")
                     return
-                when ok: Result.OK[Sockets.IncomingDatagram?, Error] then
+                when ok: Result.OK then
                     if let datagram = ok.value /\ datagram.from == server.address /\ datagram.port == server.port then
                         if let bytes = codes.open(datagram.bytes) then sender.client.arrived(bytes) fi
                     fi
@@ -113,6 +113,8 @@ namespace Mounts is
             _is_watching = false
         si
 
+        _error(failure: FileServer.Failure) -> Error => Error.FAILED(failure.message)
+
         // Runs an operation.
         //
         // - path: a path from the process
@@ -134,10 +136,7 @@ namespace Mounts is
                 Concurrency.detach(_watch(mounted))
             fi
 
-            return case result
-            when ok: Result.OK[T, FileServer.Failure] then Result.OK[T, Error](ok.value)
-            when failed: Result.ERROR[T, FileServer.Failure] then Result.ERROR[T, Error](Error.FAILED(failed.error.message))
-            esac
+            return result ||> _error()
         si
 
         // Returns what a process can use, or null if its handle isn't for anything any more.
@@ -187,11 +186,11 @@ namespace Mounts is
             return Result.OK(FileSystems.Bytes(await _do[LIST[ubyte]](client, range.path, false, (mounted, whole) => mounted.read(whole, range.start, count))!))
         si
 
-        move(client: CLIENT, what: FileSystems.Move) -> Future[Result[int, Error]] is
+        move(client: CLIENT, what: FileSystems.Move) -> Future[Result[unit, Error]] is
             let right = _right(client)
             let new_path = if right? then _whole(right, what.new_path) else "" fi
 
-            return await _do[int](client, what.path, true, (mounted, path) => mounted.move(path, new_path))
+            return await _do[unit](client, what.path, true, (mounted, path) => mounted.move(path, new_path))
         si
 
         share(client: CLIENT, what: FileSystems.Share) -> Future[Result[Messages.SERVICE, Error]] is
@@ -224,19 +223,19 @@ namespace Mounts is
         serve() -> Future is
             let operations = Connections.OPERATIONS()
 
-            operations.operation[Server, int]("use-server", (client, server) => use_server(client, server))
+            operations.operation[Server, unit]("use-server", (client, server) => use_server(client, server))
             operations.operation[string, Entry]("about", (client, path) => about(client, path))
             operations.operation[string, Entries]("find", (client, path) => find(client, path))
             operations.operation[FileSystems.Listing, Entries]("list", (client, what) => list(client, what))
             operations.operation[FileSystems.Range, FileSystems.Bytes]("read", (client, range) => read(client, range))
-            operations.operation[FileSystems.Piece, int]("write", (client, piece) => _do[int](client, piece.path, true, (mounted, whole) => mounted.write(whole, piece.start, piece.bytes)))
-            operations.operation[FileSystems.Length, int]("set_length", (client, what) => _do[int](client, what.path, true, (mounted, whole) => mounted.set_length(whole, what.length)))
-            operations.operation[string, int]("finish", (client, path) => _do[int](client, path, true, (mounted, whole) => mounted.finish(whole)))
-            operations.operation[string, int]("make_directory", (client, path) => _do[int](client, path, true, (mounted, whole) => mounted.make_directory(whole)))
-            operations.operation[string, int]("remove", (client, path) => _do[int](client, path, true, (mounted, whole) => mounted.remove(whole)))
-            operations.operation[FileSystems.Move, int]("move", (client, what) => move(client, what))
-            operations.operation[int, int]("save", (client, _) => _do[int](client, "", false, (mounted, _) => mounted.save()))
-            operations.operation[int, int]("remount", (client, _) => _do[int](client, "", false, (mounted, _) => mounted.remount()))
+            operations.operation[FileSystems.Piece, unit]("write", (client, piece) => _do[unit](client, piece.path, true, (mounted, whole) => mounted.write(whole, piece.start, piece.bytes)))
+            operations.operation[FileSystems.Length, unit]("set_length", (client, what) => _do[unit](client, what.path, true, (mounted, whole) => mounted.set_length(whole, what.length)))
+            operations.operation[string, unit]("finish", (client, path) => _do[unit](client, path, true, (mounted, whole) => mounted.finish(whole)))
+            operations.operation[string, unit]("make_directory", (client, path) => _do[unit](client, path, true, (mounted, whole) => mounted.make_directory(whole)))
+            operations.operation[string, unit]("remove", (client, path) => _do[unit](client, path, true, (mounted, whole) => mounted.remove(whole)))
+            operations.operation[FileSystems.Move, unit]("move", (client, what) => move(client, what))
+            operations.operation[int, unit]("save", (client, _) => _do[unit](client, "", false, (mounted, _) => mounted.save()))
+            operations.operation[int, unit]("remount", (client, _) => _do[unit](client, "", false, (mounted, _) => mounted.remount()))
             operations.operation[FileSystems.Share, Messages.SERVICE]("share", (client, what) => share(client, what))
 
             let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
