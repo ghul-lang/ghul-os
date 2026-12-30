@@ -25,6 +25,9 @@ check_project() {
         { echo "failed: $folder:"; grep error <<< "$log" || tail -5 <<< "$log"; rm -f "$options"; return 1; }
     rm -f "$options"
 
+    # These two don't name a file on purpose, to test which files the shell compiles.
+    [[ "$folder" != tests/shell/programs/adds && "$folder" != tests/shell/programs/several ]] || return 0
+
     named="$(printf '%s\n' "${sources[@]}")"
     while IFS= read -r file; do
         grep -qxF -- "$root/$file" <<< "$named" || { echo "failed: $folder/ghul-project.json doesn't name $file"; return 1; }
