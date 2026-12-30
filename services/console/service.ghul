@@ -348,6 +348,9 @@ namespace Terminals is
         /// Whether a process has grabbed the keyboard and asked for the mouse.
         is_giving_mouse: bool => if let grabbed = _grabbed then grabbed.wants_mouse /\ !grabbed.is_stuck else false fi
 
+        /// Whether that process has asked for the mouse's moves while no button is down too.
+        is_giving_moves: bool => is_giving_mouse /\ (_grabbed?.wants_moves ?? false)
+
         /// Sends what the mouse did to the process that has grabbed the keyboard. Returns false if it hasn't asked for the mouse.
         moused(report: MouseReport) -> bool is
             if let grabbed = _grabbed /\ grabbed.wants_mouse /\ !grabbed.is_stuck then
@@ -451,7 +454,7 @@ namespace Terminals is
 
             // The serial port can have a terminal that sends the mouse too.
             if grabbed.wants_mouse then
-                _put("\u001b[?1006l\u001b[?1002l\u001b[?1000l")
+                _put("\u001b[?1006l\u001b[?1003l\u001b[?1002l\u001b[?1000l")
             fi
 
             _put("\u001b[m\u001b[?25h")
@@ -660,8 +663,10 @@ namespace Terminals is
     /// - resizing: called when the user chose another size for the view, before it changes
     /// - closing: called when the user asks to close the view
     read_view(view: Displays.View, terminal: SHARED_TERMINAL, screen: SCREEN_OUTPUT, typed: (Displays.Key) -> void, resizing: () -> void, closing: () -> void) -> Future is
-        // The button that is down in the view, or 0, and the character that the pointer was at when the terminal last sent it.
+        // The button that is down in the view, or 0, the keys that were held then, and the character that the pointer was at when the terminal last sent it.
         let held mut = 0
+        let without_keys = Displays.Modifiers(false, false, false)
+        let keys mut = without_keys
         let place: (row: int, column: int) mut = (row = 0, column = 0)
 
         // How far the wheel turned since the last whole row, and since the last step that a program was sent.
@@ -687,8 +692,9 @@ namespace Terminals is
                 elif let pressed: Displays.Input.POINTER_DOWN = input then
                     let (row, column) = screen.place_of(pressed.x, pressed.y)
 
-                    if terminal.moused(MouseReport(pressed.button, row, column, false, false)) then
+                    if terminal.moused(MouseReport(pressed.button, row, column, false, false, pressed.held)) then
                         held = pressed.button
+                        keys = pressed.held
                         place = (row = row, column = column)
                     fi
                 elif let scrolled: Displays.Input.SCROLL = input then
@@ -697,7 +703,7 @@ namespace Terminals is
                         let (row, column) = screen.place_of(scrolled.x, scrolled.y)
 
                         for _ in 0..abs(count) do
-                            terminal.moused(MouseReport(if count < 0 then 4 else 5 fi, row, column, false, false))
+                            terminal.moused(MouseReport(if count < 0 then 4 else 5 fi, row, column, false, false, without_keys))
                         od
 
                         continue
@@ -716,16 +722,16 @@ namespace Terminals is
                 elif let moved: Displays.Input.POINTER_MOVE = input then
                     let (row, column) = screen.place_of(moved.x, moved.y)
 
-                    if held != 0 /\ (row != place.row \/ column != place.column) then
+                    if (held != 0 \/ terminal.is_giving_moves) /\ (row != place.row \/ column != place.column) then
                         place = (row = row, column = column)
-                        terminal.moused(MouseReport(held, row, column, true, false))
+                        terminal.moused(MouseReport(held, row, column, true, false, if held != 0 then keys else without_keys fi))
                     fi
                 elif let released: Displays.Input.POINTER_UP = input then
                     if released.button == held then
                         let (row, column) = screen.place_of(released.x, released.y)
 
                         held = 0
-                        terminal.moused(MouseReport(released.button, row, column, false, true))
+                        terminal.moused(MouseReport(released.button, row, column, false, true, keys))
                     fi
                 elif let resized: Displays.Input.RESIZED = input then
                     resizing()

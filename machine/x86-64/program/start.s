@@ -100,6 +100,11 @@ program_shows_picture:
 "$ghul_host_monotonic_milliseconds":
     jmp     host_milliseconds
 
+# Returns milliseconds since the start of 1970.
+.globl "$ghul_host_wall_clock_milliseconds"
+"$ghul_host_wall_clock_milliseconds":
+    jmp     host_date
+
 # The collector looks for references in the stack, up to this address.
 .globl "$libghul_stack_high"
 "$libghul_stack_high":

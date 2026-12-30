@@ -15,6 +15,14 @@ is_at_least() {
     [[ "$1" =~ /v?([0-9]+(\.[0-9]+)+)/ && "$(printf '%s\n' "$2" "${BASH_REMATCH[1]}" | sort -V | head -1)" == "$2" ]]
 }
 
+# require <file> <version> <name> <variable>: stops the script if the version in the file's path is older than that one, or if
+# there isn't a file.
+require() {
+    is_at_least "$1" "$2" && return
+    echo "This needs $3 $2 or later, but the newest one here after \`ghul install\` is ${1:-none}. If $2 was released a short time ago, try again later, or set $4 to the path of that version." >&2
+    exit 1
+}
+
 # fetched <repository> <version>: prints the directory in out/fetched that has that release. Downloads the release
 # first if it isn't there. Several tests can call this at once, so it uses a lock.
 fetched() {
@@ -53,10 +61,10 @@ export SYSTEM_VERSION="${SYSTEM_VERSION%%-*}"
 # The oldest compiler that compiles the lines of a session, and the programs that `run` starts, correctly. With an older
 # one, `run` can't start a program that has several files, some errors of the file service aren't returned, and an analyser
 # runs out of memory or loses types after some edits.
-COMPILER_VERSION=97.29.12
+COMPILER_VERSION=97.30.0
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
-RUNTIME_VERSION=64.9.0
+RUNTIME_VERSION=65.0.0
 
 # The address where every program starts. It has to be the same as in src/processes.ghul.
 PROGRAM_BASE=0x8000000000
@@ -64,11 +72,13 @@ PROGRAM_BASE=0x8000000000
 if [[ -z "${GHUL_COMPILER:-}" ]]; then
     GHUL_COMPILER="$(find_compiler)"
     is_at_least "$GHUL_COMPILER" "$COMPILER_VERSION" || { ghul install compiler --compiler-host native >&2; GHUL_COMPILER="$(find_compiler)"; }
+    require "$GHUL_COMPILER" "$COMPILER_VERSION" "the compiler" GHUL_COMPILER
 fi
 
 if [[ -z "${GHUL_LLVM:-}" ]]; then
     GHUL_LLVM="$(find_llvm)"
     is_at_least "$GHUL_LLVM" "$LLVM_VERSION" || { ghul install llvm >&2; GHUL_LLVM="$(find_llvm)"; }
+    require "$GHUL_LLVM" "$LLVM_VERSION" ghul-llvm GHUL_LLVM
 fi
 
 if [[ -z "${GHUL_RUNTIME:-}" ]]; then

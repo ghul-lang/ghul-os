@@ -132,6 +132,15 @@ namespace Shell is
 
         MAX_BYTES: int static => 0x100_0000
 
+        // The directory for the copies of files from above the program's directory, in place of `..`.
+        ABOVE: string static => "above-the-program"
+
+        MAX_DIRECTORIES: int static => 1_000
+
+        /// Whether a coding agent asks for the programs. Their sources then have to be in the program's directory, because the agent might not
+        /// be allowed to read the others.
+        is_for_agent: bool public
+
         _output: OUTPUT
 
         // Whether the program that was copied last might open a window. That needs the namespace `Gui`, so its name is in
@@ -200,8 +209,13 @@ namespace Shell is
             let names = LIST[string]()
 
             if entry!.is_directory then
-                if let why = await _find(directory, "", names) then
-                    return Result.ERROR("can't use {shown}: {why}")
+                case await Analysers.PROJECT_SOURCES(SOURCES(files), directory, MAX_DIRECTORIES).find()
+                when ok: Result.OK[LIST[string], string] then names.add_range(ok.value)
+                when failed: Result.ERROR[LIST[string], string] then return Result.ERROR("can't use {shown}: {failed.error}")
+                esac
+
+                if let outside = names |> Ghul.Pipes.find(n => n.starts_with("../")) /\ is_for_agent then
+                    return Result.ERROR("can't use {shown}: an agent can only run a program whose sources are all in its directory, and {outside} isn't")
                 fi
             elif path.ends_with(".ghul") then
                 names.add(path.substring(end + 1))
@@ -234,7 +248,7 @@ namespace Shell is
                 return Result.ERROR("was terminated")
             fi
 
-            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => "{_sources}/{name}"), code?)
+            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => _copy_of(name)), code?)
 
             if tools.was_interrupted then
                 return Result.ERROR("was terminated")
@@ -259,46 +273,8 @@ namespace Shell is
             builds.cancel()
         si
 
-        _joined(directory: string, name: string) -> string static => if directory.length == 0 then name else "{directory}/{name}" fi
-
-        // Adds the source files in `directory` and the directories below it to `names`. Their paths start from
-        // `directory`. `below` is the part that this call looks in. This leaves out hidden directories, and those with a manifest of
-        // their own, because those are other projects. The analyser does the same. Returns the reason if it can't, or null.
-        _find(directory: string, below: string, names: LIST[string]) -> Future[string?] is
-            if below.length > 0 /\ (await files.about(_joined(directory, "{below}/{Analysers.PROJECT_MANIFEST.NAME}")))? then
-                return null
-            fi
-
-            let after mut = ""
-
-            do
-                let some = await files.list(_joined(directory, below), after)
-
-                if let failed: Result.ERROR[LIST[FileSystems.Entry], Error] = some then
-                    return "{failed.error}"
-                fi
-
-                if some!.count == 0 then
-                    return null
-                fi
-
-                for entry in some! do
-                    let name = _joined(below, entry.name)
-
-                    after = entry.name
-
-                    if entry.is_directory /\ entry.name.starts_with('.') then
-                        continue
-                    elif entry.is_directory then
-                        if let why = await _find(directory, name, names) then
-                            return why
-                        fi
-                    elif name.ends_with(".ghul") then
-                        names.add(name)
-                    fi
-                od
-            od
-        si
+        // The path of the copy of a source file, from the directory `system`. A copy can't be above the directory for them.
+        _copy_of(name: string) -> string => "{_sources}/{name.replace("../", "{ABOVE}/")}"
 
         // Copies the files in `directory` to where the compiler can read them. Returns the reason if it can't, or null.
         _copy(directory: string, names: LIST[string]) -> Future[string?] is
@@ -309,22 +285,23 @@ namespace Shell is
             let _ = await files.make_directory(copies)
 
             for name in names do
-                // Ignore the error if a directory exists already.
-                let slash mut = name.index_of('/')
+                let copy = "{CELL_BUILDS.SYSTEM}/{_copy_of(name)}"
+                let slash mut = copy.index_of('/', copies.length + 1)
 
                 while slash >= 0 do
-                    let _ = await files.make_directory("{copies}/{name.substring(0, slash)}")
-                    slash = name.index_of('/', slash + 1)
+                    // Ignore the error if a directory exists already.
+                    let _ = await files.make_directory(copy.substring(0, slash))
+                    slash = copy.index_of('/', slash + 1)
                 od
 
-                case await FileSystems.read_all(files, _joined(directory, name), MAX_BYTES)
+                case await FileSystems.read_all(files, Analysers.PROJECT_SOURCES.path_of(directory, name), MAX_BYTES)
                 when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read {name}: {failed.error}"
                 when ok: Result.OK[LIST[ubyte], Error] then
                     if Encoding.utf8.get_string(ok.value |> ARRAY()).contains("Gui") then
                         _might_open_windows = true
                     fi
 
-                    if let why = await write_all(files, "{copies}/{name}", ok.value) then
+                    if let why = await write_all(files, copy, ok.value) then
                         return "can't copy {name}: {why}"
                     fi
                 esac
@@ -337,7 +314,7 @@ namespace Shell is
         _show(lines: Collections.Iterable[string], say: (string) -> void) is
             for line in lines do
                 // The compiler reports the paths of the copies, so show the original ones.
-                let shown = if line.starts_with("{_sources}/") then line.substring(_sources.length + 1) else line fi
+                let shown = if line.starts_with("{_sources}/") then line.substring(_sources.length + 1).replace("{ABOVE}/", "../") else line fi
 
                 if shown.length > 0 /\ !shown.starts_with("*** ") /\ !shown.starts_with("!!! ") then
                     say(shown)
@@ -358,7 +335,7 @@ namespace Shell is
             case await FileSystems.read_all(files, "{CELL_BUILDS.SYSTEM}/{LIBRARIES}", MAX_BYTES)
             when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the compiler's arguments: {failed.error}"
             when ok: Result.OK[LIST[ubyte], Error] then
-                let sources = names |> Ghul.Pipes.map(name => "{_sources}/{name}\n") |> string()
+                let sources = names |> Ghul.Pipes.map(name => "{_copy_of(name)}\n") |> string()
                 let all = Encoding.utf8.get_string(ok.value |> ARRAY())
                 let libraries = if _might_open_windows then all else all.replace(OPENS_WINDOWS, "") fi
                 let options = if is_evaluated then "--suppress\n{CELL_BUILDS.NOT_RUN}\n" else "" fi

@@ -21,10 +21,14 @@ namespace Shell is
     /// It reads its requests as lines from a console service that the shell gives it, and writes there each one's exit
     /// status. The shells and what they start all use it, and it compiles one program at a time.
     ///
+    /// - files: the shell's own files
     /// - directory: the directory with the compiler and the libraries. The compiler can't use anything outside it
-    class COMPILER(starter: Starter, directory: string): Compiler is
+    class COMPILER(starter: Starter, files: FileSystems.Directory, directory: string): Compiler is
         // The argument that names the file with the compiler's arguments for the libraries.
         ARGUMENTS: string static => "@server-arguments"
+
+        // The directories in `directory` that have the libraries' files.
+        LIBRARIES: string[] static => ["runtime", "os", "reference"]
 
         // What the list of processes calls it.
         NAME: string static => "build server"
@@ -54,6 +58,12 @@ namespace Shell is
         _started: Future[string?]?
         _process: Running?
 
+        // The last change to the libraries before this compiler read them.
+        _libraries_from: long
+
+        /// Called when a library has changed, before the compiler starts again.
+        on_library_change: () -> void public
+
         /// How many bytes of memory the compiler could still use when it last asked for a request. It sends this
         /// number as its prompt.
         left: string => _feed.prompt
@@ -75,6 +85,20 @@ namespace Shell is
             _cancelled = Collections.SET[string]()
             _feed = FEED((text: ubyte[]) is _wrote(text) si)
             _bytes = LIST[ubyte]()
+            on_library_change = () is si
+        si
+
+        // Returns the number of the last change to the libraries.
+        _last_library_change() -> Future[long] is
+            let result mut = 0L
+
+            for library in LIBRARIES do
+                if let ok: Result.OK[long, Connections.Error] = await files.last_change("{directory}/{library}") /\ ok.value > result then
+                    result = ok.value
+                fi
+            od
+
+            return result
         si
 
         /// Starts the compiler, if it isn't running. Returns the reason if it can't start, or null.
@@ -91,7 +115,11 @@ namespace Shell is
 
             uses.name = NAME
 
-            let result = await starter.begin("{directory}/compiler-server", ["--fork-server", ARGUMENTS], uses, [])
+            // Before the compiler reads the libraries, so that a change while it does that counts.
+            _libraries_from = await _last_library_change()
+
+            // The compiler would otherwise read all the libraries again for each program.
+            let result = await starter.begin("{directory}/compiler-server", ["--fork-server", "--unchecked-libraries", ARGUMENTS], uses, [])
 
             if let failed: Result.ERROR[Running, Processes.Refusal] = result then
                 return failed.error.why
@@ -195,7 +223,15 @@ namespace Shell is
         si
 
         _compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
-            if await start()? then
+            let problem mut = await start()
+
+            if !problem? /\ await _last_library_change() != _libraries_from then
+                await _stop()
+                on_library_change()
+                problem = await start()
+            fi
+
+            if problem? then
                 await _stop()
                 return null
             fi

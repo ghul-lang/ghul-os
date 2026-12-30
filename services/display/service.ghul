@@ -43,8 +43,11 @@ namespace Displays is
 
         _inputs: LIST[Input]
 
-        /// Whether the window's small picture will be made after a wait.
+        /// Whether the window's small picture will be made from the surface after a wait.
         is_picture_waiting: bool public
+
+        /// Whether a thumbnail that the process drew will be shown after a wait.
+        is_thumbnail_waiting: bool public
 
         // What the calls to `show` wait for while the window is minimized, or null if there aren't any.
         _shown: Future?
@@ -564,7 +567,7 @@ namespace Displays is
             update()
         si
 
-        // Makes a view's small picture again, now or when enough time has passed.
+        // Makes a view's small picture from its surface again, now or when enough time has passed.
         _change_picture(view: SHOWN) is
             if view.is_picture_waiting then
                 return
@@ -588,6 +591,33 @@ namespace Displays is
             if _views.contains(view) then
                 _windows.make_picture(view.window, SystemCalls.milliseconds())
                 view.end_wait()
+                update()
+            fi
+        si
+
+        // Shows the last thumbnail that a view's process drew, now or when enough time has passed.
+        _change_thumbnail(view: SHOWN) is
+            if view.is_thumbnail_waiting then
+                return
+            fi
+
+            let time = view.window.picture.wait_for_thumbnail(SystemCalls.milliseconds())
+
+            if time == 0w then
+                _windows.show_thumbnail(view.window, SystemCalls.milliseconds())
+            else
+                view.is_thumbnail_waiting = true
+                Concurrency.detach(_change_thumbnail_later(view, int(time)))
+            fi
+        si
+
+        _change_thumbnail_later(view: SHOWN, milliseconds: int) -> Future is
+            await Concurrency.sleep(milliseconds)
+            view.is_thumbnail_waiting = false
+
+            // It can have closed.
+            if _views.contains(view) then
+                _windows.show_thumbnail(view.window, SystemCalls.milliseconds())
                 update()
             fi
         si
@@ -674,7 +704,7 @@ namespace Displays is
                 return await fail[int]("the thumbnail has the wrong size")
             fi
 
-            _change_picture(view)
+            _change_thumbnail(view)
             update()
 
             return Ghul.Result.OK(0)
@@ -766,9 +796,11 @@ namespace Displays is
         si
 
         /// Handles a button that was pressed or released.
-        press(button: int, is_down: bool) is
+        ///
+        /// - held: which keys are held
+        press(button: int, is_down: bool, held: Modifiers) is
             _point(true)
-            _windows.press(button, is_down, SystemCalls.milliseconds())
+            _windows.press(button, is_down, SystemCalls.milliseconds(), held)
         si
 
         /// Handles a turn of the mouse's wheel.
@@ -793,7 +825,7 @@ namespace Displays is
         let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.key(input, number))
 
         let make_mouse = (move: (int, int) -> void) => MOUSE(
-            move, (button, is_down) => display.press(button, is_down), steps => display.turn(steps * WHEEL_STEP))
+            move, (button, is_down) => display.press(button, is_down, keyboard.held), steps => display.turn(steps * WHEEL_STEP))
 
         // The kernel's mouse, and the one that a driver sends the bytes of. The kernel's is usually a virtual machine's. Its
         // movements aren't changed, because the computer that runs the machine has already made the fast ones longer.
@@ -805,7 +837,7 @@ namespace Displays is
             display.move(x, y)
         si)
 
-        let tablet_buttons = BUTTONS((button, is_down) => display.press(button, is_down))
+        let tablet_buttons = BUTTONS((button, is_down) => display.press(button, is_down, keyboard.held))
 
         sent_mouse.byte(MOUSE.HAS_WHEEL)
         let page = SystemCalls.map_memory(Memory.PAGE)

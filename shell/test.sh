@@ -63,11 +63,17 @@ list_processes() {
 }
 
 # check_lines <log> <expected>: compares the lines that are left on the terminal. It leaves out the reports of compilers that
-# ran out of memory because of other programs, because there can be one or two of them each time.
+# ran out of memory because of other programs, because there can be one or two of them each time. A line that uses all the
+# memory either gets none for its heap, which ends it with status 2, or gets no page to copy one to that it changes, which
+# rolls it back. That also depends on the other programs, so both are the same here. The end of the address where a stack is
+# full depends on how the compiler was built.
 check_lines() {
     LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' |
         list_processes |
-        sed -z 's/\n\?\nprocess terminated: out of memory\n  [0-9]* bytes were asked for, and other programs are using the memory//g' > "$1.shown"
+        sed -z -e 's/\n\?\nprocess terminated: out of memory\n  [0-9]* bytes were asked for, and other programs are using the memory//g' \
+            -e "s/\n\?\nprocess rolled back: there isn't enough memory to keep what it changes\n  writing 0x[0-9a-f]*//g" \
+            -e 's/the line exited with status 2, and/the line went wrong, and/g' \
+            -e 's/\(the stack is full\n  writing 0x[0-9a-f]*\)[0-9a-f]\{3\}\n/\1###\n/g' > "$1.shown"
     diff <(sed "s/VERSION$/$SYSTEM_VERSION/" "$root/tests/shell/$2") "$1.shown" || { echo "failed: shell/test.sh: $2"; exit 1; }
 }
 

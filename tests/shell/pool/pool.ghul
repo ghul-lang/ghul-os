@@ -74,7 +74,7 @@ class FAKE: Worker is
         if !is_running then
             return null
         elif kind =~ "definition" then
-            let places = files.keys |> sort() |> cat(["library/list.ghul"])
+            let places = files.keys |> sort() |> cat(["/library/list.ghul"])
 
             return "{{\"kind\":\"definition\",\"locations\":[{places |> map(p => "{{\"file\":\"{p}\"}}") |> join(",")}]}}"
         elif kind =~ "rename" then
@@ -172,7 +172,7 @@ class SYSTEM(max_count: int, keeps_spare: bool) is
             return clock.now
         si, keeps_spare)
 
-        projects = PROJECTS(disk, pool)
+        projects = PROJECTS(disk, pool, "system")
     si
 
     editor(number: word, directory: string) is projects.add(CLIENT(number, directory, true, "")) si
@@ -189,6 +189,65 @@ kind(reply: string) -> string => ANALYSIS_MESSAGES.kind_of(reply) ?? "none"
 why(reply: string) -> string => ANALYSIS_MESSAGES.text(ANALYSIS_MESSAGES.parse(reply)!, "message") ?? ""
 errors(reply: string) -> string => ANALYSIS_MESSAGES.check(reply).problems |> map(p => "{p.path}:{p.message}") |> sort() |> join(" ")
 at(kind: string, path: string) -> string => Json.write(ANALYSIS_MESSAGES.position(kind, path, 0, 0))
+
+// The files of a project, or what is wrong.
+sources_of(disk: DISK, directory: string) -> string =>
+    case PROJECT_SOURCES(disk, directory, 20).find().result
+    when ok: Result.OK[LIST[string], string] then ok.value |> join(" ")
+    when wrong: Result.ERROR[LIST[string], string] then wrong.error
+    esac
+
+project_sources() is
+    let disk = DISK()
+
+    for path in ["a/main.ghul", "a/notes.txt", "a/src/one.ghul", "a/src/deep/two.ghul", "a/.old/main.ghul", "a/other/main.ghul", "b/face.ghul", "c/x.ghul"] do
+        disk.files[path] = ""
+    od
+
+    disk.files["a/other/ghul-project.json"] = ""
+
+    with(manifest: string) -> string is
+        disk.files["a/ghul-project.json"] = manifest
+        return sources_of(disk, "a")
+    si
+
+    let all = "main.ghul src/deep/two.ghul src/one.ghul"
+
+    check("without a manifest, a project has all the files below it", sources_of(disk, "a") =~ all)
+    check("an empty manifest changes nothing", with("") =~ all /\ with("{{}}") =~ all)
+    check("a * stays in one directory", with("{{\"sources\": [\"*.ghul\", \"src/*.ghul\"]}}") =~ "main.ghul src/one.ghul")
+    check("** stands for any directories, or none", with("{{\"sources\": [\"src/**/*.ghul\"]}}") =~ "src/deep/two.ghul src/one.ghul")
+    check("** at the end stands for all files", with("{{\"sources\": [\"src/**\"]}}") =~ "src/deep/two.ghul src/one.ghul")
+    check("a pattern can name a file, and ? is one character", with("{{\"sources\": [\"main.ghul\", \"src/o?e.ghul\", \"src/?.ghul\"]}}") =~ "main.ghul src/one.ghul")
+    check("a file counts once", with("{{\"sources\": [\"*.ghul\", \"main.ghul\", \"src/../main.ghul\", \"../a/main.ghul\"]}}") =~ "main.ghul")
+    check("sources can be above the project", with("{{\"sources\": [\"main.ghul\", \"../b/*.ghul\"]}}") =~ "../b/face.ghul main.ghul")
+    check("a pattern that matches nothing adds nothing", with("{{\"sources\": [\"none/*.ghul\"]}}") =~ "")
+    check("a manifest can have comments", with("{{ // what it has\n\"sources\": [\"*.ghul\",] }}") =~ "main.ghul")
+    check("wrong sources are an error", with("{{\"sources\": \"*.ghul\"}}") =~ "/a/ghul-project.json: sources must be a list")
+    check("text that isn't JSON is an error", with("{{").starts_with("/a/ghul-project.json: it isn't valid JSON"))
+
+    disk.files["ghul-project.json"] = "{{\"kind\": \"collection\", \"defaults\": {{\"sources\": [\"*.ghul\"]}}}}"
+    check("a project takes the sources of its collection", with("{{}}") =~ "main.ghul")
+    check("its own sources replace those", with("{{\"sources\": [\"src/*.ghul\"]}}") =~ "src/one.ghul")
+    check("a project can leave its collection's settings", with("{{\"inherit\": false}}") =~ all)
+    check("null takes away the collection's sources", with("{{\"sources\": null}}") =~ all)
+
+    for i in 0..30 do
+        disk.files["c/{i}/x.ghul"] = ""
+    od
+
+    check("there is a maximum number of directories", sources_of(disk, "c") =~ "there are more than 20 directories")
+
+    // An analyser gets the same files.
+    let s = SYSTEM(2, false)
+
+    s.disk.files["p/ghul-project.json"] = "{{\"sources\": [\"*.ghul\", \"../q/shared.ghul\"]}}"
+    s.disk.files["p/main.ghul"] = "uses shared"
+    s.disk.files["p/drafts/old.ghul"] = "uses nothing"
+    s.disk.files["q/shared.ghul"] = "declares shared"
+    s.editor(1w, "p")
+    check("an analyser gets the files that the manifest lists", errors(s.edit(1w, "main.ghul", "uses shared")) =~ "" /\ s.workers[0].has =~ "p/main.ghul q/shared.ghul")
+si
 
 // The choice.
 chosen(uses: USE[], may_take_pinned: bool) -> int => to_take(uses, 100_000L, 2_000L, may_take_pinned)?.number ?? 0
@@ -401,7 +460,16 @@ open_files() is
     s.edit(2w, "/two.ghul", "uses x\nuses y")
     check("a file below has the same project", s.workers.count == 1)
     check("an editor's report names files outside its directory", errors(s.ask(2w, ANALYSIS_MESSAGES.compile())) =~ "../one.ghul:z /two.ghul:x /two.ghul:y")
-    check("a declaration's file has the name that the editor uses", s.ask(2w, at("definition", "/two.ghul")) =~ "{{\"kind\":\"definition\",\"locations\":[{{\"file\":\"../one.ghul\"}},{{\"file\":\"/two.ghul\"}},{{\"file\":\"library/list.ghul\"}}]}}")
+    check("a declaration's file has the name that the editor uses", s.ask(2w, at("definition", "/two.ghul")) =~ "{{\"kind\":\"definition\",\"locations\":[{{\"file\":\"../one.ghul\"}},{{\"file\":\"/two.ghul\"}},{{\"file\":\"/system/library/list.ghul\"}}]}}")
+    s.disk.files["system/library/list.ghul"] = "a list"
+    check("the editor can read a library's file", s.ask(2w, at("source", "/system/library/list.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"a list\",\"is_unsaved\":false}}")
+    s.hover(2w, "/system/library/list.ghul")
+    check("and ask about it", s.workers[0].requests[s.workers[0].requests.count - 1].contains("\"/library/list.ghul\""))
+    check("but it can't change or rename it", !s.ask(2w, at("rename", "/system/library/list.ghul")).contains("library/list") /\ !s.workers[0].requests[s.workers[0].requests.count - 1].contains("\"/library/list.ghul\""))
+    check("a file that isn't source can't be read there", !s.ask(2w, at("source", "/system/compiler")).contains("text"))
+    s.disk.files["p/sub/system/library/list.ghul"] = "its own"
+    check("its own file comes first", s.ask(2w, at("source", "/system/library/list.ghul")).contains("its own"))
+    s.disk.files.remove("p/sub/system/library/list.ghul")
     check("so has a file in which something is renamed", s.ask(2w, at("rename", "/two.ghul")) =~ "{{\"kind\":\"rename\",\"edits\":[{{\"file\":\"../one.ghul\"}},{{\"file\":\"/two.ghul\"}}]}}")
     check("the other editor gets that report", errors(s.ask(1w, "{{\"kind\":\"news\"}}")) =~ "/one.ghul:z /sub/two.ghul:x /sub/two.ghul:y")
 
@@ -410,6 +478,8 @@ open_files() is
     check("it then waits for more", !waiting.is_completed)
 
     s.agent(3w, "p")
+    check("an agent gets the compiler's name for a library's file", s.ask(3w, at("definition", "/one.ghul")).contains("{{\"file\":\"/library/list.ghul\"}}"))
+    check("and can't read it", !s.ask(3w, at("source", "/system/library/list.ghul")).contains("text"))
     check("the text of an open file is the editor's", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_unsaved\":true}}")
     s.disk.files["p/one.ghul"] = "uses z"
     check("a file that is saved says so", s.ask(3w, at("source", "/one.ghul")) =~ "{{\"kind\":\"source\",\"text\":\"uses z\",\"is_unsaved\":false}}")
@@ -537,6 +607,7 @@ guesses()
 kinds()
 collections()
 sessions()
+project_sources()
 
 if failed > 0 then
     throw Ghul.Exception("{failed} failed")

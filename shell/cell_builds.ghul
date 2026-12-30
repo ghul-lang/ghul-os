@@ -30,14 +30,8 @@ namespace Shell is
         // The file with the compiler's arguments for the libraries.
         LIBRARIES: string static => "library-arguments"
 
-        // The name in a compiled program for the function that it starts with.
-        ENTRY: string static => "$ghul_entry"
-
         /// The code of the warning that a program's own statements don't run, because there is a function with the pragma `@entry`.
         NOT_RUN: string static => "top-level-statements-not-run"
-
-        // The maximum number of bytes of a compiled program.
-        MAX_CODE_LENGTH: int static => 0x100_0000
 
         /// The address for the code of the first line, and the distance from each line to the next. The session's
         /// program is below these addresses, and its heap is above them.
@@ -71,20 +65,15 @@ namespace Shell is
             let _ = await files.make_directory(path.substring(0, Ghul.Math.max(0, path.last_index_of('/'))))
             let _ = await files.make_directory(path)
             let _ = await files.make_directory(cells_directory)
-
-            // The compiler looks for what the first cell defines beside the cell that it makes. Ignore an error here, because
-            // the compiler then reports it.
-            if let ok: Result.OK[LIST[ubyte], Error] = await FileSystems.read_all(files, "{FIRST_CELL}.symbols", MAX_CODE_LENGTH) then
-                let _ = await write_all(files, "{path_of(START)}.symbols", ok.value)
-            fi
         si
 
         /// Writes the compiler's arguments for a cell. Returns the reason if it can't, or null.
         ///
         /// - earlier: how many of the sources belong to earlier cells
-        /// - is_one: whether all the other sources are one cell, which gets `name` as its namespace
+        /// - is_program: whether all the other sources are one whole program, which no later cell uses. The compiler then uses the rules
+        ///   for a program, and `name` is its namespace. Otherwise each of them is a cell
         /// - sources: the paths of the sources, from SYSTEM
-        write_arguments(address: word, earlier: int, name: string, is_one: bool, sources: Collections.Iterable[string]) -> Future[string?] is
+        write_arguments(address: word, earlier: int, name: string, is_program: bool, sources: Collections.Iterable[string]) -> Future[string?] is
             if !_libraries? then
                 case await read("{SYSTEM}/{LIBRARIES}")
                 when failed: Result.ERROR[string, string] then return failed.error
@@ -93,11 +82,13 @@ namespace Shell is
             fi
 
             let all = sources |> Ghul.Pipes.join("\n")
-            let options = if is_one then "--cell-name\n{name}\n" else "" fi
+            // The last level counts, so this is after the libraries' arguments. Optimizing takes too long for a line, but not for a
+            // program: 0.3 s for one with 700 lines.
+            let options = if is_program then "--cell-name\n{name}\n--cell-program\n--optimise\n1\n" else "" fi
 
             return await write(
                 "{SYSTEM}/{arguments}",
-                "--cell-link\n{earlier}\n{options}--x86-base\n0x{long(address):x}\n{_libraries}-o\n{own}{CELLS}/{name}\n{all}\n")
+                "--cell-link\n{earlier}\n--x86-base\n0x{long(address):x}\n--first-cell-symbols\n{CELLS}/{START}.symbols\n{_libraries}{options}-o\n{own}{CELLS}/{name}\n{all}\n")
         si
 
         /// Compiles the cell that `write_arguments` wrote the arguments for. The result is that of `Compiler.compile`.
@@ -106,25 +97,13 @@ namespace Shell is
         /// Cancels that, if it hasn't ended.
         cancel() is compiler.cancel(arguments) si
 
-        // Whether the compiler would also report an error if the program weren't a cell. The rules for a cell are stricter.
-        // For example, a later cell could extend its classes, so the compiler knows less about what a call changes. This
-        // is only true for errors in the syntax, and for names that don't exist.
-        _is_certain(d: Ghul.Repl.CELL_DIAGNOSTIC) -> bool static =>
-            if let code = d.code then
-                d.location? /\ (code =~ "symbol-not-found" \/ code =~ "literal-unterminated" \/ code.starts_with("expected-"))
-            else
-                false
-            fi
-
         /// Compiles a program that the first cell can load and run. This is much faster than compiling the libraries
-        /// with the program. The result is null if you have to do that instead, because this way doesn't work or the
-        /// program would behave differently.
+        /// with the program. The result is null if the compiler couldn't do it, for example because there wasn't enough memory.
         ///
         /// - name: the name for the compiled program, in the directory of the cells
         /// - sources: the paths of the source files, from SYSTEM
-        /// - is_evaluated: whether the last source file has code that runs instead of the program. Warnings, and a value that a cell would
-        ///   show, don't matter then. This leaves out the warning that the program itself doesn't run, because the compiler process can't
-        ///   compile with other options than the ones it was started with
+        /// - is_evaluated: whether the last source file has code that runs instead of the program. This leaves out the warning that the
+        ///   program itself doesn't run, because the compiler process can't compile with other options than the ones it was started with
         compile_program(
             name: string, sources: Collections.Iterable[string], is_evaluated: bool
         ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
@@ -141,25 +120,12 @@ namespace Shell is
             let all = diagnostics_in(made.report)
             let diagnostics = if is_evaluated then all |> Ghul.Pipes.filter(d => d.code !~ NOT_RUN) |> LIST() else all fi
 
-            if !made.is_made then
-                let is_certain = diagnostics.count > 0 /\ diagnostics |> Ghul.Pipes.all(d => _is_certain(d))
-
-                return if is_certain then (is_made = false, diagnostics = diagnostics) else null fi
-            fi
-
-            // A warning can also be only about cells.
-            if diagnostics.count > 0 /\ !is_evaluated then
+            // If it failed without an error in the program, the compiler itself couldn't go on.
+            if !made.is_made /\ !(diagnostics |> Ghul.Pipes.any(d => d.severity =~ "error")) then
                 return null
             fi
 
-            // The compiler accepts a cell without an entry point, but not a program. A cell also evaluates the value of
-            // its last line, to show it.
-            let report = await read("{path_of(name)}.cells.json")
-            let code = await FileSystems.read_all(files, path_of(name), MAX_CODE_LENGTH)
-            let is_usable =
-                report? /\ (is_evaluated \/ !CELL_REPORT.has_value(report!)) /\ code? /\ Encoding.utf8.get_string(code! |> ARRAY()).contains(ENTRY)
-
-            return if is_usable then (is_made = true, diagnostics = diagnostics) else null fi
+            return (is_made = made.is_made, diagnostics = diagnostics)
         si
 
         /// Reads a text file.

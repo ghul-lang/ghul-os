@@ -47,11 +47,6 @@ library_set_error:
     mov     %edi, error(%rip)
     ret
 
-# Returns milliseconds since the start of 1970.
-.globl "$ghul_host_wall_clock_milliseconds"
-"$ghul_host_wall_clock_milliseconds":
-    jmp     host_date
-
 # The path of the process's own file. A process isn't given this, so it returns 0.
 .globl "$ghul_host_process_path"
 "$ghul_host_process_path":
@@ -70,9 +65,9 @@ chmod:
     ret
 
 # The first returns 0, because the process doesn't know how much memory it is using. The second doesn't do anything,
-# because the collector doesn't run while the process is idle.
+# because the collector doesn't run while the process is idle. The compiler has its own.
 .globl "$ghul_host_working_set_bytes"
-.globl "$ghul_host_gc_collect_when_idle"
+.weak "$ghul_host_gc_collect_when_idle"
 "$ghul_host_working_set_bytes":
     xorps   %xmm0, %xmm0
 "$ghul_host_gc_collect_when_idle":

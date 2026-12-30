@@ -360,11 +360,12 @@ of the surface. The code is in `services/display/small_picture.ghul`.
 
 A program can draw the thumbnail itself, as the clock and the monitor do. It opens its window with `WindowFeature.THUMBNAIL`, and gets the event
 `THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size and calls `present_thumbnail`. The display copies the image
-to the dock without scaling it, whether or not the window is minimized. It still changes the thumbnail at most once a second.
+to the dock without scaling it, whether or not the window is minimized. The program decides how often the thumbnail changes, up to 10 times a second. If
+it draws more than that, the display leaves some out, but always shows the last one.
 
 A minimized window keeps its surface and its size, and its process keeps running. If the program draws its own thumbnail, it gets the event `MINIMIZED`, and later
-`RESTORED`. It can stop drawing the window's contents in between. Each call to `show` waits until the picture in the dock changes, so a program
-that waits for `show` before it draws the next picture draws only one picture a second and uses less CPU time. If a window is only
+`RESTORED`. It can stop drawing the window's contents in between. While it is minimized, `show` waits until a second has passed since the last call,
+so a program that draws in a loop draws only one picture a second and uses less CPU time. `present_thumbnail` doesn't wait. If a window is only
 covered by others, `show` waits for 16 milliseconds.
 
 Except for the thumbnails, frames and the dock consist only of filled rectangles and characters, in six colors. The colors and the sizes are in `services/display/style.ghul`.
@@ -515,7 +516,8 @@ framebuffer, you can only type at the serial port.
 
 A step of the mouse wheel scrolls three rows. A mouse or trackpad that reports less than a step scrolls one row for each third of a step. If a
 program on the alternate screen hasn't asked for the mouse, it gets an arrow key for each row instead. A program that has asked for the mouse
-gets only whole steps.
+gets only whole steps. A program can also ask for every movement of the pointer (mode 1003). The terminal then sends a report each time
+the pointer is on another character. A report for a button also has the state of Shift, Alt and Control.
 
 Press Ctrl-+ for the next larger font, Ctrl-- for the next smaller one, and Ctrl-0 for the first one again. These work in terminal
 windows too. The window keeps its size, so its columns and rows change.
@@ -575,8 +577,9 @@ the editor asks for it. If the editor is slower than the program, the program wa
 stops it and starts it again in a window of its own. Each editor can only run programs in the directory that it can use.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
-[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as
-[the analysers](#the-analysers) describes.
+[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as [the
+analysers](#the-analysers) describes. The editor process can only use the project's directory, so it also asks the analyser service for the
+text of a library's file. In the editor, such a file has a path that starts with `/system/`.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `shell/explorers.ghul`). It can only read files. To run a
 program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell does this even while it is
@@ -596,8 +599,11 @@ line, and the process sends it back afterwards. A tool also starts in the curren
 (`common/arguments.ghul`). A program from `run` or `start` still starts in the directory of its source, because it can't use any other.
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul` and `shell/runs.ghul`). The arguments after the file's name go to the program. If you
-name a directory instead, the program is made of all the `.ghul` files in it and in the directories below it. A program can read what you
-type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
+name a directory instead, the program is made of the files that `sources` lists in its `ghul-project.json`. If that doesn't list any, the
+manifest of the collection that the directory is in can list them (`shell/pool/project_sources.ghul`). The patterns are the same as in ghul-cli, and can also name files in
+other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If neither manifest
+lists sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
+directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
 CPU time isn't limited. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
 
 If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
@@ -678,14 +684,16 @@ A program runs in a process of its own, separate from the lines that you type, s
 code. The shell then starts another process from the executable that the lines run in, which has the code of the libraries. That process
 loads your program and runs it (`shell/cells/sessions.ghul`).
 
-The compiler has stricter rules for code that is loaded this way. For example, it doesn't allow `await` outside a function.
-So if it reports anything, or your program ends with a value, the shell compiles the program again with the libraries, and shows what the
-compiler reports then. That takes much longer.
-The shell doesn't need to do that if the program only has mistakes in its syntax, or uses names that don't exist.
+The compiler optimizes a program, but not the lines that you type, because compiling a short line would take longer than running it
+without optimization. If the compiler process can't compile the program, for example because there isn't enough memory, the shell compiles
+it together with the libraries in a new process, which takes much longer.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to
 it after each line. Rolling back takes about 50 ms.
+
+The compiler process doesn't read the libraries again for each line. The shell checks whether a file in the libraries' directories has
+changed, and restarts the compiler process if one has.
 
 One process runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
 variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line
@@ -714,9 +722,9 @@ takes about 4 seconds to start.
 Each project has an analyser of its own, which only has the files of that project. A project is one of these:
 
 - the lines of one shell
-- the `.ghul` files in a directory with a `ghul-project.json`, and in the directories below it. A directory below with a `ghul-project.json` of
-  its own is another project. The shell doesn't read what is in that file
-- without a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
+- the source files of a directory with a `ghul-project.json`, which are the same ones as for `run`. A file that is open in an editor also
+  belongs to it if `sources` doesn't list that file
+- if there isn't a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
   fewer errors when it's checked by itself, it is a project of its own. An editor can have several such files open
 
 The first shell has a pool of analysers (`shell/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with

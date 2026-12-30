@@ -186,11 +186,12 @@ project is the nearest directory above the file with a `ghul-project.json`. If y
 To copy text to another program, select it in the editor and press Ctrl-C. Ctrl-V pastes it in another window that you can type in, or at the prompt. If
 you paste several lines at the prompt, they don't run until you press Enter.
 
-In the editor, a click moves the cursor, and you can drag to select text. The mouse wheel scrolls the text, or the program's output if
-the pointer is over that.
+In the editor, a click moves the cursor, and you can drag to select text. Ctrl-click a name to go to its declaration. The mouse wheel
+scrolls the text, or the program's output if the pointer is over that.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, and the ghūl compiler checks it while you edit. The editor
-underlines errors and warnings, and shows the message for the line that the cursor is in at the bottom. These keys help you write ghūl:
+underlines errors and warnings, and shows the message for the line that the cursor is in at the bottom. If you rest the pointer on a name
+for half a second, the editor shows its declaration and documentation. These keys help you write ghūl:
 
 | key | effect |
 |---|---|
@@ -198,8 +199,8 @@ underlines errors and warnings, and shows the message for the line that the curs
 | Enter or Tab | choose a name from that list |
 | Ctrl-E or F1 | show the declaration and documentation of the name at the cursor, or the whole message of an error |
 | Ctrl-P or F8 | go to the next error or warning |
-| Ctrl-D or F12 | go to the declaration of the name at the cursor, also if it's in another file |
-| Ctrl-B | go back to where you were before that |
+| Ctrl-D or F12 | go to the declaration of the name at the cursor, also if it's in another file or a library. You can't change a library's file |
+| Ctrl-B or Alt-Left | go back to where you were before that. Alt-Right goes forward again |
 | Ctrl-U or Shift-F12 | list the uses of the name at the cursor |
 | Ctrl-O | list the files of the project, and open the one that you choose |
 | Ctrl-W | close the file. If it's the only one, the editor quits |
@@ -217,8 +218,17 @@ The first check takes a few seconds. If the editor shows `there isn't enough mem
 with more memory, as in `MEMORY=4096`. You can still edit the file, and the editor checks it when there is enough memory.
 
 The compiler checks a file together with the other `.ghul` files in its directory and the directories below. If a program has files in several
-directories, put a `ghul-project.json` in the top one, so that they are all checked together. The file can be empty. The errors are up to date
-while you type, also for the other files that you have open.
+directories, put a `ghul-project.json` in the top one, so that they are all checked together. The file can be empty. To choose the files
+yourself, list them in `sources`, for instance to leave out a draft that doesn't compile:
+
+```json
+{
+    "sources": ["*.ghul", "shapes/**/*.ghul"]
+}
+```
+
+`*` stands for any characters in a name, and `**` for any directories. `run` uses the same files if you give it the directory. The errors are
+up to date while you type, also for the other files that you have open.
 
 How many programs can be checked at the same time depends on the memory. If the editor shows `other projects are using the memory`, stop typing in
 the others for a moment.
