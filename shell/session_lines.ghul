@@ -99,6 +99,11 @@ namespace Shell is
 
         /// Ends whatever is running. If the line only calls a program, that program ends and not the line.
         interrupt() is
+            // If the line is calling a program, that program can be what is being compiled.
+            if !_process.is_calling then
+                builds.cancel()
+            fi
+
             if !_is_only_program \/ !_process.is_calling then
                 _is_interrupted = true
                 _process.interrupt()
@@ -279,8 +284,8 @@ namespace Shell is
         _files_for(request: CELL_REQUEST) -> Future[QUESTION_FILES?] is
             if !_sources.contains_key(CELL_BUILDS.START) then
                 case await builds.read("{CELL_BUILDS.FIRST_CELL}.ghul")
-                when ok: Result.OK[string, string] then _sources[CELL_BUILDS.START] = ok.value
-                when failed: Result.ERROR[string, string] then return null
+                when ok: Result.OK then _sources[CELL_BUILDS.START] = ok.value
+                when failed: Result.ERROR then return null
                 esac
             fi
 
@@ -295,9 +300,13 @@ namespace Shell is
             return QUESTION_FILES(texts)
         si
 
-        read_file(path: string) -> Future[Result[string, string]] => builds.read(path_of(path))
+        read_file(path: string) -> Future[Result[string, string]] is
+            return await builds.read(path_of(path)) ||> (error => "{error}")()
+        si
 
-        write_file(path: string, text: string) -> Future[string?] => builds.write(path_of(path), text)
+        write_file(path: string, text: string) -> Future[string?] is
+            return if let failed: Result.ERROR = await builds.write(path_of(path), text) then "{failed.error}" else null fi
+        si
 
         // Runs source as the cell with that number. Shows its value, or what went wrong.
         _run_as(number: int, source: string) -> Future[CellOutcome] is
@@ -377,7 +386,7 @@ namespace Shell is
 
             let report = await _report(request.name)
 
-            if let failed: Result.ERROR[CELL_REPORT, string] = report then
+            if let failed: Result.ERROR = report then
                 return (status = CellStatus.FAILED, problem = cast string?(failed.error))
             fi
 
@@ -385,12 +394,12 @@ namespace Shell is
             let undone = if _is_interrupted then CellStatus.INTERRUPTED else CellStatus.THREW fi
 
             case ran
-            when ended: Result.ERROR[Steps.Outcome, string] then
+            when ended: Result.ERROR then
                 await _forget()
                 write_line("the session {ended.error}, and what it had is gone")
 
                 return (status = undone, problem = null)
-            when ok: Result.OK[Steps.Outcome, string] then
+            when ok: Result.OK then
                 current_directory = ok.value.directory
 
                 if !ok.value.is_kept then
@@ -487,11 +496,8 @@ namespace Shell is
             sources.add_range(_cells |> Ghul.Pipes.map(name => builds.source_of(name)))
             sources.add(builds.source_of(request.name))
 
-            if let why =
-                await builds.write("{builds.path_of(request.name)}.ghul", request.source) ??
-                await builds.write_arguments(address, _cells.count + 1, request.name, false, sources)
-            then
-                return (is_made = false, diagnostics = none, problem = why)
+            if let failed: Result.ERROR = await _write(request, address, sources) then
+                return (is_made = false, diagnostics = none, problem = "{failed.error}")
             fi
 
             if _is_interrupted then
@@ -516,21 +522,32 @@ namespace Shell is
 
             uses.name = "compiler: a line"
 
-            let problem = await tools.start("{CELL_BUILDS.SYSTEM}/compiler", ["@{builds.arguments}"], uses)
-            let diagnostics = diagnostics_in(await _output.take())
+            let built = await tools.start("{CELL_BUILDS.SYSTEM}/compiler", ["@{builds.arguments}"], uses)
+            let diagnostics = diagnostics_in(_output.take())
 
-            let why =
-                if (problem ?? "") =~ TOOLS.SHORT_OF_MEMORY then "there isn't enough memory to compile this. Stop a program or close an editor first"
-                else "the compiler {problem}"
+            let problem =
+                if let failed: Result.ERROR = built /\ diagnostics.count == 0 then
+                    if TOOLS.is_short_of_memory(failed.error) then "there isn't enough memory to compile this. Stop a program or close an editor first"
+                    else "the compiler {words(failed.error)}"
+                    fi
+                else
+                    null
                 fi
 
-            return (is_made = !problem?, diagnostics = diagnostics, problem = if problem? /\ diagnostics.count == 0 then why else null fi)
+            return (is_made = built?, diagnostics = diagnostics, problem = problem)
+        si
+
+        // Writes a cell's source, and the compiler's arguments for it.
+        _write(request: CELL_REQUEST, address: word, sources: Collections.Iterable[string]) -> Future[Result[unit, Error]] is
+            await builds.write("{builds.path_of(request.name)}.ghul", request.source)!
+
+            return await builds.write_arguments(address, _cells.count + 1, request.name, false, sources)
         si
 
         _report(name: string) -> Future[Result[CELL_REPORT, string]] is
             return case await FileSystems.read_all(files, "{builds.path_of(name)}.cells.json", 0x10_0000)
-            when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("what the compiler says of it can't be read: {failed.error}")
-            when ok: Result.OK[LIST[ubyte], Error] then Result.OK(CELL_REPORT.read(Encoding.utf8.get_string(ok.value |> ARRAY()), name))
+            when failed: Result.ERROR then Result.ERROR("what the compiler says of it can't be read: {failed.error}")
+            when ok: Result.OK then Result.OK(CELL_REPORT.read(Encoding.utf8.get_string(ok.value |> ARRAY()), name))
             esac
         si
     si

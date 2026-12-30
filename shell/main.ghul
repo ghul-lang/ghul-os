@@ -10,10 +10,9 @@ use Concurrency.Future
 use Ghul.Result
 
 // Ends whatever is running or being compiled each time that control-C is typed.
-watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, builds: Shell.CELL_BUILDS, session: Shell.SESSION_LINES, calls: Shell.SharedCalls) -> Future is
+watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, session: Shell.SESSION_LINES, calls: Shell.SharedCalls) -> Future is
     while (await terminal.interrupted())? do
         tools.interrupt()
-        builds.cancel()
         session.interrupt()
         calls.interrupt()
     od
@@ -22,9 +21,9 @@ si
 // Writes the version of the system that the disk was made with.
 write_version(files: FileSystems.Directory) -> Future is
     case await FileSystems.read_all(files, "system/version", 100)
-    when ok: Result.OK[LIST[ubyte], Connections.Error] then
+    when ok: Result.OK then
         write_line("ghūl OS {Text.Encoding.utf8.get_string(ok.value |> ARRAY()).trim()}")
-    when failed: Result.ERROR[LIST[ubyte], Connections.Error] then
+    when failed: Result.ERROR then
         write_line("the version can't be read: {Connections.why(failed.error)}")
     esac
 si
@@ -36,8 +35,8 @@ max_surface_bytes(display: Messages.SERVICE?) -> Future[word] is
     fi
 
     return case await Displays.room(display)
-    when ok: Result.OK[Displays.Room, Connections.Error] then word(ok.value.max_size.width) * word(ok.value.max_size.height) * 4w
-    when failed: Result.ERROR[Displays.Room, Connections.Error] then 0w
+    when ok: Result.OK then word(ok.value.max_size.width) * word(ok.value.max_size.height) * 4w
+    when failed: Result.ERROR then 0w
     esac
 si
 
@@ -78,17 +77,11 @@ si
 
 /// Starts the compiler, and then an analyser if there is a lot of memory. One after the other, so that the compiler is ready sooner.
 start_compilers(compiler: Shell.COMPILER, analysers: Analysers.POOL) -> Future is
-    if await compiler.start()? then
+    if !(await compiler.start())? then
         return
     fi
 
-    for i in 0..150 do
-        if compiler.left.length > 0 then
-            break
-        fi
-
-        await Concurrency.sleep(200)
-    od
+    let _ = await Concurrency.timeout(30_000, () => compiler.ready)
 
     await analysers.prepare()
 si
@@ -214,7 +207,7 @@ entry(args: string[]) -> Future is
     let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser, programs, Shell.LINE_CALLS(runs, parts.calls, tools, remount, search_path, programs))
     let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path, programs), parts.is_any_in_background, background_output)
 
-    Concurrency.detach(watch(terminal, tools, builds, session, parts.calls))
+    Concurrency.detach(watch(terminal, tools, session, parts.calls))
     await programs.read()
 
     // The first shell has written these already.

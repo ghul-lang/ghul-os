@@ -388,8 +388,8 @@ namespace Mounts is
         _too_long[T](path: string) -> Result[T, Failure] => Result.ERROR(_failure(path, Outcome.FAILED, "is too long. A file that you write there can have {FileServer.MAX_WRITTEN / 1000} KB"))
 
         /// Writes to a file here, from `start`. Makes the file if it doesn't exist. Returns how many bytes it wrote.
-        write(path: string, start: long, bytes: LIST[ubyte]) -> Future[Result[int, Failure]] =>
-            _do[int](() -> Future[Result[int, Failure]] is
+        write(path: string, start: long, bytes: LIST[ubyte]) -> Future[Result[unit, Failure]] =>
+            _do[unit](() -> Future[Result[unit, Failure]] is
                 if start < 0L \/ start + long(bytes.count) > long(FileServer.MAX_WRITTEN) then
                     return _too_long(path)
                 fi
@@ -403,12 +403,12 @@ namespace Mounts is
                     to[from + i] = bytes[i]
                 od
 
-                return Result.OK(bytes.count)
+                return Result.OK(unit())
             si)
 
         /// Makes a file shorter here, or longer with zeros.
-        set_length(path: string, length: long) -> Future[Result[int, Failure]] =>
-            _do[int](() -> Future[Result[int, Failure]] is
+        set_length(path: string, length: long) -> Future[Result[unit, Failure]] =>
+            _do[unit](() -> Future[Result[unit, Failure]] is
                 if length < 0L \/ length > long(FileServer.MAX_WRITTEN) then
                     return _too_long(path)
                 elif !(await _find(path)!)? then
@@ -421,33 +421,33 @@ namespace Mounts is
                 if bytes.count > count then bytes.remove_range(count, bytes.count - count) fi
                 while bytes.count < count do bytes.add(0ub) od
 
-                return Result.OK(0)
+                return Result.OK(unit())
             si)
 
         /// Sends a file to the server, if a program has written to it. If that fails, the file is again what it was before, so that a later write
         /// doesn't replace a file that has changed on the server.
-        finish(path: string) -> Future[Result[int, Failure]] => _do[int](() => _finish(path))
+        finish(path: string) -> Future[Result[unit, Failure]] => _do[unit](() => _finish(path))
 
-        _finish(path: string) -> Future[Result[int, Failure]] is
+        _finish(path: string) -> Future[Result[unit, Failure]] is
             if let failed = _take_failure(path) then
                 return Result.ERROR(failed)
             elif !_files.contains_key(path) then
-                return Result.OK(0)
+                return Result.OK(unit())
             fi
 
             let contents = _files[path]
 
             let result = await _put(path, contents)
 
-            if let failed: Result.ERROR[int, Failure] = result then _undo(path, contents) fi
+            if let failed: Result.ERROR = result then _undo(path, contents) fi
 
             return result
         si
 
         // Sends a file to the server if it was changed. If that works, it isn't changed any more.
-        _put(path: string, contents: CONTENTS) -> Future[Result[int, Failure]] is
+        _put(path: string, contents: CONTENTS) -> Future[Result[unit, Failure]] is
             if !contents.is_changed then
-                return Result.OK(0)
+                return Result.OK(unit())
             fi
 
             let item = (await _find(path)!)!
@@ -460,7 +460,7 @@ namespace Mounts is
             contents.is_changed = false
             _make_room(path)
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         _put_over(path: string, base: Version, bytes: LIST[ubyte]) -> Future[Result[Version, Failure]] is
@@ -476,7 +476,7 @@ namespace Mounts is
 
             let result = await send_over(base)
 
-            if let failed: Result.ERROR[FileServer.READER, Failure] = result then
+            if let failed: Result.ERROR = result then
                 if is_down then
                     _sent[path] = bytes
                 elif failed.error.outcome == Outcome.CHANGED /\ _sent.contains_key(path) then
@@ -517,12 +517,12 @@ namespace Mounts is
         _is_in(path: string, above: string) -> bool static => above.length == 0 \/ path =~ above \/ path.starts_with("{above}/")
 
         // Sends the files that were changed at a path and in it.
-        _put_all(path: string) -> Future[Result[int, Failure]] is
+        _put_all(path: string) -> Future[Result[unit, Failure]] is
             for file in _files |> filter(f => f.value.is_changed /\ _is_in(f.key, path)) |> LIST() do
                 let _ = await _finish(file.key)!
             od
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
 
         // Forgets what is at a path and in it.
@@ -544,7 +544,7 @@ namespace Mounts is
         has_changes: bool => _files |> any(f => f.value.is_changed)
 
         /// Sends all the files that programs have written to.
-        save() -> Future[Result[int, Failure]] => _do[int](() => _put_all(""))
+        save() -> Future[Result[unit, Failure]] => _do[unit](() => _put_all(""))
 
         /// Sends the files that no program has written to for a while. Call this about once a second. Returns why some of them can't be sent.
         send_late() -> Future[LIST[Failure]] is
@@ -553,20 +553,20 @@ namespace Mounts is
             let before = now() - DELAY
 
             for path in _files |> filter(f => f.value.is_changed /\ f.value.written_at <= before) |> map(f => f.key) |> LIST() do
-                let sent = await _do[int](() -> Future[Result[int, Failure]] is
+                let sent = await _do[unit](() -> Future[Result[unit, Failure]] is
                     // It could have been sent, or written to again, while this waited.
                     if !_files.contains_key(path) \/ now() - _files[path].written_at < DELAY then
-                        return Result.OK(0)
+                        return Result.OK(unit())
                     fi
 
                     let sent = await _finish(path)
 
-                    if let failed: Result.ERROR[int, Failure] = sent then _failed[path] = failed.error fi
+                    if let failed: Result.ERROR = sent then _failed[path] = failed.error fi
 
                     return sent
                 si)
 
-                if let failed: Result.ERROR[int, Failure] = sent then result.add(failed.error) fi
+                if let failed: Result.ERROR = sent then result.add(failed.error) fi
             od
 
             return result
@@ -574,8 +574,8 @@ namespace Mounts is
 
         /// Forgets everything that was read, so that programs see what is on the server now. Sends what was changed first. If that fails, the
         /// changes are lost, and the result says why.
-        remount() -> Future[Result[int, Failure]] =>
-            _do[int](() -> Future[Result[int, Failure]] is
+        remount() -> Future[Result[unit, Failure]] =>
+            _do[unit](() -> Future[Result[unit, Failure]] is
                 if is_down then await retry() fi
 
                 let sent = await _put_all("")
@@ -585,17 +585,17 @@ namespace Mounts is
                 _sent.clear()
                 for file in copies do _files[file.key] = file.value od
 
-                if let failed: Result.ERROR[int, Failure] = sent then
+                if let failed: Result.ERROR = sent then
                     return failed
                 fi
 
                 let _ = await _listed("")!
 
-                return Result.OK(0)
+                return Result.OK(unit())
             si)
 
-        make_directory(path: string) -> Future[Result[int, Failure]] =>
-            _do[int](() -> Future[Result[int, Failure]] is
+        make_directory(path: string) -> Future[Result[unit, Failure]] =>
+            _do[unit](() -> Future[Result[unit, Failure]] is
                 if (await _find(path)!)? then
                     return Result.ERROR(_failure(path, Outcome.EXISTS))
                 fi
@@ -610,12 +610,12 @@ namespace Mounts is
 
                 _set_item(path, Item(_split(path).name, true, from.version()))
 
-                return Result.OK(0)
+                return Result.OK(unit())
             si)
 
         /// Removes a file, or an empty directory.
-        remove(path: string) -> Future[Result[int, Failure]] =>
-            _do[int](() -> Future[Result[int, Failure]] is
+        remove(path: string) -> Future[Result[unit, Failure]] =>
+            _do[unit](() -> Future[Result[unit, Failure]] is
                 let item = await _find(path)!
 
                 if !item? then
@@ -639,18 +639,18 @@ namespace Mounts is
                 _forget(path)
                 _set_item(path, null)
 
-                return Result.OK(0)
+                return Result.OK(unit())
             si)
 
         /// Moves or renames a file or a directory. A file can replace another file.
-        move(path: string, new_path: string) -> Future[Result[int, Failure]] =>
-            _do[int](() -> Future[Result[int, Failure]] is
+        move(path: string, new_path: string) -> Future[Result[unit, Failure]] =>
+            _do[unit](() -> Future[Result[unit, Failure]] is
                 let item = await _find(path)!
 
                 if !item? then
                     return Result.ERROR(_failure(path, Outcome.NOT_FOUND))
                 elif path =~ new_path then
-                    return Result.OK(0)
+                    return Result.OK(unit())
                 elif path.length == 0 \/ _is_in(new_path, path) then
                     return Result.ERROR(_failure(path, Outcome.FAILED, "can't be moved into itself"))
                 fi
@@ -693,11 +693,11 @@ namespace Mounts is
                 _set_item(path, null)
                 _set_item(new_path, Item(item.name, item.is_directory, from.version()))
 
-                return Result.OK(0)
+                return Result.OK(unit())
             si)
 
         // Removes a file whose contents are at another path now.
-        _remove_moved(path: string, item: Item) -> Future[Result[int, Failure]] is
+        _remove_moved(path: string, item: Item) -> Future[Result[unit, Failure]] is
             if !item.version.is_missing then
                 let _ = await _ask(FileServer.REMOVE, path, (is_again: bool) -> LIST[ubyte] is
                     let to = _start(path)
@@ -712,7 +712,7 @@ namespace Mounts is
             _forget(path)
             _set_item(path, null)
 
-            return Result.OK(0)
+            return Result.OK(unit())
         si
     si
 si

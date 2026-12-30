@@ -16,6 +16,7 @@
 # - multiprocessor: processes run on all the processors, and some are stopped while they run on another one
 # - smp-: a test with 2, 3, 4 or 8 processors that all run processes, or with 4 of which one in each core does (smp-cores-)
 # - several: several programs run at once, each with its own registers and memory
+# - fairness: the scheduler gives processes equal shares of the processors, and runs those that waited soon after they are ready
 # - messages: programs call each other, and some of them do it wrongly
 # - console: programs write and read through the console service. One of them was built with different versions of its
 #   types
@@ -290,7 +291,9 @@ check() {
                  for ((i = 1; i < count; i++)); do expected+=("starting: processor $i (number $i, core $((i / 2))) started after * µs, and halted"); done ;;
         multiprocessor) file="$here/tests/kernels/multiprocessor"; run="$here/tests/multiprocessor"
                  expected=('kernel: ran at the same time: true' 'kernel: 9 processes checked their results, and 0 failed' 'kernel: terminated 200 processes'
-                     'kernel: rolled back 100 times' 'kernel: rolled back while it committed: true' 'kernel: had the lock while memory was cleared: true' 'kernel: stopped 100 processes while memory was cleared' 'kernel: found out that 500 processes exited' 'kernel: every processor ran: true' 'kernel: idle at most as long as it ran: true'
+                     'kernel: rolled back 100 times' 'kernel: rolled back while it committed: true' 'kernel: had the lock while memory was cleared: true' 'kernel: stopped 100 processes while memory was cleared'
+                     'kernel: stopped 40 processes while their pages were restored: true'
+                     'kernel: a process answered 100 calls and rolled back after each: true' 'kernel: a process rolled back when it ran out of memory: true' 'kernel: found out that 500 processes exited' 'kernel: every processor ran: true' 'kernel: idle at most as long as it ran: true'
                      'kernel: has all its memory' 'kernel: works') ;;
         several) file="$here/tests/kernels/several"; run="$here/tests/several"
                  expected=('1: 0 registers changed' '2: 0 registers changed' '3: 0 registers changed'
@@ -299,6 +302,10 @@ check() {
                      "ended: 1, 2, 3, 1, 2, terminated, 1, terminated, 1, refused: there isn't enough memory"
                      'took time slices in turn: true' 'terminated in time: true' 'ran for a while'
                      'kernel: has all its memory' 'kernel: works') ;;
+        fairness) file="$here/tests/kernels/fairness"; run="$here/tests/fairness"; memory=768
+                 expected=('kernel: 1 process more than processors, and equal shares: true' "kernel: short processes, one after another, don't get more: true"
+                     "kernel: a process that waited for long doesn't get more: true" 'kernel: a process that sleeps runs soon after it wakes: true'
+                     'kernel: 100 processes, and equal shares: true' 'kernel: works') ;;
         messages) file="$here/tests/kernels/messages"; run="$here/tests/messages"
                  mapfile -t expected < "$here/tests/messages/expected" ;;
         console) file="$here/tests/kernels/console"; rtti=1; services=console; type="$here/tests/console/typed"
@@ -624,7 +631,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

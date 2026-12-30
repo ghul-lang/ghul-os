@@ -42,70 +42,62 @@ namespace Shell is
         run(name: string, call: CALL) -> Future[int?] is
             tools.last_status = null
 
-            if let problem = await _run(call) then
-                write_line("{name} {problem}")
+            if let failed: Result.ERROR = await tools.stoppable(() => _run(call), TERMINATED) then
+                write_line("{name} {failed.error}")
             fi
 
             return tools.last_status
         si
 
-        _run(call: CALL) -> Future[string?] is
+        _run(call: CALL) -> Future[Result[unit, string]] is
             let given = LIST[string](call.arguments)
             let more = LIST[(name: string, service: SERVICE)](tools.others)
 
             if call.name =~ RUN_WITH_INPUT then
                 if given.count < 2 then
-                    return "needs the input's file and the program's"
+                    return Result.ERROR("needs the input's file and the program's")
                 fi
 
                 case await FileSystems.read_all(files, path_of(given[0]), PROGRAMS.MAX_BYTES)
-                when failed: Result.ERROR[LIST[ubyte], Error] then return "can't read the input: {failed.error}"
-                when ok: Result.OK[LIST[ubyte], Error] then _input.use_text(Encoding.utf8.get_string(ok.value |> ARRAY()))
+                when failed: Result.ERROR then return Result.ERROR("can't read the input: {failed.error}")
+                when ok: Result.OK then _input.use_text(Encoding.utf8.get_string(ok.value |> ARRAY()))
                 esac
 
                 more.add((name = "input", service = _input.service))
                 given.remove_at(0)
             elif given.count == 0 then
-                return "needs the program's file or directory"
+                return Result.ERROR("needs the program's file or directory")
             fi
 
-            let ready = await programs.prepare(given[0], await search_path.find(given[0]), line => write_line(line))
-
-            if let failed: Result.ERROR[READY, string] = ready then
-                return failed.error
-            fi
+            let ready = await programs.prepare(given[0], await search_path.find(given[0]), line => write_line(line))!
 
             given.remove_at(0)
 
             let temporary = programs.temporary
 
             await remove_all(files, temporary)
-            _shows.directory = call.gives?.path ?? ready!.directory
+            _shows.directory = call.gives?.path ?? ready.directory
             more.add((name = "pictures", service = _shows.service))
             await programs.add_temporary(temporary, more)
             await tools.starter.make_room(MEMORY)
 
-            if tools.was_interrupted then
-                return "was terminated"
-            fi
+            let uses = USES(call.gives?.path ?? ready.directory, call.gives?.can_write ?? true, MEMORY, 0w, tools.console)
 
-            let uses = USES(call.gives?.path ?? ready!.directory, call.gives?.can_write ?? true, MEMORY, 0w, tools.console)
+            uses.name = ready.path
 
-            uses.name = ready!.path
-
-            if !ready!.is_quick then
-                return await tools.run_program(programs.made, given, uses, more)
+            if !ready.is_quick then
+                return await tools.run_program(programs.made, given, uses, more) ||> words()
             fi
 
             let made = await files.share(programs.loaded_in, false)
 
-            if let failed: Result.ERROR[SERVICE, Error] = made then
-                return "can't use the compiled program: {failed.error}"
+            if let failed: Result.ERROR = made then
+                return Result.ERROR("can't use the compiled program: {failed.error}")
             fi
 
             more.add((name = Sessions.PROGRAM, service = made!))
 
-            return await tools.run_program(CELL_BUILDS.FIRST_CELL, given, uses, more)
+            return await tools.run_program(CELL_BUILDS.FIRST_CELL, given, uses, more) ||> words()
         si
     si
 si

@@ -263,6 +263,42 @@ after() -> Future is
     write_line("gone at the end: {await ask(Program.service("front"), "count")}")
 si
 
+/// Cancels waits for calls and answers. The process calls itself.
+cancels() -> Future is
+    let port = Messages.PORT.open()
+    let service = port.service(1w)
+    let scope = Concurrency.Scope()
+    let first = scope.run(() => port.receive())
+    let second = port.receive()
+
+    scope.cancel()
+    write_line("the first is cancelled: {!(await first)?}")
+
+    // The call has to go to the wait that is left. Its answer comes too late.
+    let late = await Concurrency.timeout(20, () => service.call(bytes("late")))
+    let call = (await second)!
+
+    write_line("no answer in time: {!late?}, received {text(call.message.bytes)}")
+    write_line("answered anyway: {!call.reply(bytes("late"))?}")
+
+    // Later calls get their own answers.
+    let asked = service.call(bytes("next"))
+    let next = (await port.receive())!
+
+    next.reply(bytes("right"))
+    write_line("next: {text((await asked)!.bytes)}")
+
+    // This cancels a wait just after a call arrived for it, before the code that waits has continued. Another wait gets the call.
+    let again = Concurrency.Scope()
+    let losing = again.run(() => port.receive())
+    let other = port.receive()
+
+    port.deliver(Events.EVENT(Events.CALLED, 0w, 9w, Messages.MESSAGE(bytes("last"), [])))
+    again.cancel()
+
+    write_line("the first is cancelled: {!(await losing)?}, the other has {(await other)!.number}")
+si
+
 /// Measures how long calls take.
 timed() -> Future is
     let service = Program.service("echo")
@@ -304,5 +340,6 @@ entry() -> Future is
     when "12" then await careless()
     when "13" then await after()
     when "14" then empty()
+    when "15" then await cancels()
     esac
 si

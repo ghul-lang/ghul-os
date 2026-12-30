@@ -55,7 +55,7 @@ namespace Shell is
 
         // Completes when the compiler has started, with the reason if it couldn't. This is null if the compiler isn't
         // running or starting.
-        _started: Future[string?]?
+        _started: Future[Result[unit, Processes.Refusal]]?
         _process: Running?
 
         // The last change to the libraries before this compiler read them.
@@ -64,9 +64,8 @@ namespace Shell is
         /// Called when a library has changed, before the compiler starts again.
         on_library_change: () -> void public
 
-        /// How many bytes of memory the compiler could still use when it last asked for a request. It sends this
-        /// number as its prompt.
-        left: string => _feed.prompt
+        /// Completes when the compiler has compiled the libraries and asks for its first request, or when it ends before that.
+        ready: Future[bool] => _feed.has_asked
 
         // Completes when a request has been handled, or with null if the compiler has exited.
         _answer: Future[string?]?
@@ -93,7 +92,7 @@ namespace Shell is
             let result mut = 0L
 
             for library in LIBRARIES do
-                if let ok: Result.OK[long, Connections.Error] = await files.last_change("{directory}/{library}") /\ ok.value > result then
+                if let ok: Result.OK = await files.last_change("{directory}/{library}") /\ ok.value > result then
                     result = ok.value
                 fi
             od
@@ -101,8 +100,8 @@ namespace Shell is
             return result
         si
 
-        /// Starts the compiler, if it isn't running. Returns the reason if it can't start, or null.
-        start() -> Future[string?] is
+        /// Starts the compiler, if it isn't running.
+        start() -> Future[Result[unit, Processes.Refusal]] is
             let started = _started ?? _start()
 
             _started = started
@@ -110,7 +109,7 @@ namespace Shell is
             return await started
         si
 
-        _start() -> Future[string?] is
+        _start() -> Future[Result[unit, Processes.Refusal]] is
             let uses = USES(directory, true, MEMORY, 0w, _feed.service)
 
             uses.name = NAME
@@ -119,16 +118,12 @@ namespace Shell is
             _libraries_from = await _last_library_change()
 
             // The compiler would otherwise read all the libraries again for each program.
-            let result = await starter.begin("{directory}/compiler-server", ["--fork-server", "--unchecked-libraries", ARGUMENTS], uses, [])
+            let process = await starter.begin("{directory}/compiler-server", ["--fork-server", "--unchecked-libraries", ARGUMENTS], uses, [])!
 
-            if let failed: Result.ERROR[Running, Processes.Refusal] = result then
-                return failed.error.why
-            fi
+            _process = process
+            Concurrency.detach(_watch(process))
 
-            _process = result!
-            Concurrency.detach(_watch(result!))
-
-            return null
+            return Result.OK(unit())
         si
 
         _watch(process: Running) -> Future is
@@ -201,16 +196,13 @@ namespace Shell is
 
         // Rolls the compiler back to its checkpoint, unless it has already answered.
         _cancel(answer: Future[string?]) -> Future is
+            // While the compiler starts, it doesn't have a checkpoint yet. Starting it again would take longer than waiting.
+            let _ = await ready
             let waited mut = 0
 
             while let process = _process /\ _answer? /\ _answer == answer do
                 if await process.roll_back() then
                     return
-                fi
-
-                // While the compiler starts, it doesn't have a checkpoint yet. Starting it again would take longer than waiting.
-                if left.length > 0 then
-                    waited = waited + 5
                 fi
 
                 if waited >= PATIENCE then
@@ -219,19 +211,20 @@ namespace Shell is
                 fi
 
                 await Concurrency.sleep(5)
+                waited = waited + 5
             od
         si
 
         _compile(arguments: string) -> Future[(is_made: bool, report: string)?] is
-            let problem mut = await start()
+            let started mut = await start()
 
-            if !problem? /\ await _last_library_change() != _libraries_from then
+            if started? /\ await _last_library_change() != _libraries_from then
                 await _stop()
                 on_library_change()
-                problem = await start()
+                started = await start()
             fi
 
-            if problem? then
+            if !started? then
                 await _stop()
                 return null
             fi

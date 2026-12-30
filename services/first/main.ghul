@@ -71,7 +71,7 @@ start_service(image: Processes.IMAGE, name: string, memory: word, services: Iter
         throw Ghul.Exception("the kernel's image has no {name}")
     fi
 
-    if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = Processes.start(file, [], Processes.LIMITS(memory, 0w), services, [(name = "port", port = port)], assigned) then
+    if let failed: Result.ERROR = Processes.start(file, [], Processes.LIMITS(memory, 0w), services, [(name = "port", port = port)], assigned) then
         throw Ghul.Exception("{name} wasn't started: {failed.error.why}")
     fi
 
@@ -82,11 +82,11 @@ si
 settings_on_stick(controllers: LIST[(own: SERVICE, others: SERVICE)]) -> Future[Result[string, string]] is
     for controller in controllers do
         case await StickSettings.read(controller.own)
-        when ok: Result.OK[StickSettings.FileText, Connections.Error] then
+        when ok: Result.OK then
             if ok.value.is_found then
                 return Result.OK(ok.value.text)
             fi
-        when failed: Result.ERROR[StickSettings.FileText, Connections.Error] then
+        when failed: Result.ERROR then
             return Result.ERROR("{StickSettings.NAME} can't be read: {Connections.why(failed.error)}")
         esac
     od
@@ -97,8 +97,8 @@ si
 /// Returns the text of the file with the network's settings on the disk, or the settings for QEMU's network if there isn't one.
 settings_on_disk(files: FileSystems.Directory) -> Future[string] is
     return case await FileSystems.read_all(files, NETWORK_FILE, 0x1000)
-    when ok: Result.OK[LIST[ubyte], Connections.Error] then Text.Encoding.utf8.get_string(ok.value |> ARRAY())
-    when failed: Result.ERROR[LIST[ubyte], Connections.Error] then NETWORK_IN_QEMU
+    when ok: Result.OK then Text.Encoding.utf8.get_string(ok.value |> ARRAY())
+    when failed: Result.ERROR then NETWORK_IN_QEMU
     esac
 si
 
@@ -113,7 +113,7 @@ start_network(file: Processes.FILE, text: string) -> Result[(network: SERVICE, p
 
     let settings = Network.parse_settings(text)
 
-    if let failed: Result.ERROR[Network.Settings, string] = settings then
+    if let failed: Result.ERROR = settings then
         return Result.ERROR("its settings are wrong: {failed.error}")
     fi
 
@@ -126,7 +126,7 @@ start_network(file: Processes.FILE, text: string) -> Result[(network: SERVICE, p
         LIST[(name: string, service: SERVICE)](), [(name = "port", port = port), (name = "proxy", port = proxy)], cards |> index() |> map((i, c) => (name = "device{i}", handle = c))
     )
 
-    if let failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] = started then
+    if let failed: Result.ERROR = started then
         return Result.ERROR("the network service wasn't started: {failed.error.why}")
     fi
 
@@ -148,9 +148,9 @@ start_mount(image: Processes.IMAGE, console: SERVICE, network: SERVICE, files: S
     let (own, others) = start_service(image, "mount", MOUNT_MEMORY, [(name = "console", service = console), (name = "network", service = network)], LIST[(name: string, handle: word)]())
 
     // The key isn't one of the process's arguments, because a program can ask for those of any process.
-    if let failed: Result.ERROR[int, Connections.Error] = await Mounts.use_server(own, Mounts.Server(server.address, server.port, server.key)) then
+    if let failed: Result.ERROR = await Mounts.use_server(own, Mounts.Server(server.address, server.port, server.key)) then
         return Connections.why(failed.error)
-    elif let failed: Result.ERROR[int, Connections.Error] = await FileSystems.mount(files, FileSystems.Mount(Mounts.NAME, others)) then
+    elif let failed: Result.ERROR = await FileSystems.mount(files, FileSystems.Mount(Mounts.NAME, others)) then
         return Connections.why(failed.error)
     fi
 
@@ -234,7 +234,7 @@ si
 start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)]) -> Future[string] is
     let text = await FileSystems.read_all(files, "start", 0x1000)
 
-    if let failed: Result.ERROR[LIST[ubyte], Connections.Error] = text then
+    if let failed: Result.ERROR = text then
         return "the disk doesn't say what to start: {failed.error}"
     fi
 
@@ -246,7 +246,7 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
 
     let entry = await files.about(words[0])
 
-    if let failed: Result.ERROR[FileSystems.Entry, Connections.Error] = entry then
+    if let failed: Result.ERROR = entry then
         return "{words[0]} can't be read: {failed.error}"
     fi
 
@@ -265,7 +265,7 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
         SystemCalls.unmap_memory(piece.address, piece.length)
     od
 
-    if let failed: Result.ERROR[Processes.FILE, Connections.Error] = file then
+    if let failed: Result.ERROR = file then
         return "{words[0]} can't be read: {failed.error}"
     fi
 
@@ -280,8 +280,8 @@ start_from_disk(files: FileSystems.Directory, services: Iterable[(name: string, 
     file!.close()
 
     return case started
-    when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then "{words[0]} wasn't started: {failed.error.why}"
-    when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then
+    when failed: Result.ERROR then "{words[0]} wasn't started: {failed.error.why}"
+    when ok: Result.OK then
         case await ok.value.wait()
         when e: Processes.ExitStatus.EXITED then "{words[0]} exited with status {e.status}"
         when s: Processes.ExitStatus.TERMINATED then "{words[0]} was terminated"
@@ -364,12 +364,12 @@ entry() -> Future is
             let settings = if image.file(DISK_IN_IMAGE)? then await settings_on_stick(controllers) else Result.OK[string, string](await settings_on_disk(directory)) fi
 
             let started = case settings
-            when text: Result.OK[string, string] then start_network(file, text.value)
-            when failed: Result.ERROR[string, string] then Result.ERROR[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string](failed.error)
+            when text: Result.OK then start_network(file, text.value)
+            when failed: Result.ERROR then Result.ERROR[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string](failed.error)
             esac
 
             case started
-            when ok: Result.OK[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string] then
+            when ok: Result.OK then
                 for_others.add((name = "proxy", service = ok.value.proxy))
 
                 for line in ok.value.settings.ignored do
@@ -379,7 +379,7 @@ entry() -> Future is
                 if let why = await start_mount(image, others_console, ok.value.network, own_files, ok.value.settings) then
                     (await terminal.write(Terminals.Line("first: the files of the file server can't be used, because {why}", Terminals.Style.PLAIN, null)))!
                 fi
-            when failed: Result.ERROR[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string] then
+            when failed: Result.ERROR then
                 (await terminal.write(Terminals.Line("first: programs can't use the network, because {failed.error}", Terminals.Style.PLAIN, null)))!
             esac
         fi
@@ -387,7 +387,7 @@ entry() -> Future is
         how = await start_from_disk(directory, for_others)
 
         // Save the changes to the disk, because the machine is about to stop.
-        if let failed: Result.ERROR[int, Connections.Error] = await directory.save() then
+        if let failed: Result.ERROR = await directory.save() then
             how = "{how}, and what was changed can't be saved: {failed.error}"
         fi
     catch e: Ghul.Exception

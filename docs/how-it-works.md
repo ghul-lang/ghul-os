@@ -8,7 +8,9 @@ it writes a report to the first serial port and to the screen, and halts.
 ## processes
 
 Each program runs as a process, in user mode, with its own address space, heap and garbage collector. The scheduler is preemptive and
-round-robin, with a time slice of 10 ms.
+fair: it runs the process that has had the least processor time, for a time slice of up to 10 ms. A process can't save up time by waiting: when it is
+ready again, it is at most one time slice behind the others. A new process starts level with them. When a process becomes ready and is at least 2 ms
+behind a running one, that one's time slice ends early, but not before it has run for 2 ms.
 
 The kernel starts every processor that the firmware lists in its ACPI tables. In the releases, they all run processes.
 `build.sh` has the setting `SMP` for that. Its default is that only the first one runs processes, and the others halt. The kernel has one lock, the big kernel lock: a processor takes it when it
@@ -101,7 +103,8 @@ the checkpoint. If the reply to an earlier call arrived after the checkpoint, th
 while a device is assigned to it, or while it has a child process.
 
 Checkpoints are copy-on-write: the kernel copies a page the first time that the process writes to it after a checkpoint. The copies count
-towards the process's memory limit. `tests/time-checkpoints` measures how long making a checkpoint and rolling back take.
+towards the process's memory limit. When the process rolls back, the scheduler restores its pages in time slices and copies them without
+the kernel lock, so other processes can run meanwhile. `tests/time-checkpoints` measures how long making a checkpoint and rolling back take.
 
 ### dynamic loading
 
@@ -858,7 +861,7 @@ An editor and `projects.sh` can accept a program that a build refuses:
   command to read a manifest.
 
 With `RACE_DELAY=100` a processor waits for a random time of up to 100 microseconds before it halts. It also does this before and
-after it clears memory without the kernel lock (`processor_delay` in `machine/x86-64/interrupts.s`). Another processor or an interrupt is then more likely to come in between, so a
+after it clears or copies memory without the kernel lock (`processor_delay` in `machine/x86-64/interrupts.s`). Another processor or an interrupt is then more likely to come in between, so a
 race condition there shows up as a test that fails or hangs.
 
 With `COLLECT_EVERY=1` the collector also overwrites the memory that it frees, so a reference that it missed shows up as a wrong answer.

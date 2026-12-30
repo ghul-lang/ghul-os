@@ -67,18 +67,15 @@ namespace Shell is
             let _ = await files.make_directory(cells_directory)
         si
 
-        /// Writes the compiler's arguments for a cell. Returns the reason if it can't, or null.
+        /// Writes the compiler's arguments for a cell.
         ///
         /// - earlier: how many of the sources belong to earlier cells
         /// - is_program: whether all the other sources are one whole program, which no later cell uses. The compiler then uses the rules
         ///   for a program, and `name` is its namespace. Otherwise each of them is a cell
         /// - sources: the paths of the sources, from SYSTEM
-        write_arguments(address: word, earlier: int, name: string, is_program: bool, sources: Collections.Iterable[string]) -> Future[string?] is
+        write_arguments(address: word, earlier: int, name: string, is_program: bool, sources: Collections.Iterable[string]) -> Future[Result[unit, Error]] is
             if !_libraries? then
-                case await read("{SYSTEM}/{LIBRARIES}")
-                when failed: Result.ERROR[string, string] then return failed.error
-                when ok: Result.OK[string, string] then _libraries = ok.value
-                esac
+                _libraries = await read("{SYSTEM}/{LIBRARIES}")!
             fi
 
             let all = sources |> Ghul.Pipes.join("\n")
@@ -91,8 +88,9 @@ namespace Shell is
                 "--cell-link\n{earlier}\n--x86-base\n0x{long(address):x}\n--first-cell-symbols\n{CELLS}/{START}.symbols\n{_libraries}{options}-o\n{own}{CELLS}/{name}\n{all}\n")
         si
 
-        /// Compiles the cell that `write_arguments` wrote the arguments for. The result is that of `Compiler.compile`.
-        compile() -> Future[(is_made: bool, report: string)?] => compiler.compile(arguments)
+        /// Compiles the cell that `write_arguments` wrote the arguments for. The result is that of `Compiler.compile`. If the
+        /// scope is cancelled, this tells the compiler, and waits until it has stopped.
+        compile() -> Future[(is_made: bool, report: string)?] => Waits.stopped_with(() => compiler.compile(arguments), () is cancel() si)
 
         /// Cancels that, if it hasn't ended.
         cancel() is compiler.cancel(arguments) si
@@ -107,11 +105,14 @@ namespace Shell is
         compile_program(
             name: string, sources: Collections.Iterable[string], is_evaluated: bool
         ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
-            if (await write_arguments(FIRST, 1, name, true, [FIRST_SOURCE] |> Ghul.Pipes.cat(sources)))? then
+            if !(await write_arguments(FIRST, 1, name, true, [FIRST_SOURCE] |> Ghul.Pipes.cat(sources)))? then
                 return null
             fi
 
             let made = await compile()
+
+            // The result is also null if the compiler was told to stop. A program doesn't have to be compiled in another way then.
+            Concurrency.CANCEL_SCOPE.check()
 
             if !made? then
                 return null
@@ -129,14 +130,13 @@ namespace Shell is
         si
 
         /// Reads a text file.
-        read(path: string) -> Future[Result[string, string]] is
-            return case await FileSystems.read_all(files, path, 0x10_0000)
-            when ok: Result.OK[LIST[ubyte], Error] then Result.OK(Encoding.utf8.get_string(ok.value |> ARRAY()))
-            when failed: Result.ERROR[LIST[ubyte], Error] then Result.ERROR("{failed.error}")
-            esac
+        read(path: string) -> Future[Result[string, Error]] is
+            let bytes = await FileSystems.read_all(files, path, 0x10_0000)!
+
+            return Result.OK(Encoding.utf8.get_string(bytes |> ARRAY()))
         si
 
-        /// Writes a text file. Returns the reason if it can't, or null.
-        write(path: string, text: string) -> Future[string?] => write_all(files, path, Encoding.utf8.get_bytes(text) |> LIST())
+        /// Writes a text file.
+        write(path: string, text: string) -> Future[Result[unit, Error]] => write_all(files, path, Encoding.utf8.get_bytes(text) |> LIST())
     si
 si

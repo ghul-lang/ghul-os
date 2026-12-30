@@ -418,6 +418,43 @@ processor_clear_unlocked:
     sti
     ret
 
+# processor_copy_pages_unlocked(list, count, size): copies pages without the kernel lock, in the same way. Each entry in the list has
+# the address to copy to and the address of the page, or 0 to leave it out. `size` is how many bytes there are from one entry to the next.
+.globl processor_copy_pages_unlocked
+processor_copy_pages_unlocked:
+    cli
+    .irp name, rbx, rbp, r12, r13, r14, r15
+    push    %\name
+    .endr
+    push    %gs:CPU_STACK
+    mov     %rsp, %gs:CPU_STACK
+    unlock_kernel
+    sti
+    mov     %rdi, %rbx
+    mov     %rsi, %rbp
+    mov     %rdx, %r12
+    call    processor_delay
+    test    %rbp, %rbp
+    jz      3f
+1:  mov     8(%rbx), %rsi
+    test    %rsi, %rsi
+    jz      2f
+    mov     (%rbx), %rdi
+    mov     $512, %ecx
+    rep movsq
+2:  add     %r12, %rbx
+    dec     %rbp
+    jnz     1b
+3:  call    processor_delay
+    cli
+    call    kernel_lock
+    pop     %gs:CPU_STACK
+    .irp name, r15, r14, r13, r12, rbp, rbx
+    pop     %\name
+    .endr
+    sti
+    ret
+
 # processor_yield(): does the same as interrupts_wait without halting. The processors that wait for the kernel lock get it first.
 .globl processor_yield
 processor_yield:

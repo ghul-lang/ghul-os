@@ -31,40 +31,27 @@ namespace Disks is
 
         /// Returns why the disk can't be used any more, or null if it can.
         why_gone() -> Future[string?] is
-            return case await connection.call[int, int]("check", 0)
-            when ok: Result.OK[int, Error] then null
-            when failed: Result.ERROR[int, Error] then Connections.why(failed.error)
-            esac
+            return if let failed: Result.ERROR = await connection.call[int, unit]("check", 0) then Connections.why(failed.error) else null fi
         si
 
         /// Stops using the disk.
         close() is connection.close() si
 
         read(start: long, count: int) -> Future[Result[LIST[ubyte], Files.Error]] is
-            return case await connection.call[Range, Bytes]("read", Range(start, count))
-            when ok: Result.OK[Bytes, Error] then
-                if ok.value.bytes.count == count * Files.BLOCK then
-                    Result.OK[LIST[ubyte], Files.Error](ok.value.bytes)
-                else
-                    Result.ERROR[LIST[ubyte], Files.Error](Files.Error.DISK("it gave too little"))
-                fi
-            when failed: Result.ERROR[Bytes, Error] then Result.ERROR[LIST[ubyte], Files.Error](Files.Error.DISK(Connections.why(failed.error)))
-            esac
+            let bytes = (await connection.call[Range, Bytes]("read", Range(start, count)) ||> _disk_error())!.bytes
+
+            return if bytes.count == count * Files.BLOCK then Result.OK(bytes) else Result.ERROR(Files.Error.DISK("it gave too little")) fi
         si
 
-        write(start: long, bytes: LIST[ubyte]) -> Future[Result[int, Files.Error]] is
-            return _result(await connection.call[Piece, int]("write", Piece(start, bytes)))
+        write(start: long, bytes: LIST[ubyte]) -> Future[Result[unit, Files.Error]] is
+            return await connection.call[Piece, unit]("write", Piece(start, bytes)) ||> _disk_error()
         si
 
-        flush() -> Future[Result[int, Files.Error]] is
-            return _result(await connection.call[int, int]("flush", 0))
+        flush() -> Future[Result[unit, Files.Error]] is
+            return await connection.call[int, unit]("flush", 0) ||> _disk_error()
         si
 
-        _result(result: Result[int, Error]) -> Result[int, Files.Error] =>
-            case result
-            when ok: Result.OK[int, Error] then Result.OK[int, Files.Error](ok.value)
-            when failed: Result.ERROR[int, Error] then Result.ERROR[int, Files.Error](Files.Error.DISK(Connections.why(failed.error)))
-            esac
+        _disk_error(error: Error) -> Files.Error => Files.Error.DISK(Connections.why(error))
     si
 
     connect(service: Messages.SERVICE) -> Future[Result[REMOTE, Error]] is
@@ -72,15 +59,15 @@ namespace Disks is
 
         operations.operation[int, About]("about")
         operations.operation[Range, Bytes]("read")
-        operations.operation[Piece, int]("write")
-        operations.operation[int, int]("flush")
-        operations.operation[int, int]("check")
+        operations.operation[Piece, unit]("write")
+        operations.operation[int, unit]("flush")
+        operations.operation[int, unit]("check")
 
         let connection = await Connections.connect(service, operations)!
 
         return case await connection.call[int, About]("about", 0)
-        when ok: Result.OK[About, Error] then Result.OK[REMOTE, Error](REMOTE(connection, ok.value))
-        when failed: Result.ERROR[About, Error] then (
+        when ok: Result.OK then Result.OK[REMOTE, Error](REMOTE(connection, ok.value))
+        when failed: Result.ERROR then (
             connection.close()
             Result.ERROR[REMOTE, Error](failed.error)
         )

@@ -34,38 +34,46 @@ namespace Proxies is
 
     /// A connection to the proxy service. All of its requests are cancelled when it is closed.
     class REMOTE(connection: Connections.CONNECTION) is
-        /// Sends a request, and waits until the reply starts.
+        /// Sends a request, and waits until the reply starts. If this is cancelled, the request is too.
         ///
         /// - service: the name that the proxy knows the service by
         /// - body: the request, of up to 4 MB
         send(service: string, body: LIST[ubyte]) -> Future[Result[REPLY, Failure]] is
-            let started = await connection.call[string, int]("start", service)
+            // The service keeps the request from here on, so its number has to arrive.
+            let started = await Waits.whole(() => connection.call[string, int]("start", service)) ||> _failure()!
+            let reply = REPLY(connection, started)
+            let has_started mut = false
 
-            if let failed: Result.ERROR[int, Connections.Error] = started then
-                return Result.ERROR(_failure(failed.error))
-            fi
+            try
+                let result = await _send(reply, body)
 
-            let reply = REPLY(connection, started!)
+                has_started = result?
+
+                return result
+            finally
+                if !has_started then
+                    reply.cancel()
+                fi
+            yrt
+        si
+
+        // Sends the body, and waits until the reply starts.
+        _send(reply: REPLY, body: LIST[ubyte]) -> Future[Result[REPLY, Failure]] is
             let from mut = 0
 
             do
                 let count = if body.count - from < MAX_CHUNK then body.count - from else MAX_CHUNK fi
                 let is_last = from + count == body.count
-                let added = await connection.call[RequestChunk, int]("add", RequestChunk(reply.request, body |> skip(from) |> take(count) |> LIST(), is_last))
 
-                if let failed: Result.ERROR[int, Connections.Error] = added then
-                    return Result.ERROR(_failure(failed.error))
-                fi
-
+                await connection.call[RequestChunk, unit]("add", RequestChunk(reply.request, body |> skip(from) |> take(count) |> LIST(), is_last)) ||> _failure()!
                 from = from + count
 
                 if is_last then break fi
             od
 
-            return case await reply.begin()
-            when failed: Result.ERROR[int, Failure] then Result.ERROR[REPLY, Failure](failed.error)
-            when ok: Result.OK[int, Failure] then Result.OK[REPLY, Failure](reply)
-            esac
+            await reply.begin()!
+
+            return Result.OK(reply)
         si
 
         /// Does the same with text.
@@ -91,27 +99,21 @@ namespace Proxies is
         _is_cancelled: bool
 
         // Waits for the first part.
-        begin() -> Future[Result[int, Failure]] is
-            let part = await _next()
+        begin() -> Future[Result[unit, Failure]] is
+            let part = await _next()!
 
-            if let failed: Result.ERROR[ReplyChunk, Failure] = part then
-                return Result.ERROR(failed.error)
-            fi
+            status = part.status
+            retry_after = part.retry_after
+            _first = part.bytes
+            _has_ended = part.is_end
 
-            status = part!.status
-            retry_after = part!.retry_after
-            _first = part!.bytes
-            _has_ended = part!.is_end
-
-            return Result.OK(status)
+            return Result.OK(unit())
         si
 
         _next() -> Future[Result[ReplyChunk, Failure]] is
-            return case await connection.call[int, ReplyChunk]("next", request)
-            when failed: Result.ERROR[ReplyChunk, Connections.Error] then Result.ERROR[ReplyChunk, Failure](_failure(failed.error))
-            when ok: Result.OK[ReplyChunk, Connections.Error] then
-                if ok.value.problem != Problem.NONE then Result.ERROR[ReplyChunk, Failure](Failure(ok.value.problem, ok.value.why)) else Result.OK[ReplyChunk, Failure](ok.value) fi
-            esac
+            let part = await connection.call[int, ReplyChunk]("next", request) ||> _failure()!
+
+            return if part.problem != Problem.NONE then Result.ERROR(Failure(part.problem, part.why)) else Result.OK(part) fi
         si
 
         /// Returns the next bytes as soon as there are some, or null at the end.
@@ -124,27 +126,30 @@ namespace Proxies is
                 _first = null
 
                 if first.count > 0 then
-                    return Result.OK[LIST[ubyte]?, Failure](first)
+                    return Result.OK(first)
                 fi
             fi
 
             if _has_ended then
-                return Result.OK[LIST[ubyte]?, Failure](null)
+                return Result.OK(null)
             fi
 
-            return case await _next()
-            when failed: Result.ERROR[ReplyChunk, Failure] then Result.ERROR[LIST[ubyte]?, Failure](failed.error)
-            when ok: Result.OK[ReplyChunk, Failure] then
-                _has_ended = ok.value.is_end
-                Result.OK[LIST[ubyte]?, Failure](if ok.value.is_end then null else ok.value.bytes fi)
-            esac
+            let part = await _next()!
+
+            _has_ended = part.is_end
+
+            return Result.OK(if part.is_end then null else part.bytes fi)
         si
 
         /// Stops the request. `next` then returns an ERROR, also to a call that is waiting.
         cancel() is
             if !_is_cancelled then
                 _is_cancelled = true
-                Concurrency.detach(connection.call[int, int]("cancel", request))
+
+                // This has to arrive even if the scope is cancelled.
+                Concurrency.detach(() -> Future is
+                    let _ = await connection.call[int, unit]("cancel", request)
+                si)
             fi
         si
     si
@@ -160,14 +165,11 @@ namespace Proxies is
         let operations = Connections.OPERATIONS()
 
         operations.operation[string, int]("start")
-        operations.operation[RequestChunk, int]("add")
+        operations.operation[RequestChunk, unit]("add")
         operations.operation[int, ReplyChunk]("next")
-        operations.operation[int, int]("cancel")
+        operations.operation[int, unit]("cancel")
 
-        return case await Connections.connect(service, operations)
-        when failed: Result.ERROR[Connections.CONNECTION, Connections.Error] then Result.ERROR[REMOTE, Failure](_failure(failed.error))
-        when ok: Result.OK[Connections.CONNECTION, Connections.Error] then Result.OK[REMOTE, Failure](REMOTE(ok.value))
-        esac
+        return Result.OK(REMOTE(await Connections.connect(service, operations) ||> _failure()!))
     si
 
     /// Connects to the service that the process was given as "proxy".

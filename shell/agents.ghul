@@ -37,16 +37,16 @@ namespace Shell is
         /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ AGENT
 
-        /// Opens an agent. Returns the reason if it can't, or null.
-        open(call: CALL, caller: CALLER) -> Future[string?] is
+        /// Opens an agent. Returns the reason if it can't.
+        open(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
             if !terminals.has_screen then
-                return "needs a screen"
+                return Result.ERROR("needs a screen")
             elif for_proxy.count == 0 then
-                return "needs the network, because the model runs on another computer"
+                return Result.ERROR("needs the network, because the model runs on another computer")
             elif call.arguments.count < 1 then
-                return "needs a program's directory"
+                return Result.ERROR("needs a program's directory")
             elif call.arguments.count > 2 + MAX_READS then
-                return "can read up to {MAX_READS} other directories"
+                return Result.ERROR("can read up to {MAX_READS} other directories")
             fi
 
             let typed = call.arguments[0]
@@ -54,13 +54,13 @@ namespace Shell is
             let entry = await files.about(path)
 
             if !entry? then
-                return "can't find {typed}. To make a new directory, use IO.Directory.create_directory(\"{typed}\")"
+                return Result.ERROR("can't find {typed}. To make a new directory, use IO.Directory.create_directory(\"{typed}\")")
             elif !entry!.is_directory then
-                return "needs a directory, and {typed} is a file"
+                return Result.ERROR("needs a directory, and {typed} is a file")
             elif path.length == 0 then
-                return "can't use the top directory. Choose one in it"
+                return Result.ERROR("can't use the top directory. Choose one in it")
             elif let projects = await _projects_below(path) then
-                return "needs one project, and these are in {typed}: {projects |> Ghul.Pipes.join(", ")}"
+                return Result.ERROR("needs one project, and these are in {typed}: {projects |> Ghul.Pipes.join(", ")}")
             fi
 
             let reads = LIST[string]()
@@ -70,32 +70,24 @@ namespace Shell is
                 let found = await files.about(read)
 
                 if !found? then
-                    return "can't find {other}"
+                    return Result.ERROR("can't find {other}")
                 elif !found!.is_directory then
-                    return "can only read directories, and {other} is a file"
+                    return Result.ERROR("can only read directories, and {other} is a file")
                 elif read.length == 0 then
-                    return "can't read the top directory. Choose one in it"
+                    return Result.ERROR("can't read the top directory. Choose one in it")
                 elif read !~ path /\ !read.starts_with("{path}/") /\ !reads.contains(read) then
                     reads.add(read)
                 fi
             od
 
-            if let why = await terminals.why_full() then
-                return why
-            fi
+            await terminals.check_room()!
 
             let service = if call.arguments.count > 1 then call.arguments[1] else "" fi
             let arguments = [path, service] |> Ghul.Pipes.cat(reads) |> Ghul.Pipes.list()
 
             await tools.starter.make_room(MEMORY + terminals.memory)
 
-            let opened = await terminals.open("{AGENT} {path}{if service.length > 0 then " {service}" else "" fi}", "", terminals.memory)
-
-            if let failed: Result.ERROR[TERMINAL_WINDOW, string] = opened then
-                return failed.error
-            fi
-
-            let window = opened!
+            let window = await terminals.open("{AGENT} {path}{if service.length > 0 then " {service}" else "" fi}", "", terminals.memory)!
             let uses = USES(path, true, MEMORY, 0w, window.console)
             let own = LIST[(name: string, service: SERVICE)]()
 
@@ -111,7 +103,7 @@ namespace Shell is
 
             // The file service doesn't let the agent change anything in these.
             for (name, directory) in shared do
-                if let ok: Result.OK[SERVICE, Error] = await files.share(directory, false) then
+                if let ok: Result.OK = await files.share(directory, false) then
                     own.add((name = name, service = ok.value))
                 fi
             od
@@ -123,14 +115,14 @@ namespace Shell is
                 each.service.close()
             od
 
-            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+            if let failed: Result.ERROR = process then
                 window.close()
-                return failed.error.why
+                return Result.ERROR(failed.error.why)
             fi
 
             started.add(await started.make_run_directory(), "{AGENT} /{path}", process!, window, StartedKind.AGENT, caller.say)
 
-            return null
+            return Result.OK(unit())
         si
 
         // The projects below a directory that isn't one itself and doesn't have source files of its own, or null if there aren't any.
@@ -147,7 +139,7 @@ namespace Shell is
 
                 next = next + 1
 
-                while let part: Result.OK[LIST[FileSystems.Entry], Error] =
+                while let part: Result.OK =
                     await files.list(if at.length == 0 then path else "{path}/{at}" fi, last) /\ part.value.count > 0
                 do
                     entries.add_range(part.value)

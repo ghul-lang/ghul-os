@@ -18,6 +18,58 @@ answer() -> Future is
     od
 si
 
+PAGES: int => 0xA00
+
+/// Allocates PAGES pages, and writes a different number to each.
+numbered_pages() -> word is
+    let block = SystemCalls.map_memory(word(PAGES) * Memory.PAGE)
+
+    for i in 0..PAGES do Ghul.Interop.write(block + word(i) * Memory.PAGE, 16, i) od
+
+    return block
+si
+
+/// Overwrites the numbers.
+overwrite(block: word) is
+    for i in 0..PAGES do Ghul.Interop.write(block + word(i) * Memory.PAGE, 16, -1) od
+si
+
+check_numbers(block: word) is
+    for i in 0..PAGES do
+        assert Ghul.Interop.read[int](block + word(i) * Memory.PAGE, 16) == i else "a page wasn't restored"
+    od
+si
+
+/// Answers calls, and rolls back after each one, as the compile server does. The next call usually comes while the kernel still restores
+/// the pages.
+answer_and_roll_back() is
+    let port = Program.port("port")
+    let block = numbered_pages()
+
+    do
+        let call = Concurrency.run(port.receive())
+
+        if !call? then return fi
+
+        check_numbers(block)
+
+        if Checkpoints.create(0w) =~ Return.CREATED then
+            overwrite(block)
+            call.reply(call.message.bytes)
+            Checkpoints.roll_back(1)
+        fi
+    od
+si
+
+/// Calls that process, and checks that each answer is for the right call.
+ask_again() -> Future is
+    let service = Program.service("answers")
+
+    for i in 0..100 do
+        assert (await service.call([ubyte(i)]))!.bytes[0] == ubyte(i) else "the answer to another call"
+    od
+si
+
 /// Calls that process, and checks every answer.
 ask(seed: int) -> Future is
     let service = Program.service("answers")
@@ -129,6 +181,37 @@ entry(args: string[]) -> int is
                     SystemCalls.unmap_memory(SystemCalls.map_memory(0x80_0000w), 0x80_0000w)
                 od
             fi
+        od
+    when 20 then
+        // Rolls back again and again after it writes to many pages, and checks them.
+        let block = numbered_pages()
+
+        do
+            if Checkpoints.create(0w) =~ Return.CREATED then
+                overwrite(block)
+                Checkpoints.roll_back(1)
+            fi
+
+            check_numbers(block)
+        od
+    when 21 then
+        answer_and_roll_back()
+    when 22 then
+        Concurrency.run(ask_again())
+    when 23 then
+        // Doesn't have enough memory for the copies of all the pages, so it rolls back when it has written to some of them.
+        let block = numbered_pages()
+
+        for i in 0..20 do
+            let how = Checkpoints.create(0w)
+
+            if how =~ Return.CREATED then
+                overwrite(block)
+                assert false else "there was enough memory"
+            fi
+
+            assert how =~ Return.FAULTED else "it rolled back for another reason"
+            check_numbers(block)
         od
     when 14, 15, 16 then
         assert check_all_registers(word(argument), 100_000_000) == 0 else "a register changed"

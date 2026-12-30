@@ -101,6 +101,24 @@ namespace Events is
         (tag, future)
     si
 
+    /// Returns a future for an event that `expect` was called for, which a scope can cancel. The event is ignored if it
+    /// comes after that. Don't use this to wait for a device that could still write to memory.
+    cancellable[T](tag: word, value: Future[T]) -> Future[T] =>
+        if Concurrency.CANCEL_SCOPE.current? then _cancellable(tag, value) else value fi
+
+    _cancellable[T](tag: word, value: Future[T]) -> Future[T] is
+        try
+            return await Concurrency.cancellable(value)
+        finally
+            // If the event has come, the tag isn't there any more.
+            _awaited.remove(tag)
+            _notify_scheduler()
+        yrt
+    si
+
+    /// Whether something still awaits the event with this tag.
+    is_expected(tag: word) -> bool => _awaited.contains_key(tag)
+
     // Returns a new tag. `finish` for that tag then calls `complete` with the event, through the scheduler.
     _expect(complete: (EVENT?) -> void) -> word is
         let tag = _last_tag + 1w
@@ -136,7 +154,7 @@ namespace Events is
         if SystemCalls.wait(_incoming, word(milliseconds)) then
             let kind = read[word](_incoming, 0)
             let length = int(read[word](_incoming, 32))
-            let bytes = [read[ubyte](_incoming + BYTES, i) for i in 0..length]
+            let bytes = Ghul.Interop.copy_bytes(_incoming + BYTES, length)
             let handles = [Messages.HANDLE(read[word](_incoming + HANDLES_AT, i * 8)) for i in 0..int(read[word](_incoming, 40))]
             let event = EVENT(kind, read[word](_incoming, 16), read[word](_incoming, 24), Messages.MESSAGE(bytes, handles))
 

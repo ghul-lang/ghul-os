@@ -57,8 +57,8 @@ namespace Shell is
         has(call: CALL) -> bool => call.name =~ START \/ call.name =~ START_WITH_MEMORY
 
         /// Starts a program. Everything that it reads later is in a directory of its own, so the shell can compile other
-        /// programs in the meantime. Returns the reason if it can't, or null.
-        start(call: CALL, caller: CALLER) -> Future[string?] is
+        /// programs in the meantime. Returns the reason if it can't.
+        start(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
             await _turn.acquire()
 
             try
@@ -135,16 +135,16 @@ namespace Shell is
                 return
             fi
 
-            let why = await start(CALL(START, LIST[string](["/{path}"])), CALLER(line is run.say(line); si, "", []))
+            let begun = await start(CALL(START, LIST[string](["/{path}"])), CALLER(line is run.say(line); si, "", []))
 
-            run.end(EditorRuns.Ending(true, null, if why? then "can't run in a window: {why}" else "runs in a window of its own, because it uses the keys itself" fi), true)
+            run.end(EditorRuns.Ending(true, null, if let failed: Result.ERROR = begun then "can't run in a window: {failed.error}" else "runs in a window of its own, because it uses the keys itself" fi), true)
         si
 
         // Returns null if it can't, and tells `run` why.
         _start_run(path: string, run: EDITOR_RUN) -> Future[STARTED?] is
             let prepared = await programs.prepare("/{path}", path, line => run.say(line))
 
-            if let failed: Result.ERROR[READY, string] = prepared then
+            if let failed: Result.ERROR = prepared then
                 let is_compiled = failed.error !~ PROGRAMS.CANNOT_COMPILE
 
                 run.end(EditorRuns.Ending(is_compiled, null, failed.error), false)
@@ -156,7 +156,7 @@ namespace Shell is
 
             let result = await _begin(own, ready, [], GIVEN_DIRECTORY(ready.directory, true), RUNS.MEMORY, CALLER((line: string) is si, "", []), run)
 
-            if let failed: Result.ERROR[STARTED, string] = result then
+            if let failed: Result.ERROR = result then
                 run.end(EditorRuns.Ending(true, null, failed.error), false)
                 await started.give_up(own)
                 return null
@@ -173,7 +173,7 @@ namespace Shell is
             return program
         si
 
-        _start(call: CALL, caller: CALLER) -> Future[string?] is
+        _start(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
             let given = LIST[string](call.arguments)
             let memory mut = terminals.program_memory
 
@@ -181,44 +181,36 @@ namespace Shell is
                 let megabytes mut = 0
 
                 if given.count < 2 \/ !int.try_parse(given[0], megabytes ref) \/ megabytes < 1 \/ megabytes > MAX_MEGABYTES then
-                    return "needs the memory in MB and the program's file or directory"
+                    return Result.ERROR("needs the memory in MB and the program's file or directory")
                 fi
 
                 memory = word(megabytes) << 20
                 given.remove_at(0)
             elif given.count == 0 then
-                return "needs the program's file or directory"
+                return Result.ERROR("needs the program's file or directory")
             fi
 
-            let prepared = await programs.prepare(
-                given[0], await search_path.find(given[0], caller.directory, caller.search_path), caller.say)
-
-            if let failed: Result.ERROR[READY, string] = prepared then
-                return failed.error
-            fi
+            let ready = await programs.prepare(
+                given[0], await search_path.find(given[0], caller.directory, caller.search_path), caller.say)!
 
             given.remove_at(0)
 
-            let ready = prepared!
-
             // Another program might never need a window, so it can start.
             if await opens_window(files, ready.path) then
-                if let why = await terminals.why_full() then
-                    return why
-                fi
+                await terminals.check_room()!
             fi
 
             let own = await started.make_run_directory()
             let result = await _begin(own, ready, given, call.gives ?? GIVEN_DIRECTORY(ready.directory, true), memory, caller, null)
 
-            if let failed: Result.ERROR[STARTED, string] = result then
+            if let failed: Result.ERROR = result then
                 await started.give_up(own)
-                return failed.error
+                return Result.ERROR(failed.error)
             fi
 
             caller.number = own.number
 
-            return null
+            return Result.OK(unit())
         si
 
         // Starts a program that was compiled, with `own` as its run directory. It can use the directory `gives`. If `run` isn't null, it
@@ -236,13 +228,13 @@ namespace Shell is
             fi
 
             if ready.is_quick then
-                if let why = await programs.copy_loaded(own.directory) then
-                    return Result.ERROR("can't use the compiled program: {why}")
+                if let failed: Result.ERROR = await programs.copy_loaded(own.directory) then
+                    return Result.ERROR("can't use the compiled program: {failed.error}")
                 fi
 
                 let made = await files.share(own.directory, false)
 
-                if let failed: Result.ERROR[SERVICE, Error] = made then
+                if let failed: Result.ERROR = made then
                     return Result.ERROR("can't use the compiled program: {failed.error}")
                 fi
 
@@ -254,10 +246,7 @@ namespace Shell is
             let window: TERMINAL_WINDOW? mut = null
 
             if has_window then
-                case await terminals.open(ready.path, "", terminals.reserved)
-                when failed: Result.ERROR[TERMINAL_WINDOW, string] then return Result.ERROR(failed.error)
-                when ok: Result.OK[TERMINAL_WINDOW, string] then window = ok.value
-                esac
+                window = await terminals.open(ready.path, "", terminals.reserved)!
             fi
 
             let shows = if window? then SHOWS(tools, window.console, gives.path) else null fi
@@ -276,7 +265,7 @@ namespace Shell is
                 shows.service.close()
             fi
 
-            if let failed: Result.ERROR[Running, Processes.Refusal] = process then
+            if let failed: Result.ERROR = process then
                 window?.close()
                 return Result.ERROR(failed.error.why)
             fi

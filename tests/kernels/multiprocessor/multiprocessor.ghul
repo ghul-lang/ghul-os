@@ -22,6 +22,9 @@ namespace Kernel is
             committed()
             cleared()
             stopped_while_clearing()
+            stopped_while_restoring()
+            called_while_restoring()
+            restored_without_memory()
             woken()
 
             if Clock.milliseconds + (Clock.milliseconds - from) * 2w >= limit then break fi
@@ -211,6 +214,70 @@ namespace Kernel is
         assert Memory.free_bytes + Memory.used == held else "memory is lost"
         Console.write_line("kernel: stopped {stopped} processes while memory was cleared")
     si
+
+    /// Terminates processes while the kernel restores the pages that they wrote before they rolled back. This processor can have the
+    /// kernel lock meanwhile. If there is only one, it can run other processes meanwhile.
+    stopped_while_restoring() is
+        let held = Memory.free_bytes + Memory.used
+        let has_others = (Processors.used |> count()) > 1
+        let stopped mut = 0
+        let seen mut = 0
+
+        while stopped < 40 do
+            let process = start(20)
+            let from = Clock.milliseconds
+
+            // Let some of them restore all of their pages, and check them.
+            let end = from + word(stopped % 4) * 20w
+
+            while !is_restoring(process) \/ Clock.milliseconds < end do
+                assert !process.exit_status? /\ Clock.milliseconds - from < 5_000w else "it doesn't roll back"
+
+                if has_others then
+                    Processes.wake_for_new()
+                    Machine.let_others_run()
+                else
+                    Processes.run_next()
+                fi
+            od
+
+            if process.processor? then seen = seen + 1 fi
+
+            Processes.terminate(process)
+            assert process.exit_status? /\ !process.processor? else "it still runs"
+            stopped = stopped + 1
+        od
+
+        assert Memory.free_bytes + Memory.used == held else "memory is lost"
+        Console.write_line("kernel: stopped {stopped} processes while their pages were restored: {(seen > 0) == has_others}")
+    si
+
+    /// Calls a process again and again that rolls back after each call. It must not run before all of its pages are restored, and must
+    /// not lose a call that comes earlier.
+    called_while_restoring() is
+        let held = Memory.free_bytes + Memory.used
+        let port = Messages.PORT()
+        let answers = Processes.start(Processes.file("program"), ["21"], LIMITS(0x200_0000w, 0w), [("serial", serial()), ("port", port)])
+        let asks = Processes.start(Processes.file("program"), ["22"], LIMITS(0x200_0000w, 0w), [("serial", serial()), ("answers", Messages.SERVICE(port, 1w))])
+        let is_right = is_success(Processes.wait_for(asks))
+        let still_runs = !answers.exit_status?
+
+        Processes.terminate(answers)
+        assert Memory.free_bytes + Memory.used == held else "memory is lost"
+        Console.write_line("kernel: a process answered 100 calls and rolled back after each: {is_right /\ still_runs}")
+    si
+
+    /// Runs a process that rolls back because there isn't enough memory for the copies of its pages.
+    restored_without_memory() is
+        let held = Memory.free_bytes + Memory.used
+        let process = Processes.start(Processes.file("program"), ["23"], LIMITS(0x100_0000w, 0w), [("serial", serial())])
+        let is_right = is_success(Processes.wait_for(process))
+
+        assert Memory.free_bytes + Memory.used == held else "memory is lost"
+        Console.write_line("kernel: a process rolled back when it ran out of memory: {is_right}")
+    si
+
+    is_restoring(process: PROCESS) -> bool => if let checkpoint = process.checkpoint then checkpoint.is_restoring else false fi
 
     /// Waits again and again for something that happens on another processor just when this one is about to halt. If it missed
     /// that, it would halt for good.

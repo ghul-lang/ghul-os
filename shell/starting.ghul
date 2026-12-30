@@ -63,7 +63,13 @@ namespace Shell is
         /// Stops an analyser, and waits until its memory is free. Returns false if there aren't any.
         free_memory: (() -> Future[bool])? public
 
+        // The first cell, which most programs run in. Loading its 11 MB takes most of the time of a start.
+        _first_cell: Analysers.KEPT[Processes.FILE, Error]
+
         init(..) is
+            _first_cell = Analysers.KEPT[Processes.FILE, Error](
+                () => FileSystems.load(files, CELL_BUILDS.FIRST_CELL), () => files.last_change(CELL_BUILDS.FIRST_CELL), (file: Processes.FILE) -> void => file.close())
+
             let quarter = Memory.allowed() / 4w
 
             SystemCalls.keep_memory(if quarter < OWN_MEMORY then quarter else OWN_MEMORY fi)
@@ -75,6 +81,10 @@ namespace Shell is
         has_room(memory: word) -> Future[bool] => Future.from_result(left >= memory)
 
         make_room(memory: word) -> Future is
+            if left < memory then
+                _first_cell.free()
+            fi
+
             if let free = free_memory then
                 while left < memory do
                     if !await free() then
@@ -87,44 +97,61 @@ namespace Shell is
         begin(
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[Result[Running, Processes.Refusal]] is
-            let loaded = await FileSystems.load(files, path)
+            let shared = await files.share(uses.directory, uses.can_write)
 
-            if let failed: Result.ERROR[Processes.FILE, Error] = loaded then
-                return Result.ERROR(Processes.Refusal("can't be read: {failed.error}"))
+            if let failed: Result.ERROR = shared then
+                return Result.ERROR(Processes.Refusal("can't have the files: {failed.error}"))
             fi
 
-            let file = loaded!
+            let services = LIST[(name: string, service: SERVICE)]([(name = "console", service = uses.console), (name = "files", service = shared!)])
 
-            file.name = if uses.name.length > 0 then uses.name else name_of(path) fi
+            services.add_range(more)
+
+            let start = (file: Processes.FILE) => _start(file, path, arguments, uses, services)
+
+            let result =
+                if path =~ CELL_BUILDS.FIRST_CELL then
+                    await _first_cell.use_with(start)
+                else
+                    await _start_once(path, start)
+                fi
+
+            return case result
+            when ok: Result.OK then ok.value
+            when failed: Result.ERROR then Result.ERROR(Processes.Refusal("can't be read: {failed.error}"))
+            esac
+        si
+
+        // Loads a program that isn't kept, and starts it.
+        _start_once(
+            path: string, start: Processes.FILE -> Result[Running, Processes.Refusal]
+        ) -> Future[Result[Result[Running, Processes.Refusal], Error]] is
+            let file = await FileSystems.load(files, path)!
 
             // Always close the file, so that its memory is freed.
             try
-                let shared = await files.share(uses.directory, uses.can_write)
-
-                if let failed: Result.ERROR[SERVICE, Error] = shared then
-                    return Result.ERROR(Processes.Refusal("can't have the files: {failed.error}"))
-                fi
-
-                if left <= 0w then
-                    return Result.ERROR(Processes.Refusal("wasn't started: the shell has too little memory left"))
-                fi
-
-                let limits = Processes.LIMITS(uses.memory, uses.milliseconds, if left < uses.reserved then left else uses.reserved fi)
-                let services = LIST[(name: string, service: SERVICE)]([(name = "console", service = uses.console), (name = "files", service = shared!)])
-
-                services.add_range(more)
-
-                return case Processes.start_in(
-                    uses.starts_in, file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)](),
-                    LIST[(name: string, handle: word)]())
-                when failed: Result.ERROR[Processes.PROCESS, Processes.Refusal] then
-                    Result.ERROR(Processes.Refusal("wasn't started: {failed.error.why}"))
-                when ok: Result.OK[Processes.PROCESS, Processes.Refusal] then
-                    Result.OK(cast Running(OWN_PROCESS(ok.value)))
-                esac
+                return Result.OK(start(file))
             finally
                 file.close()
             yrt
+        si
+
+        _start(
+            file: Processes.FILE, path: string, arguments: Collections.Iterable[string], uses: USES, services: LIST[(name: string, service: SERVICE)]
+        ) -> Result[Running, Processes.Refusal] is
+            file.name = if uses.name.length > 0 then uses.name else name_of(path) fi
+
+            if left <= 0w then
+                return Result.ERROR(Processes.Refusal("wasn't started: the shell has too little memory left"))
+            fi
+
+            let limits = Processes.LIMITS(uses.memory, uses.milliseconds, if left < uses.reserved then left else uses.reserved fi)
+
+            return case Processes.start_in(
+                uses.starts_in, file, arguments, limits, services, LIST[(name: string, port: Messages.PORT)](), LIST[(name: string, handle: word)]())
+            when failed: Result.ERROR then Result.ERROR(Processes.Refusal("wasn't started: {failed.error.why}"))
+            when ok: Result.OK then Result.OK(cast Running(OWN_PROCESS(ok.value)))
+            esac
         si
     si
 si

@@ -37,6 +37,9 @@ namespace Usb is
         // Whether these are the ports of a hub that was unplugged.
         _has_ended: bool
 
+        // Completes when no port is being looked at any more, if `stop` waits for that.
+        _is_idle: Future[int]?
+
         init(..) is
             _plugged_in = MAP[int, () -> Future]()
             _devices = MAP[int, DEVICE]()
@@ -99,6 +102,12 @@ namespace Usb is
             od
 
             _busy.remove(port)
+            storage.look_again()
+
+            if let idle = _is_idle /\ _busy.count == 0 then
+                _is_idle = null
+                idle.set_result(0)
+            fi
         si
 
         _ends_soon() -> Future[bool] is
@@ -120,9 +129,12 @@ namespace Usb is
             ports.give_up()
             _devices.values |> each(d => d.give_up())
 
-            while _busy.count > 0 do
-                await Concurrency.sleep(10)
-            od
+            if _busy.count > 0 then
+                let idle = Future[int]()
+
+                _is_idle = idle
+                await idle
+            fi
 
             for port in _plugged_in.keys |> LIST() do
                 await _unplug(port)
@@ -293,6 +305,7 @@ namespace Usb is
             bus = own
             storage.is_busy = () => own.is_busy
             own.start()
+            storage.look_again()
             await never
         catch e: Ghul.Exception
             write_line("usb: {e.message}")

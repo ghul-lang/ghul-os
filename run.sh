@@ -43,6 +43,7 @@
 #                       @ and a space, then keys to press, with their names in QEMU's sendkey command, such as
 #                       `@ a shift-b ctrl-c`. move:30:-5 there moves the mouse to the right and up. button:1 holds its
 #                       left button, button:2 the right one, button:4 the middle one, and button:0 none.
+#                       wait:3 waits for 3 seconds before the next key.
 #                       With TABLET=1, place:0:32767 puts the pointer at a place. 32767 is the right or the bottom
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -209,6 +210,7 @@ press() {
         case "$key" in
             move:*)   key="${key#*:}"; echo "mouse_move ${key%:*} ${key#*:}" ;;
             button:*) echo "mouse_button ${key#*:}" ;;
+            wait:*)   sleep "${key#*:}"; continue ;;
             wheel:*)  echo "mouse_move 0 0 ${key#*:}" ;;
             place:*)  key="${key#*:}"
                       printf '{"execute": "input-send-event", "arguments": {"events": [%s, %s]}}\n' \
