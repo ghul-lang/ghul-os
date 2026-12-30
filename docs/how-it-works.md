@@ -24,8 +24,8 @@ The kernel also counts the time for which each processor is idle. `Totals.read` 
 the time since the kernel started, and how much memory the machine has and how much of it is free. Any process can call it.
 
 `ProcessList.read_all` (`program/process_list.ghul`) returns the processes, with their names, states, CPU time and memory. A process can only list
-itself and its descendants, unless it has the handle `processes`. The kernel gives that handle to the first process, which passes it to the shell.
-The shell only passes it to the monitor that `monitor()` opens (`session-manager/processes.ghul`). It compiles the monitor in `examples/` from source that
+itself and its descendants, unless it has the handle `processes`. The kernel gives that handle to the first process, which passes it to the session manager.
+The session manager only passes it to the monitor that `monitor()` opens (`session-manager/processes.ghul`). It compiles the monitor in `examples/` from source that
 other programs can change, so that one doesn't get the handle. The handle is read-only: to terminate a process, you still need a handle for that
 process. The kernel rounds the times down to 10 ms, so that a process can't use them for precise timing of what another one does.
 
@@ -34,12 +34,12 @@ sets it to the path of the source. The parent can change the name later with `re
 needs the handle that only the parent has. A name is printable ASCII, and has a question mark in place of any other character. The maximum length is 64
 characters, and `start` and `rename` cut a longer name to its last 64.
 
-The compiler runs as several processes, and the shell names each one after what it does:
+The compiler runs as several processes, and the session manager and the shell name each one after what it does:
 
 | name | process |
 | --- | --- |
 | `build server` | stays running, and compiles lines and programs for all the shells |
-| `analyser: shell` | the [analyser](#the-analysers) for the first shell's lines. For another shell, the name has the title of its window, such as `analyser: shell 2` |
+| `analyser: shell` | the [analyser](#the-analysers) for the lines of the shell on the console. For another shell, the name has the title of its window, such as `analyser: shell 2` |
 | `analyser: /examples/clock` | the analyser for that project |
 | `analyser: spare` | an analyser that doesn't have a project now |
 | `compiler: /examples/clock` | compiles that program and exits. The shell only starts it if the build server can't compile the program |
@@ -283,7 +283,7 @@ on paths in it to the mount service. A program can use the files there like any 
 
 The network service has a second port, `proxy`. A process with a handle for it can send requests to HTTP services through
 [the proxy](../proxy/README.md), but can't use the network for anything else (`services/network/proxy.ghul`). The first process gives the handle to the
-shell. The shell gives it to the process that runs the lines you type, to the text editor, and to other shells.
+session manager, which gives it to every shell. A shell gives it to the process that runs the lines you type and to the text editor.
 
 A request has the name of a service and up to 4 MB, and the response is streamed back. UDP can lose, duplicate or reorder datagrams, so
 `requests/` has a stop-and-wait protocol on top of it:
@@ -308,8 +308,10 @@ init process:
 
 1. starts the display, the console, the disk driver and the file system from the image, and assigns them their devices. It doesn't start the
    display if there isn't a framebuffer
-2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces
-3. starts that program with the services `console`, `files` and `display`, and reserves all the memory that is left for it
+2. reads the file `start` on the disk. Its first line is the path of a program, then the program's arguments, separated by spaces.
+   With the system on the disk, it is [the session manager](#the-session-manager)
+3. starts that program with the services `console`, `files` and `display`, and reserves all the memory that is left for it. If the second line of
+   `start` is `restart`, it starts the program again when that fails
 4. commits the file system and exits when that process exits. The machine then halts
 
 Most tests don't boot the system like this. In those, the kernel starts the processes itself, so that it can check what happens to them, and
@@ -473,7 +475,7 @@ gives it a service with the name `input`, the lines come from there instead (`li
 
 ## terminal windows
 
-A program that you start with `start` has a console of its own. For each one, the shell starts the program `services/terminal`, which is the
+A program that you start with `start` has a console of its own. For each one, the session manager starts the program `services/terminal`, which is the
 console service with a window in place of the screen and the serial port. The window opens when the program first writes or reads something.
 It has at most 100 columns and 30 rows at first, and you can resize it. If the program has already opened a window of its own, the terminal
 window opens behind it, and doesn't take the focus.
@@ -486,18 +488,18 @@ stays until you press a key, so that you can read what the program wrote. If the
 
 The display allows 7 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`). If there are that many, `edit`, `monitor`,
 `explore` and `shell` don't start anything, and show the reason. The same is true for a program whose manifest says that it opens a window or
-needs a terminal. The shell starts any other program, because it might not write anything. If a terminal window can't open when it is
-needed, the shell stops its program. The first shell then shows the program's number and the reason above its prompt.
+needs a terminal. The session manager starts any other program, because it might not write anything. If a terminal window can't open when it is
+needed, the session manager stops its program. The shell on the console then shows the program's number and the reason above its prompt.
 
 When you resize the window, its columns and rows change. Lines that were split because they were too long are split again to fit
 (`services/console/wrapping.ghul`), also those in the scrollback buffer. A program that uses the alternate screen, such as the editor, has to read the
 new size and draw again.
 
-The shell makes the terminal's port, and gives the program one handle to it as its service `console` (`session-manager/terminals.ghul`). The shell uses
+The session manager makes the terminal's port, and gives the program one handle to it as its service `console` (`session-manager/terminals.ghul`). It uses
 another handle to wait for Ctrl-C.
 
-On a machine without a screen, these programs share the shell's console. The shell keeps what they write until the prompt is there, and shows
-it above the line that you are typing (`shell/background.ghul`). They can't read what you type, and Ctrl-C doesn't stop them.
+On a machine without a screen, these programs share the shell's console. The session manager keeps what they write (`session-manager/background.ghul`), and the
+shell shows it above the line that you are typing (`shell/background.ghul`). They can't read what you type, and Ctrl-C doesn't stop them.
 
 ## the console on the screen
 
@@ -567,28 +569,28 @@ its CPU time limit is a minute.
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
 `session-manager/editors.ghul`). The shell doesn't wait for it. To close the editor, press Ctrl-Q or close its window, and it asks whether to save your
-changes. The shell doesn't end while an editor is open. The editor can change files, but can only use the directory of the project that the
-file belongs to: the nearest one above the file with a `ghul-project.json`, or else the file's own directory. The shell
+changes. The system doesn't end while an editor is open. The editor can change files, but can only use the directory of the project that the
+file belongs to: the nearest one above the file with a `ghul-project.json`, or else the file's own directory. The session manager
 reserves 64 MB of memory for it, or 128 MB on a machine with 4 GB or more. The editor doesn't open another file if that would use nearly all of
 the memory that is left, because it would lose your unsaved changes if it ran out. Its memory and its CPU time aren't limited. On a machine without a screen, the
 editor uses the whole console, and the shell waits for it.
 
-If an editor is already open on that project, `edit` shows the file there. The editor waits for the shell's requests with the service `requests`
-(`session-manager/editor_requests.ghul`, `tools/edit/requests.ghul`). The shell then asks the terminal to bring its window to the front. A program can't ask
+If an editor is already open on that project, `edit` shows the file there. The editor waits for the session manager's requests with the service `requests`
+(`session-manager/editor_requests.ghul`, `tools/edit/requests.ghul`). The session manager then asks the terminal to bring its window to the front. A program can't ask
 its terminal to do that. If you name a directory, the editor lists the project's files.
 
-The editor runs programs with the service `runs` (`session-manager/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The shell compiles and
-starts the program as `start` does, but the program's console is a service of the shell. The service keeps up to 64 KB of the output until
-the editor asks for it. If the editor is slower than the program, the program waits when it writes. If the program reads single keys, the shell
+The editor runs programs with the service `runs` (`session-manager/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The session manager compiles and
+starts the program as `start` does, but the program's console is a service of the session manager. The service keeps up to 64 KB of the output until
+the editor asks for it. If the editor is slower than the program, the program waits when it writes. If the program reads single keys, the session manager
 stops it and starts it again in a window of its own. Each editor can only run programs in the directory that it can use.
 
 If the file's name ends with `.ghul`, the editor shows the source in color, underlines errors and warnings, and completes names. Its
-[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the shell's analysers about the file, as [the
+[README](https://github.com/ghul-lang/ghul-edit#readme) lists the keys. The editor asks one of the analysers about the file, as [the
 analysers](#the-analysers) describes. The editor process can only use the project's directory, so it also asks the analyser service for the
 text of a library's file. In the editor, such a file has a path that starts with `/system/`.
 
 `explore()` starts the file explorer, which is a process of its own (`explorer/`, `session-manager/explorers.ghul`). It can only read files. To run a
-program or open the editor, it sends a request to the shell, which does the same as for `start` or `edit`. The shell does this even while it is
+program or open the editor, it sends a request to the session manager, which does the same as for `start` or `edit`. It does this even while it is
 running a line. The compiler compiles one program at a time, so a second request waits for the first. On a machine without a screen, `explore()`
 only shows a message.
 
@@ -619,7 +621,7 @@ If the program isn't in the current directory, `run` and `start` look in the dir
 the shell only looks in that place.
 
 The shell can also call a program by name, as in `clock("10:08:36")`, if the section `shell` of its `ghul-project.json` describes that function
-(`shell/manifests.ghul` and `shell/program_calls.ghul`). The shell reads the manifests of the programs that are directly in the directories of
+(`shell/manifests.ghul`, `shell/manifest_files.ghul` and `shell/program_calls.ghul`). The shell reads the manifests of the programs that are directly in the directories of
 the search path. It does that when it starts, after a call of `search_path` that replaces the directories, and when you call `programs()`, which lists the
 functions.
 
@@ -667,16 +669,16 @@ for name in list("programs") do write_line(name) od
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`session-manager/starts.ghul` and `session-manager/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
-serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
+serial port. The pictures that it shows are in that window too. If you end the system, it stops these programs first.
 
 The memory of a program isn't limited, unless you start it with `start_with_memory(200, "examples/clock")`, with the number of megabytes. Before a
-program starts, the shell makes sure that at least 64 MB is free. A window's surface takes more memory on a larger screen, so the shell adds the size
+program starts, the session manager makes sure that at least 64 MB is free. A window's surface takes more memory on a larger screen, so the session manager adds the size
 of four surfaces as large as the screen to 48 MB, and uses the result if it is more than 64 MB. On a screen of 3840 by 2160 pixels, that is about 170 MB. If less than
-that is free, the shell ends some analysers or the build server, as described below. The process with the terminal window usually needs 32 MB. For that
-one, the shell adds two such surfaces to 24 MB (`session-manager/terminals.ghul`).
+that is free, the session manager ends some analysers or the build server, as described below. The process with the terminal window usually needs 32 MB. For that
+one, the session manager adds two such surfaces to 24 MB (`session-manager/terminals.ghul`).
 
-The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
-It reserves half of what the terminal window of such a program usually needs, and all of it for an editor's window. The shell keeps 96 MB for itself.
+The session manager doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
+It reserves half of what the terminal window of such a program usually needs, and all of it for an editor's window. The session manager keeps 96 MB for itself.
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
 has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
@@ -703,7 +705,7 @@ it after each line. Rolling back takes about 50 ms.
 The compiler process uses about 480 MB between lines. While it compiles, the copies of the pages that it changes also count as its memory.
 It then needs up to about 900 MB for most programs, and 1.2 GB for a program with 40 types of list. Its memory isn't limited or reserved.
 
-The compiler process doesn't read the libraries again for each line. The shell checks whether a file in the libraries' directories has
+The compiler process doesn't read the libraries again for each line. The session manager checks whether a file in the libraries' directories has
 changed, and restarts the compiler process if one has.
 
 One process runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
@@ -738,7 +740,7 @@ Each project has an analyser of its own, which only has the files of that projec
 - if there isn't a `ghul-project.json`, the `.ghul` files in the directory of the file that you edit, and in the directories below it. If the file has
   fewer errors when it's checked by itself, it is a project of its own. An editor can have several such files open
 
-The first shell has a pool of analysers (`session-manager/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
+The session manager has a pool of analysers (`session-manager/pool/pool.ghul`). The maximum depends on the memory: 4 with 16 GB, 2 with 3 GB, and 1 with
 2,304 MB. An analyser is either for shells, where each line is a cell with a namespace of its own, or for editors, where the files of a
 project share their names. If another project needs an analyser after that, the pool takes the one that was used longest ago, and prefers
 one of the right kind. It takes the analyser of a shell, or of a project that is open in an editor, last, and it doesn't take one that is working, or that
@@ -798,12 +800,12 @@ The model can read the directories of `reference` and `programs` in the folder `
 program with the libraries in `system/reference`, so the source that the model reads is always the version that its program uses. The agent leaves out the font
 data.
 
-The agent's file handle is only for its workspace. For each other directory in the call, the shell gives it one more handle, with the name `read-0`, `read-1` and so on. The file
+The agent's file handle is only for its workspace. For each other directory in the call, the session manager gives it one more handle, with the name `read-0`, `read-1` and so on. The file
 service doesn't change anything through these. For the agent's process, the workspace is `/`, but the model writes paths as you type them in the shell, such as
 `/dev-box/viewer/text.ghul`. The agent finds the directory that a path is in, and uses its handle (`tools/agent/project_files.ghul` does this for the workspace). If one
 directory is inside another, the agent uses the handle of the inner one, so the model can change a workspace inside a directory that it can only read.
 
-The agent can't start a process. It asks the service `runner` in the first shell for that (`session-manager/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
+The agent can't start a process. It asks the service `runner` in the session manager for that (`session-manager/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
 That program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
 
@@ -820,24 +822,36 @@ gets the output until then and continues. The runner terminates the program befo
 Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
 unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.
 
+### the session manager
+
+The first process starts the session manager (`session-manager/`), which has all the memory that is left. It starts all the other processes: the shell on
+the console, more shells in windows, your programs, the compiler and the analysers. They don't end when a shell ends, except for what that shell is waiting for.
+
+Every shell is a process with a session process of its own for its lines. The session manager gives it the service `session-manager`
+(`session-manager/operations.ghul`), with operations that start, stop and roll back a process, and compile a program. `shell/remote.ghul` calls them. When a shell
+exits, its connection closes, and the session manager terminates the processes that it started for that shell.
+
+The session manager also handles `start`, `started`, `stop`, `edit`, `explore`, `agent` and `shell`, because the programs that they open
+belong to all the shells (`session-manager/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the
+session manager returns.
+
+When you type `exit()` in the shell on the console, that shell asks the session manager to end the system. If an editor is still open, the session manager refuses and returns the
+reason. Otherwise it stops your programs, and the machine stops.
+
+If the shell on the console crashes, the session manager writes the reason and starts it again (`session-manager/main.ghul`). You lose your variables, but your programs and
+editors stay open. After three crashes in a minute, it waits until you press Enter if any programs are open. If not, the machine stops.
+
+If the session manager itself crashes, the kernel ends everything that it started. The first process then starts it again, but not after three failures in a
+minute. It does that because the second line of the file `start` on the disk is `restart`. The first line is the program's path.
+
 ### more than one shell
 
-`shell()` starts the program `shell` again, in a terminal window (`session-manager/other_shells.ghul`). It is a process of its own, and starts a session
-process of its own for its lines. The shells don't share variables, a current directory or a search path.
+`shell()` starts the program `shell` again, in a terminal window (`session-manager/shells.ghul`). The shells don't share variables, a current directory or a search
+path.
 
-The first shell has all the memory that is left, so it starts the processes for the others. It gives each of them the service `first-shell`
-(`shell/first_shell.ghul`), with operations that start, stop and roll back a process, and compile a program. In another shell,
-`shell/remote.ghul` calls those operations. The rest of the code is the same in every shell, because it uses the traits `Starter`, `Compiler`
-and `SharedCalls`, and each of them has a class for the first shell and one for the others. When a shell exits, its connection closes, and the
-first shell terminates the processes that it started for that one.
+All the shells use the same compiler process for lines and programs, and the session manager keeps a queue of requests for it. The compiler can only use files in `system`, so each shell writes its lines there in a directory of its own, such as `system/started/2`.
 
-All the shells use the same compiler process for lines and programs, and the first shell keeps a queue of requests for it. The compiler can only use files in `system`, so each shell writes its lines there in a directory of its own, such as `system/started/2`.
-
-The first shell also handles `start`, `started`, `stop`, `edit`, `explore`, `agent` and `shell` for the others, because the programs that they open
-belong to all the shells (`session-manager/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the first
-shell returns.
-
-The first shell reserves about 128 MB of memory for another shell: 64 MB for the shell, 32 MB for its session, and 32 MB for the window, or more on
+The session manager reserves about 128 MB of memory for a shell in a window: 64 MB for the shell, 32 MB for its session, and 32 MB for the window, or more on
 a large screen. The shell and its session can use more if there is enough. If there isn't enough to reserve, `shell()` shows a message. The three
 processes use about 50 MB when the shell opens. All the shells use the same two compilers, so those don't need more memory.
 

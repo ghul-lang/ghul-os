@@ -148,6 +148,20 @@ check_stick() (
 )
 export -f check_stick
 
+# put_crashes <directory> <disk>: puts the session manager on the disk, and the program that takes the place of the shell and of the monitor.
+put_crashes() (
+    set -e
+    source "$here/tools.sh"
+    RTTI=1 build_program "$1/session-manager" "$here/session-manager"
+    mkdir -p "$1/system"
+    cp "$1/session-manager/program.elf" "$1/system/session-manager"
+    cp "$1/program/program.elf" "$1/system/monitor"
+    "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
+    "$here/files/image.sh" "$2" put system "$1/system"
+    "$here/files/image.sh" "$2" put start "$here/tests/crashes/start"
+)
+export -f put_crashes
+
 # put_editor <directory> <image>: puts the session manager, the shell, the editor and a directory with a file on the disk.
 put_editor() (
     set -e
@@ -399,6 +413,12 @@ check() {
         edit)    file="$here/src"; rtti=1; no_screen=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/edit/typed"; memory=512
                  run="$here/shell"
                  mapfile -t expected < "$here/tests/edit/expected" ;;
+        crashes) file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/crashes/typed"; memory=512
+                 run="$here/tests/crashes"
+                 mapfile -t expected < "$here/tests/crashes/expected" ;;
+        restarts) file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"
+                 run="$here/tests/restarts"
+                 mapfile -t expected < "$here/tests/restarts/expected" ;;
         pc)      file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed"
                  mapfile -t expected < "$here/tests/pc/expected" ;;
         usb)     file="$here/src"; rtti=1; services="first display console disk files usb"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/pc/typed-usb"
@@ -476,6 +496,10 @@ check() {
             put_tools "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == edit || "$name" == editors ]]; then
             put_editor "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
+        elif [[ "$name" == crashes ]]; then
+            put_crashes "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
+        elif [[ "$name" == restarts ]]; then
+            "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/restarts/start" || return 1
         elif [[ "$name" == assigns ]]; then
             for file in program console disk; do
                 "$here/files/image.sh" "$disk" put "$file" "$out/$file/program.elf" || return 1
@@ -640,7 +664,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source crashes restarts edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

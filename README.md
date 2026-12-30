@@ -338,7 +338,7 @@ of the one that you opened it from. If you change those in one shell, the other 
 `started()` shows the same list in every shell, including the other shells. You can stop a program from any of them.
 
 To close a shell, type `exit()` in it or close its window. That stops the line or the program that it is running. Programs that you started
-with `start`, and editors, stay open. `exit()` in the first shell closes the others and shuts the system down.
+with `start`, and editors, stay open. `exit()` in the shell on the console closes the others and shuts the system down.
 
 Another shell uses about 50 MB of memory at first. Your lines can make it use more, so `shell()` only opens one if there is room for 128 MB, or more on a
 large screen.
