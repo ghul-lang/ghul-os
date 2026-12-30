@@ -73,7 +73,10 @@ namespace Shell is
         /// - is_program: whether all the other sources are one whole program, which no later cell uses. The compiler then uses the rules
         ///   for a program, and `name` is its namespace. Otherwise each of them is a cell
         /// - sources: the paths of the sources, from SYSTEM
-        write_arguments(address: word, earlier: int, name: string, is_program: bool, sources: Collections.Iterable[string]) -> Future[Result[unit, Error]] is
+        /// - undeclared: the libraries that the compiler warns about if the sources use them
+        write_arguments(
+            address: word, earlier: int, name: string, is_program: bool, sources: Collections.Iterable[string], undeclared: Collections.Iterable[string]
+        ) -> Future[Result[unit, Error]] is
             if !_libraries? then
                 _libraries = await read("{SYSTEM}/{LIBRARIES}")!
             fi
@@ -82,11 +85,16 @@ namespace Shell is
             // The last level counts, so this is after the libraries' arguments. Optimizing takes too long for a line, but not for a
             // program: 0.3 s for one with 700 lines.
             let options = if is_program then "--cell-name\n{name}\n--cell-program\n--optimise\n1\n" else "" fi
+            let warnings = undeclared_options(undeclared)
 
             return await write(
                 "{SYSTEM}/{arguments}",
-                "--cell-link\n{earlier}\n--x86-base\n0x{long(address):x}\n--first-cell-symbols\n{CELLS}/{START}.symbols\n{_libraries}{options}-o\n{own}{CELLS}/{name}\n{all}\n")
+                "--cell-link\n{earlier}\n--x86-base\n0x{long(address):x}\n--first-cell-symbols\n{CELLS}/{START}.symbols\n{_libraries}{options}{warnings}-o\n{own}{CELLS}/{name}\n{all}\n")
         si
+
+        /// Returns the compiler's arguments that make it warn about these libraries.
+        undeclared_options(libraries: Collections.Iterable[string]) -> string static =>
+            libraries |> Ghul.Pipes.map(name => "--undeclared-library\n{name}\n") |> string()
 
         /// Compiles the cell that `write_arguments` wrote the arguments for. The result is that of `Compiler.compile`. If the
         /// scope is cancelled, this tells the compiler, and waits until it has stopped.
@@ -102,10 +110,11 @@ namespace Shell is
         /// - sources: the paths of the source files, from SYSTEM
         /// - is_evaluated: whether the last source file has code that runs instead of the program. This leaves out the warning that the
         ///   program itself doesn't run, because the compiler process can't compile with other options than the ones it was started with
+        /// - undeclared: the libraries that the program's manifest doesn't list
         compile_program(
-            name: string, sources: Collections.Iterable[string], is_evaluated: bool
+            name: string, sources: Collections.Iterable[string], is_evaluated: bool, undeclared: Collections.Iterable[string]
         ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
-            if !(await write_arguments(FIRST, 1, name, true, [FIRST_SOURCE] |> Ghul.Pipes.cat(sources)))? then
+            if !(await write_arguments(FIRST, 1, name, true, [FIRST_SOURCE] |> Ghul.Pipes.cat(sources), undeclared))? then
                 return null
             fi
 

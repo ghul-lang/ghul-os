@@ -132,10 +132,13 @@ machine_enter:
 
 # The functions of the C library that the collector calls. It asks getenv for two variables. COLLECT_EVERY is the
 # setting from build.sh. GHUL_HEAP_TARGET_MB is how large the heap can get before the first collection. This is
-# HEAP_PERCENT of the memory that the process can have. If it is 0, the collector chooses, and collects much more
-# often.
+# HEAP_PERCENT of the memory that the process can have, or HEAP_MB megabytes. If both are 0, the collector chooses, and
+# collects much more often.
 .ifndef HEAP_PERCENT
 .set HEAP_PERCENT, 0
+.endif
+.ifndef HEAP_MB
+.set HEAP_MB, 0
 .endif
 .globl getenv
 getenv:
@@ -151,6 +154,9 @@ getenv:
     mov     $100, %ecx
     xor     %edx, %edx
     div     %rcx
+.if HEAP_MB
+    mov     $HEAP_MB, %eax
+.endif
 
     # Write the number in decimal, from its last digit.
     lea     heap_target_end(%rip), %rdi

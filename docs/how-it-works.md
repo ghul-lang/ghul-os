@@ -503,15 +503,13 @@ The console is a terminal emulator. It accepts ANSI escape sequences that move t
 has an alternate screen for full-screen programs. `GRID` in `services/console/grid.ghul` lists the sequences. It ignores the ones that it
 doesn't know.
 
-Runs of characters such as `|>`, `->` and `>=` are drawn as one symbol (a ligature), unless the cursor is in them. A program can write these
-to change that:
+Runs of characters such as `|>`, `->` and `=~` are drawn as one symbol (a ligature), unless the cursor is in them. A program can write
+these control sequences to change that:
 
 | Sequence | What it does |
 | --- | --- |
 | `ESC[?9100l` | draws every character by itself |
 | `ESC[?9100h` | joins them again |
-| `ESC[?9101h` | also draws `=~`, `/\` and `\/` as ≈, ∧ and ∨ |
-| `ESC[?9101l` | stops that |
 
 You can type at the keyboard as well as at the serial port. The console turns each key into the bytes that a terminal sends for it
 (`services/console/keys.ghul`). Press Shift with page up or page down to scroll half a screen. On a machine without a
@@ -607,7 +605,8 @@ manifest of the collection that the directory is in can list them (`shell/pool/p
 other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If neither manifest
 lists sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
 directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory limit is 512 MB, and its
-CPU time isn't limited. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
+CPU time isn't limited. If the program uses a library in `system/reference` that its manifest doesn't list in `dependencies`, the compiler warns
+about it. The shell gives the compiler the names of those libraries with `--undeclared-library`. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
 
 If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
 `/saved` and then `/examples` at first, so `run("clock")` finds `/examples/clock` from anywhere. Tab uses them too. `search_path()` lists them, and
@@ -665,13 +664,15 @@ for name in list("programs") do write_line(name) od
 that number. A program can also end by itself, for example when you close its window. What it writes is in a terminal window, and not on the
 serial port. The pictures that it shows are in that window too. If you end the shell, it stops these programs first.
 
-Each program that `start` starts can use at least 64 MB of memory. A window's surface takes more memory on a larger screen. So the shell adds the
-size of four surfaces as large as the screen to 48 MB, and uses the result as the limit if it is more than 64 MB. For 3840 by 2160 pixels, the limit is
-about 170 MB. The process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
+Each program that `start` starts can use at least 256 MB of memory. Most programs use much less, so before one starts, the shell only makes sure that
+64 MB is free, besides the memory for its terminal window. If it isn't, the shell stops an analyser. A window's surface takes more memory on a
+larger screen, so the shell also adds the size of four surfaces as large as the screen to 48 MB. If the result is more than 64 MB, it makes sure that
+this much is free instead, and if it is more than 256 MB, it is also the program's limit. For 3840 by 2160 pixels, the result is about 170 MB. The
+process with the terminal window can use at least 32 MB. For that one, the shell adds two such surfaces to 24 MB
 (`shell/terminals.ghul`). To set another limit for a program, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 The shell doesn't reserve memory for the programs that `run`, `start` and `explore` start, or for the compilers, because you can start those again.
-It reserves half of the limit for the terminal window of such a program, and all of it for an editor's window. The shell keeps 64 MB for itself.
+It reserves half of the limit for the terminal window of such a program, and all of it for an editor's window. The shell keeps 96 MB for itself.
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
 has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
@@ -688,12 +689,16 @@ code. The shell then starts another process from the executable that the lines r
 loads your program and runs it (`shell/cells/sessions.ghul`).
 
 The compiler optimizes a program, but not the lines that you type, because compiling a short line would take longer than running it
-without optimization. If the compiler process can't compile the program, for example because there isn't enough memory, the shell compiles
-it together with the libraries in a new process, which takes much longer.
+without optimization. If the compiler process can't compile the program, for example because there isn't enough memory, the shell prints
+a message, and compiles it together with the libraries in a new process, which takes much longer.
 
 Anything else is ghūl. The shell compiles it with the compiler in `system/` on the disk, and shows the type and the value of the last
 expression. The compiler stays running (`shell/compiler.ghul`). It compiles the libraries once, makes a checkpoint, and rolls back to
 it after each line. Rolling back takes about 50 ms.
+
+The compiler process uses about 480 MB between lines. While it compiles, the copies of the pages that it changes also count as its memory.
+It then needs up to about 900 MB for most programs, and 1.2 GB for a program with 40 types of list. Its limit is half of the memory that the shell
+and everything that it starts have, but at least 1 GB. That memory isn't reserved for it.
 
 The compiler process doesn't read the libraries again for each line. The shell checks whether a file in the libraries' directories has
 changed, and restarts the compiler process if one has.

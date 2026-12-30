@@ -126,12 +126,18 @@ namespace Shell is
 
         CANNOT_COMPILE: string static => "can't compile it"
 
+        /// For when the compiler that stays running couldn't compile a line or a program, for example because there wasn't enough memory.
+        COMPILES_AGAIN: string static => "compiling again, together with the libraries. This can take a minute"
+
         MAX_BYTES: int static => 0x100_0000
 
         // The directory for the copies of files from above the program's directory, in place of `..`.
         ABOVE: string static => "above-the-program"
 
         MAX_DIRECTORIES: int static => 1_000
+
+        // The directory of the libraries that a manifest has to list. The system compiles them into every program anyway.
+        DEPENDENCIES: string static => "system/reference"
 
         /// Whether a coding agent asks for the programs. Their sources then have to be in the program's directory, because the agent might not
         /// be allowed to read the others.
@@ -203,9 +209,13 @@ namespace Shell is
             let end = path.last_index_of('/')
             let directory = if entry!.is_directory then path elif end > 0 then path.substring(0, end) else "" fi
             let names = LIST[string]()
+            let undeclared mut = LIST[string]()
 
             if entry!.is_directory then
-                case await Analysers.PROJECT_SOURCES(SOURCES(files), directory, MAX_DIRECTORIES).find()
+                let sources = SOURCES(files)
+                let project = Analysers.PROJECT_SOURCES(sources, directory, MAX_DIRECTORIES)
+
+                case await project.find()
                 when ok: Result.OK then names.add_range(ok.value)
                 when failed: Result.ERROR then return Result.ERROR("can't use {shown}: {failed.error}")
                 esac
@@ -213,6 +223,8 @@ namespace Shell is
                 if let outside = names |> Ghul.Pipes.find(n => n.starts_with("../")) /\ is_for_agent then
                     return Result.ERROR("can't use {shown}: an agent can only run a program whose sources are all in its directory, and {outside} isn't")
                 fi
+
+                undeclared = await project.undeclared(await sources.list(DEPENDENCIES) |> Ghul.Pipes.map(e => e.name))
             elif path.ends_with(".ghul") then
                 names.add(path.substring(end + 1))
             else
@@ -238,7 +250,7 @@ namespace Shell is
                 names.add(Runners.CODE)
             fi
 
-            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => _copy_of(name)), code?)
+            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => _copy_of(name)), code?, undeclared)
 
             if quick? then
                 _show(quick.diagnostics |> Ghul.Pipes.map(d => _rendered(d)), say)
@@ -247,7 +259,8 @@ namespace Shell is
                     return Result.ERROR(CANNOT_COMPILE)
                 fi
             else
-                await _build(path, names, code?, say)!
+                say(COMPILES_AGAIN)
+                await _build(path, names, code?, undeclared, say)!
             fi
 
             return Result.OK(READY(path, directory, quick?))
@@ -314,7 +327,8 @@ namespace Shell is
         //
         // - path: the program's file or directory
         // - is_evaluated: the same as for `CELL_BUILDS.compile_program`
-        _build(path: string, names: LIST[string], is_evaluated: bool, say: (string) -> void) -> Future[Result[unit, string]] is
+        // - undeclared: the same
+        _build(path: string, names: LIST[string], is_evaluated: bool, undeclared: LIST[string], say: (string) -> void) -> Future[Result[unit, string]] is
             case await FileSystems.read_all(files, "{CELL_BUILDS.SYSTEM}/{LIBRARIES}", MAX_BYTES)
             when failed: Result.ERROR then return Result.ERROR("can't read the compiler's arguments: {failed.error}")
             when ok: Result.OK then
@@ -322,7 +336,7 @@ namespace Shell is
                 let all = Encoding.utf8.get_string(ok.value |> ARRAY())
                 let libraries = if _might_open_windows then all else all.replace(OPENS_WINDOWS, "") fi
                 let options = if is_evaluated then "--suppress\n{CELL_BUILDS.NOT_RUN}\n" else "" fi
-                let arguments = "{libraries}{options}-o\n{own}{MADE}\n{sources}"
+                let arguments = "{libraries}{options}{CELL_BUILDS.undeclared_options(undeclared)}-o\n{own}{MADE}\n{sources}"
 
                 if let failed: Result.ERROR = await write_all(files, "{builds.directory}{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then
                     return Result.ERROR("can't write the compiler's arguments: {failed.error}")

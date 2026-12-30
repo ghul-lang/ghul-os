@@ -2,8 +2,9 @@
 # Starts ghul-os in QEMU, from the files beside this script. Type at the prompt, and `exit()` to shut the system down. To
 # stop the machine instead, press Ctrl-A and then x.
 #
-#   MEMORY=<number>   how many megabytes of memory the machine has (default: 3072). With less than 1792, there might not
-#                     be enough for the text editor to check ghūl source while other programs are running
+#   MEMORY=<number>   how many megabytes of memory the machine has. The default is half of your computer's memory, but
+#                     at least 3072 and at most 6144. With less than 1792, there might not be enough for the text editor
+#                     to check ghūl source while other programs are running
 #   PROCESSORS=<...>  the machine's processors (default: 1). This can be a number, such as 4, or say how many cores and
 #                     hardware threads there are, such as 8,cores=4,threads=2. With more processors, several programs can
 #                     run at the same time. Don't use more than your computer has
@@ -86,6 +87,11 @@ graphics=()
 # A tablet gives the system the place of the pointer, so that it follows yours and QEMU doesn't have to grab the mouse.
 [[ "$screen" == none ]] || graphics+=(-device qemu-xhci,msix=off,msi=on -device usb-tablet)
 
+if [[ -z "${MEMORY:-}" ]]; then
+    MEMORY="$(awk '$1 == "MemTotal:" { print int($2 / 2048) }' /proc/meminfo)"
+    MEMORY=$((MEMORY < 3072 ? 3072 : MEMORY > 6144 ? 6144 : MEMORY))
+fi
+
 [[ -s "$messages" || "$screen" == spice ]] && sleep 3
 
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
@@ -97,7 +103,7 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
     -drive if=none,format=raw,read-only=on,aio=io_uring,file=vars.fd <<< quit > /dev/null 2>&1 && way=io_uring
 
 qemu-system-x86_64 \
-    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -smp "${PROCESSORS:-1}" -m "${MEMORY:-3072}" "${display[@]}" "${graphics[@]}" -net none -no-reboot \
+    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -smp "${PROCESSORS:-1}" -m "$MEMORY" "${display[@]}" "${graphics[@]}" -net none -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=vars.fd \
     -drive if=none,id=boot,format=raw,file=fat:rw:esp -device virtio-blk-pci,drive=boot,disable-legacy=off \

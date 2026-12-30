@@ -5,7 +5,7 @@
 #   fonts/make.sh <folder>                               makes them in that folder
 #   fonts/make.sh sample <font> <text file> <picture>    a PGM picture of the text
 #
-#   LIGATURES       off, usual or all, for a picture (default: usual)
+#   LIGATURES       on or off, for a picture (default: on)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/../tools.sh"
@@ -24,7 +24,7 @@ if [[ ! -e "$tool" || -n "$(find "$here" "$GHUL_COMPILER" -newer "$tool" -type f
 fi
 
 if [[ "${1:-}" == sample ]]; then
-    "$tool" sample "$2" "$3" "${LIGATURES:-usual}" "$4"
+    "$tool" sample "$2" "$3" "${LIGATURES:-on}" "$4"
     exit
 fi
 

@@ -53,9 +53,9 @@ The download is about 15 MB, and the files take about 185 MB. The disk also has 
 The system's screen is in a window, and you can type there or in the terminal. If you don't want a window, set `SCREEN=none` and leave out
 `qemu-system-gui`. The system then doesn't have a screen, so it can't show pictures.
 
-The virtual machine has 3 GB of memory. You can change that with `MEMORY`, which is a number of megabytes. If you set it to less than
-1792, there might not be enough memory for the text editor to check your ghūl source while other programs are running. If you also open a second
-shell, use at least 1920.
+The virtual machine has half as much memory as your computer, but at least 3 GB and at most 6 GB. You can choose the amount with `MEMORY`,
+which is a number of megabytes. If you set it to less than 1792, there might not be enough memory for the text editor to check your ghūl source
+while other programs are running. If you also open a second shell, use at least 1920.
 
 It has one processor. You can change that with `PROCESSORS`, as in `PROCESSORS=4 ghul-os/start.sh`. Several programs can then run at the same time.
 Don't give it more than your computer has.
@@ -230,6 +230,9 @@ yourself, list them in `sources`, for instance to leave out a draft that doesn't
 `*` stands for any characters in a name, and `**` for any directories. `run` uses the same files if you give it the directory. The errors are
 up to date while you type, also for the other files that you have open.
 
+If a program uses `ghul-raster` or `ghul-gui`, list it in `dependencies`. `run` also compiles a program that doesn't, but warns you, because the
+program doesn't compile with `ghul build` on another computer.
+
 How many programs can be checked at the same time depends on the memory. If the editor shows `other projects are using the memory`, stop typing in
 the others for a moment.
 
@@ -313,9 +316,8 @@ window.
 The pictures that a program shows are in its terminal window too. If a picture is too large for the window, the window grows, unless you have
 resized it yourself.
 
-`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use at most 64 MB of memory. The
-limit is higher if your screen is larger than about 1280 by 800 pixels. If a program needs more, use
-`start_with_memory(200, "examples/clock")`, with the number of megabytes.
+`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use at most 256 MB of memory. If a program needs more, use
+`start_with_memory(400, "examples/clock")`, with the number of megabytes.
 
 The screen can have 7 windows. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
 program with a window of its own can need a second one for the text that it writes.
