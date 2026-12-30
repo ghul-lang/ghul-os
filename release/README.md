@@ -17,7 +17,8 @@ If your desktop uses Wayland, press Ctrl-Alt-G to use those keys in the system, 
 GNOME asks whether to allow that. The close button of QEMU's window doesn't work with Wayland, so that Alt-F4 can't stop the system. To shut
 the system down, type `exit()`, or choose Quit in QEMU's Machine menu.
 
-The virtual machine has 3 GB of memory. To give it more, start it with `MEMORY=4096 ./start.sh`.
+The virtual machine has half as much memory as your computer, but at least 3 GB and at most 6 GB. To choose the amount yourself, in megabytes, start
+it with `MEMORY=4096 ./start.sh`.
 
 It has one processor. To give it four, start it with `PROCESSORS=4 ./start.sh`. Several programs can then run at the same time. For a computer
 with 4 cores and 8 hardware threads, you can use `PROCESSORS=8,cores=4,threads=2`. Don't give it more than your computer has.
