@@ -1,0 +1,36 @@
+namespace Shell is
+    use Concurrency.Future
+
+    /// The processes that can end when others need their memory, because they start again when they are next needed: the analysers and the
+    /// build server. All that they lose is what they have cached.
+    class RESTARTABLE(analysers: Analysers.POOL, compiler: COMPILER, now: () -> long) is
+        // The number of the build server among the analysers.
+        BUILD_SERVER: int static => 0
+
+        /// Asks the process that was unused for longest to end, and waits until its memory is free. Returns false if none of them was unused
+        /// for `quiet` milliseconds.
+        end_idle(quiet: long) -> Future[bool] is
+            let uses = Collections.LIST[Analysers.USE](analysers.uses)
+
+            if compiler.is_running then
+                uses.add(Analysers.USE(BUILD_SERVER, compiler.used, false, compiler.is_busy))
+            fi
+
+            let choice = Analysers.to_take(uses, now(), quiet, true)
+
+            if !choice? then
+                return false
+            elif choice.number == BUILD_SERVER then
+                await compiler.end()
+                return true
+            else
+                return await analysers.stop_one(choice.number)
+            fi
+        si
+
+        /// Does the same, but ends a process that is in use if there isn't another one. That can only be an analyser.
+        end_one(quiet: long) -> Future[bool] is
+            return await end_idle(quiet) \/ await analysers.free_one()
+        si
+    si
+si

@@ -1,0 +1,78 @@
+// Takes the place of the shell and of the monitor, to test what the session manager does when the shell on the console crashes. The shell
+// crashes three times. Before that it opens the monitor, which has to keep running. Then the session manager has to wait for a key. If the disk
+// has the file `opens-nothing`, it doesn't open the monitor, and then the machine has to stop.
+use default
+use Concurrency.Future
+use Ghul.Result
+
+// Returns how many times the shell was started before, and counts this time too.
+count_start(files: FileSystems.Directory) -> Future[int] is
+    let read = await FileSystems.read_all(files, "count", 10)
+    let before = if read? then read!.count else 0 fi
+
+    (await files.write("count", long(before), LIST[ubyte]([65ub])))!
+    return before
+si
+
+// Does a call such as `monitor()`, and returns what it writes.
+ask(connection: Connections.CONNECTION, name: string) -> Future[string] is
+    let call = SessionManager.Call(name, SessionManager.texts([]), "/", SessionManager.texts([]), false, false, "", false)
+    let part = (await connection.call[SessionManager.Call, Analysis.Part]("call", call))!
+    let (_, text) = SessionManager.called(Text.Encoding.utf8.get_string(part.bytes |> ARRAY()))
+
+    return text.trim()
+si
+
+shell() -> Future[int] is
+    let files = (await FileSystems.connect(Program.service("files")))!
+    let connection = (await Connections.connect(Program.service("session-manager"), SessionManager.operations()))!
+    let before = await count_start(files)
+
+    write_line("shell {before + 1}: on the console: {(await connection.call[int, SessionManager.About]("about", 0))!.is_on_console}")
+
+    if before == 1 /\ !(await files.about("opens-nothing"))? then
+        write_line("opened {await ask(connection, "monitor")}")
+    fi
+
+    write_line("running: {await ask(connection, "started")}")
+
+    if before >= 1 then
+        // The monitor's text is kept until a shell takes it.
+        let change mut = 0
+        let text = LIST[ubyte]()
+
+        while before == 3 /\ text.count == 0 do
+            let part = (await connection.call[int, SessionManager.Background]("background", change))!
+
+            change = part.change
+            text.add_range(part.bytes)
+        od
+
+        if before == 3 then
+            write_line("in the background: {Text.Encoding.utf8.get_string(text |> ARRAY()).trim()}")
+        fi
+    fi
+
+    if before < 3 then
+        return 7
+    fi
+
+    let ended = (await connection.call[int, Analysis.Part]("end", 0))!
+
+    write_line("ended: {char(ended.bytes[0])}, and running: {await ask(connection, "started")}")
+    return 0
+si
+
+entry() -> Future[int] is
+    if Program.handle("session-manager") != 0w then
+        return await shell()
+    fi
+
+    write_line("the monitor runs")
+
+    do
+        await Concurrency.sleep(60_000)
+    od
+
+    return 0
+si

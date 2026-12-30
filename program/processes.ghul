@@ -23,8 +23,9 @@ namespace Processes is
     /// The limits on what a process can use, and how much memory is reserved for it. Until it exits, the memory that it
     /// uses counts as part of this process's.
     struct LIMITS(
-        /// The maximum memory that it can have, in bytes. The limits of several processes can add up to more than there
-        /// is. A process can then run out of memory before it reaches its limit, unless enough is reserved for it.
+        /// The maximum memory that it can have, in bytes, or 0 for no limit. Without a limit, it can have whatever this process has
+        /// left. The limits of several processes can add up to more than there is. A process can then run out of memory before it
+        /// reaches its limit, unless enough is reserved for it.
         memory: word,
         /// How many milliseconds it can run for, or 0 for no limit. If this process has a limit, each process that it
         /// starts has to have one too, and their time counts as part of this process's.
@@ -33,6 +34,10 @@ namespace Processes is
         /// process's memory from the start. The process can't be started if there isn't that much left.
         reserved: word
     ) is
+        /// How large its heap should get before the first garbage collection, in bytes. If this is 0, the program chooses. This isn't a
+        /// limit: the heap grows if a collection doesn't free enough.
+        collects_at: word public
+
         /// Reserves all of the memory that the process can have.
         init(memory: word, time: word) is
             self.memory = memory
@@ -185,9 +190,9 @@ namespace Processes is
         si
     si
 
-    // The layout of the page that `start` uses. It has the thirteen words that describe the process to the kernel, then
+    // The layout of the page that `start` uses. It has the fourteen words that describe the process to the kernel, then
     // the handles, their names, the process's name, and a buffer for the reason that the process couldn't be started.
-    HANDLES: word => 104w
+    HANDLES: word => 112w
     NAMES: word => 256w
     NAME: word => 0x700w
     WHY: word => 0x800w
@@ -288,12 +293,12 @@ namespace Processes is
 
         for (i, value) in [
             file.address, word(file.length), held, word(texts.count), limits.memory, limits.time,
-            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved, page + NAME, word(name.count)
+            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved, page + NAME, word(name.count), limits.collects_at
         ] |> Ghul.Pipes.index() do
             write(page, i * 8, value)
         od
 
-        let handle = SystemCalls.start_named(page, page + WHY, Memory.PAGE - WHY)
+        let handle = SystemCalls.start_collecting(page, page + WHY, Memory.PAGE - WHY)
 
         if held != 0w then
             SystemCalls.unmap_memory(held, word(texts.count))

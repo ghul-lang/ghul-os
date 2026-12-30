@@ -316,8 +316,8 @@ window.
 The pictures that a program shows are in its terminal window too. If a picture is too large for the window, the window grows, unless you have
 resized it yourself.
 
-`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use at most 256 MB of memory. If a program needs more, use
-`start_with_memory(400, "examples/clock")`, with the number of megabytes.
+`started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use as much memory as there is. To
+set a limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
 The screen can have 7 windows. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
 program with a window of its own can need a second one for the text that it writes.
@@ -338,7 +338,7 @@ of the one that you opened it from. If you change those in one shell, the other 
 `started()` shows the same list in every shell, including the other shells. You can stop a program from any of them.
 
 To close a shell, type `exit()` in it or close its window. That stops the line or the program that it is running. Programs that you started
-with `start`, and editors, stay open. `exit()` in the first shell closes the others and shuts the system down.
+with `start`, and editors, stay open. `exit()` in the shell on the console closes the others and shuts the system down.
 
 Another shell uses about 50 MB of memory at first. Your lines can make it use more, so `shell()` only opens one if there is room for 128 MB, or more on a
 large screen.

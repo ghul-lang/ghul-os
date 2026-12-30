@@ -1,0 +1,61 @@
+// Tells a process when the ones below it need memory that it could free, by asking some of them to end.
+namespace ShortMemory is
+    use Processes.PROCESS
+
+    // The values of `PROCESS.warned_below` for a process that doesn't want to know, and for one that has been told and hasn't asked again.
+    NEVER: word => 0w
+    TOLD: word => -1w
+
+    /// Checks whether to tell the process that watches the memory of `process`. Call this after `process` gets memory.
+    check(process: PROCESS) is
+        if let watcher = _watcher_of(process) /\ watcher.warned_below > 0w /\ watcher.room_for_child < watcher.warned_below then
+            _tell(watcher, 0w)
+        fi
+    si
+
+    /// Tells the process that watches the memory of `process` that `process` asked for `size` bytes and didn't get them. Returns whether it
+    /// is worth asking again soon. It isn't if there is no such process, or a limit below it is what prevents that.
+    ask(process: PROCESS, size: word) -> bool is
+        let watcher = _watcher_of(process)
+
+        if !watcher? \/ size <= 0w \/ size > watcher.room_below then
+            return false
+        fi
+
+        let below: PROCESS? mut = process
+
+        while below? /\ below != watcher do
+            if size > below.limits.memory - below.used then
+                return false
+            fi
+
+            below = below.parent
+        od
+
+        if watcher.warned_below > 0w then
+            _tell(watcher, size)
+        fi
+
+        true
+    si
+
+    _tell(watcher: PROCESS, size: word) is
+        watcher.warned_below = TOLD
+        watcher.notify(Messages.EVENT(Messages.SHORT_OF_MEMORY, null, null, size, Messages.BODY(0w, 0w), []))
+    si
+
+    // The nearest process above this one that wants to know.
+    _watcher_of(process: PROCESS) -> PROCESS? is
+        let above mut = process.parent
+
+        while above? /\ !above.exit_status? do
+            if above.warned_below != NEVER then
+                return above
+            fi
+
+            above = above.parent
+        od
+
+        null
+    si
+si

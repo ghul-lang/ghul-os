@@ -10,28 +10,6 @@ namespace Shell is
     use IO.Std.write_line
     use Text.Encoding
 
-    /// Whether the manifest in a program's directory says that the program opens a window.
-    opens_window(files: FileSystems.Directory, path: string) -> Future[bool] is
-        let functions = await functions_of(files, path)
-
-        return if functions? then functions! |> Ghul.Pipes.any(f => f.opens != Opens.CONSOLE) else false fi
-    si
-
-    /// Returns `Opens.WINDOW` if the manifest in a program's directory says that the program opens a window of its own, even if it doesn't
-    /// describe any functions.
-    opens_of(files: FileSystems.Directory, path: string) -> Future[Opens] is
-        let bytes = await FileSystems.read_all(files, "{path}/{PROGRAM_CALLS.MANIFEST}", PROGRAM_CALLS.MAX_BYTES)
-
-        return if bytes? then MANIFEST_READER.opens(Encoding.utf8.get_string(bytes! |> ARRAY())) else Opens.CONSOLE fi
-    si
-
-    /// Reads the functions in the manifest in a program's directory. There aren't any if it doesn't have a manifest.
-    functions_of(files: FileSystems.Directory, path: string) -> Future[Result[LIST[PROGRAM_FUNCTION], string]] is
-        let bytes = await FileSystems.read_all(files, "{path}/{PROGRAM_CALLS.MANIFEST}", PROGRAM_CALLS.MAX_BYTES)
-
-        return if bytes? then MANIFEST_READER(path).read(Encoding.utf8.get_string(bytes! |> ARRAY())) else Result.OK(LIST[PROGRAM_FUNCTION]()) fi
-    si
-
     /// Finds the programs in the directories of the search path, and runs them.
     ///
     /// - tools: the names of its tools aren't used for programs
@@ -43,15 +21,11 @@ namespace Shell is
         files: FileSystems.Directory, search_path: SEARCH_PATH, tools: TOOLS,
         run_program: (string, CALL) -> Future[int?], start_program: (CALL) -> Future[int?], has_screen: bool
     ) is
-        MANIFEST: string static => "ghul-project.json"
-
         /// Lists the functions, and reads the manifests again.
         PROGRAMS: string static => "programs"
 
         // The names that lines can use without a `use`. A program can't have one of these.
         TAKEN: string static => "system/default-names"
-
-        MAX_BYTES: int static => 0x10_0000
 
         _functions: LIST[PROGRAM_FUNCTION]
 
@@ -95,7 +69,7 @@ namespace Shell is
 
             arguments.add_range(what.arguments |> Ghul.Pipes.map(a => a.text))
 
-            let call = CALL(if what.waits then RUNS.RUN else STARTS.START fi, arguments)
+            let call = CALL(if what.waits then RUNS.RUN else SessionManager.START fi, arguments)
 
             if what.gives.length > 0 then
                 case await _given(what)
@@ -171,7 +145,7 @@ namespace Shell is
             let read = await functions_of(files, path)
 
             if let failed: Result.ERROR = read then
-                problems.add("can't use /{path}/{MANIFEST}: {failed.error}")
+                problems.add("can't use /{path}/{Manifests.NAME}: {failed.error}")
                 return
             fi
 
@@ -212,7 +186,7 @@ namespace Shell is
 
         _names_taken() -> Future[SET[string]] is
             if !_taken? then
-                let bytes = await FileSystems.read_all(files, TAKEN, MAX_BYTES)
+                let bytes = await FileSystems.read_all(files, TAKEN, Manifests.MAX_BYTES)
                 let text = if bytes? then Encoding.utf8.get_string(bytes! |> ARRAY()) else "" fi
 
                 _taken = SET[string](text.split(['\n']))

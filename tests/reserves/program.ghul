@@ -25,6 +25,10 @@ USED: ubyte => 7ub
 START: ubyte => 8ub
 STOP: ubyte => 9ub
 FILL: ubyte => 10ub
+// Allocates this many megabytes and keeps none of it. The answer says whether the process then uses at least three quarters of that.
+DISCARD: ubyte => 11ub
+// The same as TAKE, but waits if this process or another one above it can free memory.
+TAKE_WAITING: ubyte => 12ub
 
 /// How many more bytes this process can have.
 allowed() -> word => SystemCalls.any(0x214w, 0w, 0w, 0w)
@@ -68,8 +72,11 @@ class CHILD(process: Processes.PROCESS public, service: SERVICE) is
     si
 si
 
-/// Starts a process with this limit and reservation, in megabytes. If there is a second port, the process can pass it on.
-start(file: Processes.FILE, limit: int, reserved: int, below: PORT?) -> Result[CHILD, Processes.Refusal] is
+start(file: Processes.FILE, limit: int, reserved: int, below: PORT?) -> Result[CHILD, Processes.Refusal] => start(file, limit, reserved, below, 0)
+
+/// Starts a process with this limit and reservation, in megabytes. A limit of 0 is no limit. If there is a second port, the process
+/// can pass it on. The last number is how many megabytes its heap should have before the first collection, or 0.
+start(file: Processes.FILE, limit: int, reserved: int, below: PORT?, heap: int) -> Result[CHILD, Processes.Refusal] is
     let port = PORT.open()
     let service = port.service(1w)
     let given = [(name = "port", port = port)] |> LIST()
@@ -78,7 +85,9 @@ start(file: Processes.FILE, limit: int, reserved: int, below: PORT?) -> Result[C
         given.add((name = "below", port = below))
     fi
 
-    let limits = LIMITS(word(limit) * MB, 0w, word(reserved) * MB)
+    let limits mut = LIMITS(word(limit) * MB, 0w, word(reserved) * MB)
+
+    limits.collects_at = word(heap) * MB
 
     Processes.start(file, ["child", "{limit}"], limits, [console(), files()], given) &|> child_of(service)
 si
@@ -96,9 +105,11 @@ first() -> Future is
 
     write_line("refused: {why(start(file, 8, 60, null))}, {why(start(file, 8, 9, null))}, {why(start(file, 8, -1, null))}")
     await charged(file)
+    await unlimited(file)
     await unmaps(file)
     await generations(file)
     await full(file)
+    await watched(file)
 si
 
 /// A child without a reservation is charged for what it uses, and one with a reservation for at least that.
@@ -129,6 +140,24 @@ charged(file: Processes.FILE) -> Future is
     write_line("back to the reservation: {before - allowed() == 8w * MB}")
     await b.stop()
     write_line("nothing after the second ended: {before == allowed()}")
+si
+
+/// A child without a limit can have all that this process has left. A child can also be told how large its heap should get.
+unlimited(file: Processes.FILE) -> Future is
+    let before = allowed()
+    let a = start(file, 0, 0, null)!
+
+    while await a.ask(TAKE, 4) do od
+    write_line("without a limit, it can have everything: {allowed() < 4w * MB}")
+    await a.stop()
+
+    let b = start(file, 48, 0, null)!
+    let c = start(file, 48, 0, null, 40)!
+
+    write_line("its heap can be larger before a collection: {!(await b.ask(DISCARD, 24))}, {await c.ask(DISCARD, 24)}")
+    await b.stop()
+    await c.stop()
+    write_line("nothing after those ended: {before == allowed()}")
 si
 
 /// Each way of giving memory back stops the parent being charged for it.
@@ -246,6 +275,50 @@ full(file: Processes.FILE) -> Future is
     write_line("nothing after they ended: {before == allowed()}")
 si
 
+/// This process is told when the ones that it started need memory, and frees some by ending one of them.
+watched(file: Processes.FILE) -> Future is
+    let before = allowed()
+    let a = start(file, 0, 0, null)!
+    let b = start(file, 0, 0, null)!
+    let c = start(file, 16, 0, null)!
+    let told = LIST[word]()
+
+    SystemCalls.keep_memory(4w * MB)
+    Events.on_short_of_memory = size is
+        told.add(size)
+
+        if size == 0w then
+            SystemCalls.watch_memory(1w)
+        else
+            a.process.terminate()
+            SystemCalls.watch_memory(0w)
+        fi
+    si
+
+    await a.ask(TAKE, 12)
+    write_line("nobody to ask: {await b.ask(TAKE_WAITING, 200)}, {told.count == 0}")
+    SystemCalls.watch_memory(Memory.allowed_for_child - 6w * MB)
+    await b.ask(TAKE, 4)
+    write_line("told about nothing yet: {told.count == 0}")
+    await b.ask(TAKE, 4)
+    // The answer can come before the event.
+    await Concurrency.sleep(1)
+    write_line("told that there isn't much left: {told.count == 1 /\ told[0] == 0w}")
+    write_line("its own limit: {await c.ask(TAKE_WAITING, 16)}, {told.count == 1}")
+
+    let needed = int(Memory.allowed_for_child / MB) + 4
+
+    write_line("waited until another one ended: {await b.ask(TAKE_WAITING, needed)}, {told.count == 2 /\ told[1] == word(needed) * MB}")
+    write_line("that one ended: {await a.process.wait()}")
+
+    let from = SystemCalls.milliseconds()
+
+    write_line("doesn't wait if nothing can end: {await b.ask(TAKE_WAITING, 30)}, {SystemCalls.milliseconds() - from < 2000w}")
+    await b.stop()
+    await c.stop()
+    write_line("nothing after those three ended: {before == allowed()}")
+si
+
 /// Writes to each page of some memory after making a checkpoint. Then commits that or rolls back. Returns whether there
 /// was enough memory for the copies, and the memory then has what it should.
 change(address: word, length: word, is_undone: bool) -> bool is
@@ -283,8 +356,8 @@ child() -> Future is
         let length = word(number) * MB
         let worked mut = true
 
-        if what == TAKE then
-            let address = SystemCalls.map_memory(length)
+        if what == TAKE \/ what == TAKE_WAITING then
+            let address = if what == TAKE then SystemCalls.map_memory(length) else Memory.map(length) fi
 
             worked = address != 0w
 
@@ -317,6 +390,14 @@ child() -> Future is
         elif what == STOP then
             started!.terminate()
             await started!.wait()
+        elif what == DISCARD then
+            let before = allowed_by_own_limit()
+
+            for i in 0..(number * 25) do
+                let some = repeat(i, 10000) |> VECTOR(10000)
+            od
+
+            worked = before - allowed_by_own_limit() >= length / 4w * 3w
         elif what == FILL then
             let all = LIST[int[]]()
 

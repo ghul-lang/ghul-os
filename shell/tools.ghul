@@ -10,7 +10,7 @@ namespace Shell is
     ///
     /// - directory: the only directory that the program can use. The path starts from the shell's own directory
     /// - can_write: whether the program can change the files there
-    /// - memory: the maximum number of bytes of memory. The program gets less if other programs use the memory
+    /// - memory: the maximum number of bytes of memory, or 0 if there isn't a limit. The program gets less if other programs use the memory
     /// - milliseconds: the maximum time that the program can run, or 0 if there isn't a limit
     /// - console: the service that the program writes to
     class USES(directory: string public, can_write: bool public, memory: word public, milliseconds: word public, console: SERVICE public) is
@@ -20,8 +20,11 @@ namespace Shell is
         /// What the list of processes calls the program, or empty for its path.
         name: string public
 
-        /// How many of those bytes to reserve for the program, so that others can't use them.
+        /// How many bytes to reserve for the program, so that others can't use them.
         reserved: word public
+
+        /// How large the program's heap should get before the first garbage collection, in bytes, or 0 if the program chooses that.
+        collects_at: word public
 
         init(..) is
             starts_in = "/"
@@ -59,16 +62,15 @@ namespace Shell is
     ) is
         DIRECTORY: string static => "tools"
 
-        /// The limits for a tool.
-        MEMORY: word static => 0x200_0000w
+        /// The time limit for a tool.
         MILLISECONDS: word static => 60_000w
 
         // The tools that change the file that you name.
         EDITORS: string[] static => ["edit"]
 
-        /// The maximum memory that one of those tools can use. All of it is reserved, because a tool that runs out of memory
-        /// loses your changes. Its time isn't limited.
-        editor_memory: word
+        /// How much memory is reserved for one of those tools, because a tool that runs out of memory loses your changes. Its time isn't
+        /// limited.
+        editor_memory: word public
 
         // It is this much, or twice that if the shell and everything that it starts have at least the second amount, as on a machine
         // with 4 GB.
@@ -78,12 +80,9 @@ namespace Shell is
         /// More services for the tools that change a file, with their names.
         for_editors: (name: string, service: SERVICE)[] public
 
-        /// Makes the service "analyser" for a tool that changes a file, or is null if there isn't one. Its argument is the directory that
-        /// the tool can use.
-        analyser_for: ((string) -> SERVICE)? public
-
-        /// Makes the service "runs" for the editor, or is null if there isn't one. Its argument is the directory that the editor can use.
-        runs_for: ((string) -> SERVICE)? public
+        /// Makes the services "analyser" and "runs" for a tool that changes a file, or is null if there aren't any. Its argument is the
+        /// directory that the tool can use.
+        services_for: ((string) -> Future[Collections.Iterable[(name: string, service: SERVICE)]])? public
 
         /// More services for the lines that you type, with their names. The programs that you start don't get these.
         for_lines: (name: string, service: SERVICE)[] public
@@ -106,7 +105,7 @@ namespace Shell is
         /// What a tool can use: all the files, and the usual limits. It can only change the files if `can_write` is
         /// true. It starts in the shell's current directory.
         uses(can_write: bool) -> USES is
-            let result = USES("", can_write, MEMORY, MILLISECONDS, console)
+            let result = USES("", can_write, 0w, MILLISECONDS, console)
 
             result.starts_in = current_directory
             result
@@ -121,26 +120,21 @@ namespace Shell is
             path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
         ) -> Future[Result[Running, Processes.Refusal]] is
             let services = LIST[(name: string, service: SERVICE)](others)
-            let analyser = if let make = analyser_for then make(uses.directory) else null fi
+            let made = LIST[(name: string, service: SERVICE)]()
+
+            if let make = services_for then
+                made.add_range(await make(uses.directory))
+            fi
 
             services.add_range(for_editors)
             services.add_range(more)
 
-            if analyser? then
-                services.add((name = "analyser", service = analyser))
-            fi
-
-            let runs = if let make = runs_for then make(uses.directory) else null fi
-
-            if runs? then
-                services.add((name = "runs", service = runs))
-            fi
+            services.add_range(made)
 
             let result = await starter.begin(path, arguments, uses, services)
 
             // Only the tool has these now. When it ends, its files are closed and its program is stopped.
-            analyser?.close()
-            runs?.close()
+            made |> Ghul.Pipes.each(m => m.service.close())
 
             return result
         si
@@ -195,7 +189,7 @@ namespace Shell is
 
             let path = path_of(call.arguments[0])
             let directory = await project_of(path)
-            let result = USES(directory, true, editor_memory, 0w, console)
+            let result = USES(directory, true, 0w, 0w, console)
 
             result.reserved = editor_memory
 

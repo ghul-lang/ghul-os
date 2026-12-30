@@ -1,0 +1,167 @@
+// Keeps what the programs that run in the background write, until the shell on the console shows it.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+
+    /// A console service for programs that run in the background. It keeps each line that they write until the shell on the console
+    /// takes it.
+    class BACKGROUND_OUTPUT is
+        // The maximum number of characters to keep until they are shown, and the maximum number of bytes of a line that isn't complete.
+        MAX_LENGTH: int static => 0x1_0000
+
+        _port: Messages.PORT
+
+        // What each program has written since its last complete line, by the number of its service.
+        _unfinished: MAP[word, LIST[ubyte]]
+        _text: Text.StringBuilder
+        _was_cut: bool
+        _is_any: bool
+
+        // The text that the shell is taking, and where the next part starts.
+        _taken: ubyte[]
+        _next: int
+
+        _is_held: bool
+
+        // How many changes there were, and what completes at the next one.
+        _change: int
+        _changed: Future[bool]?
+
+        /// Whether programs are running that might write something.
+        is_any: bool public => _is_any, = value is
+            _is_any = value
+            _count_change()
+        si
+
+        init() is
+            _port = Messages.PORT.open()
+            _unfinished = MAP[word, LIST[ubyte]]()
+            _text = Text.StringBuilder()
+            _taken = []
+
+            let server = Connections.SERVER(_port, Connections.OPERATIONS(), (text: ubyte[]) is si)
+
+            server.on_text_from = (text, number) is _wrote(text, number) si
+            Concurrency.detach(server.serve())
+        si
+
+        /// Returns the console service for a program.
+        ///
+        /// - number: the program's own number, from 1
+        service_for(number: int) -> Messages.SERVICE is
+            _unfinished[word(number)] = LIST[ubyte]()
+            _port.service(word(number))
+        si
+
+        _wrote(text: ubyte[], number: word) is
+            // Ignore a process that the program started, if the program itself has ended.
+            if !_unfinished.contains_key(number) then
+                return
+            fi
+
+            let line = _unfinished[number]
+
+            for b in text do
+                if b == 10ub \/ line.count >= MAX_LENGTH then
+                    _end_line(line)
+                fi
+
+                if b != 10ub /\ b != 13ub then
+                    line.add(b)
+                fi
+            od
+        si
+
+        _end_line(line: LIST[ubyte]) is
+            write_line(Text.Encoding.utf8.get_string(line |> ARRAY()))
+            line.clear()
+        si
+
+        /// Keeps a line to show.
+        write_line(line: string) is
+            if _text.length + line.length < MAX_LENGTH then
+                _text.append(line)
+                _text.append('\n')
+            else
+                _was_cut = true
+            fi
+
+            _count_change()
+        si
+
+        /// Keeps the last text of a program that has ended, which might not be a complete line. Everything that the program wrote has
+        /// arrived by then, because the kernel sends it before it says that the program has ended.
+        finish(number: int) is
+            // It can have another console.
+            if !_unfinished.contains_key(word(number)) then
+                return
+            fi
+
+            let line = _unfinished[word(number)]
+
+            _unfinished.remove(word(number))
+
+            if line.count > 0 then
+                _end_line(line)
+            fi
+        si
+
+        _count_change() is
+            _change = _change + 1
+
+            if let changed = _changed then
+                _changed = null
+                changed.set_result(true)
+            fi
+        si
+
+        /// Waits for a change after the one with this number, and returns the next part of the text.
+        next(change: int) -> Future[SessionManager.Background] is
+            while _is_held \/ (_next == _taken.count /\ _change == change) do
+                let changed = Future[bool]()
+
+                _changed = changed
+                await changed
+            od
+
+            if _next == _taken.count then
+                _taken = Text.Encoding.utf8.get_bytes(take())
+                _next = 0
+            fi
+
+            let part = Analysis.part_of(_taken, _next)
+
+            _next = _next + part.bytes.count
+
+            return SessionManager.Background(part.bytes, part.is_last, _is_any, _change)
+        si
+
+        /// Forgets the shell that waits in `next`, because it has ended.
+        forget_reader() is _changed = null si
+
+        /// Makes `next` wait until the shell ends, so that `rest` can return all the text that is left.
+        hold() is _is_held = true si
+
+        /// Returns the text that `next` hasn't returned.
+        rest() -> string is
+            let taken = Text.Encoding.utf8.get_string([_taken[i] for i in _next.._taken.count])
+
+            _next = _taken.count
+            return "{taken}{take()}"
+        si
+
+        /// Returns the lines to show, and removes them.
+        take() -> string is
+            if _was_cut then
+                _text.append("[the programs wrote more, which was left out]\n")
+                _was_cut = false
+            fi
+
+            let result = _text.to_string()
+
+            _text.clear()
+            result
+        si
+    si
+si

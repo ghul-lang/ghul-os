@@ -13,16 +13,15 @@ namespace Shell is
     ///
     /// - session: completes names, and says what they are
     /// - file_names: completes the paths of files
-    /// - is_any_in_background: whether there are programs that might write to `background_output`
-    /// - background_output: what those programs write
+    /// - background: what programs in the background write
     class TYPING(
-        terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES, is_any_in_background: () -> bool, background_output: BACKGROUND_OUTPUT
+        terminal: Terminals.Terminal, session: SESSION_LINES, file_names: FILE_NAMES, background: BACKGROUND_TEXT
     ) is
         _screen: EDITED_SCREEN
         _editor: CELL_EDITOR
 
         init(..) is
-            _screen = EDITED_SCREEN(terminal, is_any_in_background, background_output)
+            _screen = EDITED_SCREEN(terminal, background)
 
             _editor = CELL_EDITOR(
                 (text, line, column) => _names(text, line, column),
@@ -93,7 +92,7 @@ namespace Shell is
     si
 
     // The console, as the editor uses it. The editor grabs the keyboard while you type.
-    class EDITED_SCREEN(terminal: Terminals.Terminal, is_any_in_background: () -> bool, background_output: BACKGROUND_OUTPUT): EditorTerminal is
+    class EDITED_SCREEN(terminal: Terminals.Terminal, background: BACKGROUND_TEXT): EditorTerminal is
         // How often to look for text from other programs while waiting for a key.
         MILLISECONDS: int static => 100
 
@@ -141,19 +140,19 @@ namespace Shell is
             return case terminal.clipboard().result
             when ok: Ghul.Result.OK then EditorInput.PASTE(ok.value.replace("\r\n", "\n").replace("\r", "\n"))
             when failed: Ghul.Result.ERROR then
-                background_output.write_line("can't paste: {Connections.why(failed.error)}")
+                background.write_line("can't paste: {Connections.why(failed.error)}")
                 EditorInput.OTHER
             esac
         si
 
         read() -> EditorInput? is
-            while is_any_in_background() \/ background_output.has_text do
+            while background.is_any \/ background.has_text do
                 if let key = IO.Keyboard.read(MILLISECONDS) then
                     return _input_for(key)
                 elif IO.Keyboard.available then
                     // A key arrived just now, or the input has ended. The read below can tell which.
                     break
-                elif background_output.has_text then
+                elif background.has_text then
                     // The editor doesn't use this, but it draws the cell again, and `write` adds the text there.
                     return EditorInput.OTHER
                 fi
@@ -182,7 +181,7 @@ namespace Shell is
 
             _drawn = if cell.ends_with("\n") then null else DRAWN.of(cell, width) fi
             _drawn_width = width
-            IO.Std.write("{move}{CLEARED}{background_output.take()}{cell}")
+            IO.Std.write("{move}{CLEARED}{background.take()}{cell}")
         si
 
         width: int => _size.columns

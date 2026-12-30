@@ -131,14 +131,17 @@ machine_enter:
     ret
 
 # The functions of the C library that the collector calls. It asks getenv for two variables. COLLECT_EVERY is the
-# setting from build.sh. GHUL_HEAP_TARGET_MB is how large the heap can get before the first collection. This is
-# HEAP_PERCENT of the memory that the process can have, or HEAP_MB megabytes. If both are 0, the collector chooses, and
-# collects much more often.
+# setting from build.sh. GHUL_HEAP_TARGET_MB is how large the heap can get before the first collection. The process that
+# started this one can choose that. Otherwise, this is HEAP_MB megabytes, or HEAP_PERCENT of the memory that the process
+# can have, but not more than MAX_HEAP_MB. If they are all 0, the collector chooses, and collects much more often.
 .ifndef HEAP_PERCENT
 .set HEAP_PERCENT, 0
 .endif
 .ifndef HEAP_MB
 .set HEAP_MB, 0
+.endif
+.ifndef MAX_HEAP_MB
+.set MAX_HEAP_MB, 0
 .endif
 .globl getenv
 getenv:
@@ -147,16 +150,31 @@ getenv:
     lea     collect_every(%rip), %rax
     ret
 1:  sub     $8, %rsp
+.ifdef PROGRAM
+    # MEMORY_ALLOWED, for what the process that started this one chose.
+    mov     $0x214, %edi
+    mov     $3, %esi
+    xor     %edx, %edx
+    xor     %ecx, %ecx
+    call    system_call
+    shr     $20, %rax
+    jne     3f
+.endif
     call    host_memory_allowed
-    add     $8, %rsp
     shr     $20, %rax
     imul    $HEAP_PERCENT, %rax, %rax
     mov     $100, %ecx
     xor     %edx, %edx
     div     %rcx
+.if MAX_HEAP_MB
+    mov     $MAX_HEAP_MB, %ecx
+    cmp     %rcx, %rax
+    cmova   %rcx, %rax
+.endif
 .if HEAP_MB
     mov     $HEAP_MB, %eax
 .endif
+3:  add     $8, %rsp
 
     # Write the number in decimal, from its last digit.
     lea     heap_target_end(%rip), %rdi

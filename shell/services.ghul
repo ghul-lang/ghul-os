@@ -1,0 +1,77 @@
+// What a shell needs from the process that starts the programs: starting processes, compiling, and the calls that all the shells share.
+namespace Shell is
+    use Concurrency.Future
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// A process that a shell started.
+    trait Running is
+        /// Waits for the process to exit, and returns its exit status.
+        wait() -> Future[Processes.ExitStatus];
+
+        /// Terminates the process and those that it started. If it has already exited, this doesn't do anything.
+        terminate();
+
+        /// Makes the process roll back to its checkpoint. Returns false if it can't roll back.
+        roll_back() -> Future[bool];
+
+        /// Changes what the list of processes calls the process. This doesn't do anything for a process that another shell started
+        /// for this one.
+        rename(name: string) is si
+    si
+
+    /// Starts processes, and knows how much memory there is for them.
+    trait Starter is
+        /// Starts a program, but doesn't wait for it to end. Returns the reason if it can't start.
+        ///
+        /// - path: the program's file, from the top directory
+        /// - more: services to give to the program besides the console and the files, with their names
+        begin(
+            path: string, arguments: Collections.Iterable[string], uses: USES, more: Collections.Iterable[(name: string, service: SERVICE)]
+        ) -> Future[Result[Running, Processes.Refusal]];
+
+        /// Whether this many bytes of memory are free for new programs.
+        has_room(memory: word) -> Future[bool];
+
+        /// Stops analysers until there is enough memory for a program that uses this much, or there aren't any left.
+        make_room(memory: word) -> Future;
+    si
+
+    // What the programs of the system have before their names.
+    SYSTEM_DIRECTORY: string => "system/"
+
+    /// What the list of processes calls the program with a path.
+    name_of(path: string) -> string => if path.starts_with(SYSTEM_DIRECTORY) then path.substring(SYSTEM_DIRECTORY.length) else path fi
+
+    /// What the line of a report starts with that has the exit status.
+    COMPILER_DONE: string => "\u0001build-done "
+
+    /// Compiles programs with the compiler that stays running.
+    trait Compiler is
+        /// Compiles a program. Returns whether that worked, and what the compiler wrote. Returns null if it was cancelled, or if
+        /// this compiler can't do it, and you have to start one only for this program.
+        ///
+        /// - arguments: the name of the file with the compiler's arguments for the program, from the directory `system`
+        compile(arguments: string) -> Future[(is_made: bool, report: string)?];
+
+        /// Cancels the compilation with these arguments, whether it is running or waits for its turn. If there isn't one, this
+        /// doesn't do anything.
+        cancel(arguments: string);
+    si
+
+    /// The calls that one shell can make.
+    trait SharedCalls is
+        /// Whether this handles a call.
+        has(call: CALL) -> bool;
+
+        /// Does what the call says, and writes what there is to say about it. Returns the number of the program that it started,
+        /// or null.
+        run(call: CALL) -> Future[int?];
+
+        /// Returns what a call would write, and doesn't write it. There is no text if nothing is running for `started`.
+        text_of(call: CALL) -> Future[string];
+
+        /// Gives up the program that a call is compiling.
+        interrupt();
+    si
+si

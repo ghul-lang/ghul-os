@@ -16,12 +16,9 @@ namespace Shell is
     class SESSION_PROCESS(
         tools: TOOLS, path: string, call_program: (Steps.ProgramCall) -> Future[int?], call_shell: (Steps.ShellCall) -> Future[Steps.Reply]
     ) is
-        // The maximum memory that the process can use, including everything that the lines create.
-        MEMORY: word static => 0x800_0000w
-
-        /// How much of that is reserved for it. Otherwise it could end while it waits for a line, and lose what the lines
+        /// How much memory is reserved for it. Otherwise it could end while it waits for a line, and lose what the lines
         /// created.
-        RESERVED: word static => 0x200_0000w
+        RESERVED: word static => SessionManager.SESSION_RESERVED
 
         // The maximum time that a line can run, without the programs that it calls.
         MILLISECONDS: int static => 60_000
@@ -39,6 +36,10 @@ namespace Shell is
         // How many programs the line is waiting for, since when, and how long it waited for others before.
         _calls: int
         _is_busy: bool
+
+        // Completes when the line isn't waiting for a program any more, or null if nothing waits for that.
+        _calls_ended: Future[bool]?
+
         _calls_since: word
         _waited: word
 
@@ -66,7 +67,7 @@ namespace Shell is
         is_calling: bool => _calls > 0
 
         _start() -> Future[Result[unit, string]] is
-            let uses = USES("", true, MEMORY, 0w, tools.console)
+            let uses = USES("", true, 0w, 0w, tools.console)
             let services = LIST[(name: string, service: SERVICE)](tools.for_lines)
 
             services.add((name = "session", service = _service))
@@ -156,6 +157,11 @@ namespace Shell is
 
             if _calls == 0 then
                 _waited = _waited + SystemCalls.milliseconds() - _calls_since
+
+                if let ended = _calls_ended then
+                    _calls_ended = null
+                    ended.set_result(true)
+                fi
             fi
 
             return Result.OK(reply)
@@ -239,7 +245,18 @@ namespace Shell is
             _send()
             Concurrency.detach(_stop_late(ran))
 
-            return await ran
+            let result = await ran
+
+            // Control-C ends the line and the program that it called, in either order. The program's last text has to come before the
+            // prompt.
+            if _calls > 0 then
+                let ended = Future[bool]()
+
+                _calls_ended = ended
+                await ended
+            fi
+
+            return result
         si
     si
 si

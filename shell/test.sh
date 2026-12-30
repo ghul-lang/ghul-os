@@ -49,12 +49,12 @@ list_processes() {
     awk '
         / (service|program) +[0-9.]+% / {
             name = $2 " " $3
-            if (name ~ /^(first|display|disk|files) service$/ || name ~ /^(shell|session) program$/) seen[name] = 1
+            if (name ~ /^(first|display|disk|files) service$/ || name ~ /^(shell|session|session-manager) program$/) seen[name] = 1
             listing = 1
             next
         }
         listing && /^$/ {
-            count = split("disk service,display service,files service,first service,session program,shell program", names, ",")
+            count = split("disk service,display service,files service,first service,session program,session-manager program,shell program", names, ",")
             for (i = 1; i <= count; i++) if (names[i] in seen) print "N " names[i]
             split("", seen); listing = 0
         }
@@ -65,15 +65,15 @@ list_processes() {
 # check_lines <log> <expected>: compares the lines that are left on the terminal. It leaves out the reports of compilers
 # that ran out of memory because of other programs, and what the shell says before it compiles again, because there can
 # be one or two of them each time. A line that uses all the memory either gets none for its heap, which ends it with
-# status 2, or gets no page to copy one to that it changes, which rolls it back. That also depends on the other
+# status 3, or gets no page to copy one to that it changes, which rolls it back. That also depends on the other
 # programs, so both are the same here. The end of the address where a stack is full depends on how the compiler was
 # built.
 check_lines() {
     LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' -e '/^compiling again, /d' |
         list_processes |
-        sed -z -e 's/\n\?\nprocess terminated: out of memory\n  [0-9]* bytes were asked for, and other programs are using the memory//g' \
+        sed -z -e "s/\n\?\n\(process terminated: out of memory\n  [0-9]* bytes were asked for, and there isn't that much left\)\nthe line exited with status 3, and/\n\1\nthe line went wrong, and/g" \
+            -e "s/\n\?\nprocess terminated: out of memory\n  [0-9]* bytes were asked for, and there isn't that much left//g" \
             -e "s/\n\?\nprocess rolled back: there isn't enough memory to keep what it changes\n  writing 0x[0-9a-f]*//g" \
-            -e 's/the line exited with status 2, and/the line went wrong, and/g' \
             -e 's/\(the stack is full\n  writing 0x[0-9a-f]*\)[0-9a-f]\{3\}\n/\1###\n/g' > "$1.shown"
     diff <(sed "s/VERSION$/$SYSTEM_VERSION/" "$root/tests/shell/$2") "$1.shown" || { echo "failed: shell/test.sh: $2"; exit 1; }
 }

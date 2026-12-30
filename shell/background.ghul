@@ -1,89 +1,39 @@
 // Shows what the programs that run in the background write, without disturbing the line that is being typed.
 namespace Shell is
     use Collections.LIST
-    use Collections.MAP
+    use Concurrency.Future
+    use Ghul.Result
 
-    /// A console service for programs that run in the background. It keeps each line that they write until the prompt is
-    /// there, and the lines then go above it.
-    class BACKGROUND_OUTPUT is
-        // The maximum number of characters to keep until they are shown, and the maximum number of bytes of a line that isn't complete.
-        MAX_LENGTH: int static => 0x1_0000
-
-        _port: Messages.PORT
-
-        // What each program has written since its last complete line, by the number of its service.
-        _unfinished: MAP[word, LIST[ubyte]]
+    /// Text to show above the prompt. The shell on the console gets it from the session manager.
+    class BACKGROUND_TEXT is
         _text: Text.StringBuilder
-        _was_cut: bool
 
-        init() is
-            _port = Messages.PORT.open()
-            _unfinished = MAP[word, LIST[ubyte]]()
-            _text = Text.StringBuilder()
+        /// Whether programs are running that might write something.
+        is_any: bool public
 
-            let server = Connections.SERVER(_port, Connections.OPERATIONS(), (text: ubyte[]) is si)
+        init() is _text = Text.StringBuilder() si
 
-            server.on_text_from = (text, number) is _wrote(text, number) si
-            Concurrency.detach(server.serve())
-        si
+        /// Gets the text from the session manager, for as long as that runs.
+        follow(connection: Connections.CONNECTION) -> Future is
+            let bytes = LIST[ubyte]()
+            let change mut = 0
 
-        /// Returns the console service for a program.
-        ///
-        /// - number: the program's own number, from 1
-        service_for(number: int) -> Messages.SERVICE is
-            _unfinished[word(number)] = LIST[ubyte]()
-            _port.service(word(number))
-        si
+            while let ok: Result.OK = await connection.call[int, SessionManager.Background]("background", change) do
+                bytes.add_range(ok.value.bytes)
+                change = ok.value.change
+                is_any = ok.value.is_any
 
-        _wrote(text: ubyte[], number: word) is
-            // Ignore a process that the program started, if the program itself has ended.
-            if !_unfinished.contains_key(number) then
-                return
-            fi
-
-            let line = _unfinished[number]
-
-            for b in text do
-                if b == 10ub \/ line.count >= MAX_LENGTH then
-                    _end_line(line)
-                fi
-
-                if b != 10ub /\ b != 13ub then
-                    line.add(b)
+                if ok.value.is_last then
+                    _text.append(Text.Encoding.utf8.get_string(bytes |> ARRAY()))
+                    bytes.clear()
                 fi
             od
         si
 
-        _end_line(line: LIST[ubyte]) is
-            write_line(Text.Encoding.utf8.get_string(line |> ARRAY()))
-            line.clear()
-        si
-
         /// Keeps a line to show.
         write_line(line: string) is
-            if _text.length + line.length < MAX_LENGTH then
-                _text.append(line)
-                _text.append('\n')
-            else
-                _was_cut = true
-            fi
-        si
-
-        /// Keeps the last text of a program that has ended, which might not be a complete line. Everything that the program wrote has
-        /// arrived by then, because the kernel sends it before it says that the program has ended.
-        finish(number: int) is
-            // It can have another console.
-            if !_unfinished.contains_key(word(number)) then
-                return
-            fi
-
-            let line = _unfinished[word(number)]
-
-            _unfinished.remove(word(number))
-
-            if line.count > 0 then
-                _end_line(line)
-            fi
+            _text.append(line)
+            _text.append('\n')
         si
 
         /// Whether there are lines to show.
@@ -91,11 +41,6 @@ namespace Shell is
 
         /// Returns the lines to show, and removes them.
         take() -> string is
-            if _was_cut then
-                _text.append("[the programs wrote more, which was left out]\n")
-                _was_cut = false
-            fi
-
             let result = _text.to_string()
 
             _text.clear()

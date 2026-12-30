@@ -39,8 +39,8 @@ if [[ ! -e "$out/compiler/program.elf" || "$(cat "$out/compiler/from" 2> /dev/nu
     "$GHUL_SOURCE/build/llvm-self-sources.sh" "$out/lists" "$GHUL_RUNTIME"
 
     echo "building the compiler"
-    # Collecting before the compiler has used most of its memory would waste time.
-    HEAP_PERCENT=85 RTTI=1 OPTIMISE=1 build_program "$out/compiler" "${own[@]}" \
+    # Collecting before the compiler has used most of its memory would waste time. It builds itself in less than 1 GB.
+    HEAP_PERCENT=85 MAX_HEAP_MB=980 RTTI=1 OPTIMISE=1 build_program "$out/compiler" "${own[@]}" \
         --underscore-access legacy "@$out/lists/sources.rsp"
     echo "$from" > "$out/compiler/from"
     echo "$sum" > "$out/compiler/from-files"

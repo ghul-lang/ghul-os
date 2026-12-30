@@ -39,9 +39,13 @@ namespace Processes is
     /// The shortest time slice, in milliseconds, if a process that has had less time than the running one becomes ready.
     LEAST_SLICE: word => 2w
 
+    /// The memory limit of a process that can have whatever the ones above it have left. It is so large that no sum of it and an amount of
+    /// memory overflows.
+    NO_LIMIT: word => 0x100_0000_0000_0000w
+
     /// The limits on what a process can use.
     struct LIMITS(
-        /// How many bytes of memory it can have.
+        /// How many bytes of memory it can have, or NO_LIMIT.
         memory: word,
         /// How many milliseconds it can run for, or 0 for no limit. Time that it spends waiting doesn't count.
         time: word
@@ -53,12 +57,15 @@ namespace Processes is
         si
     si
 
-    /// A block of a process's memory.
+    /// A piece of a process's memory, which is in one piece in physical memory too. A block that the process asked for has several of
+    /// them if there wasn't a free run that was long enough.
     ///
     /// - address: its address in the process
     /// - physical: its physical address
     /// - length: its length in bytes
-    struct MAPPING(address: word, physical: word, length: word)
+    /// - continues: whether it belongs to the same block as the one before it. The pieces of a block are always next to each other
+    ///   in a list, in the order of their addresses
+    struct MAPPING(address: word, physical: word, length: word, continues: bool)
 
     /// An executable in the kernel's memory, or in the running process's.
     ///
@@ -98,6 +105,13 @@ namespace Processes is
 
         /// The process that started this one, or null if the kernel did.
         parent: PROCESS?
+
+        /// It is told when there are fewer bytes than this left for the processes that it starts, or when one of them doesn't get what it asks
+        /// for. `ShortMemory` has the values that aren't a number of bytes.
+        warned_below: word public
+
+        /// How large the process that started it wants its heap to get before the first collection, in bytes, or 0.
+        collects_at: word public
 
         /// How many bytes of its parent's memory are kept for it, whether it uses them or not.
         reserved: word
@@ -239,6 +253,9 @@ namespace Processes is
 
         /// How many bytes it can be charged for another process that it starts.
         room_for_child: word => if left < _room_for_children then left else _room_for_children fi
+
+        /// How many bytes the processes that it started could have between them, if they started again.
+        room_below: word => _for_children + room_for_child
 
         _unused_reservation: word => charged - used
 
@@ -457,38 +474,84 @@ namespace Processes is
         /// - address: where the process will find it, which has to be a multiple of `Memory.PAGE`
         /// - length: how many bytes. This is rounded up to whole pages
         /// - access: how the process can use it
-        add(address: word, length: word, access: Machine.Access) -> word => _add(address, length, access, false)
-
-        /// Does the same for the running process. If there is a lot of memory to clear, other processors can use the kernel
-        /// meanwhile, so call this only at the end of what a system call does.
-        add_unlocked(address: word, length: word, access: Machine.Access) -> word => _add(address, length, access, true)
-
-        // At this length, clearing memory takes longer than taking the kernel lock again.
-        MIN_UNLOCKED: word static => 0x1_0000w
-
-        _add(address: word, length: word, access: Machine.Access, can_unlock: bool) -> word is
-            let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
-
-            if size < length \/ size > left \/ Memory.free_bytes < RESERVE \/ size > Memory.free_bytes - RESERVE then
-                return 0w
-            fi
-
-            let is_unlocked = can_unlock /\ size >= MIN_UNLOCKED
-            let physical = if is_unlocked then Memory.allocate_uncleared_pages(size) else Memory.allocate_pages(size) fi
+        add(address: word, length: word, access: Machine.Access) -> word is
+            let size = _rounded(length)
+            let physical = if _has_room(length, size) then Memory.allocate_pages(size) else 0w fi
 
             if physical != 0w then
-                // This comes first, so that what others are allowed to use is right while the lock is free.
                 charge(size)
-
-                if is_unlocked then
-                    SchedulerTimes.clear_unlocked(physical, size)
-                fi
-
-                mappings.add(MAPPING(address, physical, size))
+                mappings.add(MAPPING(address, physical, size, false))
                 tables.map(address, physical, size, access)
             fi
 
             physical
+        si
+
+        // At this length, clearing memory takes longer than taking the kernel lock again.
+        MIN_UNLOCKED: word static => 0x1_0000w
+
+        // The maximum number of pieces for one block. So a request fails if the free memory is only in very short runs.
+        MAX_PIECES: int static => 64
+
+        /// Does the same for the running process, but the memory can be in several pieces, so the kernel can't fill it. Returns whether that
+        /// worked. If there is a lot of memory to clear, other processors can use the kernel meanwhile, so call this only at the end
+        /// of what a system call does.
+        add_unlocked(address: word, length: word, access: Machine.Access) -> bool is
+            let size = _rounded(length)
+            let pieces = if _has_room(length, size) then _pieces(address, size) else null fi
+
+            if !pieces? then
+                return false
+            fi
+
+            // This comes first, so that what others are allowed to use is right while the lock is free.
+            charge(size)
+
+            for piece in pieces do
+                if piece.length >= MIN_UNLOCKED then
+                    SchedulerTimes.clear_unlocked(piece.physical, piece.length)
+                else
+                    SchedulerTimes.clear(piece.physical, piece.length)
+                fi
+            od
+
+            for piece in pieces do
+                mappings.add(piece)
+                tables.map(piece.address, piece.physical, piece.length, access)
+            od
+
+            true
+        si
+
+        _rounded(length: word) -> word static => (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+
+        // Whether it can have `size` bytes, which is `length` rounded up.
+        _has_room(length: word, size: word) -> bool =>
+            size >= length /\ size <= left /\ Memory.free_bytes >= RESERVE /\ size <= Memory.free_bytes - RESERVE
+
+        // Allocates `size` bytes in as few pieces as possible, and doesn't clear them. Returns null if that takes too many.
+        _pieces(address: word, size: word) -> Collections.LIST[MAPPING]? is
+            let result = Collections.LIST[MAPPING]()
+            let done mut = 0w
+
+            while done < size do
+                let longest = Memory.longest_run
+                let length = if longest < size - done then longest else size - done fi
+                let physical = if result.count < MAX_PIECES then Memory.allocate_uncleared_pages(length) else 0w fi
+
+                if physical == 0w then
+                    for piece in result do
+                        Memory.free_pages(piece.physical, piece.length)
+                    od
+
+                    return null
+                fi
+
+                result.add(MAPPING(address + done, physical, length, done > 0w))
+                done = done + length
+            od
+
+            result
         si
 
         /// Frees all but the first `count` blocks of its memory. Loading an executable uses this to undo what it did
@@ -541,22 +604,36 @@ namespace Processes is
         /// - length: the length in bytes, which has to be all of it
         remove(address: word, length: word) -> bool is
             for i in 0..mappings.count do
-                let mapping = mappings[i]
+                if mappings[i].address == address /\ !mappings[i].continues then
+                    let end mut = i + 1
 
-                if mapping.address == address /\ length > 0w /\ length <= mapping.length /\ length + Memory.PAGE > mapping.length then
+                    while end < mappings.count /\ mappings[end].continues do
+                        end = end + 1
+                    od
+
+                    let size = mappings[end - 1].address + mappings[end - 1].length - address
+
+                    if length == 0w \/ length > size \/ length + Memory.PAGE <= size then
+                        return false
+                    fi
+
                     let at mut = 0w
 
-                    while at < mapping.length do
+                    while at < size do
                         tables.unmap(address + at)
                         at = at + Memory.PAGE
                     od
 
-                    mappings.remove_at(i)
+                    for _ in i..end do
+                        let piece = mappings[i]
 
-                    if !(checkpoint? /\ checkpoint.holds(mapping)) then
-                        Memory.free_pages(mapping.physical, mapping.length)
-                        uncharge(mapping.length)
-                    fi
+                        mappings.remove_at(i)
+
+                        if !(checkpoint? /\ checkpoint.holds(piece)) then
+                            Memory.free_pages(piece.physical, piece.length)
+                            uncharge(piece.length)
+                        fi
+                    od
 
                     return true
                 fi

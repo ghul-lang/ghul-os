@@ -4,26 +4,14 @@ namespace Shell is
     use Ghul.Result
     use Text.Encoding
 
-    /// Compiles programs with the compiler that stays running.
-    trait Compiler is
-        /// Compiles a program. Returns whether that worked, and what the compiler wrote. Returns null if it was cancelled, or if
-        /// this compiler can't do it, and you have to start one only for this program.
-        ///
-        /// - arguments: the name of the file with the compiler's arguments for the program, from the directory `system`
-        compile(arguments: string) -> Future[(is_made: bool, report: string)?];
-
-        /// Cancels the compilation with these arguments, whether it is running or waits for its turn. If there isn't one, this
-        /// doesn't do anything.
-        cancel(arguments: string);
-    si
-
     /// The compiler, which stays running. It compiles the libraries only once, and starts from there for each program.
     /// It reads its requests as lines from a console service that the shell gives it, and writes there each one's exit
     /// status. The shells and what they start all use it, and it compiles one program at a time.
     ///
+    /// - now: returns the time in milliseconds
     /// - files: the shell's own files
     /// - directory: the directory with the compiler and the libraries. The compiler can't use anything outside it
-    class COMPILER(starter: Starter, files: FileSystems.Directory, directory: string): Compiler is
+    class COMPILER(starter: Starter, files: FileSystems.Directory, directory: string, now: () -> long): Compiler is
         // The argument that names the file with the compiler's arguments for the libraries.
         ARGUMENTS: string static => "@server-arguments"
 
@@ -33,14 +21,9 @@ namespace Shell is
         // What the list of processes calls it.
         NAME: string static => "build server"
 
-        // The compiler can use half of the memory that the shell and everything that it starts have, but at least this much. None of
-        // it is reserved. A program with 40 types of list needs 1.2 GB, and most need less than 1 GB.
-        MIN_MEMORY: word static => 0x4000_0000w
-        _memory: word
-
         // What the compiler writes before the status of a program. If it can't use the libraries as it compiled them,
         // it writes a line with `CANNOT_SERVE`.
-        DONE: string static => "\u0001build-done "
+        DONE: string static => COMPILER_DONE
         CANNOT_SERVE: string static => "for a build its snapshot cannot serve"
 
         // The status of a program that was cancelled. See compiler/server.ghul.
@@ -64,6 +47,14 @@ namespace Shell is
         // The last change to the libraries before this compiler read them.
         _libraries_from: long
 
+        /// When it last finished compiling a program, or started.
+        used: long
+
+        is_running: bool => _process?
+
+        /// Whether it is compiling, or hasn't finished with the libraries yet.
+        is_busy: bool => _compiling? \/ _waiting.count > 0 \/ !ready.is_completed
+
         /// Called when a library has changed, before the compiler starts again.
         on_library_change: () -> void public
 
@@ -82,9 +73,6 @@ namespace Shell is
         _cancelled: Collections.SET[string]
 
         init(..) is
-            let half = Memory.allowed() / 2w
-
-            _memory = if half > MIN_MEMORY then half else MIN_MEMORY fi
             _turn = Concurrency.Mutex()
             _waiting = Collections.SET[string]()
             _cancelled = Collections.SET[string]()
@@ -116,7 +104,7 @@ namespace Shell is
         si
 
         _start() -> Future[Result[unit, Processes.Refusal]] is
-            let uses = USES(directory, true, _memory, 0w, _feed.service)
+            let uses = USES(directory, true, 0w, 0w, _feed.service)
 
             uses.name = NAME
 
@@ -127,6 +115,7 @@ namespace Shell is
             let process = await starter.begin("{directory}/compiler-server", ["--fork-server", "--unchecked-libraries", ARGUMENTS], uses, [])!
 
             _process = process
+            used = now()
             Concurrency.detach(_watch(process))
 
             return Result.OK(unit())
@@ -149,6 +138,30 @@ namespace Shell is
             fi
 
             _started = null
+        si
+
+        // How long to wait for the compiler to end after asking it to, in milliseconds.
+        END_PATIENCE: int static => 5000
+
+        /// Asks the compiler to end, and waits until its memory is free. It starts again for the next program.
+        end() -> Future is
+            await _turn.acquire()
+
+            try
+                _feed.end()
+
+                for i in 0..(END_PATIENCE / 10) do
+                    if !_process? then
+                        break
+                    fi
+
+                    await Concurrency.sleep(10)
+                od
+
+                await _stop()
+            finally
+                _turn.release()
+            yrt
         si
 
         _finish(result: string?) is
@@ -188,6 +201,7 @@ namespace Shell is
                 return await _compile(arguments)
             finally
                 _compiling = null
+                used = now()
                 _turn.release()
             yrt
         si

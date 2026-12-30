@@ -1,7 +1,7 @@
 // The shell. It reads one line or cell at a time from the console, and runs it.
 //
-// The system starts the first shell. `shell()` starts another one in a window. That one has the services "first-shell" and
-// "analyser" too, "proxy" if the first shell has it, and these arguments:
+// The session manager starts it, on the console or in a window, and gives it the services "session-manager" and "analyser", and "proxy" if
+// there is a network. A shell in a window has these arguments:
 // - the directory for its files, from `system`, with a / at the end
 // - its current directory
 // - the directories of its search path
@@ -28,142 +28,9 @@ write_version(files: FileSystems.Directory) -> Future is
     esac
 si
 
-// Returns how many bytes the largest surface of a window has, or 0 if there isn't a screen.
-max_surface_bytes(display: Messages.SERVICE?) -> Future[word] is
-    if !display? then
-        return 0w
-    fi
-
-    return case await Displays.room(display)
-    when ok: Result.OK then word(ok.value.max_size.width) * word(ok.value.max_size.height) * 4w
-    when failed: Result.ERROR then 0w
-    esac
-si
-
-/// What a shell needs besides its console and the files.
-///
-/// - own: where the shell keeps its files in the directory `system`, as `Shell.CELL_BUILDS` takes it
-/// - calls: the calls that all the shells share, such as `start`
-/// - analyser: answers questions about the lines of the shell's session
-/// - for_editors: more services for an editor that uses the shell's own console
-/// - analyser_for: makes the service "analyser" for such an editor, as `TOOLS` says
-/// - runs_for: makes the service "runs" for it, in the same way
-/// - is_any_in_background: whether programs are running that might write to `background_output`
-/// - can_end: whether the shell can end now. If not, this writes why
-/// - end: ends what the shell started
-/// - ready: completes when the compiler and the analysers have started
-class PARTS(
-    starter: Shell.Starter, compiler: Shell.Compiler, analyser: Shell.SESSION_ANALYSER, own: string, calls: Shell.SharedCalls,
-    for_editors: (name: string, service: Messages.SERVICE)[], analyser_for: ((string) -> Messages.SERVICE)?, runs_for: ((string) -> Messages.SERVICE)?,
-    is_any_in_background: () -> bool, can_end: () -> bool, end: () -> Future,
-    ready: Future
-) is si
-
-/// With this much memory, an analyser for shells and one for editors start before anybody asks something.
-MEMORY_FOR_SPARE: word => 0x1_C000_0000w
-
-/// With at least this much memory, a shell's session is checked before the user asks about it. A computer with 4 GB has this much for programs.
-MEMORY_TO_CHECK_AHEAD: word => 0xD000_0000w
-
-/// Returns the maximum number of analysers.
-///
-/// - memory: how much memory the first shell and everything that it starts can have
-max_analysers(memory: word) -> int is
-    // This much is for the compiler, a few programs and the shells.
-    let others = 0x7000_0000w
-
-    Ghul.Math.clamp(if memory < others then 0 else int((memory - others) / Shell.ANALYSER_PROCESS.MEMORY) fi, 1, 4)
-si
-
-/// Starts the compiler, and then an analyser if there is a lot of memory. One after the other, so that the compiler is ready sooner.
-start_compilers(compiler: Shell.COMPILER, analysers: Analysers.POOL) -> Future is
-    if !(await compiler.start())? then
-        return
-    fi
-
-    let _ = await Concurrency.timeout(30_000, () => compiler.ready)
-
-    await analysers.prepare()
-si
-
-/// Makes the parts of the first shell, which starts everything itself.
-first_shell(
-    files: FileSystems.Directory, console: Messages.SERVICE, others: (name: string, service: Messages.SERVICE)[], display: Messages.SERVICE?,
-    for_proxy: (name: string, service: Messages.SERVICE)[], search_path: Shell.SEARCH_PATH, background_output: Shell.BACKGROUND_OUTPUT
-) -> Future[PARTS] is
-    let starter = Shell.OWN_STARTER(files)
-    let compiler = Shell.COMPILER(starter, files, Shell.CELL_BUILDS.SYSTEM)
-
-    let clock = Time.Stopwatch.start_new()
-    let memory = Memory.allowed()
-
-    let analysers = Analysers.POOL(
-        is_for_cells => cast Analysers.Worker(Shell.ANALYSER_PROCESS(starter, Shell.CELL_BUILDS.SYSTEM, is_for_cells)), max_analysers(memory),
-        () => Shell.OWN_STARTER.left >= Shell.ANALYSER_PROCESS.MEMORY, () => clock.elapsed_milliseconds, memory >= MEMORY_FOR_SPARE)
-
-    starter.free_memory = () => analysers.free_one()
-    compiler.on_library_change = () is Concurrency.detach(analysers.stop_all()) si
-    analysers.checks_ahead = memory >= MEMORY_TO_CHECK_AHEAD
-
-    // The compiler takes a while before it can compile the first line, so it starts at once.
-    let ready = start_compilers(compiler, analysers)
-
-    Concurrency.detach(ready)
-
-    let answers = Shell.ANSWERS(Analysers.PROJECTS(Shell.SOURCES(files), analysers, Shell.CELL_BUILDS.SYSTEM))
-    let tools = Shell.TOOLS(starter, files, console, others)
-    let builds = Shell.CELL_BUILDS(files, compiler, "starting/")
-
-    await builds.make_directories()
-    tools.for_editors = for_proxy
-    tools.analyser_for = directory => answers.editor(directory)
-    tools.for_lines = for_proxy
-
-    let started = Shell.STARTED_PROGRAMS(files, "system/started", background_output)
-    let terminals = Shell.TERMINALS(files, display, await max_surface_bytes(display))
-    let programs = Shell.PROGRAMS(files, tools, builds, "starting/")
-    let starts = Shell.STARTS(files, tools, programs, search_path, started, terminals)
-    let editor_runs = Shell.EDITOR_RUNS(files, starts)
-
-    tools.runs_for = directory => editor_runs.add(directory)
-
-    let editors = Shell.EDITORS(tools, terminals, started)
-    let explorers = Shell.EXPLORERS(files, tools, starts, editors, started, background_output, terminals)
-    // The programs that agents run have files of their own, so that they don't disturb the ones that the user starts.
-    let runner_builds = Shell.CELL_BUILDS(files, compiler, "agents/")
-    let runner_tools = Shell.TOOLS(starter, files, console, [])
-
-    await runner_builds.make_directories()
-
-    let runner_programs = Shell.PROGRAMS(files, runner_tools, runner_builds, "agents/")
-
-    runner_programs.is_for_agent = true
-
-    let runners = Shell.RUNNERS(
-        files, runner_tools, runner_programs, Shell.WINDOW_PROGRAMS(files, runner_tools, runner_programs, terminals, display, started))
-    let agents = Shell.AGENTS(files, tools, answers, runners, for_proxy, terminals, started)
-    let calls = Shell.SHARED_CALLS(starts, started, editors, explorers, agents, Shell.PROCESS_CALLS(tools, started, terminals))
-
-    calls.shells = Shell.OTHER_SHELLS(tools, compiler, calls, terminals, started, answers)
-
-    // The first shell asks about its session in the same way as the others, through a connection to itself.
-    let connection = (await Connections.connect(answers.session(Shell.OTHER_SHELLS.SHELL), Analysis.operations()))!
-
-    return PARTS(
-        starter, compiler, Shell.SESSION_ANALYSER(connection), "", Shell.FIRST_CALLS(calls, search_path), tools.for_editors, tools.analyser_for, tools.runs_for,
-        () => started.is_any, () => editors.can_end(), () => started.stop_all(), ready)
-si
-
-/// Makes the parts of another shell, which uses the first one.
-other_shell(own: string, search_path: Shell.SEARCH_PATH) -> Future[PARTS] is
-    let connection = (await Connections.connect(Program.service("first-shell"), FirstShell.operations()))!
-    let analyser = (await Connections.connect(Program.service("analyser"), Analysis.operations()))!
-    let texts = Shell.REMOTE_TEXTS(connection)
-
-    // The first shell ends the processes that this one started.
-    return PARTS(
-        Shell.REMOTE_STARTER(connection), Shell.REMOTE_COMPILER(connection, texts), Shell.SESSION_ANALYSER(analyser), own,
-        Shell.REMOTE_CALLS(connection, texts, search_path), [], null, null, () => false, () => true, () => Concurrency.sleep(0), Concurrency.sleep(0))
+// Completes when the compilers have started.
+wait_until_ready(connection: Connections.CONNECTION) -> Future is
+    let _ = await connection.call[int, unit]("wait_until_ready", 0)
 si
 
 entry(args: string[]) -> Future is
@@ -177,51 +44,63 @@ entry(args: string[]) -> Future is
 
     // This is empty if the system doesn't have a network card that it can use.
     let for_proxy = if Program.handle("proxy") != 0w then [(name = "proxy", service = Program.service("proxy"))] else [] fi
-    let background_output = Shell.BACKGROUND_OUTPUT()
     let search_path = Shell.SEARCH_PATH(files)
-    let is_first = Program.handle("first-shell") == 0w
+    let connection = (await Connections.connect(Program.service("session-manager"), SessionManager.operations()))!
+    let analyser = (await Connections.connect(Program.service("analyser"), Analysis.operations()))!
+    let about = (await connection.call[int, SessionManager.About]("about", 0))!
+    let background = Shell.BACKGROUND_TEXT()
 
-    if !is_first then
+    if !about.is_on_console then
         Shell.current_directory = args[1]
         search_path.directories = args |> skip(2) |> LIST()
     fi
 
-    let parts = if is_first then await first_shell(files, console, others, display, for_proxy, search_path, background_output) else await other_shell(args[0], search_path) fi
-    let tools = Shell.TOOLS(parts.starter, files, console, others)
-    let builds = Shell.CELL_BUILDS(files, parts.compiler, parts.own)
+    let texts = Shell.REMOTE_TEXTS(connection)
+    let calls = Shell.REMOTE_CALLS(connection, texts, search_path, display?)
+    let tools = Shell.TOOLS(Shell.REMOTE_STARTER(connection), files, console, others)
 
-    tools.for_editors = parts.for_editors
-    tools.analyser_for = parts.analyser_for
-    tools.runs_for = parts.runs_for
+    // The shell on the console uses the directories that are on the disk already.
+    let own = if about.is_on_console then "" else args[0] fi
+    let builds = Shell.CELL_BUILDS(files, Shell.REMOTE_COMPILER(connection, texts), own)
+
+    tools.for_editors = for_proxy
     tools.for_lines = for_proxy
+    tools.services_for = directory => Shell.services_for_editor(connection, directory)
+    tools.editor_memory = word(about.editor_memory)
 
-    if !is_first then
+    if !about.is_on_console then
         await builds.make_directories()
     fi
 
-    let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, parts.own), search_path)
+    // Whether this shell can end. The system ends with the one on the console.
+    let can_end = () -> Future[bool] is
+        return if about.is_on_console then await Shell.end_system(texts, background) else true fi
+    si
+
+    let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, own), search_path)
     let directories = Shell.DIRECTORIES(files)
     let remount = Shell.REMOUNT(files)
     let programs = Shell.PROGRAM_CALLS(
-        files, search_path, tools, (name, call) => runs.run(name, call), call => parts.calls.run(call), display?)
-    let session = Shell.SESSION_LINES(files, tools, builds, parts.analyser, programs, Shell.LINE_CALLS(runs, parts.calls, tools, remount, search_path, programs))
-    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path, programs), parts.is_any_in_background, background_output)
+        files, search_path, tools, (name, call) => runs.run(name, call), call => calls.run(call), display?)
+    let session = Shell.SESSION_LINES(files, tools, builds, Shell.SESSION_ANALYSER(analyser), programs, Shell.LINE_CALLS(runs, calls, tools, remount, search_path, programs))
+    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path, programs), background)
 
-    Concurrency.detach(watch(terminal, tools, session, parts.calls))
+    Concurrency.detach(watch(terminal, tools, session, calls))
     await programs.read()
 
-    // The first shell has written these already.
-    if is_first then
+    // The other shells don't repeat these.
+    if about.is_on_console then
         programs.write_problems()
+        Concurrency.detach(background.follow(connection))
     fi
 
-    Concurrency.detach(session.check_ahead(parts.ready))
+    Concurrency.detach(session.check_ahead(wait_until_ready(connection)))
 
     do
         let source = typing.read(session.next_number, session.chosen)
 
         if !source? then
-            if parts.can_end() then
+            if await can_end() then
                 break
             fi
 
@@ -236,7 +115,7 @@ entry(args: string[]) -> Future is
             let command = source.trim()
 
             if command =~ ":quit" \/ command =~ ":q" then
-                if parts.can_end() then
+                if await can_end() then
                     break
                 fi
 
@@ -264,7 +143,7 @@ entry(args: string[]) -> Future is
 
         if let call = Shell.call_from(source) then
             if call.name =~ "exit" /\ call.arguments.count == 0 then
-                if parts.can_end() then
+                if await can_end() then
                     break
                 fi
 
@@ -288,8 +167,8 @@ entry(args: string[]) -> Future is
             elif runs.has(call) then
                 await runs.run(call)
                 continue
-            elif parts.calls.has(call) then
-                await parts.calls.run(call)
+            elif calls.has(call) then
+                await calls.run(call)
                 continue
             elif await tools.has(call.name) then
                 await tools.run(call)
@@ -299,7 +178,4 @@ entry(args: string[]) -> Future is
 
         await session.run(source)
     od
-
-    await parts.end()
-    IO.Std.write(background_output.take())
 si

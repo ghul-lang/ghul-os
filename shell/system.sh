@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes a disk image with the shell, its tools, the examples, and everything that the system needs to compile what you type.
+# Makes a disk image with the session manager, the shell, its tools, the examples, and everything that the system needs to compile what you type.
 #
 #   shell/system.sh <image> [<file>...]   puts each file or directory on the disk too: in `tools` if its name ends
 #                                         with .elf, and otherwise in the top directory
@@ -22,7 +22,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 building=()
-for folder in "$here" "$root"/services/terminal "$root"/{explorer,monitor} "$root"/tools/{agent,edit,list,show}; do
+for folder in "$here" "$root"/{session-manager,services/terminal} "$root"/{explorer,monitor} "$root"/tools/{agent,edit,list,show}; do
     RTTI=1 OPTIMISE=1 build_program "$built/$(basename "$folder")" "$folder" &
     building+=($!)
 done
@@ -33,6 +33,7 @@ tree="$work/system"
 cp "$built/compiler/server.elf" "$tree/compiler-server"
 strip "$tree/compiler" "$tree/compiler-server"
 cp "$built/terminal/program.elf" "$tree/terminal"
+cp "$built/session-manager/program.elf" "$tree/session-manager"
 cp "$built/explorer/program.elf" "$tree/explorer"
 cp "$built/monitor/program.elf" "$tree/monitor"
 "$root/tools/agent/guides.sh" "$tree/guides"
@@ -110,7 +111,7 @@ cd - > /dev/null
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
 
-echo shell > "$work/start"
+printf '%s\n' system/session-manager restart > "$work/start"
 echo "$SYSTEM_VERSION" > "$tree/version"
 
 # List the functions that a line can use without a `use`, because a program can't have one of their names.

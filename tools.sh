@@ -323,7 +323,7 @@ build_program_here() {
 
     for file in "$machine"/{common,program}/*.s "${assembly[@]}"; do
         object="$directory/$(basename "$file" .s).o"
-        as -I "$root" --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym HEAP_PERCENT="${HEAP_PERCENT:-0}" "$file" -o "$object"
+        as -I "$root" --defsym PROGRAM=1 --defsym COLLECT_EVERY="${COLLECT_EVERY:-0}" --defsym HEAP_PERCENT="${HEAP_PERCENT:-0}" --defsym MAX_HEAP_MB="${MAX_HEAP_MB:-0}" "$file" -o "$object"
         objects+=("$object")
     done
 
@@ -332,7 +332,7 @@ build_program_here() {
         return
     fi
 
-    NO_ALLOCATE="Memory.allocate Memory.free Memory.allowed Console.write_text Events._milliseconds Events._date" \
+    NO_ALLOCATE="Memory.allocate Memory.map Memory.free Memory.allowed Console.write_text Events._milliseconds Events._date" \
     NO_ALLOCATE_EXTERNS="system_call" LIBRARIES="$libraries" \
         compile_object "$directory" "${libraries_given[@]}" "${all[@]}" "${given[@]}" "${flags[@]}"
 
