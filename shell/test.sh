@@ -62,11 +62,12 @@ list_processes() {
         { print }'
 }
 
-# check_lines <log> <expected>: compares the lines that are left on the terminal. It leaves out the reports of compilers that
-# ran out of memory because of other programs, and what the shell says before it compiles again, because there can be one or
-# two of them each time. A line that uses all the memory either gets none for its heap, which ends it with status 2, or gets no page to copy one to that it changes, which
-# rolls it back. That also depends on the other programs, so both are the same here. The end of the address where a stack is
-# full depends on how the compiler was built.
+# check_lines <log> <expected>: compares the lines that are left on the terminal. It leaves out the reports of compilers
+# that ran out of memory because of other programs, and what the shell says before it compiles again, because there can
+# be one or two of them each time. A line that uses all the memory either gets none for its heap, which ends it with
+# status 2, or gets no page to copy one to that it changes, which rolls it back. That also depends on the other
+# programs, so both are the same here. The end of the address where a stack is full depends on how the compiler was
+# built.
 check_lines() {
     LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' -e '/^compiling again, /d' |
         list_processes |
