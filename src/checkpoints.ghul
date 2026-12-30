@@ -11,6 +11,9 @@
 // earlier call after the checkpoint, it receives that answer again. Memory that it shares isn't restored, because other
 // processes use it too. A handle that it passed on, and no longer had, isn't returned.
 //
+// Restoring the pages can take tens of milliseconds, so the scheduler does that in time slices, and copies them without the
+// kernel lock. The process doesn't run until all of its pages are restored.
+//
 // After a process rolls back, or commits its changes, the kernel still records which pages the process writes, but
 // doesn't copy them. The next checkpoint then only has to protect those pages, and not every page that the process has.
 namespace Checkpoints is
@@ -61,6 +64,10 @@ namespace Checkpoints is
         /// Whether the process can roll back to the checkpoint. After it rolls back once, or commits its changes, it
         /// has to make a new checkpoint.
         is_active: bool
+
+        /// Whether the process has rolled back and some of its pages still have to be restored. It can't run until
+        /// `restore_part` has restored them all.
+        is_restoring: bool
 
         // The `root` of the process's page tables.
         _tables: word
@@ -118,7 +125,7 @@ namespace Checkpoints is
         /// - milliseconds: how long the process can run before it rolls back, or 0 for no limit
         renew(milliseconds: word) is
             commit()
-            _end_written(false)
+            _end_written()
 
             for mapping in process.mappings do
                 if mapping.address >= _next /\ mapping.address < Processes.STACK_START then
@@ -178,8 +185,9 @@ namespace Checkpoints is
         _was_loaded(mapping: Processes.MAPPING) -> bool => _loaded |> Ghul.Pipes.any(p => p.address == mapping.address)
 
         /// Puts the process's memory, registers and handles back to how they were at the checkpoint. The process
-        /// mustn't be running. When it next runs, it continues from the system call that made the checkpoint, which
-        /// returns `reason` this time. A process can roll back to a checkpoint only once.
+        /// mustn't be running. This doesn't restore the pages that it wrote: afterwards, `is_restoring` says whether there are
+        /// any. When the process next runs, it continues from the system call that made the checkpoint, which returns
+        /// `reason` this time. A process can roll back to a checkpoint only once.
         ///
         /// - reason: why it rolled back: ASKED or EXITED, with a number in the low 32 bits, or FAULTED, OUT_OF_TIME or
         ///   ROLLED_BACK_BY_PARENT
@@ -239,7 +247,7 @@ namespace Checkpoints is
             od
 
             _removed_shared_mappings.clear()
-            _end_written(true)
+            is_restoring = _written != 0w
             process.handles.roll_back()
             process.roll_back(_notified)
             _notified.clear()
@@ -340,34 +348,44 @@ namespace Checkpoints is
             process.uncharge(Memory.PAGE)
         si
 
+        /// Restores up to MAX_ENTRIES of the pages that the process wrote before it rolled back. Other processors can use the
+        /// kernel meanwhile, so `process.processor` must be this one. Then none of them runs the process or frees its memory.
+        restore_part() is
+            Machine.copy_pages_unlocked(_written + FIRST + 8w, read[word](_written, 8), ENTRY)
+            _end_newest()
+
+            if _written == 0w then
+                is_restoring = false
+                is_refused = false
+            fi
+        si
+
         // Protects every written page again, and frees the copies and the record.
-        //
-        // - is_undone: whether to restore the pages from their copies first
-        _end_written(is_undone: bool) is
+        _end_written() is
             while _written != 0w do
-                let next = read[word](_written, 0)
-
-                for i in 0..int(read[word](_written, 8)) do
-                    let entry = _written + FIRST + word(i) * ENTRY
-                    let address = read[word](entry, 0)
-                    let copy = read[word](entry, 16)
-
-                    if copy != 0w then
-                        if is_undone then
-                            Machine.copy(copy, read[word](entry, 8), Memory.PAGE)
-                        fi
-
-                        _free(copy)
-                    fi
-
-                    process.tables.protect(address, Memory.PAGE)
-                od
-
-                Memory.free_pages(_written, Memory.PAGE)
-                _written = next
+                _end_newest()
             od
 
             is_refused = false
+        si
+
+        // Does that for the pages in the newest page of the record.
+        _end_newest() is
+            let next = read[word](_written, 0)
+
+            for i in 0..int(read[word](_written, 8)) do
+                let entry = _written + FIRST + word(i) * ENTRY
+                let copy = read[word](entry, 16)
+
+                if copy != 0w then
+                    _free(copy)
+                fi
+
+                process.tables.protect(read[word](entry, 0), Memory.PAGE)
+            od
+
+            Memory.free_pages(_written, Memory.PAGE)
+            _written = next
         si
 
         // Frees the copies. The record of which pages were written stays.

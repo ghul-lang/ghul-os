@@ -101,7 +101,8 @@ the checkpoint. If the reply to an earlier call arrived after the checkpoint, th
 while a device is assigned to it, or while it has a child process.
 
 Checkpoints are copy-on-write: the kernel copies a page the first time that the process writes to it after a checkpoint. The copies count
-towards the process's memory limit. `tests/time-checkpoints` measures how long making a checkpoint and rolling back take.
+towards the process's memory limit. When the process rolls back, the scheduler restores its pages in time slices and copies them without
+the kernel lock, so other processes can run meanwhile. `tests/time-checkpoints` measures how long making a checkpoint and rolling back take.
 
 ### dynamic loading
 
@@ -858,7 +859,7 @@ An editor and `projects.sh` can accept a program that a build refuses:
   command to read a manifest.
 
 With `RACE_DELAY=100` a processor waits for a random time of up to 100 microseconds before it halts. It also does this before and
-after it clears memory without the kernel lock (`processor_delay` in `machine/x86-64/interrupts.s`). Another processor or an interrupt is then more likely to come in between, so a
+after it clears or copies memory without the kernel lock (`processor_delay` in `machine/x86-64/interrupts.s`). Another processor or an interrupt is then more likely to come in between, so a
 race condition there shows up as a test that fails or hangs.
 
 With `COLLECT_EVERY=1` the collector also overwrites the memory that it frees, so a reference that it missed shows up as a wrong answer.

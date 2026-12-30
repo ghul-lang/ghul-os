@@ -882,7 +882,12 @@ namespace Processes is
             SchedulerTimes.chosen(process, time)
             processor.has_run = true
             _wake_others(time / 1000w)
-            _run(processor, process)
+
+            if let checkpoint = process.checkpoint /\ checkpoint.is_restoring then
+                _restore(processor, process, checkpoint)
+            else
+                _run(processor, process)
+            fi
 
             if process.exit_status? then
                 process.release()
@@ -1015,10 +1020,7 @@ namespace Processes is
         process.null_handler = processor.null_handler
         process.slices = process.slices + 1w
 
-        let ran = Clock.microseconds - from
-
-        process.time = process.time + ran
-        processor.ran = processor.ran + ran
+        _count(processor, process)
 
         if !process.exit_status? /\ process.is_to_end then
             process.exit_status = ExitStatus.TERMINATED
@@ -1031,12 +1033,55 @@ namespace Processes is
             process.rolls_back_for = Checkpoints.OUT_OF_TIME
         fi
 
-        processor.process = null
-        process.processor = null
-
         if !process.exit_status? then
             _finish(process)
         fi
+
+        _stopped(processor, process)
+    si
+
+    // Says that a processor isn't running a process any more. If another processor wanted to terminate it meanwhile, it has exited.
+    _stopped(processor: Processors.PROCESSOR, process: PROCESS) is
+        if !process.exit_status? /\ process.is_to_end then
+            process.exit_status = ExitStatus.TERMINATED
+        fi
+
+        processor.process = null
+        process.processor = null
+    si
+
+    // Adds the time since `runs_since` to what the process and the processor have run for.
+    _count(processor: Processors.PROCESSOR, process: PROCESS) is
+        let now = Clock.microseconds
+        let ran = now - processor.runs_since
+
+        process.time = process.time + ran
+        processor.ran = processor.ran + ran
+        processor.runs_since = now
+    si
+
+    // Restores the pages of a process that has rolled back until its time slice is over, or until all of them are restored.
+    _restore(processor: Processors.PROCESSOR, process: PROCESS, checkpoint: Checkpoints.CHECKPOINT) is
+        process.processor = processor
+        process.last_processor = processor
+        processor.process = process
+        processor.runs_since = Clock.microseconds
+        processor.slice_left = TIME_SLICE
+        processor.interrupt_after(TIME_SLICE * 1000w)
+        SchedulerTimes.change(SchedulerTimes.COPYING)
+
+        do
+            checkpoint.restore_part()
+
+            if !checkpoint.is_restoring \/ process.is_to_end \/ Machine.is_leaving_user_mode() != 0 then
+                break
+            fi
+        od
+
+        SchedulerTimes.change(SchedulerTimes.SWITCHING)
+        processor.slice_left = 0w
+        _count(processor, process)
+        _stopped(processor, process)
     si
 
     // Does what a process asked for that can't be done while it is running: making a checkpoint, or rolling back to it.
@@ -1050,6 +1095,11 @@ namespace Processes is
 
             process.rolls_back_for = 0w
             process.checkpoint!.roll_back(reason)
+
+            // If it wrote only a few pages, it can continue as soon as it is next chosen.
+            if process.checkpoint!.is_restoring then
+                process.checkpoint!.restore_part()
+            fi
         elif asked == Checkpoints.CREATE then
             Checkpoints.create(process, process.asked_for)
         fi

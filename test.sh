@@ -290,7 +290,9 @@ check() {
                  for ((i = 1; i < count; i++)); do expected+=("starting: processor $i (number $i, core $((i / 2))) started after * µs, and halted"); done ;;
         multiprocessor) file="$here/tests/kernels/multiprocessor"; run="$here/tests/multiprocessor"
                  expected=('kernel: ran at the same time: true' 'kernel: 9 processes checked their results, and 0 failed' 'kernel: terminated 200 processes'
-                     'kernel: rolled back 100 times' 'kernel: rolled back while it committed: true' 'kernel: had the lock while memory was cleared: true' 'kernel: stopped 100 processes while memory was cleared' 'kernel: found out that 500 processes exited' 'kernel: every processor ran: true' 'kernel: idle at most as long as it ran: true'
+                     'kernel: rolled back 100 times' 'kernel: rolled back while it committed: true' 'kernel: had the lock while memory was cleared: true' 'kernel: stopped 100 processes while memory was cleared'
+                     'kernel: stopped 40 processes while their pages were restored: true'
+                     'kernel: a process answered 100 calls and rolled back after each: true' 'kernel: a process rolled back when it ran out of memory: true' 'kernel: found out that 500 processes exited' 'kernel: every processor ran: true' 'kernel: idle at most as long as it ran: true'
                      'kernel: has all its memory' 'kernel: works') ;;
         several) file="$here/tests/kernels/several"; run="$here/tests/several"
                  expected=('1: 0 registers changed' '2: 0 registers changed' '3: 0 registers changed'
