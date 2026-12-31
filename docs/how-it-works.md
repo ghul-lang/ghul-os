@@ -787,7 +787,7 @@ Before it ends any of them, the session manager frees the compiled programs that
 - If less than an eighth of the memory is left, the session manager asks those that were unused for 20 seconds to end, until a quarter is free.
 - If a program asks for memory and doesn't get it, the session manager asks those that were unused for 2 seconds.
 
-It asks the one that was unused for longest first, and terminates it if it doesn't end within 5 seconds. If that doesn't free enough, the
+The session manager first asks the one that was unused for longest to end, and terminates it if it doesn't end within 5 seconds. If that doesn't free enough, the
 program's allocation fails.
 
 ### the coding agent
