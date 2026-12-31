@@ -14,12 +14,21 @@ si
 /// - now: a clock that only goes forward, in milliseconds
 /// - next_kind: chooses the pieces
 /// - best_path: the file for the best score
-run_blocks(window: Window, now: () -> long, next_kind: () -> int, best_path: string) -> Game is
+/// - plays_itself: whether it starts at once, and plays by itself until the user presses a key for a piece
+run_blocks(window: Window, now: () -> long, next_kind: () -> int, best_path: string, plays_itself: bool) -> Game is
     let play = Play(window, now, next_kind, best_path)
+
+    if plays_itself then
+        play.play_itself()
+    fi
 
     play.run()
     return play.game
 si
+
+/// How many milliseconds there are between two actions of the game when it plays by itself, and before it then starts another game.
+ACTION_TIME: long => 120L
+OVER_TIME: long => 3000L
 
 class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: string) is
     _now
@@ -27,6 +36,16 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
 
     game: Game
     state: State
+
+    /// Whether the game plays by itself.
+    plays_itself: bool
+
+    // Whether it did that for a part of this game. The score then doesn't count as the user's best.
+    _was_helped: bool
+    _player: Player
+
+    // When it last did something with a piece, or when the game ended.
+    _acted: long
 
     _best: int
     _image: Raster.IMAGE
@@ -41,6 +60,7 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
     init(..) is
         game = Game(next_kind)
         state = State.READY
+        _player = Player()
         _held = SET[string]()
         _image = Raster.IMAGE(window.width, window.height)
         _best = _read_best()
@@ -50,8 +70,9 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
         do
             _show()
 
-            let left = if state == State.PLAYING then max(0, game.delay - int(_now() - _stepped)) else -1 fi
-            let event = if left < 0 then window.next_event() elif left == 0 then null else window.next_event(left) fi
+            let left = _time_left()
+            // Look for an event even if it is late, so that the user can always stop it on a slow computer.
+            let event = if left < 0 then window.next_event() else window.next_event(max(1, left)) fi
 
             if event? then
                 if event =~ Event.CLOSE then
@@ -62,7 +83,23 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
                 _handle(event)
             fi
 
+            if state == State.OVER /\ plays_itself /\ _now() - _acted >= OVER_TIME then
+                _go_on()
+            fi
+
             if state == State.PLAYING then
+                if plays_itself /\ game.full.count == 0 /\ _now() - _acted >= ACTION_TIME then
+                    let number = game.piece_number
+
+                    _player.act(game)
+                    _acted = _now()
+
+                    // The next piece, or the full rows, start their own time.
+                    if game.piece_number != number \/ game.full.count > 0 then
+                        _stepped = _acted
+                    fi
+                fi
+
                 if _now() - _stepped >= game.delay then
                     game.step()
                     _stepped = _now()
@@ -70,22 +107,52 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
 
                 if game.is_over then
                     state = State.OVER
+                    _acted = _now()
                     _keep_best()
                 fi
             fi
         od
     si
 
+    /// Starts a game if there isn't one, and lets it play by itself.
+    play_itself() is
+        plays_itself = true
+
+        if state != State.PLAYING then
+            _go_on()
+        fi
+
+        _was_helped = true
+        _acted = _now()
+    si
+
+    // How many milliseconds there are until something happens without the user, or -1 if nothing will.
+    _time_left() -> int is
+        let since_step = _now() - _stepped
+        let since_act = _now() - _acted
+
+        return
+            case state
+            when State.PLAYING then
+                let step = max(0, game.delay - int(since_step))
+
+                if plays_itself /\ game.full.count == 0 then min(step, max(0, int(ACTION_TIME - since_act))) else step fi
+            when State.OVER then
+                if plays_itself then max(0, int(OVER_TIME - since_act)) else -1 fi
+            else -1
+            esac
+    si
+
     _notice: Notice =>
         case state
-        when State.READY then Notice("Blocks", ["\u2190 \u2192  move", "\u2191 or Z  turn", "\u2193  lower", "Space  drop", "C  keep for later", "P  pause", "", "Press Enter to play"])
+        when State.READY then Notice("Blocks", ["\u2190 \u2192  move", "\u2191 or Z  turn", "\u2193  lower", "Space  drop", "C  keep for later", "A  play by itself", "P  pause", "", "Press Enter to play"])
         when State.PAUSED then Notice("Paused", ["Press P to go on"])
-        when State.OVER then Notice("Game over", [if game.score >= _best /\ game.score > 0 then "Your best score yet" else "Best: {_best}" fi, "Press Enter to play again"])
+        when State.OVER then Notice("Game over", [if !_was_helped /\ game.score >= _best /\ game.score > 0 then "Your best score yet" else "Best: {_best}" fi, "Press Enter to play again"])
         else Notice("", [])
         esac
 
     _show() is
-        draw_blocks(_image, game, _best, _notice)
+        draw_blocks(_image, game, if _was_helped then _best else max(_best, game.score) fi, _notice)
         window.present(_image)
 
         if let image = _thumbnail then
@@ -101,7 +168,8 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
         when wanted: Event.THUMBNAIL then
             _thumbnail = Raster.IMAGE(wanted.width, wanted.height)
         when Event.MINIMIZED then
-            if state == State.PLAYING then
+            // It goes on in the dock if it doesn't need the user.
+            if state == State.PLAYING /\ !plays_itself then
                 state = State.PAUSED
             fi
         when down: Event.POINTER_DOWN then
@@ -124,14 +192,31 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
     _go_on() is
         if state == State.OVER then
             game = Game(_next_kind)
+            _was_helped = plays_itself
         fi
 
         state = State.PLAYING
         _stepped = _now()
+        _acted = _stepped
     si
+
+    // Whether a key is for a piece, so that the user plays from then on.
+    _is_for_piece(key: IO.Key, letter: char) -> bool =>
+        case key.code
+        when KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN then true
+        when KeyCode.CHARACTER then letter == 'x' \/ letter == 'z' \/ letter == ' ' \/ letter == 'c'
+        else false
+        esac
 
     _key(key: IO.Key, is_repeated: bool) is
         let letter = key.character.to_lower()
+
+        if letter == 'a' /\ !is_repeated then
+            if plays_itself then plays_itself = false else play_itself() fi
+            return
+        elif state == State.PLAYING /\ _is_for_piece(key, letter) then
+            plays_itself = false
+        fi
 
         if state != State.PLAYING then
             if !is_repeated /\ (key.code == KeyCode.ENTER \/ (state == State.PAUSED /\ (letter == 'p' \/ key.code == KeyCode.ESCAPE))) then
@@ -186,7 +271,7 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
 
     // The game goes on without a best score if it can't be saved.
     _keep_best() is
-        if game.score <= _best then
+        if _was_helped \/ game.score <= _best then
             return
         fi
 

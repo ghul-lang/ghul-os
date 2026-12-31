@@ -224,3 +224,106 @@ the_texts_fit() is
 
     assert image.mono_text_width(22, "9999999") <= 116
 si
+
+// Lets the player do things until it has dropped this many pieces, or the game is over.
+play_pieces(game: Game, pieces: int) is
+    let player = Player()
+
+    while !game.is_over /\ game.piece_number <= pieces do
+        if game.full.count > 0 then game.step() else player.act(game) fi
+    od
+si
+
+@test()
+the_player_fills_a_gap() is
+    let game = Game(kinds([1, 1, 2]))
+
+    play_pieces(game, 3)
+    assert game.full.count == 1 \/ game.lines == 1 else shown(game)
+si
+
+@test()
+the_player_goes_on_for_a_long_time() is
+    for seed in 1::3 do
+        let bag = Bag(Ghul.Random(seed))
+        let game = Game(() => bag.next())
+
+        play_pieces(game, 500)
+        assert !game.is_over /\ game.lines > 180 else "{seed}: {game.lines} rows"
+    od
+si
+
+@test()
+the_player_plans_again_after_a_piece_lands_by_itself() is
+    let game = Game(kinds([1, 2]))
+    let player = Player()
+
+    player.act(game)
+    while game.piece_number == 1 do game.step() od
+
+    let action = player.next(game)
+
+    assert action == Player().next(game)
+si
+
+// Lets time pass, with this many events that do nothing.
+waiting(count: int) -> Event{} => [Event.POINTER_MOVE(1, 1) for i in 0..count]
+
+@test()
+it_plays_by_itself_until_a_key_for_a_piece() is
+    let playing = play_with(1, 50L, "", [down('a')] ++ waiting(60)).play
+    let stopped = play_with(1, 50L, "", [down('a'), key(IO.KeyCode.LEFT)] ++ waiting(10)).play
+
+    assert playing.plays_itself /\ playing.game.piece_number > 3 else "{playing.game.piece_number}"
+    assert !stopped.plays_itself /\ stopped.state == State.PLAYING /\ stopped.game.piece_number == 1
+si
+
+@test()
+it_goes_on_when_it_is_minimized() is
+    let play = play_with(1, 50L, "", [down('a'), Event.MINIMIZED] ++ waiting(60)).play
+
+    assert play.state == State.PLAYING /\ play.game.piece_number > 3
+si
+
+@test()
+it_starts_again_when_its_game_is_over() is
+    let playing: Play? mut = null
+    let time mut = 0L
+    let asked mut = 0
+
+    // After two seconds, pieces that all drop in the middle end the first game.
+    let now = () -> long is
+        time = time + 150L
+
+        if time == 2100L then
+            while !playing!.game.is_over do playing!.game.drop() od
+        fi
+
+        return time
+    si
+
+    let play = Play(SCRIPTED_WINDOW(WIDTH, HEIGHT, [down('a')] ++ waiting(40)), now, () => (asked = asked + 1; 2), "")
+
+    playing = play
+    play.run()
+
+    // A game asks for the pieces that it has had, and three more. A second one started if there were others.
+    assert asked > play.game.piece_number + 3 /\ play.plays_itself /\ play.state == State.PLAYING else "{asked} {play.game.piece_number}"
+si
+
+@test()
+its_own_score_is_not_the_best() is
+    let folder = IO.Path.combine(IO.Path.get_temp_path(), "blocks-tests-{Ghul.Random().next(1_000_000_000)}")
+    let path = "{folder}/best.txt"
+
+    play_with(1, 50L, path, [down('a')] ++ waiting(60) ++ [down(' ')])
+    assert !IO.File.exists(path)
+si
+
+@test()
+it_removes_full_rows_when_it_plays_by_itself() is
+    // A step of the clock that is much shorter than the time that a full row stays.
+    let play = play_with(1, 10L, "", [down('a')] ++ waiting(400)).play
+
+    assert play.game.lines > 0 else "{play.game.piece_number} pieces, {play.game.full.count} full rows"
+si
