@@ -271,6 +271,7 @@ namespace WindowTests is
 
         frameless(check)
         grouped(check)
+        shaped(check)
 
         for seed in 0..60 do drawn(check, seed) od
     si
@@ -856,6 +857,71 @@ namespace WindowTests is
         check("windows: a full-size one", "{sharp.zoom} {sharp.line} {sharp.title_height}, {sharp.pixel_x(sharp.x + 9)} {sharp.pixel_y(sharp.y - 5)}", "1 1600 48, 9 -5")
     si
 
+    // Returns a shape for a surface, with up to two parts beside each other, or null.
+    some_shape(random: Ghul.Random, size: Size) -> Displays.SHAPE? is
+        let areas = LIST[Area]()
+        let y mut = random.next(size.height)
+
+        while y < size.height do
+            let height = 1 + random.next(min(12, size.height - y))
+            let x = random.next(size.width)
+            let width = 1 + random.next(size.width - x)
+            let next = x + width + random.next(3)
+
+            areas.add(Area(x, y, width, height))
+            if next < size.width then areas.add(Area(next, y, 1 + random.next(size.width - next), height)) fi
+
+            y = y + height + random.next(4)
+        od
+
+        assert Displays.is_shape(areas, size)
+
+        return if random.next(5) == 0 then null else Displays.SHAPE(areas) fi
+    si
+
+    // A window that isn't a rectangle.
+    shaped(check: (string, string, string) -> void) is
+        let desk = DESK(Size(400, 300), 1, false)
+
+        desk.add("back", 400, 300, true)
+
+        let below = desk.add_frameless("below", 100, 100, 0, 0, null)
+        let one = desk.add_frameless("one", 100, 80, 20, 30, null)
+
+        // Two squares beside each other, and a line below them.
+        let areas = [Area(10, 10, 20, 20), Area(60, 10, 20, 20), Area(0, 50, 100, 5)]
+
+        desk.take()
+        desk.changes.clear()
+        desk.windows.set_shape(one, Displays.SHAPE(areas))
+        check("shape: all of the window is drawn again", desk.changes |> map(a => desk.area(a)) |> join(", "), "20 30 100 80")
+        check("shape: in it", (desk.click(30, 40); desk.take()), "one move 10 10, one down 10 10, one up 10 10")
+        check("shape: between its parts", (desk.click(60, 45); desk.take()), "below move 60 45, one unfocused, below focused, below down 60 45, below up 60 45")
+        desk.windows.bring(one)
+        desk.take()
+        check("shape: below it is the background", (desk.click(110, 90); desk.take()), "back move 110 90, one unfocused, back down 110 90, back up 110 90")
+
+        // What is visible in a line through both squares.
+        let parts = LIST[string]()
+
+        desk.windows.visible(Area(0, 45, 130, 1), (window, part) => parts.add("{window!.title} {desk.area(part)}"))
+        check("shape: the parts of a line", parts |> join(", "), "below 20 45 10 1, one 30 45 20 1, below 50 45 30 1, one 80 45 20 1, back 100 45 20 1, below 0 45 20 1, back 120 45 10 1")
+
+        desk.windows.place(one, 390, 290)
+        check("shape: half of it stays on the screen", "{one.x} {one.y}", "350 260")
+        desk.windows.resize(one, Size(50, 50), 0w)
+        check("shape: another size makes it a rectangle", "{one.shape?}", "false")
+
+        let size = Size(100, 80)
+
+        check("shape: which areas can be one",
+            [
+                areas, [], [Area(0, 0, 100, 80)], [Area(0, 0, 101, 80)], [Area(1, 0, int.max_value, 1)], [Area(-1, 0, 5, 5)], [Area(0, 0, 0, 5)],
+                [Area(0, 10, 5, 5), Area(0, 0, 5, 5)], [Area(0, 0, 5, 5), Area(4, 0, 5, 5)], [Area(0, 0, 5, 5), Area(6, 0, 5, 6)], [Area(0, 0, 5, 5), Area(6, 4, 5, 5)]
+            ] |> map(a => if Displays.is_shape(a, size) then "yes" else "no" fi) |> join(" "),
+            "yes yes yes no no no no no no no no")
+    si
+
     // Does things at random, and only draws the areas that WINDOWS says have changed. Then the screen has to be the same
     // as if all of it was drawn.
     drawn(check: (string, string, string) -> void, seed: int) is
@@ -904,7 +970,10 @@ namespace WindowTests is
                 if open.count < 5 then
                     let beside = if window? /\ !window.is_background /\ random.next(3) > 0 then window else null fi
 
-                    open.add(desk.add_frameless("{step}", 1 + random.next(80), 1 + random.next(60), random.next(120) - 20, random.next(120) - 20, beside))
+                    let added = desk.add_frameless("{step}", 1 + random.next(80), 1 + random.next(60), random.next(120) - 20, random.next(120) - 20, beside)
+
+                    open.add(added)
+                    if random.next(3) > 0 then desk.windows.set_shape(added, some_shape(random, added.size)) fi
                 fi
             when 8 then
                 if window? /\ !window.is_background then

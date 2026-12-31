@@ -48,6 +48,9 @@ namespace Displays is
         /// Whether it doesn't have a title bar and a border.
         is_frameless: bool public
 
+        /// Which parts of its surface are there, or null if all of it is. Only a window without a frame can have one.
+        shape: SHAPE? public
+
         /// The windows that it shares its entry in the dock with, and itself. Unless you assign another group before it is added, it is
         /// the only one.
         group: GROUP public
@@ -125,6 +128,9 @@ namespace Displays is
 
         /// Where its surface is on the screen.
         inside: Area => Area(x, y, size.width, size.height)
+
+        /// Whether a place on the screen is in its surface, and in its shape if it has one.
+        contains(at_x: int, at_y: int) -> bool => inside.contains(at_x, at_y) /\ if let parts = shape then parts.contains(at_x - x, at_y - y) else true fi
 
         /// Where the window is on the screen, with its frame.
         outside: Area => if is_background then inside else Area(x - border, y - title_height, size.width + border * 2, size.height + title_height + border) fi
@@ -562,7 +568,10 @@ namespace Displays is
         /// maximized. If it is maximized already and this is another size, it goes back to where it was.
         ///
         /// - pixels: the address of the surface
-        resize(window: WINDOW, size: Size, pixels: word) is
+        resize(window: WINDOW, size: Size, pixels: word) is resize(window, size, pixels, null) si
+
+        /// Does this for a window that also gets a shape, or null for a rectangle.
+        resize(window: WINDOW, size: Size, pixels: word, shape: SHAPE?) is
             _window_changed(window)
 
             let old_x = window.x, old_y = window.y
@@ -591,11 +600,18 @@ namespace Displays is
             fi
 
             window.note = null
+            window.shape = shape
             window.size = size
             window.pixels = pixels
             _window_changed(window)
 
             if window.x != old_x \/ window.y != old_y then window.tell_place() fi
+        si
+
+        /// Gives a window a shape, or null for a rectangle.
+        set_shape(window: WINDOW, shape: SHAPE?) is
+            window.shape = shape
+            _window_changed(window)
         si
 
         // Returns where a window's surface has to start so that its end is on the screen. This isn't more than `at`. If the window
@@ -643,7 +659,15 @@ namespace Displays is
                 return
             fi
 
-            draw(window, part)
+            if let shape = window.shape then
+                shape.split(Area(part.x - window.x, part.y - window.y, part.width, part.height), (is_there, piece) is
+                    let there = Area(window.x + piece.x, window.y + piece.y, piece.width, piece.height)
+
+                    if is_there then draw(window, there) else _visible(there, at + 1, draw) fi
+                si)
+            else
+                draw(window, part)
+            fi
 
             let part_right = part.x + part.width, part_bottom = part.y + part.height
 
@@ -665,7 +689,7 @@ namespace Displays is
             for window in _order do
                 if window.is_minimized then
                     continue
-                elif window.inside.contains(x, y) then
+                elif window.contains(x, y) then
                     return (window, Part.CONTENT)
                 elif window.title_bar.contains(x, y) then
                     for button in window.buttons do
@@ -675,7 +699,7 @@ namespace Displays is
                     od
 
                     return (window, Part.TITLE_BAR)
-                elif window.outside.contains(x, y) then
+                elif window.has_frame /\ window.outside.contains(x, y) then
                     return (window, if window.min_size? /\ (x >= window.x \/ y >= window.y + window.size.height) then Part.RESIZE else Part.BORDER fi)
                 fi
             od
@@ -785,11 +809,13 @@ namespace Displays is
         // Returns the nearest place to another for a window where some of its title bar is on the screen, or some of its surface if it
         // doesn't have one.
         _visible_place(window: WINDOW, x: int, y: int) -> (x: int, y: int) is
-            let min_length = MIN_VISIBLE * window.scale
+            // A window with a shape can be empty near its corners, so half of it stays on the screen.
+            let min_width = if window.shape? then window.size.width / 2 else MIN_VISIBLE * window.scale fi
+            let min_height = if window.shape? then window.size.height / 2 elif window.is_frameless then MIN_VISIBLE * window.scale else 0 fi
 
             return (
-                x = max(min_length - window.size.width, min(x, screen.width - min_length)),
-                y = max(window.title_height, min(y, workspace.height - if window.is_frameless then min_length else 0 fi))
+                x = max(min_width - window.size.width, min(x, screen.width - min_width)),
+                y = max(window.title_height, min(y, workspace.height - min_height))
             )
         si
 
