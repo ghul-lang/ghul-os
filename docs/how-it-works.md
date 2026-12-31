@@ -365,6 +365,13 @@ calls `drag` when the user presses the button on the part that they can move the
 the button. The process can also choose where a window opens, and call `move` to put it somewhere else. The display keeps part of each window
 on the screen. A window that was opened with `open_with` gets the events `FOCUSED`, `UNFOCUSED` and `MOVED`.
 
+A window without a frame can have another shape than a rectangle, as the clock does. The process calls `set_shape` with a list of the rectangles
+that the shape consists of. A disc has at most one rectangle for each line of pixels. The display only copies those parts of the surface to the screen, and
+draws the windows behind it in the rest of the area. If you click there, the window behind it gets the click. Each pixel is in the shape or
+not, so a window can't be partly transparent. The code is in `services/display/shape.ghul`.
+
+When a window with a shape gets another size, the process sends the new shape before it calls `show`, and the display changes both at once.
+
 ### groups of windows
 
 A process can put windows in a group, as `notes` does with its notes. The group has one entry in the dock. If you click a window of the group, only that
@@ -466,7 +473,7 @@ To build a program with windows yourself, add the `.ghul` files in `windows/` to
 that runs before your program then makes `open_window` use the display. The process needs the service `display`. `tests/windows` is an example.
 
 A program can open several windows, and each is a view of its own. The windows of a `WindowGroup` are in a group. `examples/notes` opens a window
-without a frame for each note, with `WindowFeature.FRAMELESS`.
+without a frame for each note, with `WindowFeature.FRAMELESS`. `examples/clock` and `examples/timer` use `set_shape`.
 
 ## typing at the console
 

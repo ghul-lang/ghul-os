@@ -14,10 +14,26 @@ DIAL: double => 112.0
 
 struct Box(left: double public, top: double public, width: double public, height: double public) is
     contains(x: double, y: double) -> bool => x >= left /\ x < left + width /\ y >= top /\ y < top + height
+
+    /// Whether it contains a place if its corners are round.
+    contains(x: double, y: double, radius: double) -> bool is
+        let right = max(0.0, abs(x - left - width / 2.0) - width / 2.0 + radius), down = max(0.0, abs(y - top - height / 2.0) - height / 2.0 + radius)
+
+        return right * right + down * down <= radius * radius
+    si
 si
 
+/// The radius of the dial with the ring around it.
+RIM: double => DIAL + 16.0
+
+/// The panel below the dial, with the ring's color around it.
+PANEL: Box => Box(6.0, 258.0, 288.0, 156.0)
+
+/// Where the x is that closes the timer.
+CLOSE: Box => Box(266.0, 268.0, 20.0, 20.0)
+
 /// Where one of the three buttons is.
-button_box(index: int) -> Box => Box(14.0 + index * 93.0, 366.0, 86.0, 38.0)
+button_box(index: int) -> Box => Box(20.0 + index * 89.0, 362.0, 82.0, 38.0)
 
 /// What there is to see.
 ///
@@ -28,9 +44,10 @@ button_box(index: int) -> Box => Box(14.0 + index * 93.0, 366.0, 86.0, 38.0)
 /// - is_lit: whether the whole dial is red, when the time is up
 /// - buttons: what is on the buttons
 /// - pressed: the index of the button that is down, or -1
+/// - has_close: whether there is an x
 struct View(
     dial: double public, minutes: double? public, time: string public, note: string public, is_lit: bool public, buttons: string[] public,
-    pressed: int public
+    pressed: int public, has_close: bool public
 )
 
 /// Where things are in an image. The timer is as large as there is room for, in the middle.
@@ -58,6 +75,16 @@ class Place(width: int, height: int) is
         return right * right + down * down <= (DIAL + 14.0) * (DIAL + 14.0)
     si
 
+    /// Whether a pixel is on the x.
+    is_on_close(x: int, y: int) -> bool => CLOSE.contains(_across(x), _down(y))
+
+    /// Whether the middle of a pixel is on the timer: its dial, or the panel below that.
+    is_on_timer(x: int, y: int) -> bool is
+        let across = _across(x) + 0.5 / scale, down = _down(y) + 0.5 / scale
+
+        return (across - DIAL_X) ** 2 + (down - DIAL_Y) ** 2 <= RIM ** 2 \/ PANEL.contains(across, down, 16.0)
+    si
+
     /// How far around the dial a pixel is, from 0 at the top to 1.
     turn_at(x: int, y: int) -> double is
         let turn = atan2(_across(x) - DIAL_X, DIAL_Y - _down(y)) / (2.0 * pi)
@@ -69,6 +96,13 @@ class Place(width: int, height: int) is
     _down(y: int) -> double => (y - _top) / scale
 si
 
+/// The pixels that are on the timer, for the window's shape.
+timer_shape(width: int, height: int) -> LIST[Raster.AREA] is
+    let place = Place(width, height)
+
+    return Gui.areas_where(width, height, (x, y) => place.is_on_timer(x, y))
+si
+
 // The colors are the clock's.
 class Face(image: IMAGE) is
     _image
@@ -77,9 +111,14 @@ class Face(image: IMAGE) is
     init(..) is _place = Place(image.width, image.height) si
 
     draw(view: View) is
-        _image.clear(235ub, 235ub, 230ub)
+        // The rest of the image has the color of the timer's edge, so that the edge of the window's shape has only that color.
+        _image.clear(40ub, 50ub, 60ub)
+        _image.color(235ub, 235ub, 230ub)
+        _panel()
+        _dark()
+        _disc(DIAL_X, DIAL_Y, RIM)
         _image.color(255ub, 255ub, 255ub)
-        _disc(DIAL_X, DIAL_Y, DIAL + 14.0)
+        _disc(DIAL_X, DIAL_Y, DIAL + 12.0)
 
         if let minutes = view.minutes then
             _marks()
@@ -95,8 +134,12 @@ class Face(image: IMAGE) is
         fi
 
         _dark()
-        _image.stroke(4.0 * _place.scale)
-        _image.circle(_place.x(DIAL_X), _place.y(DIAL_Y), (DIAL + 14.0) * _place.scale)
+
+        if view.has_close then
+            _image.stroke(2.0 * _place.scale)
+            _image.line(_place.x(CLOSE.left + 5.0), _place.y(CLOSE.top + 5.0), _place.x(CLOSE.left + 15.0), _place.y(CLOSE.top + 15.0))
+            _image.line(_place.x(CLOSE.left + 5.0), _place.y(CLOSE.top + 15.0), _place.x(CLOSE.left + 15.0), _place.y(CLOSE.top + 5.0))
+        fi
 
         // This font needs an even height.
         Gui.MONOSPACED_FONT(Raster.Weight.BOLD, max(2, int(18.0 * _place.scale) * 2)).write(_image, _place.x(150.0), _place.y(322.0), view.time, Anchor.CENTER)
@@ -105,6 +148,17 @@ class Face(image: IMAGE) is
         for i in 0..3 do
             _button(button_box(i), view.buttons[i], view.pressed == i)
         od
+    si
+
+    // The inside of the panel, with round corners.
+    _panel() is
+        let left = PANEL.left + 4.0, top = PANEL.top + 4.0, right = PANEL.left + PANEL.width - 4.0, bottom = PANEL.top + PANEL.height - 4.0
+        let radius = 12.0
+
+        // The middle of each corner's circle, clockwise from the top right one.
+        let corners = [(x = right - radius, y = top + radius), (x = right - radius, y = bottom - radius), (x = left + radius, y = bottom - radius), (x = left + radius, y = top + radius)]
+
+        _image.fill([_around(corners[i].x, corners[i].y, (i + step / 8.0) / 4.0, radius) for i in 0..4 for step in 0::8])
     si
 
     _dark() is _image.color(40ub, 50ub, 60ub) si

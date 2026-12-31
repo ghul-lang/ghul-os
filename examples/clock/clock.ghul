@@ -1,8 +1,12 @@
-// A clock with hands. Press Alt-F4, or close the window, to end it.
+// A round clock with hands. It shows the time in UTC, or a time that you give it, such as 10:08:36.
 //
-// It shows the time in UTC, or a time that you give it, such as 10:08:36.
+// Drag it anywhere. Turn the mouse wheel on it, or press + and -, to make it larger or smaller. Click it and then its x, or press Alt-F4,
+// to close it.
 use default
 use Gui
+
+/// The width and height of the smallest clock.
+SMALLEST: int => 120
 
 /// The clock's window, and its thumbnail in the dock.
 class CLOCK(window: Window) is
@@ -14,7 +18,23 @@ class CLOCK(window: Window) is
 
     _is_minimized: bool
 
-    init(..) is _image = Raster.IMAGE(window.width, window.height) si
+    // Whether it has the keyboard. Only then does it have an x, so that a click that brings it to the front doesn't close it.
+    _is_focused: bool
+
+    init(..) is _use_size(window.width, window.height) si
+
+    _use_size(width: int, height: int) is
+        _image = Raster.IMAGE(width, height)
+        window.set_shape(clock_shape(width, height))
+    si
+
+    // Makes it larger or smaller by a number of steps, but no larger than the screen.
+    _change_size(steps: int) is
+        let room = window.workspace ?? (width = 1000 * window.scale, height = 1000 * window.scale)
+        let size = clamp(window.width + steps * 20 * window.scale, SMALLEST * window.scale, max(SMALLEST * window.scale, min(room.width, room.height)))
+
+        window.resize(size, size)
+    si
 
     // Whether the thumbnail changes every second.
     _shows_seconds: bool => if let image = _thumbnail then has_seconds(image) else false fi
@@ -23,6 +43,7 @@ class CLOCK(window: Window) is
     show(hour: int, minute: int, second: int) is
         if !_is_minimized then
             draw_clock(_image, hour, minute, second)
+            if _is_focused then draw_close(_image) fi
             window.present(_image)
         fi
 
@@ -59,8 +80,28 @@ class CLOCK(window: Window) is
                 case event
                 when Event.CLOSE then return false
                 when resized: Event.RESIZED then
-                    _image = Raster.IMAGE(resized.width, resized.height)
+                    _use_size(resized.width, resized.height)
                     return true
+                when Event.FOCUSED then
+                    _is_focused = true
+                    return true
+                when Event.UNFOCUSED then
+                    _is_focused = false
+                    return true
+                when down: Event.POINTER_DOWN then
+                    if down.button == 4 \/ down.button == 5 then
+                        _change_size(if down.button == 4 then 1 else -1 fi)
+                    elif down.button == 1 then
+                        if _is_focused /\ is_on_close(_image.width, _image.height, down.x, down.y) then return false fi
+
+                        window.drag()
+                    fi
+                when down: Event.KEY_DOWN then
+                    case down.key.character
+                    when '+', '=' then _change_size(1)
+                    when '-' then _change_size(-1)
+                    else
+                    esac
                 when wanted: Event.THUMBNAIL then
                     _thumbnail = Raster.IMAGE(wanted.width, wanted.height)
                     _shown = null
@@ -81,7 +122,7 @@ class CLOCK(window: Window) is
 si
 
 entry(args: string[]) is
-    let window = use open_window("Clock", SIZE, SIZE, [WindowFeature.SHARP, WindowFeature.RESIZABLE, WindowFeature.THUMBNAIL])!
+    let window = use open_window("Clock", SIZE, SIZE, [WindowFeature.SHARP, WindowFeature.FRAMELESS, WindowFeature.THUMBNAIL])!
     let clock = CLOCK(window)
 
     if args.count > 0 then

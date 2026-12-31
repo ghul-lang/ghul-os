@@ -256,16 +256,19 @@ run("examples/notes")
 
 - `calculator` is a pocket calculator with a memory.
 - `calendar` is a desk calendar. `calendar("2027-03-28")` opens it at that day.
-- `timer` is a kitchen timer and a stopwatch. `timer(3.5)` starts it with three and a half minutes.
+- `timer` is a kitchen timer and a stopwatch. `timer(3.5)` starts it with three and a half minutes. To move it, drag the panel below the dial.
 - `blocks` is a game of falling blocks. `blocks(true)` starts a game that plays by itself. To play it yourself, press a key that moves a piece.
 - `reader` shows a text or Markdown file. You can also call it by name, as in `reader("examples/clock/face.ghul")`.
 - `notes` puts sticky notes on the screen, in front of the console. Click a color in the window `Notes` to add one, and drag a note by its top edge
   to move it. If you close that window, the notes go away until you run `notes` again. The program saves them in
-  `examples/notes/saved/notes.txt`. On a PC that you start from a USB stick, only the files in `/saved` are kept, so your notes are gone after a
+  `examples/notes/saved/notes.txt`. On a PC that you start from a USB stick, the system keeps only the files in `/saved`, so your notes are gone after a
   restart.
 
 The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
 `monitor()`, as described in [listing the processes](#listing-the-processes).
+
+The clock is round, and doesn't have a title bar. Drag it to move it, and turn the mouse wheel on it to change its size. To close it, click it, and
+then click the x that appears below the middle. The timer has an x too, and you can change its size with the keys + and -.
 
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
 `examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.

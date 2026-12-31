@@ -1,0 +1,70 @@
+// Opens windows with ghul-gui that aren't rectangles, and writes what happens to them. test.sh compares screenshots.
+//
+// The left button drags the disc. The key g makes it larger, l gives it a shape with many parts, and w makes it a rectangle.
+use default
+use Gui
+
+// Fills a window with a color.
+draw(window: Window, red: ubyte) is
+    let image = Raster.IMAGE(window.width, window.height)
+
+    image.clear(red, 160ub, 60ub)
+    window.present(image)
+si
+
+make_disc(window: Window) -> bool is
+    let radius = window.width / 2.0
+
+    return window.set_shape(areas_where(window.width, window.height, (x, y) => (x + 0.5 - radius) ** 2 + (y + 0.5 - radius) ** 2 <= radius * radius))
+si
+
+entry() -> Concurrency.Future is
+    let group = WindowGroup(open_window("Shapes", 300, 100)!)
+    let ring = group.open("Ring", 200, 200, [WindowFeature.FRAMELESS], (x = 300, y = 100))!
+    let disc = group.open("Disc", 120, 120, [WindowFeature.FRAMELESS], (x = 440, y = 140))!
+    let names = [(group.main, "Main"), (ring, "Ring"), (disc, "Disc")] |> MAP()
+
+    // What is behind the ring is visible in its middle.
+    ring.set_shape(areas_where(200, 200, (x, y) => (let d = (x - 99.5) ** 2 + (y - 99.5) ** 2; d <= 10_000.0 /\ d >= 3600.0)))
+    make_disc(disc)
+    draw(group.main, 40ub)
+    draw(ring, 120ub)
+    draw(disc, 220ub)
+
+    write_line("a window with a frame: {group.main.set_shape([Raster.AREA(0, 0, 10, 10)])}")
+    write_line("outside the window: {disc.set_shape([Raster.AREA(0, 0, 121, 10)])}")
+
+    while group.next_event(100)? do od
+
+    write_line("ready")
+
+    let is_open mut = true
+
+    while is_open do
+        let (window, event) = group.next_event()
+        let name = names[window]
+
+        case event
+        when Event.CLOSE then is_open = false
+        when moved: Event.MOVED then write_line("{name}: moved to {moved.x} {moved.y}")
+        when resized: Event.RESIZED then
+            make_disc(window)
+            draw(window, 220ub)
+            write_line("{name}: {resized.width} by {resized.height}")
+        when down: Event.POINTER_DOWN then
+            write_line("{name}: down at {down.x} {down.y}")
+            if window == disc then window.drag() fi
+        when down: Event.KEY_DOWN then
+            case down.key.character
+            when 'g' then disc.resize(160, 160)
+            when 'l' then write_line("many parts: {disc.set_shape(areas_where(160, 160, (x, y) => x % 8 < 4 /\ y % 4 < 2))}")
+            when 'w' then write_line("a rectangle: {disc.set_shape([])}")
+            else
+            esac
+        else
+        esac
+    od
+
+    group.dispose()
+    await (await Terminals.connect(Program.service("console")))!.read_line("closed? ")
+si
