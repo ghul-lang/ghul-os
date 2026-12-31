@@ -1,38 +1,41 @@
 // Opens windows with ghul-gui that aren't rectangles, and writes what happens to them. test.sh compares screenshots.
 //
-// The left button drags the disc. The key g makes it larger, l gives it a shape with many parts, and w makes it a rectangle.
+// The left button drags the disc. The key g makes it larger, l shows it as many small parts, and w makes it a rectangle.
 use default
 use Gui
 
-// Fills a window with a color.
-draw(window: Window, red: ubyte) is
+// Shows a picture of one color that is only there where a function says so.
+draw(window: Window, red: ubyte, is_there: (int, int) -> bool) is
     let image = Raster.IMAGE(window.width, window.height)
 
-    image.clear(red, 160ub, 60ub)
+    image.color(red, 160ub, 60ub)
+
+    for y in 0..window.height do
+        for x in 0..window.width do
+            image.alpha(if is_there(x, y) then 128ub else 127ub fi)
+            image.set_pixel(x, y)
+        od
+    od
+
     window.present(image)
 si
 
-make_disc(window: Window) -> bool is
+draw_disc(window: Window) is
     let radius = window.width / 2.0
 
-    return window.set_shape(areas_where(window.width, window.height, (x, y) => (x + 0.5 - radius) ** 2 + (y + 0.5 - radius) ** 2 <= radius * radius))
+    draw(window, 220ub, (x, y) => (x + 0.5 - radius) ** 2 + (y + 0.5 - radius) ** 2 <= radius * radius)
 si
 
 entry() -> Concurrency.Future is
-    let group = WindowGroup(open_window("Shapes", 300, 100)!)
-    let ring = group.open("Ring", 200, 200, [WindowFeature.FRAMELESS], (x = 300, y = 100))!
-    let disc = group.open("Disc", 120, 120, [WindowFeature.FRAMELESS], (x = 440, y = 140))!
+    let group = WindowGroup(open_window("Shapes", 300, 100, [WindowFeature.TRANSPARENT])!)
+    let ring = group.open("Ring", 200, 200, [WindowFeature.FRAMELESS, WindowFeature.TRANSPARENT], (x = 300, y = 100))!
+    let disc = group.open("Disc", 120, 120, [WindowFeature.FRAMELESS, WindowFeature.TRANSPARENT], (x = 440, y = 140))!
     let names = [(group.main, "Main"), (ring, "Ring"), (disc, "Disc")] |> MAP()
 
-    // What is behind the ring is visible in its middle.
-    ring.set_shape(areas_where(200, 200, (x, y) => (let d = (x - 99.5) ** 2 + (y - 99.5) ** 2; d <= 10_000.0 /\ d >= 3600.0)))
-    make_disc(disc)
-    draw(group.main, 40ub)
-    draw(ring, 120ub)
-    draw(disc, 220ub)
-
-    write_line("a window with a frame: {group.main.set_shape([Raster.AREA(0, 0, 10, 10)])}")
-    write_line("outside the window: {disc.set_shape([Raster.AREA(0, 0, 121, 10)])}")
+    // What is behind the ring is visible in its middle. The first window has a frame, so all of it is there.
+    draw(ring, 120ub, (x, y) => (let d = (x - 99.5) ** 2 + (y - 99.5) ** 2; d <= 10_000.0 /\ d >= 3600.0))
+    draw_disc(disc)
+    draw(group.main, 40ub, (x, _) => x < 150)
 
     while group.next_event(100)? do od
 
@@ -48,8 +51,7 @@ entry() -> Concurrency.Future is
         when Event.CLOSE then is_open = false
         when moved: Event.MOVED then write_line("{name}: moved to {moved.x} {moved.y}")
         when resized: Event.RESIZED then
-            make_disc(window)
-            draw(window, 220ub)
+            draw_disc(window)
             write_line("{name}: {resized.width} by {resized.height}")
         when down: Event.POINTER_DOWN then
             write_line("{name}: down at {down.x} {down.y}")
@@ -57,8 +59,12 @@ entry() -> Concurrency.Future is
         when down: Event.KEY_DOWN then
             case down.key.character
             when 'g' then disc.resize(160, 160)
-            when 'l' then write_line("many parts: {disc.set_shape(areas_where(160, 160, (x, y) => x % 8 < 4 /\ y % 4 < 2))}")
-            when 'w' then write_line("a rectangle: {disc.set_shape([])}")
+            when 'l' then
+                draw(disc, 220ub, (x, y) => x % 8 < 4 /\ y % 4 < 2)
+                write_line("many parts")
+            when 'w' then
+                draw(disc, 220ub, (_, _) => true)
+                write_line("a rectangle")
             else
             esac
         else

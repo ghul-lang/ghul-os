@@ -24,10 +24,7 @@ namespace Displays is
     ///
     /// - number: which of the view's surfaces it is. The one that the view opened with is 0
     /// - size: how large it is on the screen
-    class SURFACE(number: int, region: Shared.REGION, size: Size) is
-        /// The shape that the window gets with it, or null for a rectangle.
-        shape: SHAPE? public
-    si
+    class SURFACE(number: int, region: Shared.REGION, size: Size);
 
     /// A view, in the service.
     ///
@@ -92,7 +89,7 @@ namespace Displays is
             if let other = _others |> find(p => p.number == number) then
                 _others.remove(other)
                 keep(number)
-                windows.resize(window, other.size, other.region.address, other.shape)
+                windows.resize(window, other.size, other.region.address)
                 region.close()
                 region = other.region
 
@@ -100,28 +97,6 @@ namespace Displays is
             fi
 
             return false
-        si
-
-        /// Gives the window a shape, or keeps it for a surface that the client hasn't shown yet.
-        ///
-        /// - number: which of the view's surfaces it is for
-        /// - areas: as in `Shape`
-        ///
-        /// Returns false if the areas aren't a shape.
-        set_shape(number: int, areas: Collections.List[Area], windows: WINDOWS) -> bool is
-            let other = _others |> find(p => p.number == number)
-            let size = if other? then other.size else window.size fi
-            let zoom = window.zoom
-
-            if !is_shape(areas, Size(size.width / zoom, size.height / zoom)) then
-                return false
-            fi
-
-            let shape = if areas.count == 0 then null else SHAPE([Area(a.x * zoom, a.y * zoom, a.width * zoom, a.height * zoom) for a in areas]) fi
-
-            if other? then other.shape = shape else windows.set_shape(window, shape) fi
-
-            return true
         si
 
         /// Waits until a minimized window's small picture is made again, or the window is restored.
@@ -541,6 +516,7 @@ namespace Displays is
             if options? then
                 view.window.is_watching = true
                 view.window.is_frameless = options.is_frameless
+                view.window.has_alpha = options.is_frameless /\ options.has_alpha
 
                 if options.has_place then
                     place = _on_screen(view.window, options.x, options.y)
@@ -591,21 +567,6 @@ namespace Displays is
             fi
 
             _windows.drag(view.window)
-            update()
-
-            return Ghul.Result.OK(unit())
-        si
-
-        /// Gives a view's window a shape, for the "set_shape" operation.
-        set_shape(client: CLIENT, wanted: Shape) -> Future[Ghul.Result[unit, Error]] is
-            let view = _of(client)
-
-            if !view? \/ !view.window.is_frameless then
-                return await fail[unit]("the connection has no window without a frame")
-            elif !view.set_shape(wanted.surface, wanted.areas, _windows) then
-                return await fail[unit]("the areas aren't inside the surface, or not in order")
-            fi
-
             update()
 
             return Ghul.Result.OK(unit())
@@ -789,21 +750,12 @@ namespace Displays is
 
             for area in if has_changed then areas else [whole] fi do
                 let part = overlap(area, whole)
-                let is_part_visible mut = false
 
-                _windows.visible(Area(window.x + part.x, window.y + part.y, part.width, part.height), (there, visible) is
-                    if there == window then
-                        is_visible = true
-                        is_part_visible = true
+                _windows.uncovered(window, Area(window.x + part.x, window.y + part.y, part.width, part.height), visible is
+                    is_visible = true
 
-                        // The parts of a window with a shape are small, so all of the area is drawn again.
-                        if !has_changed then _needs_frame = true elif !window.shape? then _changes.add(visible) fi
-                    fi
+                    if has_changed then _changes.add(visible) else _needs_frame = true fi
                 si)
-
-                if is_part_visible /\ has_changed /\ window.shape? then
-                    _changes.add(overlap(Area(window.x + part.x, window.y + part.y, part.width, part.height), _windows.workspace))
-                fi
             od
 
             // For a minimized window, the wait is for its picture.
@@ -1020,7 +972,6 @@ namespace Displays is
         operations.operation[Options, Opened]("open_with", (client, options) => display.open(client, options))
         operations.operation[Place, unit]("move", (client, place) => display.move_window(client, place))
         operations.operation[int, unit]("drag", (client, _) => display.drag_window(client))
-        operations.operation[Shape, unit]("set_shape", (client, wanted) => display.set_shape(client, wanted))
         operations.operation[int, Group]("group", (client, _) => display.group(client))
         operations.operation[int, Room]("room", (client, _) => display.room())
         operations.operation[Resize, Opened]("resize", (client, wanted) => display.resize(client, wanted))
