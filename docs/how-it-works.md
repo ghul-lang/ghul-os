@@ -368,7 +368,7 @@ on the screen. A window that was opened with `open_with` gets the events `FOCUSE
 A window without a frame doesn't have to be a rectangle: the clock is round. If a process asks for `has_alpha` when it opens the window, the
 fourth byte of each pixel in the surface is its alpha. If that is 128 or more, the display copies the pixel to the screen. Otherwise it draws
 what is behind the window, and that also gets the clicks. A pixel can't be partly transparent. The display goes through the surface line by line,
-and only copies the pixels that are there, so what is behind them never shows for a moment. It doesn't read the alpha of other windows.
+and only copies the pixels that are there, so the window doesn't flicker. It doesn't read the alpha of other windows.
 
 ### groups of windows
 
