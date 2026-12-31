@@ -11,11 +11,13 @@ trap 'rm -rf "${work:?}"' EXIT
 tar -C "$work" -xf "$1"
 : > "$work/log"
 
-# wait_for <text>: waits until the text is there, after the place where this found the last one.
+# wait_for <text>: waits until the text is there, after the place where this found the last one. It gives up if the system has
+# stopped.
 at=0
 wait_for() {
     local found=
     while [[ -z "$found" ]]; do
+        [[ ! -e "$work/stopped" ]] || return 1
         sleep 0.2
         found="$(tail -c +$((at + 1)) "$work/log" | LC_ALL=C grep -aobF -m1 -e "$1" | head -1)" || true
     done
@@ -27,9 +29,9 @@ status=0
     wait_for "1> "; printf 'let n = 6 * 7\r'
     wait_for "2> "; printf 'run("rosetta/fizzbuzz")\r'
     wait_for "FizzBuzz"
-    wait_for "2> "; printf 'show(Raster.IMAGE(20, 10)); show(Raster.IMAGE(30, 10))\r'
+    wait_for "3> "; printf 'show(Raster.IMAGE(20, 10)); show(Raster.IMAGE(30, 10))\r'
     wait_for "[a picture, 30 by 10]"
-    wait_for "3> "; printf 'exit()\r'
+    wait_for "4> "; printf 'exit()\r'
     # Keep the input open until the machine stops.
     while [[ ! -e "$work/stopped" ]]; do sleep 0.2; done
 } | { timeout --foreground "${TIMEOUT:-300}" env -u SCREEN -u DISPLAY -u WAYLAND_DISPLAY "$work/ghul-os/start.sh" || echo "$?" > "$work/status"; touch "$work/stopped"; } > "$work/log" 2>&1 || status=$?

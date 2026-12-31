@@ -6,24 +6,23 @@ namespace Shell is
     use Collections.SET
     use Concurrency.Future
     use Connections.Error
+    use Ghul.Repl.FUNCTION_PARAMETER
+    use Ghul.Repl.FUNCTION_SIGNATURE
     use Ghul.Result
     use IO.Std.write_line
     use Text.Encoding
 
     /// Finds the programs in the directories of the search path, and runs them.
     ///
-    /// - tools: the names of its tools aren't used for programs
+    /// - library: a program can't have a function with one of its names
     /// - run_program: runs a program and waits for it. It gets the name of the function, and a call of `run`. It returns the exit
     ///   status, or null if the program didn't start or was terminated
     /// - start_program: starts a program. It gets a call of `start`, and returns the program's number, or null
     /// - has_screen: whether a program can have a window
     class PROGRAM_CALLS(
-        files: FileSystems.Directory, search_path: SEARCH_PATH, tools: TOOLS,
+        files: FileSystems.Directory, search_path: SEARCH_PATH, library: LIBRARY,
         run_program: (string, CALL) -> Future[int?], start_program: (CALL) -> Future[int?], has_screen: bool
     ) is
-        /// Lists the functions, and reads the manifests again.
-        PROGRAMS: string static => "programs"
-
         // The names that lines can use without a `use`. A program can't have one of these.
         TAKEN: string static => "system/default-names"
 
@@ -41,17 +40,21 @@ namespace Shell is
         /// The functions, in the order of the search path.
         functions: Collections.List[PROGRAM_FUNCTION] => _functions
 
-        /// Whether this handles a call.
-        has(call: CALL) -> bool => call.name =~ PROGRAMS /\ call.arguments.count == 0
-
         /// Whether a program has a function with a name.
         has_function(name: string) -> bool => _functions |> Ghul.Pipes.any(f => f.name =~ name)
 
-        /// Says how to call the functions with a name.
-        explain(name: string) is
-            write_line("{name} is a function, so it needs parentheses:")
-            write_line(signatures(name))
-        si
+        /// The functions with a name, as the compiler would report them.
+        functions_named(name: string) -> LIST[FUNCTION_SIGNATURE] =>
+            _functions |>
+                Ghul.Pipes.filter(f => f.name =~ name) |>
+                Ghul.Pipes.map(f => FUNCTION_SIGNATURE(
+                    name, f.signature, _about(f),
+                    f.parameters |>
+                        Ghul.Pipes.map(p => FUNCTION_PARAMETER(
+                            p.name, if p.type_name =~ "strings" then "string" else p.in_call fi, p.type_name =~ "strings",
+                            if p.is_directory then ["ShellLibrary.DirectoryPath"] else LIST[string]() fi)) |>
+                        LIST())) |>
+                LIST()
 
         /// The signature and the description of each function with a name, on a line each.
         signatures(name: string) -> string =>
@@ -103,17 +106,16 @@ namespace Shell is
             return Result.OK(GIVEN_DIRECTORY(directory, what.can_write))
         si
 
-        /// Whether an argument of a program's function is a directory. The first argument is 0.
-        wants_directory(name: string, argument: int) -> bool =>
-            _functions |> Ghul.Pipes.any(f => f.name =~ name /\ f.parameters.count > argument /\ f.parameters[argument].is_directory)
+        _about(function: PROGRAM_FUNCTION) -> string static =>
+            [function.description, function.path_parameter?.warning ?? ""] |> Ghul.Pipes.filter(t => t.length > 0) |> Ghul.Pipes.join(". ")
 
         _line(function: PROGRAM_FUNCTION) -> string static is
-            let about = [function.description, function.path_parameter?.warning ?? ""] |> Ghul.Pipes.filter(t => t.length > 0) |> Ghul.Pipes.join(". ")
+            let about = _about(function)
 
             return if about.length > 0 then "{function.signature} // {about}" else function.signature fi
         si
 
-        /// Lists the functions, for the call `programs()`.
+        /// Reads the manifests again, and lists the functions.
         list() -> Future is
             await read()
             _functions |> Ghul.Pipes.each(f => write_line(_line(f)))
@@ -165,8 +167,8 @@ namespace Shell is
         _why_not(function: PROGRAM_FUNCTION, paths: MAP[string, string]) -> Future[string?] is
             let other: string mut = _
 
-            if OWN_CALLS.is_own(function.name) \/ await tools.has(function.name) then
-                return "the shell has a call with that name"
+            if library.has(function.name) then
+                return "the shell has a function with that name"
             elif (await _names_taken()).contains(function.name) then
                 return "ghūl has a function with that name"
             elif _is_keyword(function.name) then

@@ -37,7 +37,7 @@ In QEMU, the settings are in the file `network` on the disk, and `SERVICES` has 
 ## using the files
 
 ```ghul
-list("/dev-box")
+ls("/dev-box")
 edit("/dev-box/hello.ghul")
 run("/dev-box/hello.ghul")
 ```

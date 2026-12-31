@@ -1,0 +1,98 @@
+// Shows how hot the processor is, how fast it runs, and its power and voltage, over the last minute. Press Alt-F4, or close the
+// window, to end it. A processor that isn't busy doesn't have a speed.
+//
+// Give it a number to show that many seconds of made-up measurements.
+use default
+use Gui
+
+/// The window, and its thumbnail in the dock.
+class SENSORS_WINDOW(window: Window, history: HISTORY) is
+    // The image for the thumbnail, or null if the system doesn't want one.
+    _thumbnail: Raster.IMAGE?
+
+    _is_minimized: bool
+
+    init(..) is si
+
+    /// Shows the graphs for a second. Returns whether the user hasn't asked to close the window.
+    shows_for_a_second() -> bool is
+        let watch = Time.Stopwatch.start_new()
+
+        show_thumbnail()
+        show()
+
+        do
+            let left = 1000 - int(watch.elapsed_milliseconds)
+
+            if left <= 0 then
+                return true
+            fi
+
+            if let event = window.next_event(left) then
+                case event
+                when Event.CLOSE then return false
+                when _: Event.RESIZED then show()
+                when wanted: Event.THUMBNAIL then
+                    _thumbnail = Raster.IMAGE(wanted.width, wanted.height)
+                    show_thumbnail()
+                when Event.MINIMIZED then _is_minimized = true
+                when Event.RESTORED then
+                    _is_minimized = false
+                    show()
+                else
+                esac
+            fi
+        od
+
+        true
+    si
+
+    show_thumbnail() is
+        if let image = _thumbnail then
+            draw_sensors_thumbnail(image, history)
+            window.present_thumbnail(image)
+        fi
+    si
+
+    show() is
+        if !_is_minimized then
+            let image = Raster.IMAGE(window.width, window.height)
+
+            draw_sensors(image, history, window.scale, window.text_height)
+            window.present(image)
+        fi
+    si
+si
+
+entry(args: string[]) is
+    let reader = SENSOR_READER()
+    let is_made_up = args.count > 0
+    let limits = if is_made_up then LIMITS(105.0, 2700.0) else reader.limits fi
+
+    if !is_made_up then
+        write_line(reader.description)
+    fi
+
+    if !limits? then
+        return
+    fi
+
+    let history = HISTORY(limits)
+
+    if is_made_up then
+        for i in 0..int.parse(args[0]) do history.add(made_up(i, 4)) od
+    fi
+
+    let window = use open_window("Sensors", SENSORS_WIDTH, SENSORS_HEIGHT, [WindowFeature.SHARP, WindowFeature.RESIZABLE, WindowFeature.THUMBNAIL])!
+    let shown = SENSORS_WINDOW(window, history)
+
+    if is_made_up then
+        write_line("showing {args[0]} seconds")
+    fi
+
+    while shown.shows_for_a_second() do
+        if !is_made_up then
+            history.add(reader.read())
+        fi
+    od
+si

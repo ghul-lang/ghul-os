@@ -1,0 +1,64 @@
+// The functions that lines can use without a `use`, besides ghūl's own. They are in source libraries in libraries/, which system.sh
+// compiles into the first cell. This file doesn't have any of their names: it reads them from a report about the libraries.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Ghul.Repl.FUNCTION_SIGNATURE
+    use Ghul.Result
+    use Json.Value
+    use Text.Encoding
+
+    /// The functions and types of the shell's libraries.
+    class LIBRARY(files: FileSystems.Directory) is
+        // The report about the libraries. It has the same format as the compiler's report about a cell, with an entry for each namespace.
+        REPORT: string static => "system/libraries.cells.json"
+
+        // The namespace of each name.
+        _names: MAP[string, string]
+        _functions: LIST[FUNCTION_SIGNATURE]
+
+        init(..) is
+            _names = MAP[string, string]()
+            _functions = LIST[FUNCTION_SIGNATURE]()
+        si
+
+        /// Reads the report.
+        read() -> Future is
+            case await FileSystems.read_all(files, REPORT, 0x10_0000)
+            when ok: Result.OK then _read(Encoding.utf8.get_string(ok.value |> ARRAY()))
+            when failed: Result.ERROR then IO.Std.write_line("the shell's functions can't be read: {Connections.why(failed.error)}")
+            esac
+        si
+
+        _read(report: string) is
+            for each in _items(_member(Json.parse(report), "cells")) do
+                for name in _texts(each, "exports") do
+                    _names[name] = _text(each, "cell") ?? ""
+                od
+
+                _functions.add_range(_signatures(each))
+            od
+        si
+
+        /// Lets the lines of a session use every name.
+        bind(session: Ghul.Repl.SESSION) is
+            for each in _names do
+                session.bind(each.key, "use {each.value}.`{each.key}", functions(each.key))
+            od
+        si
+
+        /// Whether a library has a function or a type with a name.
+        has(name: string) -> bool => _names.contains_key(name)
+
+        /// The overloads of a function.
+        functions(name: string) -> Collections.List[FUNCTION_SIGNATURE] => _functions |> Ghul.Pipes.filter(f => f.name =~ name) |> LIST()
+
+        /// Whether a library has a function with a name.
+        has_function(name: string) -> bool => _functions |> Ghul.Pipes.any(f => f.name =~ name)
+
+        /// Whether to look for a name in the text that the analyser gives for a function with overloads, and if so, which.
+        overloaded(shown: string) -> string? =>
+            _names |> Ghul.Pipes.map(each => each.key) |> Ghul.Pipes.find(name => shown.ends_with("{name}(...)"))
+    si
+si

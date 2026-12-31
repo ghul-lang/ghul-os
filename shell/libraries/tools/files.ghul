@@ -1,0 +1,96 @@
+// Functions that find files and text in them.
+namespace ToolsLibrary is
+    use default
+    use ShellLibrary.DirectoryPath
+    use ShellLibrary.FileEntry
+
+    /// A line that contains the text that `find_text` looked for.
+    ///
+    /// - path: the full path of the file
+    /// - line: the number of the line. The first line of a file is 1.
+    /// - text: the line, without the spaces around it
+    struct Match(path: string public, line: int public, text: string public)
+
+    /// Finds the files in the current directory and in all the directories below it.
+    files() -> FileEntry{} => files(".", "*")
+
+    /// Finds the files in a directory and in all the directories below it.
+    ///
+    /// - path: the directory. If it is a file, the result is only that file.
+    files(@DirectoryPath() path: string) -> FileEntry{} => files(path, "*")
+
+    /// Finds the files in a directory, and in all the directories below it, whose names match a pattern.
+    ///
+    /// - path: the directory. If it is a file, the result is only that file.
+    /// - pattern: a name in which * stands for any characters and ? for one, such as *.ghul
+    files(@DirectoryPath() path: string, pattern: string) -> FileEntry{} =>
+        _files("/{FileSystems.path_from(IO.Directory.get_current_directory(), path)}", pattern)
+
+    // - path: a full path, so that the result doesn't depend on the current directory when a line reads it
+    _files(path: string, pattern: string) -> FileEntry{} is
+        if IO.File.exists(path) then
+            yield _entry(path)
+            return
+        fi
+
+        for file in IO.Directory.get_files(path, pattern) do
+            yield _entry(file)
+        od
+
+        for directory in IO.Directory.get_directories(path) do
+            yield in _files(directory, pattern)
+        od
+    si
+
+    // IO.FileInfo finds a length by reading the whole file. LibraryFiles.about only asks the file service.
+    _entry(path: string) -> FileEntry is
+        let entry = LibraryFiles.about(FileSystems.path_from("/", path))
+
+        return FileEntry(IO.Path.get_file_name(path) ?? path, path, false, if entry? then entry.length else 0L fi)
+    si
+
+    /// Finds the lines that contain a text, in the files of a directory and of all the directories below it.
+    ///
+    /// - path: the directory, or one file
+    /// - text: the text to look for. Upper and lower case are different.
+    find_text(path: string, text: string) -> Match{} => find_text(files(path), text)
+
+    /// Finds the lines that contain a text in some files, such as the result of `files` or `ls`.
+    ///
+    /// - files: the files. Directories, and files that aren't text, are left out.
+    /// - text: the text to look for. Upper and lower case are different.
+    find_text(files: FileEntry{}, text: string) -> Match{} is
+        for file in files do
+            if !file.is_directory /\ _is_text(file.path) then
+                for (index, line) in IO.File.read_lines(file.path) |> index() do
+                    if line.contains(text) then
+                        yield Match(file.path, index + 1, line.trim())
+                    fi
+                od
+            fi
+        od
+    si
+
+    /// Shows a text file.
+    cat(path: string) is
+        if IO.Directory.exists(path) then
+            write_line("cat needs a file, and {path} is a directory")
+        elif !IO.File.exists(path) then
+            write_line("cat can't find {path}")
+        elif !_is_text(path) then
+            write_line("cat can't show {path}, because it isn't a text file")
+        else
+            // This reads a line at a time, so the file can be larger than the memory.
+            for line in IO.File.read_lines(path) do write_line(line) od
+        fi
+    si
+
+    // Whether the start of a file has no zero byte.
+    _is_text(path: string) -> bool is
+        let stream = use IO.File.open_read(path)
+        let start = repeat(0ub, 1024) |> ARRAY()
+        let count = stream.read(start, 0, start.count)
+
+        return start |> take(count) |> all(b => b != 0ub)
+    si
+si

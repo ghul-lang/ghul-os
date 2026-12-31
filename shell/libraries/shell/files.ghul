@@ -1,0 +1,154 @@
+// The functions for files and directories.
+namespace ShellLibrary is
+    use Collections.LIST
+    use IO.Std.write_line
+
+    /// Files and directories. Their text is their names, in as many columns as fit on the screen.
+    ///
+    /// - if_none: the text if there aren't any
+    @ShowWithoutType()
+    class Files(entries: LIST[FileEntry], if_none: string): Collections.Iterable[FileEntry] is
+        // The width to use if the console doesn't know its own.
+        USUAL_WIDTH: int static => 80
+
+        // The gap between two columns.
+        GAP: int static => 2
+
+        // From how many names on the text ends with the number of names.
+        MANY: int static => 21
+
+        iterator: Collections.Iterator[FileEntry] => entries.iterator
+
+        to_string() -> string is
+            if entries.count == 0 then
+                return if_none
+            fi
+
+            let names = entries |> Ghul.Pipes.map(e => if e.is_directory then "{e.name}/" else e.name fi) |> ARRAY()
+            let lines = _in_columns(names, _width())
+
+            if names.count >= MANY then
+                lines.add("{names.count} names")
+            fi
+
+            return lines |> Ghul.Pipes.join("\n")
+        si
+
+        _width() -> int static is
+            if Program.handle("console") == 0w then
+                return USUAL_WIDTH
+            fi
+
+            let terminal = Terminals.connect(Program.service("console")).result
+
+            if !terminal? then
+                return USUAL_WIDTH
+            fi
+
+            let size = terminal!.size().result
+
+            terminal!.close()
+
+            return if size? then size!.columns else USUAL_WIDTH fi
+        si
+
+        // Returns how wide each column is with that many of them. The names go down and then across.
+        _widths(names: string[], across: int) -> int[] static is
+            let down = (names.count + across - 1) / across
+
+            [(names |> Ghul.Pipes.skip(column * down) |> Ghul.Pipes.take(down) |> Ghul.Pipes.map(n => n.length) |> Ghul.Pipes.max() ?? 0) + GAP for column in 0..across]
+        si
+
+        // Returns the names in as many columns as fit.
+        _in_columns(names: string[], width: int) -> LIST[string] static is
+            let max_columns = Ghul.Math.min(names.count, Ghul.Math.max(1, width / (GAP + 1)))
+            let across = 1::max_columns |> Ghul.Pipes.filter(n => _widths(names, n) |> Ghul.Pipes.sum() <= width + GAP) |> Ghul.Pipes.reduce(1, (_, n) => n)
+            let each = _widths(names, across)
+            let down = (names.count + across - 1) / across
+            let result = LIST[string]()
+
+            for row in 0..down do
+                let line = Text.StringBuilder()
+
+                for column in 0..across do
+                    let at = row + column * down
+
+                    if at < names.count then
+                        line.append(names[at].pad_right(each[column]))
+                    fi
+                od
+
+                result.add(line.to_string().trim_end())
+            od
+
+            return result
+        si
+    si
+
+    /// Goes to the top directory.
+    cd() is cd("/") si
+
+    /// Goes to a directory.
+    cd(@DirectoryPath() path: string) is
+        if IO.Directory.exists(path) then
+            IO.Directory.set_current_directory(path)
+        elif IO.File.exists(path) then
+            write_line("cd needs a directory, and {path} is a file")
+        else
+            write_line("cd can't find {path}")
+        fi
+    si
+
+    /// Lists the current directory.
+    ls() -> Files => ls(".", "")
+
+    /// Lists a directory, or the files and directories whose names match a pattern.
+    ///
+    /// - path: the directory. The part after the last / can be a pattern, in which * stands for any characters and ? for one, such as
+    ///   programs/*.ghul
+    ls(@DirectoryPath() path: string) -> Files => ls(path, "")
+
+    /// Lists the files and directories in a directory whose names contain `part`.
+    ///
+    /// - path: the same as for the function without `part`
+    ls(@DirectoryPath() path: string, part: string) -> Files is
+        let after = path.last_index_of('/') + 1
+        let has_pattern = path.index_of('*', after) >= 0 \/ path.index_of('?', after) >= 0
+        let place = if has_pattern then path.substring(0, after) else path fi
+        let directory = FileSystems.path_from(IO.Directory.get_current_directory(), place)
+
+        if place.length > 0 /\ !IO.Directory.exists(place) then
+            write_line("ls can't find the directory {place}")
+            return Files(LIST[FileEntry](), "")
+        fi
+
+        let found =
+            LibraryFiles.entries_in(directory) |>
+                Ghul.Pipes.filter(e => e.name.contains(part)) |>
+                Ghul.Pipes.map(e => FileEntry(e.name, "/{"{directory}/{e.name}".trim_start(['/'])}", e.is_directory, e.length)) |>
+                LIST()
+
+        if !has_pattern then
+            return Files(found, if part.length > 0 then "no name has {part} in it" else "the directory is empty" fi)
+        fi
+
+        // The runtime library matches the pattern, so that it means the same here as for `files`.
+        let pattern = path.substring(after)
+        let matching =
+            IO.Directory.get_files("/{directory}", pattern) |>
+                Ghul.Pipes.cat(IO.Directory.get_directories("/{directory}", pattern)) |>
+                Ghul.Pipes.map(p => IO.Path.get_file_name(p) ?? "") |>
+                Collections.SET()
+
+        return Files(found |> Ghul.Pipes.filter(e => matching.contains(e.name)) |> LIST(), "no name matches {pattern}")
+    si
+
+    /// Reads the files in /dev-box again, after something else changed them on the file server.
+    remount() is ShellRequests.ask("remount", []) si
+
+    /// Returns the directories that programs can be in.
+    search_path() -> string[] => ShellRequests.lines("search_path")
+
+    /// Replaces the directories that programs can be in.
+    search_path(@DirectoryPath() paths: string{}) is ShellRequests.ask("search_path", paths) si
+si

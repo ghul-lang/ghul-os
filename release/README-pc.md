@@ -104,6 +104,21 @@ Some trackpads and mice scroll in the opposite direction to the one that you exp
 
 Other mice aren't affected.
 
+## if the clock shows the wrong hour
+
+The system takes the PC's clock to be in UTC, and shows that time until you set your time zone's offset:
+
+1. Put this line in `ghul-os.settings` in the top folder of the USB stick, with your own offset from UTC in hours and minutes. Use `-` if your time is behind UTC:
+
+   ```
+   time-offset +1:00
+   ```
+
+   If the file doesn't exist, create it as a text file.
+2. Restart the PC. The system then shows a line that ends with `local time is +1:00 from UTC`.
+
+The system doesn't adjust for daylight saving time, so change the line when your clocks change.
+
 ## sending requests to an HTTP service
 
 You can send a request from the prompt to an HTTP service, such as a language model (LLM), and the proxy streams the reply back. ghul-os doesn't have TCP, so

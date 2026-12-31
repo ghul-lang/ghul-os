@@ -29,7 +29,9 @@ serve() {
 look_after() {
     trap 'kill "$server"; exit' TERM
     while sleep 0.2; do
-        if [[ -e "$out/served/test-restart" ]]; then
+        if [[ -s "$out/served/test-restart" ]]; then
+            # The server might not have answered the program that wrote the file yet.
+            sleep 0.5
             rm "$out/served/test-restart"
             kill "$server"
             sleep 5

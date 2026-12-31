@@ -1,0 +1,94 @@
+// The processor's own measurements: its speed, temperature, voltage and energy. This only reads registers. A processor can only
+// read its own, so each one keeps what it read last.
+namespace Machine.X86_64.Sensors is
+    // The leaf with the processor's family and model, and Broadwell's in laptops and small PCs. The registers for the voltage, the
+    // energy and the limits aren't the same on every model, so this only reads them on the one that they were tried on.
+    MODEL_LEAF: int => 1
+    MODEL_BITS: word => 0x0FFF_0FF0w
+    BROADWELL: word => 0x0003_06D0w
+
+    // The bit of the thermal leaf's ecx for the two counters below.
+    HAS_COUNTERS: word => 1w
+
+    // Registers that each processor has: the counts of cycles at the speed that it runs at and at its base speed, which both stop
+    // while it halts, its voltage and speed now, and the speed that the software asked for.
+    BASE_CYCLES: int => 0xE7
+    CYCLES: int => 0xE8
+    STATUS: int => 0x198
+    ASKED_FOR: int => 0x199
+
+    // Registers for the whole chip: its base speed, its maximum speeds, the unit of the energy, and the energy used.
+    CHIP: int => 0xCE
+    MAX_SPEEDS: int => 0x1AD
+    ENERGY_UNIT: int => 0x606
+    ENERGY: int => 0x611
+
+    /// Whether the processor has the counters and a temperature sensor, and whether it has the other registers.
+    has_counters: bool
+    has_others: bool
+
+    /// Finds out what the processor has. A virtual machine can have the features without the registers, so this doesn't use them there.
+    open() is
+        if Machine.is_virtual() \/ !Temperature._is_there() then
+            return
+        fi
+
+        has_counters = Temperature._processor_id(Temperature.THERMAL_LEAF, 2) & HAS_COUNTERS != 0w
+        has_others = has_counters /\ Temperature._processor_id(MODEL_LEAF, 0) & MODEL_BITS == BROADWELL
+    si
+si
+
+namespace Machine is
+    /// What a processor last read from its own registers. `time` is when, in microseconds since the kernel started, or 0 if it hasn't.
+    class SENSORS is
+        // How often to read them, in microseconds.
+        INTERVAL: word static => 100_000w
+
+        time: word
+        cycles: word
+        base_cycles: word
+        thermal: word
+        status: word
+        asked_for: word
+
+        init() is si
+
+        /// Reads the registers of the processor that calls this, if it is time to. This doesn't allocate.
+        update(now: word) is
+            if !X86_64.Sensors.has_counters \/ now - time < INTERVAL then
+                return
+            fi
+
+            time = now
+            cycles = X86_64._model_register(X86_64.Sensors.CYCLES)
+            base_cycles = X86_64._model_register(X86_64.Sensors.BASE_CYCLES)
+            thermal = X86_64._model_register(X86_64.Temperature.NOW)
+
+            if X86_64.Sensors.has_others then
+                status = X86_64._model_register(X86_64.Sensors.STATUS)
+                asked_for = X86_64._model_register(X86_64.Sensors.ASKED_FOR)
+            fi
+        si
+    si
+
+    /// Finds out what the processors can measure. Call this after `start_timer`.
+    open_sensors() is X86_64.Sensors.open() si
+
+    /// Returns 0 if the processors can't measure anything, 1 for their speed and temperature, and 2 for all of `chip_sensor`.
+    sensors_kind() -> word => if X86_64.Sensors.has_others then 2w elif X86_64.Sensors.has_counters then 1w else 0w fi
+
+    /// Returns a measurement of the whole chip, or 0 if it can't be read: 0 for the base speed in cycles a millisecond, 1 for the
+    /// highest temperature that it allows itself, 2 for the energy used in microjoules, which starts again from 0 now and then, 3 for the
+    /// register with the base speed, 4 for the one with the maximum speeds, and 5 for the settings.
+    chip_sensor(number: int) -> word =>
+        if number == 0 then X86_64.timer.cycles_per_millisecond
+        elif !X86_64.Sensors.has_counters then 0w
+        elif number == 1 then (X86_64._model_register(X86_64.Temperature.LIMIT) >> 16) & 0xFFw
+        elif number == 5 then X86_64._model_register(X86_64.Temperature.SETTINGS)
+        elif !X86_64.Sensors.has_others then 0w
+        elif number == 2 then
+            (X86_64._model_register(X86_64.Sensors.ENERGY) & 0xFFFF_FFFFw) * 1_000_000w >> int((X86_64._model_register(X86_64.Sensors.ENERGY_UNIT) >> 8) & 31w)
+        elif number == 3 then X86_64._model_register(X86_64.Sensors.CHIP)
+        else X86_64._model_register(X86_64.Sensors.MAX_SPEEDS)
+        fi
+si

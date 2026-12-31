@@ -18,16 +18,6 @@ watch(terminal: Terminals.Terminal, tools: Shell.TOOLS, session: Shell.SESSION_L
     od
 si
 
-// Writes the version of the system that the disk was made with.
-write_version(files: FileSystems.Directory) -> Future is
-    case await FileSystems.read_all(files, "system/version", 100)
-    when ok: Result.OK then
-        write_line("ghūl OS {Text.Encoding.utf8.get_string(ok.value |> ARRAY()).trim()}")
-    when failed: Result.ERROR then
-        write_line("the version can't be read: {Connections.why(failed.error)}")
-    esac
-si
-
 // Completes when the compilers have started.
 wait_until_ready(connection: Connections.CONNECTION) -> Future is
     let _ = await connection.call[int, unit]("wait_until_ready", 0)
@@ -56,12 +46,12 @@ entry(args: string[]) -> Future is
     fi
 
     let texts = Shell.REMOTE_TEXTS(connection)
-    let calls = Shell.REMOTE_CALLS(connection, texts, search_path, display?)
+    let calls = Shell.REMOTE_CALLS(connection, texts, search_path)
     let tools = Shell.TOOLS(Shell.REMOTE_STARTER(connection), files, console, others)
 
     // The shell on the console uses the directories that are on the disk already.
-    let own = if about.is_on_console then "" else args[0] fi
-    let builds = Shell.CELL_BUILDS(files, Shell.REMOTE_COMPILER(connection, texts), own)
+    let directory = if about.is_on_console then "" else args[0] fi
+    let builds = Shell.CELL_BUILDS(files, Shell.REMOTE_COMPILER(connection, texts), directory)
 
     tools.for_editors = for_proxy
     tools.for_lines = for_proxy
@@ -77,13 +67,18 @@ entry(args: string[]) -> Future is
         return if about.is_on_console then await Shell.end_system(texts, background) else true fi
     si
 
-    let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, own), search_path)
-    let directories = Shell.DIRECTORIES(files)
-    let remount = Shell.REMOUNT(files)
+    let runs = Shell.RUNS(files, tools, Shell.PROGRAMS(files, tools, builds, directory), search_path)
+    let library = Shell.LIBRARY(files)
     let programs = Shell.PROGRAM_CALLS(
-        files, search_path, tools, (name, call) => runs.run(name, call), call => calls.run(call), display?)
-    let session = Shell.SESSION_LINES(files, tools, builds, Shell.SESSION_ANALYSER(analyser), programs, Shell.LINE_CALLS(runs, calls, tools, remount, search_path, programs))
-    let typing = Shell.TYPING(terminal, session, Shell.FILE_NAMES(files, search_path, programs), background)
+        files, search_path, library, (name, call) => runs.run(name, call), call => calls.run(call), display?)
+    let own = Shell.LINE_CALLS(files, runs, calls, tools, search_path, programs, display?)
+
+    let file_names = Shell.FILE_NAMES(files, search_path)
+
+    await library.read()
+
+    let session = Shell.SESSION_LINES(files, tools, builds, Shell.SESSION_ANALYSER(analyser), programs, library, own, file_names)
+    let typing = Shell.TYPING(terminal, session, file_names, background)
 
     Concurrency.detach(watch(terminal, tools, session, calls))
     await programs.read()
@@ -122,60 +117,17 @@ entry(args: string[]) -> Future is
                 continue
             fi
 
-            if let call = Shell.PATH_COMMANDS.call_from(command) then
-                if directories.has(call) then
-                    await directories.run(call)
-                else
-                    await tools.run(call)
-                fi
-
-                continue
-            fi
-
             await session.commands.run(command)
-
-            if command =~ ":help" then
-                Shell.PATH_COMMANDS.help |> each(line => IO.Std.write_line(line))
-            fi
-
-            continue
+        else
+            await session.run(source)
         fi
 
-        if let call = Shell.call_from(source) then
-            if call.name =~ "exit" /\ call.arguments.count == 0 then
-                if await can_end() then
-                    break
-                fi
+        if own.wants_exit then
+            own.wants_exit = false
 
-                continue
-            elif call.name =~ "version" /\ call.arguments.count == 0 then
-                await write_version(files)
-                continue
-            elif directories.has(call) then
-                await directories.run(call)
-                continue
-            elif remount.has(call) then
-                await remount.run(call)
-                continue
-            elif programs.has(call) then
-                await programs.list()
-                continue
-            elif search_path.has(call) then
-                await search_path.run(call)
-                await programs.read()
-                continue
-            elif runs.has(call) then
-                await runs.run(call)
-                continue
-            elif calls.has(call) then
-                await calls.run(call)
-                continue
-            elif await tools.has(call.name) then
-                await tools.run(call)
-                continue
+            if await can_end() then
+                break
             fi
         fi
-
-        await session.run(source)
     od
 si

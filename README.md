@@ -158,12 +158,15 @@ show(image)
 
 Press Tab to complete a name. If several names fit, the shell lists them. In a string, Tab completes the path of a file or
 directory. After the `(` of a call, it shows the parameters. Lines that start with `:` are commands: `:help` lists them all,
-`:type` shows the type of an expression without running it, `:edit` changes an earlier cell and runs it, `:save` writes the cells
-to a file, and `:load` runs the cells in one. `:ls` and `:cd` do the same as `list` and `cd`, but you write the path without quotes, as in `:cd examples/clock`.
-Tab completes the directories in it.
+`:type` shows the type of an expression without running it, `:change` changes an earlier cell and runs it, `:save` writes the cells
+to a file, and `:load` runs the cells in a file.
 
-`edit("notes.txt")` opens a file in [the text editor](#editing-a-file), `run("hello.ghul")` compiles a program and runs it, and `list()` shows
-the names of the files.
+To call a function without parentheses and quotes, type `:` before its name. `:cd examples` is the same as `cd("examples")`, and `:run hello.ghul`
+is the same as `run("hello.ghul")`. Put an argument with a space in quotes, as in `:edit "my notes.txt"`. This works for every function whose
+parameters are text, numbers or `bool`, including those that you define.
+
+`edit("notes.txt")` opens a file in [the text editor](#editing-a-file), `run("hello.ghul")` compiles a program and runs it, `ls()` lists
+the files, and `cat("notes.txt")` shows one.
 
 Paths start from the current directory, which is the top one at first. `cd("examples")` changes it, and `cd()` goes back to the top. The prompt
 shows where you are.
@@ -252,6 +255,7 @@ run("examples/timer")
 run("examples/blocks")
 run("examples/reader", "examples/clock/face.ghul")
 run("examples/notes")
+run("examples/sensors")
 ```
 
 - `calculator` is a pocket calculator with a memory.
@@ -263,6 +267,9 @@ run("examples/notes")
   to move it. If you close that window, the notes go away until you run `notes` again. The program saves them in
   `examples/notes/saved/notes.txt`. On a PC that you start from a USB stick, the system keeps only the files in `/saved`, so your notes are gone after a
   restart.
+- `sensors` shows the temperature, speed, power and voltage of the processor over the last minute. You need a real PC with an Intel processor,
+  because a virtual machine doesn't have these sensors. The system only reads the power and the voltage on processors of the same model as the
+  Core i5-5250U. The program only shows the speed of a processor while it is busy.
 
 The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
 `monitor()`, as described in [listing the processes](#listing-the-processes).
@@ -271,7 +278,7 @@ The clock is round, and doesn't have a title bar. Drag it to move it, and turn t
 then click the x that appears below the middle. The timer has an x too, and you can change its size with the keys + and -.
 
 You can leave out `examples/`, as in `run("clock")`. If a program isn't in the current directory, the shell looks in `saved` and then in
-`examples`. Type `search_path()` to list those directories, or `search_path("saved", "examples", "programs")` to replace them.
+`examples`. Type `search_path()` to list those directories, or `search_path(["saved", "examples", "programs"])` to replace them.
 
 You can also call these programs by name. `clock` has a second function, which shows a time that you give it:
 
@@ -286,18 +293,19 @@ These are ordinary ghūl functions, so you can pass any expressions as the argum
 for hour in 1::3 do clock("0{hour}:00:00") od
 ```
 
-A function returns the exit status of its program if the shell waits for that program to end. A function for a program with a window doesn't
-wait. It returns the number that `stop` takes:
+If the shell waits for the program to end, the function returns a value with the program's exit status, as in `run("hello.ghul").status`. A
+function for a program with a window doesn't wait. You can pass the value that it returns to `stop`:
 
 ```ghul
 let face = clock()
 stop(face)
 ```
 
-The shell's own calls, such as `run`, `start` and `list`, are functions too:
+The shell's own functions, such as `run`, `start` and `ls`, work in the same way:
 
 ```ghul
 for time in ["10:08:36", "12:00:00"] do start("examples/clock", time) od
+ls("examples") |> filter(f => f.is_directory) |> count()
 ```
 
 To list the functions for programs, type `programs()`. Press Tab to complete their names, and F1 to see their parameters.
@@ -489,7 +497,7 @@ shell/system.sh out/shell.img tests/shell/notes.txt out/rosetta
 Then list the ones about sorting, open one in the editor, and run it:
 
 ```ghul
-list("rosetta", "sort")
+ls("rosetta", "sort")
 edit("rosetta/sort-stability/sort-stability.ghul")
 run("rosetta/sort-stability")
 ```
@@ -584,7 +592,7 @@ it. Set `KVM=1` to make any of them faster.
 | `services/` | the display server, the console, terminal windows, the disk, USB and network drivers, the file system, and `first`, the init process that starts them |
 | `shell/` | the shell |
 | `explorer/` | the file explorer |
-| `tools/` | programs that you can call from the shell: they edit a file, list a directory and show a picture. The coding agent is here too |
+| `tools/` | programs that the shell starts for you: the text editor, the coding agent and one that reads PNG files |
 | `compiler/` | building the ghūl compiler as a program for the system |
 | `library/` | `IO.File` and the rest of ghūl's file library, using the file system service; and `Pictures.show`, for pictures among the console's text |
 | `sdk/` | a manifest for a program in another repository. If your project depends on it, `ghul build` can check your program |
@@ -596,7 +604,7 @@ it. Set `KVM=1` to make any of them faster.
 | `file-server/` | [the file server](file-server/README.md), a Linux program that lets ghul-os use the files in one directory |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
-| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, the ghūl logo, a calculator, a calendar, a timer, a game, a reader for text and Markdown, and sticky notes |
+| `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, the ghūl logo, a calculator, a calendar, a timer, a game, a reader for text and Markdown, sticky notes, and graphs of the processor's sensors |
 | `monitor/` | the manifest of the monitor that `monitor()` opens. Its source is in `examples/monitor/` |
 | `bigint/` | arithmetic on whole numbers of any size |
 | `tests/` | the tests. `test.sh` lists them |

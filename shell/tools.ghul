@@ -1,4 +1,4 @@
-// Starts the tools on the disk, and other programs. The lines that aren't calls of tools are handled elsewhere.
+// Starts the programs in the directory `tools` on the disk, and other programs.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
@@ -62,14 +62,10 @@ namespace Shell is
     ) is
         DIRECTORY: string static => "tools"
 
-        /// The time limit for a tool.
-        MILLISECONDS: word static => 60_000w
+        /// The name of the editor.
+        EDIT: string static => SessionManager.EDIT
 
-        // The tools that change the file that you name.
-        EDITORS: string[] static => ["edit"]
-
-        /// How much memory is reserved for one of those tools, because a tool that runs out of memory loses your changes. Its time isn't
-        /// limited.
+        /// How much memory is reserved for an editor, because one that runs out of memory loses your changes. Its time isn't limited.
         editor_memory: word public
 
         // It is this much, or twice that if the shell and everything that it starts have at least the second amount, as on a machine
@@ -101,17 +97,6 @@ namespace Shell is
 
         /// Returns the path of a tool, from the shell's own directory.
         path_of_tool(name: string) -> string => "{DIRECTORY}/{name}"
-
-        /// What a tool can use: all the files, and the usual limits. It can only change the files if `can_write` is
-        /// true. It starts in the shell's current directory.
-        uses(can_write: bool) -> USES is
-            let result = USES("", can_write, 0w, MILLISECONDS, console)
-
-            result.starts_in = current_directory
-            result
-        si
-
-        _is_editor(call: CALL) -> bool => EDITORS |> Ghul.Pipes.any(name => name =~ call.name)
 
         /// Starts a tool that changes a file.
         ///
@@ -180,27 +165,18 @@ namespace Shell is
             if end > 0 then path.substring(0, end) else "" fi
         si
 
-        /// Returns the arguments for a tool, and what it can use. A tool that changes a file can only use the directory of that file's
-        /// project. Its argument is the path from there, or / for that directory.
-        given(call: CALL) -> Future[(arguments: Collections.Iterable[string], uses: USES)] is
-            if call.arguments.count != 1 \/ !_is_editor(call) then
-                return (call.arguments, uses(false))
-            fi
-
-            let path = path_of(call.arguments[0])
+        /// Returns the arguments for an editor, and what it can use, which is the directory of the file's project. Its argument is the path
+        /// from there, or / for that directory.
+        ///
+        /// - typed: the path of a file or a directory, as the user wrote it
+        given(typed: string) -> Future[(arguments: Collections.Iterable[string], uses: USES)] is
+            let path = path_of(typed)
             let directory = await project_of(path)
             let result = USES(directory, true, 0w, 0w, console)
 
             result.reserved = editor_memory
 
             return ([if path =~ directory then "/" elif directory.length == 0 then path else path.substring(directory.length + 1) fi], result)
-        si
-
-        /// Whether there is a tool with that name.
-        has(name: string) -> Future[bool] is
-            let entry = await files.about(path_of_tool(name))
-
-            return if let ok: Result.OK = entry then !ok.value.is_directory else false fi
         si
 
         /// Runs `body`, which `interrupt` can stop.
@@ -226,20 +202,18 @@ namespace Shell is
             yrt
         si
 
-        /// Runs a tool until it ends. Writes a message if it went wrong.
-        run(call: CALL) -> Future is
-            if let failed: Result.ERROR = await stoppable(() => _run(call), ProgramError.TERMINATED) then
-                IO.Std.write_line("{call.name} {words(failed.error)}")
+        /// Opens a file or a directory in an editor that uses the shell's own console, and waits until it ends. Writes a message if it went
+        /// wrong.
+        edit(typed: string) -> Future is
+            if let failed: Result.ERROR = await stoppable(() => _edit(typed), ProgramError.TERMINATED) then
+                IO.Std.write_line("{EDIT} {words(failed.error)}")
             fi
         si
 
-        _run(call: CALL) -> Future[Result[unit, ProgramError]] is
-            let (arguments, uses) = await given(call)
+        _edit(typed: string) -> Future[Result[unit, ProgramError]] is
+            let (arguments, uses) = await given(typed)
 
-            let path = path_of_tool(call.name)
-
-            return await _finish(
-                () => if _is_editor(call) then begin_editor(path, arguments, uses, []) else starter.begin(path, arguments, uses, others) fi)
+            return await _finish(() => begin_editor(path_of_tool(EDIT), arguments, uses, []))
         si
 
         /// Stops what `stoppable` runs, if there is anything. A program that is running is terminated.

@@ -134,8 +134,11 @@ namespace Machine.X86_64 is
         MASKED: word static => 0x1_0000w
 
         // How long to measure the timer and the count of cycles for, and how many times. A measurement can only be too
-        // long, if something else was using the processor when it should have ended, so the shortest one is used.
-        MEASURED_MILLISECONDS: int static => 10
+        // long, if something else was using the processor when it should have ended, so the shortest one is used. Starting and
+        // reading the PC's timer takes some microseconds too, which are the same for the long and the short time. So the
+        // difference between those is used, which doesn't have them.
+        SHORT_MILLISECONDS: int static => 10
+        LONG_MILLISECONDS: int static => 50
         MEASUREMENTS: int static => 5
 
         // The number of the interrupt of another processor's timer. Those only interrupt when `start_once` says.
@@ -156,32 +159,20 @@ namespace Machine.X86_64 is
 
             _started = _timestamp()
 
-            let cycles mut = 0xFFFF_FFFF_FFFFw
-            let counted mut = 0w
+            let shorter = _measure(controller, SHORT_MILLISECONDS)
+            let longer = _measure(controller, LONG_MILLISECONDS)
+            let passed = PIT.count(LONG_MILLISECONDS) - PIT.count(SHORT_MILLISECONDS)
 
-            for i in 0..MEASUREMENTS do
-                controller.set(INTERRUPT_CONTROLLER.TIMER_START, 0xFFFF_FFFFw)
+            // The PC's timer counts PIT.RATE times a second, and not a whole number of times in a millisecond.
+            let per_millisecond = (value: word) => value * word(PIT.RATE) / word(passed) / 1000w
 
-                let start = _timestamp()
+            _cycles_per_millisecond = per_millisecond(longer.cycles - shorter.cycles)
+            _counts_per_millisecond = per_millisecond(longer.counts - shorter.counts)
 
-                if !PIT.wait(MEASURED_MILLISECONDS) then
-                    break
-                fi
-
-                let end = _timestamp()
-
-                if end - start < cycles then
-                    cycles = end - start
-                    counted = 0xFFFF_FFFFw - controller.get(INTERRUPT_CONTROLLER.TIMER_LEFT)
-                fi
-            od
-
-            _cycles_per_millisecond = cycles / word(MEASURED_MILLISECONDS)
-
-            if counted == 0w then
+            if shorter.counts == 0w \/ longer.counts == 0w then
                 // The original timer doesn't count on this machine, so measure one second of the PC's clock instead.
                 // The controller's timer can reach 0 in that time, so measure that for 10 milliseconds after it.
-                cycles = CLOCK.measure_second()
+                let cycles = CLOCK.measure_second()
 
                 if cycles == 0w then
                     throw Ghul.Exception("the kernel can't find out how fast the processor counts")
@@ -193,16 +184,41 @@ namespace Machine.X86_64 is
 
                 let start = _timestamp()
 
-                while _timestamp() - start < _cycles_per_millisecond * word(MEASURED_MILLISECONDS) do od
+                while _timestamp() - start < _cycles_per_millisecond * word(SHORT_MILLISECONDS) do od
 
-                counted = 0xFFFF_FFFFw - controller.get(INTERRUPT_CONTROLLER.TIMER_LEFT)
+                _counts_per_millisecond = (0xFFFF_FFFFw - controller.get(INTERRUPT_CONTROLLER.TIMER_LEFT)) / word(SHORT_MILLISECONDS)
             fi
 
-            Console.write_line("starting: the processor counts {_cycles_per_millisecond / 1000w} million cycles a second")
+            Console.write_line("starting: the processor counts {_cycles_per_millisecond / 1000w}.{_cycles_per_millisecond % 1000w:D3} million cycles a second")
 
             controller.set(INTERRUPT_CONTROLLER.TIMER, PERIODIC | word(VECTOR))
-            controller.set(INTERRUPT_CONTROLLER.TIMER_START, counted * 1000w / word(MEASURED_MILLISECONDS * Clock.RATE))
-            _counts_per_millisecond = counted / word(MEASURED_MILLISECONDS)
+            controller.set(INTERRUPT_CONTROLLER.TIMER_START, _counts_per_millisecond * 1000w / word(Clock.RATE))
+        si
+
+        // Returns how many cycles and how many counts of the controller's timer there are in a time, or 0 if the PC's timer
+        // doesn't count.
+        _measure(controller: INTERRUPT_CONTROLLER, milliseconds: int) -> (cycles: word, counts: word) static is
+            let cycles mut = 0xFFFF_FFFF_FFFFw
+            let counts mut = 0w
+
+            for i in 0..MEASUREMENTS do
+                controller.set(INTERRUPT_CONTROLLER.TIMER_START, 0xFFFF_FFFFw)
+
+                let start = _timestamp()
+
+                if !PIT.wait(milliseconds) then
+                    return (cycles = 0w, counts = 0w)
+                fi
+
+                let end = _timestamp()
+
+                if end - start < cycles then
+                    cycles = end - start
+                    counts = 0xFFFF_FFFFw - controller.get(INTERRUPT_CONTROLLER.TIMER_LEFT)
+                fi
+            od
+
+            return (cycles = cycles, counts = counts)
         si
 
         /// Gets this processor's own timer ready for `start_once`. Don't call this on the first processor.
@@ -219,6 +235,9 @@ namespace Machine.X86_64 is
 
             controller.set(INTERRUPT_CONTROLLER.TIMER_START, if time > 0w /\ count == 0w then 1w else count fi)
         si
+
+        /// How many cycles the processor counts in a millisecond. This doesn't change with its speed.
+        cycles_per_millisecond: word => _cycles_per_millisecond
 
         /// Returns how many microseconds a number of cycles take.
         to_microseconds(cycles: word) -> word =>
@@ -243,11 +262,14 @@ namespace Machine.X86_64 is
 
         init() is si
 
+        /// How many times it counts while `wait` waits for a number of milliseconds.
+        count(milliseconds: int) -> int static => RATE * milliseconds / 1000
+
         /// Waits for a number of milliseconds, up to 54, and returns whether the timer counted them. Some machines don't
         /// have this timer, or have turned it off. It uses the timer's third channel, which drives the speaker,
         /// because the kernel can check whether that has finished without an interrupt.
         wait(milliseconds: int) -> bool static is
-            let count = RATE * milliseconds / 1000
+            let count = PIT.count(milliseconds)
 
             // Turn the channel on and the speaker off.
             Ports.out(SPEAKER, Ports.`in(SPEAKER) / 4 * 4 + 1)

@@ -1,13 +1,20 @@
-// The shell's own calls when a line makes them with arguments that aren't literals, or as a part of something larger.
-// The functions in cells/calls.ghul ask for these.
+// What the functions of the shell library ask the shell to do.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
+    use IO.Std.write_line
 
-    /// Does what the functions in the namespace `ShellCalls` ask for.
+    /// Does what the functions in libraries/shell ask for.
     ///
+    /// - calls: what the session manager does for all the shells
     /// - programs: reads the manifests again if the search path changes
-    class LINE_CALLS(runs: RUNS, calls: SharedCalls, tools: TOOLS, remount: REMOUNT, search_path: SEARCH_PATH, programs: PROGRAM_CALLS) is
+    /// - has_screen: whether there is a screen. Without one, the editor uses the shell's own console
+    class LINE_CALLS(
+        files: FileSystems.Directory, runs: RUNS, calls: SharedCalls, tools: TOOLS, search_path: SEARCH_PATH, programs: PROGRAM_CALLS, has_screen: bool
+    ) is
+        /// Whether the line has asked for the shell to end.
+        wants_exit: bool public
+
         run(what: Steps.ShellCall) -> Future[Steps.Reply] is
             let call = CALL(what.name, LIST[string](what.arguments |> Ghul.Pipes.map(a => a.text)))
 
@@ -17,23 +24,35 @@ namespace Shell is
             if what.wants_text then
                 return Steps.Reply(
                     false, 0,
-                    if search_path.has(call) then search_path.directories |> Ghul.Pipes.map(d => "/{d}\n") |> Ghul.Pipes.join("")
+                    if call.name =~ "search_path" then search_path.directories |> Ghul.Pipes.map(d => "/{d}\n") |> Ghul.Pipes.join("")
                     else await calls.text_of(call)
                     fi)
-            elif runs.has(call) then
-                return Steps.reply(await runs.run(call.name, call))
-            elif remount.has(call) then
-                await remount.run(call)
-            elif search_path.has(call) then
-                await search_path.run(call)
-                await programs.read()
-            elif calls.has(call) then
-                return Steps.reply(await calls.run(call))
-            else
-                await tools.run(call)
             fi
 
+            case call.name
+            when RUNS.RUN, RUNS.RUN_WITH_INPUT then return Steps.reply(await runs.run(call.name, call))
+            when "exit" then wants_exit = true
+            when "programs" then await programs.list()
+            when "remount" then await _remount()
+            when "search_path" then
+                await search_path.replace(call.arguments)
+                await programs.read()
+            else
+                if call.name =~ TOOLS.EDIT /\ !has_screen then
+                    await tools.edit(call.arguments[0])
+                else
+                    return Steps.reply(await calls.run(call))
+                fi
+            esac
+
             return Steps.reply(null)
+        si
+
+        // Reads the files of a file server again.
+        _remount() -> Future is
+            if let failed: Ghul.Result.ERROR = await files.remount() then
+                write_line("remount: {Connections.why(failed.error)}")
+            fi
         si
     si
 si
