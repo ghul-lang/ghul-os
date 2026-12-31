@@ -48,6 +48,18 @@ namespace WindowTests is
             return window
         si
 
+        // Adds a window without a frame, whose process is told about it.
+        add_frameless(name: string, width: int, height: int, x: int, y: int, beside: WINDOW?) -> WINDOW is
+            let window = WINDOW(name, Size(width, height), false, false, null, 0w, scale, input => log.add("{name} {describe(input)}"))
+
+            window.is_frameless = true
+            window.is_watching = true
+            if beside? then window.group = beside.group fi
+            windows.add(window, (x = x, y = y), 0w, 0w, true)
+
+            return window
+        si
+
         describe(input: Input) -> string =>
             case input
             when down: Input.KEY_DOWN then "{down.key.character}"
@@ -60,6 +72,9 @@ namespace WindowTests is
             when Input.RESTORED then "restored"
             when Input.CLOSE then "close"
             when turned: Input.SCROLL then "scroll {turned.parts} {turned.x} {turned.y}"
+            when Input.FOCUSED then "focused"
+            when Input.UNFOCUSED then "unfocused"
+            when moved: Input.MOVED then "moved {moved.x} {moved.y}"
             esac
 
         // Moves the pointer to a place.
@@ -253,6 +268,9 @@ namespace WindowTests is
         large(check)
         framed(check)
         styled(check)
+
+        frameless(check)
+        grouped(check)
 
         for seed in 0..60 do drawn(check, seed) od
     si
@@ -659,6 +677,145 @@ namespace WindowTests is
         PainterTests.close(screen)
     si
 
+    // Windows without a frame.
+    frameless(check: (string, string, string) -> void) is
+        let desk = DESK(Size(400, 300), 1, false)
+        let place = (window: WINDOW) => "{window.x} {window.y}"
+
+        desk.add("back", 400, 300, true)
+
+        let one = desk.add_frameless("one", 100, 80, 20, 30, null)
+
+        check("frameless: it opens where its process wants", "{place(one)}; {desk.take()}; {desk.focused}", "20 30; one focused; one")
+        check("frameless: it has nothing around it", "{desk.area(one.outside)}, {desk.area(one.title_bar)}, {one.buttons.count}", "20 30 100 80, 0 0 0 0, 0")
+        check("frameless: its top left corner", (desk.to(20, 30); desk.to(19, 30); desk.to(20, 29); desk.take()), "one move 0 0, back move 19 30, back move 20 29")
+        check("frameless: a click elsewhere", (desk.click(200, 200); desk.take()), "back move 200 200, one unfocused, back down 200 200, back up 200 200")
+        check("frameless: a click", (desk.click(30, 40); desk.take()), "one move 10 10, one focused, one down 10 10, one up 10 10")
+
+        // It opens after a normal window without changing where the next one opens.
+        let two = desk.add("two", 200, 100, false)
+
+        check("frameless: the next normal one", place(two), "100 100")
+        desk.windows.remove(two)
+        desk.take()
+
+        // Its process decides when the user drags it.
+        desk.to(30, 40)
+        desk.press(1, true)
+        desk.to(35, 45)
+        desk.take()
+        desk.windows.drag(one)
+        check("frameless: it catches up with the pointer", "{place(one)}; {desk.take()}", "25 35; ")
+        desk.to(100, 90)
+        check("frameless: it follows the pointer", "{place(one)}; {desk.take()}", "90 80; ")
+        check("frameless: its process hears where it is", (desk.press(1, false); desk.take()), "one moved 90 80")
+        check("frameless: it can't be dragged after that", (desk.windows.drag(one); desk.to(0, 0); "{place(one)}; {desk.take()}"), "90 80; back move 0 0")
+
+        // One that isn't pressed can't be dragged.
+        desk.to(5, 5)
+        desk.press(1, true)
+        desk.windows.drag(one)
+        desk.to(50, 50)
+        desk.press(1, false)
+        check("frameless: another one is pressed", place(one), "90 80")
+        desk.take()
+
+        // It is always on the screen.
+        check("frameless: its process moves it", (desk.windows.place(one, 10, 20); "{place(one)}; {desk.take()}"), "10 20; ")
+        check("frameless: too far to the left", (desk.windows.place(one, -200, -50); "{place(one)}; {desk.take()}"), "-68 0; one moved -68 0")
+        check("frameless: too far to the right", (desk.windows.place(one, 900, 900); "{place(one)}; {desk.take()}"), "368 268; one moved 368 268")
+        check("frameless: opening off the screen", (let far = desk.add_frameless("far", 50, 50, 1000, 10, null); "{place(far)}; {desk.take()}"), "368 10; far moved 368 10, far focused")
+
+        // On a large screen, places are counted in the pixels of its surface.
+        let large = DESK(Size(800, 600), 2, false)
+        let doubled = large.add_frameless("doubled", 100, 80, 20, 30, null)
+
+        large.take()
+        large.to(20, 30)
+        large.press(1, true)
+        large.windows.drag(doubled)
+        large.take()
+        large.to(60, 90)
+        check("frameless: a place on a large screen", (large.press(1, false); large.take()), "doubled moved 30 45")
+    si
+
+    // Windows that share an entry in the dock.
+    grouped(check: (string, string, string) -> void) is
+        let scale = 1
+        let desk = DESK(Size(400, 300 + Displays.Style.DOCK), scale, true)
+        let click_entry = (at: int) => (let entry = desk.dock.entry(at); desk.click(entry.x, entry.y))
+
+        desk.add("back", 400, 300, true)
+
+        let pads = desk.add_frameless("pads", 50, 50, 0, 0, null)
+        let other = desk.add("other", 200, 100, false)
+        let one = desk.add_frameless("one", 50, 50, 100, 0, pads)
+        let two = desk.add_frameless("two", 50, 50, 200, 0, pads)
+        let order = () => [(100, 40), (120, 40), (210, 40), (10, 10)] |> map(p => (let (x, y) = p; desk.windows.at(x, y).window?.title ?? "none")) |> join(" ")
+
+        desk.take()
+        check("groups: entries in the dock", desk.windows.entries |> map(w => w.title) |> join(", "), "back, pads, other")
+
+        // Each is brought to the front by itself.
+        desk.windows.place(other, 80, 24)
+        desk.windows.bring(other)
+        check("groups: another window is in front", order(), "other other other pads")
+        desk.windows.bring(two)
+        check("groups: only one comes to the front", order(), "other other two pads")
+        desk.windows.bring(other)
+        desk.take()
+
+        // The entry brings all of them, and then minimizes them.
+        click_entry(1)
+        check("groups: their entry brings all of them", "{order()}; {desk.focused}; {desk.take()}", "one one two pads; two; two focused")
+        click_entry(1)
+        check("groups: their entry minimizes all of them", "{order()}; {desk.focused}; {pads.is_minimized} {one.is_minimized} {two.is_minimized}; {desk.take()}", "other other other back; other; true true true; two unfocused")
+        click_entry(1)
+        check("groups: their entry restores all of them", "{order()}; {desk.focused}; {pads.is_minimized}", "one one two pads; two; false")
+
+        // If another window is in front of one of them, the entry brings that one too.
+        desk.windows.bring(other)
+        desk.windows.bring(one)
+        check("groups: one of them is behind", order(), "one one other pads")
+        click_entry(1)
+        check("groups: the entry brings that one", "{order()}; {desk.focused}", "one one two pads; one")
+
+        // Alt-Tab goes to the next group.
+        let tab = Key(KeyCode.TAB, ' ', false, false, true)
+
+        desk.keys(tab)
+        check("groups: Alt-Tab to another window", desk.focused, "other")
+        desk.keys(tab)
+        desk.keys(tab)
+        check("groups: Alt-Tab to the group", "{desk.focused}; {order()}", "one; one one two pads")
+
+        // One of them minimizes all of them, and a new one restores them.
+        desk.keys(Key(KeyCode.F9, ' ', false, false, true))
+        check("groups: Alt-F9", "{pads.is_minimized} {two.is_minimized}; {desk.focused}", "true true; other")
+
+        let three = desk.add_frameless("three", 50, 50, 300, 0, pads)
+
+        check("groups: a new one", "{pads.is_minimized} {two.is_minimized}; {desk.focused}", "false false; three")
+
+        // Showing the background and going back keeps the order.
+        let show_background = Key(KeyCode.CHARACTER, 'd', false, true, true)
+
+        desk.windows.bring(other)
+        desk.windows.bring(two)
+        desk.keys(show_background)
+        check("groups: the background", "{order()}; {desk.focused}", "back back back back; back")
+        desk.keys(show_background)
+        check("groups: back again", "{order()}; {desk.focused}", "other other two pads; two")
+
+        // The entry stays until the last one closes.
+        desk.windows.remove(pads)
+        check("groups: without the first one", desk.windows.entries |> map(w => w.title) |> join(", "), "back, one, other")
+        desk.windows.remove(one)
+        desk.windows.remove(two)
+        desk.windows.remove(three)
+        check("groups: without any", desk.windows.entries |> map(w => w.title) |> join(", "), "back, other")
+    si
+
     // Every text can be read on the color behind it.
     styled(check: (string, string, string) -> void) is
         // How bright a color is, as the Web Content Accessibility Guidelines define it.
@@ -711,7 +868,7 @@ namespace WindowTests is
         let shown = repeat("", size.width * size.height) |> LIST()
 
         entry(window: WINDOW?) -> string =>
-            if window? then "entry {window.title} {window.is_minimized} {desk.windows.focused == window}" else "dock" fi
+            if window? then "entry {window.title} {window.is_minimized} {desk.windows.focused? /\ desk.windows.focused.group == window.group}" else "dock" fi
 
         // Returns what should be at a place.
         wanted(x: int, y: int) -> string is
@@ -738,10 +895,29 @@ namespace WindowTests is
                 is_dragging = false
             fi
 
-            case random.next(14)
+            case random.next(16)
             when 0, 1 then
                 if open.count < 5 then
                     open.add(desk.add("{step}", 1 + random.next(80), 1 + random.next(60), !desk.windows.has_background /\ random.next(2) == 0, if random.next(2) == 0 then Size(1, 1) else null fi))
+                fi
+            when 4 then
+                if open.count < 5 then
+                    let beside = if window? /\ !window.is_background /\ random.next(3) > 0 then window else null fi
+
+                    open.add(desk.add_frameless("{step}", 1 + random.next(80), 1 + random.next(60), random.next(120) - 20, random.next(120) - 20, beside))
+                fi
+            when 8 then
+                if window? /\ !window.is_background then
+                    desk.windows.place(window, random.next(120) - 20, random.next(120) - 20)
+                fi
+            when 9 then
+                // Start to drag a window by its surface.
+                if window? then
+                    desk.to(window.x, window.y)
+                    desk.press(1, true)
+                    desk.windows.drag(window)
+                    desk.to(random.next(size.width), random.next(size.height))
+                    is_dragging = true
                 fi
             when 2 then
                 if window? /\ random.next(2) == 0 then

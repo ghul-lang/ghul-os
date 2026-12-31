@@ -166,6 +166,11 @@ namespace Displays is
         si
     si
 
+    /// The windows of a program that has more than one, and the handle that opens them.
+    ///
+    /// - number: the handle's number
+    class SHOWN_GROUP(number: word, service: Messages.SERVICE, windows: GROUP);
+
     /// Handles for one window each, which `one_window` gives out.
     ///
     /// - make_service: makes a handle with a number for the display service
@@ -184,7 +189,7 @@ namespace Displays is
         si
 
         /// Whether a handle is one of these.
-        has(number: word) -> bool => number > FIRST
+        has(number: word) -> bool => number > FIRST /\ number < SHARED_DISPLAY.FIRST_GROUP
 
         /// Makes a handle, for the "one_window" operation.
         make(client: CLIENT) -> Future[Ghul.Result[OneWindow, Error]] is
@@ -248,7 +253,11 @@ namespace Displays is
     ///
     /// - handle: the handle for the screen
     /// - one_windows: the handles that can only open one window
-    class SHARED_DISPLAY(handle: word, screen: Machine.Screen, one_windows: ONE_WINDOWS) is
+    /// - make_service: makes a handle with a number for the display service
+    class SHARED_DISPLAY(handle: word, screen: Machine.Screen, one_windows: ONE_WINDOWS, make_service: (word) -> Messages.SERVICE) is
+        // The numbers of the handles for groups start above those of all other handles for the service.
+        FIRST_GROUP: word static => 0x1_0000_0000w
+
         // What a window's title bar says when there isn't enough memory to make it another size.
         NO_ROOM: string static => "not enough memory to resize"
 
@@ -260,6 +269,11 @@ namespace Displays is
 
         _views: LIST[SHOWN]
         _windows: WINDOWS
+
+        // The groups that programs have asked for a handle for, and the number of the last one.
+        _groups: LIST[SHOWN_GROUP]
+        _last_group: word
+
         _dock: DOCK
 
         // The framebuffers, and the one that is being drawn in.
@@ -293,6 +307,8 @@ namespace Displays is
 
         init(..) is
             _views = LIST[SHOWN]()
+            _groups = LIST[SHOWN_GROUP]()
+            _last_group = FIRST_GROUP
             _changes = CHANGES()
             _clipboard = ""
             _dock = DOCK(Size(screen.width, screen.height), scale_for(screen.width))
@@ -416,7 +432,7 @@ namespace Displays is
 
             _copy(window, overlap(area, window.inside))
 
-            if !window.is_background then
+            if window.has_frame then
                 _target.frames.draw(window, window == _windows.focused, area)
             fi
         si
@@ -450,18 +466,24 @@ namespace Displays is
         room() -> Future[Ghul.Result[Room, Error]] is
             let scale = scale_for(screen.width)
 
-            return Ghul.Result.OK(Room(Size(screen.width - Style.BORDER * scale * 2, screen.height - (Style.TITLE + Style.BORDER + Style.DOCK) * scale), scale, _views.count >= MAX_VIEWS))
+            return Ghul.Result.OK(Room(Size(screen.width - Style.BORDER * scale * 2, screen.height - (Style.TITLE + Style.BORDER + Style.DOCK) * scale), scale, _windows.count >= MAX_ENTRIES, _windows.workspace_size))
         si
 
         // Returns the view that a connection opened, or null.
         _of(client: CLIENT) -> SHOWN? => _views |> find(v => v.client == client)
 
         /// Opens a view, for the "open" operation.
-        open(client: CLIENT, wanted: Wanted) -> Future[Ghul.Result[Opened, Error]] is
+        open(client: CLIENT, wanted: Wanted) -> Future[Ghul.Result[Opened, Error]] => _open(client, wanted, null)
+
+        /// Does this for the "open_with" operation.
+        open(client: CLIENT, options: Options) -> Future[Ghul.Result[Opened, Error]] => _open(client, options.wanted, options)
+
+        _open(client: CLIENT, wanted: Wanted, options: Options?) -> Future[Ghul.Result[Opened, Error]] is
             let size = if wanted.is_background then Size(_windows.workspace.width, _windows.workspace.height) else wanted.size fi
             let scale = scale_for(screen.width)
             let zoom = if wanted.is_background \/ wanted.is_full_size then 1 else scale fi
             let is_only_one = one_windows.has(client.opener)
+            let group = _groups |> find(g => g.number == client.opener)
 
             if _of(client)? then
                 return await fail[Opened]("the connection has a view already")
@@ -471,7 +493,11 @@ namespace Displays is
                 return await fail[Opened]("there is a background already")
             elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
                 return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")
-            elif _views.count == MAX_VIEWS then
+            elif client.opener > FIRST_GROUP /\ (wanted.is_background \/ !group?) then
+                return await fail[Opened]("the window's group doesn't have any windows left")
+            elif group? /\ group.windows.windows.count >= MAX_GROUP then
+                return await fail[Opened]("the program has {MAX_GROUP} windows, which is the maximum")
+            elif !group? /\ _windows.count == MAX_ENTRIES then
                 return await fail[Opened](TOO_MANY_WINDOWS)
             fi
 
@@ -485,9 +511,22 @@ namespace Displays is
                 client, region, wanted.title, Size(size.width * zoom, size.height * zoom), wanted.is_background, wanted.is_full_size,
                 if wanted.is_resizable /\ !wanted.is_background then _min_size(wanted, zoom) else null fi, scale)
 
+            let place: (x: int, y: int)? mut = null
+
+            if options? then
+                view.window.is_watching = true
+                view.window.is_frameless = options.is_frameless
+
+                if options.has_place then
+                    place = _on_screen(view.window, options.x, options.y)
+                fi
+            fi
+
+            if group? then view.window.group = group.windows fi
+
             client.on_closed = () is _close(view) si
             _views.add(view)
-            _windows.add(view.window, SystemCalls.milliseconds(), wanted.behind_since, !is_only_one)
+            _windows.add(view.window, place, SystemCalls.milliseconds(), wanted.behind_since, !is_only_one)
 
             if is_only_one then
                 one_windows.add(client.opener)
@@ -496,6 +535,65 @@ namespace Displays is
             update()
 
             return Ghul.Result.OK(Opened(size.width, size.height, view.window.line, screen.has_red_first, scale, Messages.SERVICE(region.handle), 0))
+        si
+
+        // Returns where a place that a process chose is on the screen. A process can choose any numbers, so this keeps them small enough.
+        _on_screen(window: WINDOW, x: int, y: int) -> (x: int, y: int) =>
+            (x = max(-screen.width, min(x, screen.width)) * window.zoom, y = max(-screen.height, min(y, screen.height)) * window.zoom)
+
+        /// Moves a view's window, for the "move" operation.
+        move(client: CLIENT, place: Place) -> Future[Ghul.Result[unit, Error]] is
+            let view = _of(client)
+
+            if !view? \/ !view.window.is_watching then
+                return await fail[unit]("the connection has no view that can move")
+            fi
+
+            let to = _on_screen(view.window, place.x, place.y)
+
+            _windows.place(view.window, to.x, to.y)
+            update()
+
+            return Ghul.Result.OK(unit())
+        si
+
+        /// Lets the user drag a view's window, for the "drag" operation.
+        drag(client: CLIENT) -> Future[Ghul.Result[unit, Error]] is
+            let view = _of(client)
+
+            if !view? \/ !view.window.is_watching then
+                return await fail[unit]("the connection has no view that can move")
+            fi
+
+            _windows.drag(view.window)
+            update()
+
+            return Ghul.Result.OK(unit())
+        si
+
+        /// Makes a handle that opens windows in a view's group, for the "group" operation.
+        group(client: CLIENT) -> Future[Ghul.Result[Group, Error]] is
+            let view = _of(client)
+
+            if !view? \/ view.window.is_background then
+                return await fail[Group]("the connection has no window")
+            elif one_windows.has(client.opener) then
+                return await fail[Group]("the process can only have one window")
+            fi
+
+            let found = _groups |> find(g => g.windows == view.window.group)
+
+            if found? then
+                return Ghul.Result.OK(Group(found.service))
+            fi
+
+            _last_group = _last_group + 1w
+
+            let made = SHOWN_GROUP(_last_group, make_service(_last_group), view.window.group)
+
+            _groups.add(made)
+
+            return Ghul.Result.OK(Group(made.service))
         si
 
         // Returns the minimum size on the screen for a window that the user can resize. It isn't larger than the window.
@@ -513,7 +611,7 @@ namespace Displays is
 
             let window = view.window, zoom = view.window.zoom, size = wanted.size
 
-            if !window.min_size? then
+            if !window.min_size? /\ !window.is_watching then
                 return await fail[Opened]("the window can't be resized")
             elif size.width < 1 \/ size.height < 1 \/ size.width > screen.width / zoom \/ size.height > screen.height / zoom then
                 return await fail[Opened]("the screen is {screen.width / zoom} by {screen.height / zoom}")
@@ -564,6 +662,14 @@ namespace Displays is
             _views.remove(view)
             _windows.remove(view.window)
             view.close()
+
+            if view.window.group.windows.count == 0 then
+                if let group = _groups |> find(g => g.windows == view.window.group) then
+                    _groups.remove(group)
+                    group.service.close()
+                fi
+            fi
+
             update()
         si
 
@@ -821,7 +927,7 @@ namespace Displays is
         let handle = Program.handle("screen")
         let port = Program.port("port")
         let one_windows = ONE_WINDOWS(number => port.service(number))
-        let display = SHARED_DISPLAY(handle, Machine.screen(handle)!, one_windows)
+        let display = SHARED_DISPLAY(handle, Machine.screen(handle)!, one_windows, number => port.service(number))
         let keyboard = KEYBOARD(LAYOUT.US, (input, number) => display.key(input, number))
 
         let make_mouse = (move: (int, int) -> void) => MOUSE(
@@ -864,6 +970,10 @@ namespace Displays is
         let operations = Connections.OPERATIONS()
 
         operations.operation[Wanted, Opened]("open", (client, wanted) => display.open(client, wanted))
+        operations.operation[Options, Opened]("open_with", (client, options) => display.open(client, options))
+        operations.operation[Place, unit]("move", (client, place) => display.move(client, place))
+        operations.operation[int, unit]("drag", (client, _) => display.drag(client))
+        operations.operation[int, Group]("group", (client, _) => display.group(client))
         operations.operation[int, Room]("room", (client, _) => display.room())
         operations.operation[Resize, Opened]("resize", (client, wanted) => display.resize(client, wanted))
         operations.operation[int, unit]("keep_size", (client, used) => display.keep_size(client, used))

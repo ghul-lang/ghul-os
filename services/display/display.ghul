@@ -25,16 +25,37 @@ namespace Displays is
         behind_since: word public
     );
 
+    /// What a process asks for when it opens a view and knows more about windows than `Wanted` has. The view gets `Input.FOCUSED`,
+    /// `Input.UNFOCUSED` and `Input.MOVED`, and the process can change its size even if the user can't.
+    ///
+    /// - is_frameless: whether to leave out the title bar and the border
+    /// - has_place: whether the process chooses where it opens. Otherwise the display does
+    /// - x, y: where the top left corner of its surface goes on the screen, counted in the surface's pixels
+    @reflected()
+    struct Options(wanted: Wanted public, is_frameless: bool public, has_place: bool public, x: int public, y: int public);
+
+    /// Where to move a window, as in `Options`.
+    @reflected()
+    struct Place(x: int public, y: int public);
+
+    /// A handle for the display service. Windows that are opened through it are in the group of the view that it came from.
+    @reflected()
+    struct Group(service: Messages.SERVICE public);
+
     /// How much room the screen has for a window.
     ///
+    /// - workspace: the size of the area that windows can be in, which is the screen without the dock
     /// - max_size: the maximum size of a surface that fits on it with a window's frame, in the screen's pixels
     /// - scale: how many times larger than usual things should be on this screen, which is 1 or 2
-    /// - is_full: whether the screen has the maximum number of windows
+    /// - is_full: whether the screen has the maximum number of windows, or of groups
     @reflected()
-    struct Room(max_size: Size public, scale: int public, is_full: bool public);
+    struct Room(max_size: Size public, scale: int public, is_full: bool public, workspace: Size public);
 
-    /// The maximum number of windows, besides the console. MAX_VIEWS in dock.ghul has to be one more.
+    /// The maximum number of windows, besides the console. Those of one group count as one. MAX_ENTRIES in dock.ghul has to be one more.
     MAX_WINDOWS: int => 7
+
+    /// The maximum number of windows in a group.
+    MAX_GROUP: int => 24
 
     /// What to tell the user when the screen has that many.
     TOO_MANY_WINDOWS: string => "the screen has {MAX_WINDOWS} windows, which is the maximum. Close one, or stop a program with stop()"
@@ -111,6 +132,21 @@ namespace Displays is
         /// user has just asked for something that this window shows.
         bring_to_front() -> Future[Result[unit, Error]];
 
+        /// Moves the window. If the user couldn't reach it there, it goes to the nearest place where they can, and the view gets `Input.MOVED`.
+        /// Only a window that was opened with `Options` can do this, and the next two.
+        ///
+        /// - place: where the top left corner of the surface goes on the screen, counted in the surface's pixels
+        move(place: Place) -> Future[Result[unit, Error]];
+
+        /// Lets the user drag the window with the button that they are holding in its surface, as they can by a title bar. Call this after
+        /// `Input.POINTER_DOWN`. The view then doesn't get the button's release. It gets `Input.MOVED` if the window has moved. If the
+        /// user has let go already, this doesn't do anything.
+        drag() -> Future[Result[unit, Error]];
+
+        /// Returns a handle for the display service that opens windows in this window's group. The group has one entry in the dock, and its
+        /// windows are minimized together. It can have `MAX_GROUP` windows.
+        group() -> Future[Result[Messages.SERVICE, Error]];
+
         /// Says that this process draws the window's picture in the dock. Without this, the display makes it from the surface. The
         /// process then gets `Input.MINIMIZED` and `Input.RESTORED`. Returns the maximum size of the picture, which doesn't change.
         draw_thumbnails() -> Future[Result[Size, Error]];
@@ -182,6 +218,13 @@ namespace Displays is
         si
 
         bring_to_front() -> Future[Result[unit, Error]] => connection.call[int, unit]("bring_to_front", 0)
+        move(place: Place) -> Future[Result[unit, Error]] => connection.call[Place, unit]("move", place)
+        drag() -> Future[Result[unit, Error]] => connection.call[int, unit]("drag", 0)
+
+        group() -> Future[Result[Messages.SERVICE, Error]] is
+            return Result.OK((await connection.call[int, Group]("group", 0)!).service)
+        si
+
         draw_thumbnails() -> Future[Result[Size, Error]] => connection.call[int, Size]("draw_thumbnails", 0)
         take_scroll(takes_scroll: bool) -> Future[Result[unit, Error]] => connection.call[bool, unit]("take_scroll", takes_scroll)
         show_thumbnail(thumbnail: Thumbnail) -> Future[Result[unit, Error]] => connection.call[Thumbnail, unit]("show_thumbnail", thumbnail)
@@ -280,14 +323,22 @@ namespace Displays is
     si
 
     /// Opens a view that can do anything that `Wanted` has.
-    open(service: Messages.SERVICE, wanted: Wanted) -> Future[Result[View, Error]] is
+    open(service: Messages.SERVICE, wanted: Wanted) -> Future[Result[View, Error]] => _open[Wanted](service, "open", wanted)
+
+    /// Opens a view that can do anything that `Options` has.
+    open(service: Messages.SERVICE, options: Options) -> Future[Result[View, Error]] => _open[Options](service, "open_with", options)
+
+    _open[T](service: Messages.SERVICE, operation: string, wanted: T) -> Future[Result[View, Error]] is
         let operations = Connections.OPERATIONS()
 
-        operations.operation[Wanted, Opened]("open")
+        operations.operation[T, Opened](operation)
         operations.operation[Show, unit]("show")
         operations.operation[Resize, Opened]("resize")
         operations.operation[int, unit]("keep_size")
         operations.operation[int, unit]("bring_to_front")
+        operations.operation[Place, unit]("move")
+        operations.operation[int, unit]("drag")
+        operations.operation[int, Group]("group")
         operations.operation[int, Size]("draw_thumbnails")
         operations.operation[bool, unit]("take_scroll")
         operations.operation[Thumbnail, unit]("show_thumbnail")
@@ -295,7 +346,7 @@ namespace Displays is
         Clipboards.add_to(operations)
 
         let connection = await Connections.connect(service, operations)!
-        let answer = await connection.call[Wanted, Opened]("open", wanted)
+        let answer = await connection.call[T, Opened](operation, wanted)
 
         if let failed: Result.ERROR = answer then
             connection.close()
