@@ -35,7 +35,7 @@ namespace Shell is
 
         // How many programs the line is waiting for, since when, and how long it waited for others before.
         _calls: int
-        _is_busy: bool
+        _turn: Concurrency.Mutex
 
         // Completes when the line isn't waiting for a program any more, or null if nothing waits for that.
         _calls_ended: Future[bool]?
@@ -57,6 +57,7 @@ namespace Shell is
             operations.operation[Outcome, Step](Steps.NEXT, (client, outcome) => _next(outcome))
             operations.operation[Steps.ProgramCall, Steps.Reply](Steps.CALL, (client, what) => _call(() => _program(what)))
             operations.operation[Steps.ShellCall, Steps.Reply](Steps.CALL_SHELL, (client, what) => _call(() => call_shell(what)))
+            _turn = Concurrency.Mutex()
             _service = port.service(1w)
             Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
         si
@@ -144,15 +145,11 @@ namespace Shell is
             _calls = _calls + 1
 
             // A line can make several calls at once, but the shell only does one at a time.
-            while _is_busy do
-                await Concurrency.sleep(10)
-            od
-
-            _is_busy = true
+            await _turn.acquire()
 
             let reply = await make()
 
-            _is_busy = false
+            _turn.release()
             _calls = _calls - 1
 
             if _calls == 0 then

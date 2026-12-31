@@ -1,0 +1,77 @@
+// Asks the machine what its sensors measure.
+use default
+
+/// Reads the sensors once a second. This doesn't change the processor's speed or anything else.
+@IF.ghul_os()
+class SENSOR_READER is
+    _last: Sensors.READING?
+
+    init() is _last = Sensors.read() si
+
+    /// The limits of the machine, or null if it doesn't have sensors that the system can read.
+    limits: LIMITS? is
+        if let reading = _last then
+            let (speed, _) = reading.max_speeds
+
+            return LIMITS(double(reading.max_temperature), double(speed))
+        fi
+
+        return null
+    si
+
+    /// A line of text about the processor, for the prompt.
+    description: string is
+        if let reading = _last then
+            let (one, two) = reading.max_speeds
+            let speeds = if one > 0 then ", {ghz(double(one))} at most with one core busy and {ghz(double(two))} with two" else "" fi
+            let boost = if let boosts = reading.boosts then if boosts then ". It can run faster than its base speed" else ". It can't run faster than its base speed" fi else "" fi
+
+            return "the processor's base speed is {ghz(reading.base_speed)}{speeds}{boost}. It slows down at {reading.max_temperature} °C"
+        fi
+
+        return "this machine doesn't have sensors that the system can read"
+    si
+
+    /// Returns what was measured since the last call.
+    read() -> MEASURED is
+        let before = _last, now = Sensors.read()
+
+        _last = now
+
+        if let first = before, last = now then
+            let speeds = [Sensors.speed_between(first, last, i).speed for i in 0..min(first.processors.count, last.processors.count)]
+            let voltage: double? mut = null
+
+            for (i, speed) in speeds |> index() do
+                let volts = last.processors[i].voltage
+
+                if speed? /\ volts > 0.0 /\ (!voltage? \/ volts > voltage) then
+                    voltage = volts
+                fi
+            od
+
+            let temperature = Sensors.temperature(last)
+
+            return MEASURED(if temperature? then double(temperature) else null fi, Sensors.power_between(first, last), voltage, speeds)
+        fi
+
+        return MEASURED(null, null, null, [])
+    si
+si
+
+/// On Linux, this program can only show made-up measurements.
+@IF.not.ghul_os()
+class SENSOR_READER is
+    init() is si
+    limits: LIMITS? => null
+    description: string => "this program only reads the sensors on ghūl OS. Give it a number to see that many seconds of made-up measurements"
+    read() -> MEASURED => MEASURED(null, null, null, [])
+si
+
+ghz(speed: double) -> string => "{speed / 1000.0:F1} GHz"
+
+/// Returns measurements in which the processors take turns to be busy.
+made_up(second: int, processors: int) -> MEASURED =>
+    MEASURED(
+        50.0 + double(second % 20), 4.0 + double(second % 10), 0.9 + double(second % 5) * 0.03,
+        [if (second / 10 + i) % 2 == 0 then 1600.0 + double((second * 7 + i * 5) % 12) * 100.0 else null fi for i in 0..processors])

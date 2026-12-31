@@ -5,6 +5,8 @@ namespace Shell is
     use Connections.Error
     use Ghul.Cli.Repl.PATH_NAMES
     use Ghul.Repl.COMPLETION_QUERY
+    use Ghul.Repl.FUNCTION_PARAMETER
+    use Ghul.Repl.FUNCTION_SIGNATURE
     use Ghul.Result
 
     /// What an argument of a call can be.
@@ -15,43 +17,9 @@ namespace Shell is
     si
 
     /// Completes paths. A program's can also start from a directory of the search path.
-    class FILE_NAMES(files: FileSystems.Directory, search_path: SEARCH_PATH, programs: PROGRAM_CALLS) is
-        // What an argument, counted from 0, of a call can be, or null if it isn't a path.
-        _wanted(name: string, argument: int) -> Wanted? static =>
-            case (name, argument)
-            when ("run", 0) then Wanted.PROGRAM
-            when ("run", _) then Wanted.ANYTHING
-            when ("run_with_input", 1) then Wanted.PROGRAM
-            when ("run_with_input", _) then Wanted.ANYTHING
-            when ("start", 0) then Wanted.PROGRAM
-            when ("start", _) then Wanted.ANYTHING
-            when ("start_with_memory", 1) then Wanted.PROGRAM
-            when ("start_with_memory", _) then Wanted.ANYTHING
-            when ("edit", 0) then Wanted.ANYTHING
-            when ("cd", 0) then Wanted.DIRECTORY
-            when ("list", 0) then Wanted.DIRECTORY
-            when ("show", 0) then Wanted.ANYTHING
-            else null
-            esac
-
-        /// Finds the path that the cursor is in. Returns where it starts in the line and what it can be, or null if the cursor
-        /// isn't in a string. In a call that the shell doesn't run itself, a string can be any path.
-        ///
-        /// - line: the line
-        /// - column: the cursor's column, from 0
-        path_at(line: string, column: int) -> (start: int, wanted: Wanted)? static =>
-            if let start = PATH_COMMANDS.path_start(line, column) then
-                (start = start, wanted = Wanted.DIRECTORY)
-            elif let at = _argument_at(line, column), wanted = _wanted(at.name, at.argument) then
-                (start = at.start, wanted = wanted)
-            elif let start = PATH_NAMES.string_start(line, column) then
-                (start = start, wanted = Wanted.ANYTHING)
-            else
-                null
-            fi
-
+    class FILE_NAMES(files: FileSystems.Directory, search_path: SEARCH_PATH) is
         // Finds the string that the cursor is in, if it is an argument of the line's first call. Arguments are counted from 0.
-        _argument_at(line: string, column: int) -> (start: int, name: string, argument: int)? static is
+        _argument_at(line: string, column: int) -> (name: string, argument: int)? static is
             let before = line.substring(0, column)
             let open = before.index_of('(')
 
@@ -80,7 +48,7 @@ namespace Shell is
                 at = at + 1
             od
 
-            return if start? then (start = start, name = name, argument = argument) else null fi
+            return if start? then (name = name, argument = argument) else null fi
         si
 
         /// Returns where the part of a path that Tab completes starts, which is after its last slash, or null if the cursor isn't
@@ -88,50 +56,76 @@ namespace Shell is
         ///
         /// - line: the line
         /// - column: the cursor's column, from 0
-        start(line: string, column: int) -> int? static =>
-            if let path = path_at(line, column) then
-                path.start + line.substring(path.start, column - path.start).last_index_of('/') + 1
+        start(line: string, column: int) -> int? =>
+            if let start = PATH_NAMES.string_start(line, column) then
+                start + line.substring(start, column - start).last_index_of('/') + 1
             else
                 null
             fi
 
-        /// Returns the names that the part of a path before the cursor can be, or null if the cursor isn't in a path. They are as you
-        /// write them there: in a string literal, or as they are in a command such as `:cd`. A directory's name ends with a slash.
+        /// Returns the names that the part of a path before the cursor can be, or null if the cursor isn't in a string. They are as you
+        /// write them in a string literal. A directory's name ends with a slash.
         ///
         /// - line: the line
         /// - column: the cursor's column, from 0
-        names(line: string, column: int) -> Future[Collections.List[string]?] is
-            let path = path_at(line, column)
+        /// - session: knows the functions
+        names(line: string, column: int, session: SESSION_LINES) -> Future[Collections.List[string]?] is
+            let from = PATH_NAMES.string_start(line, column)
 
-            if !path? then
+            if !from? then
                 return null
             fi
 
             let at = _argument_at(line, column)
-            let wanted = if at? /\ programs.wants_directory(at.name, at.argument) then Wanted.DIRECTORY else path.wanted fi
-            let typed = line.substring(path.start, column - path.start)
+
+            let wanted = if at? then _wanted_by(session.functions_named(at.name), at.argument) else Wanted.ANYTHING fi
+            let typed = line.substring(from, column - from)
             let slash = typed.last_index_of('/')
-            let is_literal = !PATH_COMMANDS.path_start(line, column)?
-            let start = typed.substring(0, slash + 1)
-            let before = if is_literal then PATH_NAMES.unescaped(start) else start fi
+            let found = await _names_in(PATH_NAMES.unescaped(typed.substring(0, slash + 1)), wanted)
+
+            return COMPLETION_QUERY.narrow(found |> Ghul.Pipes.map(name => PATH_NAMES.escaped(name)) |> LIST(), typed.substring(slash + 1))
+        si
+
+        /// Returns the paths that a path can be that is a word of a `:name` line.
+        ///
+        /// - parameter: the parameter that the word is for
+        /// - typed: the path up to the cursor
+        paths(parameter: FUNCTION_PARAMETER, typed: string) -> Future[Collections.List[string]] is
+            let before = typed.substring(0, typed.last_index_of('/') + 1)
+            let found = await _names_in(before, _wanted_for(parameter))
+
+            return COMPLETION_QUERY.narrow(found, typed.substring(before.length)) |> Ghul.Pipes.map(name => "{before}{name}") |> LIST()
+        si
+
+        // What Tab offers for an argument of a function. The first argument is 0.
+        _wanted_by(functions: Collections.List[FUNCTION_SIGNATURE], argument: int) -> Wanted static =>
+            if let parameter = Ghul.Repl.WORD_CALL.text_parameter(functions, argument) then _wanted_for(parameter) else Wanted.ANYTHING fi
+
+        // The library marks a parameter with an attribute if it is the path of a directory or of a program.
+        _wanted_for(parameter: FUNCTION_PARAMETER) -> Wanted static =>
+            if parameter.attributes |> Ghul.Pipes.any(a => a =~ "ShellLibrary.DirectoryPath") then Wanted.DIRECTORY
+            elif parameter.attributes |> Ghul.Pipes.any(a => a =~ "ShellLibrary.ProgramPath") then Wanted.PROGRAM
+            else Wanted.ANYTHING
+            fi
+
+        // Returns the names in a directory, whose path is empty or ends with a slash. The name of a directory ends with a slash.
+        _names_in(path: string, wanted: Wanted) -> Future[LIST[string]] is
             let result = LIST[string]()
 
-            for directory in if wanted == Wanted.PROGRAM then search_path.places(before) else LIST[string]([path_of(before)]) fi do
-                await _add_names(directory, wanted, is_literal, result)
+            for directory in if wanted == Wanted.PROGRAM then search_path.places(path) else LIST[string]([path_of(path)]) fi do
+                await _add_names(directory, wanted, result)
 
                 // `run` only looks in the first directory that has the path.
-                if slash >= 0 /\ result.count > 0 then
+                if path.length > 0 /\ result.count > 0 then
                     break
                 fi
             od
 
-            return COMPLETION_QUERY.narrow(result, typed.substring(slash + 1))
+            return result
         si
 
         // Adds the names in a directory that aren't in `result` yet.
-        //
-        // - is_literal: whether to write them as in a string literal
-        _add_names(directory: string, wanted: Wanted, is_literal: bool, result: LIST[string]) -> Future is
+        _add_names(directory: string, wanted: Wanted, result: LIST[string]) -> Future is
             let after mut = ""
 
             // The files service lists a directory in parts.
@@ -142,7 +136,7 @@ namespace Shell is
                     for entry in ok.value do
                         let is_wanted =
                             entry.is_directory \/ wanted == Wanted.ANYTHING \/ (wanted == Wanted.PROGRAM /\ entry.name.ends_with(".ghul"))
-                        let name = "{if is_literal then PATH_NAMES.escaped(entry.name) else entry.name fi}{if entry.is_directory then "/" else "" fi}"
+                        let name = "{entry.name}{if entry.is_directory then "/" else "" fi}"
 
                         if is_wanted /\ !result.contains(name) then
                             result.add(name)

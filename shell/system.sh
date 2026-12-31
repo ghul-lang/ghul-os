@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Makes a disk image with the session manager, the shell, its tools, the examples, and everything that the system needs to compile what you type.
 #
-#   shell/system.sh <image> [<file>...]   puts each file or directory on the disk too: in `tools` if its name ends
-#                                         with .elf, and otherwise in the top directory
+#   shell/system.sh <image> [<file>...]   puts each file or directory on the disk too, in the top directory
 #
 #   FREE   how many megabytes to leave free (default: 48)
 #
@@ -22,7 +21,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 building=()
-for folder in "$here" "$root"/{session-manager,services/terminal} "$root"/{explorer,monitor} "$root"/tools/{agent,edit,list,show}; do
+for folder in "$here" "$root"/{session-manager,services/terminal} "$root"/{explorer,monitor} "$root"/tools/{agent,edit,show}; do
     RTTI=1 OPTIMISE=1 build_program "$built/$(basename "$folder")" "$folder" &
     building+=($!)
 done
@@ -44,15 +43,19 @@ cp "$root"/services/{files/files,console/terminal,display/areas,display/display,
 # Add the libraries for images and windows, so that a line can show an image and a program can open a window. `options`
 # has the compiler's arguments for them. The coding agent can read all of `reference`, so a library's README and examples
 # are there too.
-read_manifest "$root/windows"
 # A program that has to do something differently on this system can use @IF.ghul_os().
-options=(--define ghul_os) folders=()
-for ((i = 0; i < ${#fetched_libraries[@]}; i++)); do
-    value="${fetched_libraries[i + 1]:-}"
-    case "${fetched_libraries[i]}" in
+options=(--define ghul_os) folders=() fetched=()
+for folder in "$root/windows" "$here"/libraries/*/; do
+    read_manifest "$folder"
+    fetched+=("${fetched_libraries[@]}")
+done
+for ((i = 0; i < ${#fetched[@]}; i++)); do
+    value="${fetched[i + 1]:-}"
+    case "${fetched[i]}" in
         --define) options+=(--define "$value") ;;
         --library-source)
             name="${value%%@*}"
+            [[ ! -e "$tree/reference/$name" ]] || continue
             mkdir -p "$tree/reference/$name"
             cp -r "${value#*=}/src" "${value#*=}/README.md" "$tree/reference/$name"
             [[ ! -d "${value#*=}/examples" ]] || cp -r "${value#*=}/examples" "$tree/reference/$name"
@@ -60,7 +63,15 @@ for ((i = 0; i < ${#fetched_libraries[@]}; i++)); do
             folders+=("reference/$name/src") ;;
     esac
 done
-cp "$here"/cells/{calls,steps,sessions}.ghul "$tree/os/shell"
+cp "$here"/cells/{steps,sessions}.ghul "$tree/os/shell"
+# These are the libraries whose functions a line can use without a `use`. Each one's file `namespaces` has the namespaces that those are in.
+reported=()
+for folder in "$here"/libraries/*/; do
+    name="$(basename "$folder")"
+    mkdir -p "$tree/os/libraries/$name"
+    cp -r "$folder"/. "$tree/os/libraries/$name"
+    while read -r namespace; do reported+=(--report-namespace "$namespace"); done < "$folder/namespaces"
+done
 cp "$here/cells/start.ghul" "$tree/cells"
 find "$tree/os" "${folders[@]/#/$tree/}" -type f ! -name '*.ghul' -delete
 # Leave out the example that draws with OpenGL, because this system doesn't have that.
@@ -95,18 +106,20 @@ cd "$tree"
     # Turn off a warning that isn't useful for lines that you try out.
     printf '%s\n' --rtti-roots --json-diagnostics --cell-value cell_value --suppress impure-function-argument
     for name in format connection library services windows shell; do printf '%s\n' --library-source "$name@0.0.0=os/$name"; done
+    for folder in os/libraries/*/; do printf '%s\n' --library-source "shell-library-$(basename "$folder")@0.0.0=${folder%/}"; done
     printf '%s\n' "${options[@]}"
-    find "${folders[@]}" os/{format,connection,library,services,windows,shell} -name '*.ghul' | sort
+    find "${folders[@]}" os/{format,connection,library,services,windows,shell,libraries} -name '*.ghul' | sort
 } > library-arguments
 # Every session runs in the same first cell. The compiler that stays running reads what that defines only once, so each
 # line has to have the same option.
 { printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE" --first-cell-symbols cells/start.symbols; cat library-arguments; } > server-arguments
 
 # Compile the first cell, which is the program that loads the lines. Optimize it, because the lines and the programs
-# use its code of the libraries.
+# use its code of the libraries. The compiler also reports what the shell's libraries have, for the shell to read.
 objects=()
 for file in parts/*.o; do objects+=(--native-input "$file"); done
-"$GHUL_COMPILER" @<(sed '/^--optimise$/{n;s/.*/1/}' server-arguments) "${objects[@]}" -o cells/start cells/start.ghul > "$work/start.log" 2>&1 || { cat "$work/start.log" >&2; exit 1; }
+"$GHUL_COMPILER" @<(sed '/^--optimise$/{n;s/.*/1/}' server-arguments) "${objects[@]}" "${reported[@]}" -o cells/start cells/start.ghul > "$work/start.log" 2>&1 || { cat "$work/start.log" >&2; exit 1; }
+mv cells/start.cells.json libraries.cells.json
 cd - > /dev/null
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
@@ -122,7 +135,7 @@ echo "$SYSTEM_VERSION" > "$tree/version"
         is_default && /^    [a-z][a-z_0-9]*[[(]/ { sub(/[[(].*/, ""); print $1 }' {} +
 } | sort -u > "$tree/default-names"
 mkdir "$work/tools"
-for tool in agent edit list show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
+for tool in agent edit show; do cp "$built/$tool/program.elf" "$work/tools/$tool"; done
 
 # Add the examples, without what a build on Linux makes.
 cp -r "$root/examples" "$work/examples"
@@ -130,13 +143,8 @@ rm -rf "$work"/examples/{tests,*/out,*/tests}
 # The shell reads the functions that call each example from its manifest.
 find "$work/examples" -type f ! -name '*.ghul' ! -name ghul-project.json -delete
 
-others=()
-for file in "$@"; do
-    if [[ "$file" == *.elf ]]; then cp "$file" "$work/tools/$(basename "$file" .elf)"; else others+=("$file"); fi
-done
-
 # In blocks of 4 KB, which no two files share.
-used="$(find "$work" "$built/shell/program.elf" "${others[@]}" -printf '%s\n' | awk '{ blocks += int(($1 + 4095) / 4096) + 1 } END { print blocks }')"
+used="$(find "$work" "$built/shell/program.elf" "$@" -printf '%s\n' | awk '{ blocks += int(($1 + 4095) / 4096) + 1 } END { print blocks }')"
 "$root/files/image.sh" "$image" make $((used + ${FREE:-48} * 256))
 
 put start "$work/start"
@@ -144,4 +152,4 @@ put shell "$built/shell/program.elf"
 put system "$tree"
 put tools "$work/tools"
 put examples "$work/examples"
-for file in "${others[@]}"; do put "$(basename "$file")" "$file"; done
+for file in "$@"; do put "$(basename "$file")" "$file"; done

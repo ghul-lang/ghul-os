@@ -1,4 +1,4 @@
-// Finds the names of the functions that an exception went through.
+// Reads from an executable the names of the functions that an exception went through, and the addresses that it uses.
 namespace Shell is
     use Collections.LIST
     use Concurrency.Future
@@ -17,6 +17,36 @@ namespace Shell is
         let failed = await _find(files, path, places, result)
 
         return result
+    si
+
+    /// Returns the first address after everything that an executable loads, at the start of a page. The result is null if the file
+    /// can't be read.
+    end_of(files: FileSystems.Directory, path: string) -> Future[word?] is
+        if let end: Result.OK = await _find_end(files, path) then
+            return end.value
+        fi
+
+        return null
+    si
+
+    _find_end(files: FileSystems.Directory, path: string) -> Future[Result[word?, Error]] is
+        let header = await _read(files, path, 0L, 64)!
+
+        if header.count < 64 then
+            return Result.OK(null)
+        fi
+
+        let segments = await _read(files, path, _number(header, 32, 8), int(_number(header, 56, 2)) * 56)!
+
+        // The first number of a segment that is loaded is 1. Its address is at 16, and its size in memory at 40.
+        let end =
+            0..segments.count / 56 |>
+                Ghul.Pipes.map(i => i * 56) |>
+                Ghul.Pipes.filter(at => _number(segments, at, 4) == 1L) |>
+                Ghul.Pipes.map(at => _number(segments, at + 16, 8) + _number(segments, at + 40, 8)) |>
+                Ghul.Pipes.max()
+
+        return Result.OK(if end? then (word(end) + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE else null fi)
     si
 
     // Looks through the table of names. Each entry has 24 bytes, and the text of the name is in another table.

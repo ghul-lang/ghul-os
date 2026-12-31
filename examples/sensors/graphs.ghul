@@ -1,0 +1,220 @@
+// Keeps what the sensors measured in the last minute, and draws it.
+use default
+
+/// The size of the window when it opens, in pixels.
+SENSORS_WIDTH: int => 440
+SENSORS_HEIGHT: int => 560
+
+// How many points a graph has. There is one each second.
+POINTS: int => 60
+
+/// What the sensors measured in one second. Each value is null if it isn't known.
+///
+/// - temperature: of the hottest processor, in degrees Celsius
+/// - power: of the whole chip, in watts
+/// - voltage: the highest of the processors that were busy, in volts
+/// - speeds: how fast each processor ran, in MHz. A processor that wasn't busy doesn't have a speed
+class MEASURED(temperature: double? public, power: double? public, voltage: double? public, speeds: double?[] public)
+
+/// The limits of the machine, for the tops of the graphs.
+///
+/// - temperature: how hot the processor can get before it slows down
+/// - speed: its highest speed in MHz, or 0 if that isn't known
+struct LIMITS(temperature: double public, speed: double public)
+
+/// The colors of the lines for the processors. If there are more of them, the colors start again.
+PROCESSOR_COLORS: (red: ubyte, green: ubyte, blue: ubyte)[] =>
+    [(80ub, 180ub, 250ub), (76ub, 192ub, 140ub), (224ub, 163ub, 60ub), (225ub, 120ub, 200ub)]
+
+TEMPERATURE_COLOR: (red: ubyte, green: ubyte, blue: ubyte) => (250ub, 110ub, 90ub)
+POWER_COLOR: (red: ubyte, green: ubyte, blue: ubyte) => (250ub, 200ub, 80ub)
+VOLTAGE_COLOR: (red: ubyte, green: ubyte, blue: ubyte) => (170ub, 150ub, 250ub)
+
+/// The last minute.
+class HISTORY(limits: LIMITS) is
+    /// What was measured, with the newest last.
+    measured: LIST[MEASURED]
+
+    init(..) is measured = LIST[MEASURED]() si
+
+    /// Adds a second, and forgets the ones that are older than a minute.
+    add(second: MEASURED) is
+        measured.add(second)
+
+        if measured.count > POINTS then
+            measured.remove_at(0)
+        fi
+    si
+
+    /// How many processors there are.
+    processors: int => if measured.count > 0 then measured[measured.count - 1].speeds.count else 0 fi
+
+    /// Returns one of the values for each second.
+    values(which: (MEASURED) -> double?) -> double?[] => [which(second) for second in measured]
+
+    /// The newest of some values, or null if it isn't known.
+    newest(values: double?[]) -> double? static => if values.count > 0 then values[values.count - 1] else null fi
+
+    /// Returns the top of a graph: `least`, or more if a value is higher than that. It is a multiple of `step`.
+    top(values: double?[], least: double, step: double) -> double static is
+        let result mut = least
+
+        for value in values do
+            if value? /\ value > result then
+                result = value
+            fi
+        od
+
+        return Ghul.Math.ceiling(result / step - 0.001) * step
+    si
+si
+
+// How much room the numbers beside the graphs have, with the space on both sides of them.
+NUMBERS_WIDTH: int => 44
+
+/// Draws the four graphs, which fill the image.
+///
+/// - scale: how many times larger than usual to draw the text and the lines, which is 1 or 2
+/// - text: the height of the text before that
+draw_sensors(image: Raster.IMAGE, history: HISTORY, scale: int, text: int) is
+    // The rest of the height is for the titles and the space below the graphs.
+    let height = (image.height - 4 * 34 * scale - 12 * scale) / 4
+    let top = (number: int) => 30 * scale + number * (height + 34 * scale)
+
+    image.clear(18ub, 22ub, 34ub)
+
+    let temperatures = history.values(second => second.temperature)
+    let powers = history.values(second => second.power)
+    let voltages = history.values(second => second.voltage)
+    let speeds = [history.values(second => second.speeds[i]) for i in 0..history.processors]
+
+    let hottest = HISTORY.top(temperatures, history.limits.temperature, 20.0)
+
+    _draw_axes(image, top(0), height, scale, text, "Temperature", _text(HISTORY.newest(temperatures), value => "{value:F0} °C"), ["0", "{hottest / 2.0:F0}", "{hottest:F0}"])
+    _draw_line(image, top(0), height, scale, temperatures, 0.0, hottest, TEMPERATURE_COLOR)
+
+    let fastest mut = HISTORY.top([], max(1000.0, history.limits.speed), 1000.0)
+
+    for values in speeds do fastest = HISTORY.top(values, fastest, 1000.0) od
+
+    _draw_axes(image, top(1), height, scale, text, "Speed, GHz", "", ["0", "{fastest / 2000.0:F1}", "{fastest / 1000.0:F1}"])
+    _draw_speeds(image, top(1) - 8 * scale, scale, speeds)
+
+    for (i, values) in speeds |> index() do
+        _draw_line(image, top(1), height, scale, values, 0.0, fastest, PROCESSOR_COLORS[i % PROCESSOR_COLORS.count])
+    od
+
+    let most_power = HISTORY.top(powers, 16.0, 4.0)
+
+    _draw_axes(image, top(2), height, scale, text, "Power", _text(HISTORY.newest(powers), value => "{value:F1} W"), ["0", "{most_power / 2.0:F0}", "{most_power:F0}"])
+    _draw_line(image, top(2), height, scale, powers, 0.0, most_power, POWER_COLOR)
+
+    let most_volts = HISTORY.top(voltages, 1.6, 0.4)
+
+    _draw_axes(image, top(3), height, scale, text, "Voltage", _text(HISTORY.newest(voltages), value => "{value:F2} V"), ["0", "{most_volts / 2.0:F1}", "{most_volts:F1}"])
+    _draw_line(image, top(3), height, scale, voltages, 0.0, most_volts, VOLTAGE_COLOR)
+si
+
+/// Draws the thumbnail: the temperature above the power. It doesn't have text.
+draw_sensors_thumbnail(image: Raster.IMAGE, history: HISTORY) is
+    let gap = max(1, image.height / 20)
+    let height = (image.height - gap) / 2
+    let temperatures = history.values(second => second.temperature), powers = history.values(second => second.power)
+
+    image.clear(18ub, 22ub, 34ub)
+    _fill_graph(image, 0, height, temperatures, 0.0, HISTORY.top(temperatures, history.limits.temperature, 20.0), TEMPERATURE_COLOR)
+    _fill_graph(image, image.height - height, height, powers, 0.0, HISTORY.top(powers, 16.0, 4.0), POWER_COLOR)
+si
+
+_text(value: double?, format: (double) -> string) -> string => if value? then format(value) else "not known" fi
+
+// Returns how far up a graph a value is, from 0 to 1.
+_part(value: double, bottom: double, top: double) -> double => max(0.0, min(1.0, (value - bottom) / (top - bottom)))
+
+// Fills the area under a graph's line. The newest point is at the right.
+_fill_graph(
+    image: Raster.IMAGE, top: int, height: int, values: double?[], least: double, most: double, color: (red: ubyte, green: ubyte, blue: ubyte)
+) is
+    image.color(44ub, 52ub, 72ub)
+    image.fill_rectangle(0.0, double(top), double(image.width), double(top + height))
+    image.color(color.red, color.green, color.blue)
+
+    for x in 0..image.width do
+        let i = values.count - 1 - (image.width - 1 - x) * POINTS / image.width
+
+        if i >= 0 then
+            if let value = values[i] then
+                image.fill_rectangle(double(x), double(top) + double(height) * (1.0 - _part(value, least, most)), double(x + 1), double(top + height))
+            fi
+        fi
+    od
+si
+
+// Writes how fast each processor runs now, in the color of its line. One that isn't busy has a dash.
+_draw_speeds(image: Raster.IMAGE, bottom: int, scale: int, speeds: double?[][]) is
+    // Every character is half as wide as it is high in this font, so the text doesn't move when a number changes.
+    let size = 16 * scale
+    let width = size * 2 + 12 * scale
+
+    for (i, values) in speeds |> index() do
+        let color = PROCESSOR_COLORS[i % PROCESSOR_COLORS.count]
+        let right = image.width - 12 * scale - width * (speeds.count - 1 - i)
+
+        // There isn't room for the numbers of more processors than this beside the title.
+        if right > 150 * scale then
+            let value = HISTORY.newest(values)
+
+            image.color(color.red, color.green, color.blue)
+            image.mono_text(double(right), double(bottom), size, if value? then "{value / 1000.0:F2}" else "-" fi, Raster.Anchor.RIGHT)
+        fi
+    od
+si
+
+// Draws an empty graph with its title and its newest value above it. `top` is where the graph starts, and `numbers` are the values at
+// the bottom, in the middle and at the top.
+_draw_axes(image: Raster.IMAGE, top: int, height: int, scale: int, text: int, title: string, value: string, numbers: string[]) is
+    let left = double(12 * scale)
+    let right = double(image.width) - left
+    let bottom = double(top + height)
+
+    image.color(210ub, 215ub, 225ub)
+    image.sans_text(left, double(top - 8 * scale), text * scale, title)
+    image.mono_text(right, double(top - 8 * scale), text * scale, value, Raster.Anchor.RIGHT)
+
+    // Lines at the bottom, in the middle and at the top.
+    image.stroke(double(scale))
+
+    for i in 0::2 do
+        let y = bottom - double(height) * double(i) / 2.0
+
+        image.color(50ub, 58ub, 78ub)
+        image.line(double(NUMBERS_WIDTH * scale), y, right, y)
+        image.color(140ub, 148ub, 168ub)
+        image.mono_text(double((NUMBERS_WIDTH - 6) * scale), y + double(4 * scale), 12 * scale, numbers[i], Raster.Anchor.RIGHT)
+    od
+si
+
+// Draws the line of a graph, with a gap where a value isn't known. The newest point is at the right.
+_draw_line(
+    image: Raster.IMAGE, top: int, height: int, scale: int, values: double?[], least: double, most: double, color: (red: ubyte, green: ubyte, blue: ubyte)
+) is
+    let right = double(image.width - 12 * scale)
+    let bottom = double(top + height)
+    let left = double(NUMBERS_WIDTH * scale)
+    let step = (right - left) / double(POINTS - 1)
+    let y = (value: double) => bottom - double(height) * _part(value, least, most)
+
+    image.stroke(double(2 * scale))
+    image.color(color.red, color.green, color.blue)
+
+    for i in 0..values.count do
+        if let value = values[i] then
+            let x = right - step * double(values.count - 1 - i)
+
+            // A value with a gap on both sides is a short line, so that it can be seen.
+            let before = if i > 0 then values[i - 1] else null fi
+
+            image.line(max(left, x - (if before? then step else step / 2.0 fi)), y(before ?? value), x, y(value))
+        fi
+    od
+si

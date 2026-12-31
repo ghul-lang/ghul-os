@@ -11,6 +11,7 @@ namespace Shell is
     use Ghul.Repl.CELL_REPLY
     use Ghul.Repl.CELL_REQUEST
     use Ghul.Repl.CellOutcome
+    use Ghul.Repl.FUNCTION_SIGNATURE
     use Ghul.Repl.Host.CELL_RECORD
     use Ghul.Repl.Host.CellStatus
     use Ghul.Repl.Host.NOTEBOOK
@@ -25,9 +26,12 @@ namespace Shell is
     /// - builds: compiles the lines
     /// - analyser: answers questions about text that isn't run
     /// - programs: the programs that have functions
-    /// - own: does the shell's own calls for a line
+    /// - library: the functions of the shell's libraries
+    /// - own: does what those ask for
+    /// - file_names: completes the paths of files
     class SESSION_LINES(
-        files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER, programs: PROGRAM_CALLS, own: LINE_CALLS
+        files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER, programs: PROGRAM_CALLS, library: LIBRARY,
+        own: LINE_CALLS, file_names: FILE_NAMES
     ): Ghul.Repl.CommandHost is
         // The limits for a compiler that is started only for one line. That happens if the compiler that stays
         // running can't compile the line.
@@ -46,8 +50,10 @@ namespace Shell is
         // The cells that the session's program has loaded. The compiler needs these for each later line.
         _cells: LIST[string]
 
-        // The lines that have been given an address, including those that failed.
-        _placed: LIST[CELL_REQUEST]
+        // The lines that were compiled, with the address of each one's code, and the address for the next line. They are close together,
+        // because code can only use what is less than 2 GB away, and every line uses the code of the libraries.
+        _placed: LIST[(line: CELL_REQUEST, address: word)]
+        _next_address: word
         _is_interrupted: bool
         _is_only_program: bool
 
@@ -81,7 +87,8 @@ namespace Shell is
             _program_cells = Collections.SET[string]()
             _output = OUTPUT()
             _cells = LIST[string]()
-            _placed = LIST[CELL_REQUEST]()
+            _placed = LIST[(line: CELL_REQUEST, address: word)]()
+            _next_address = CELL_BUILDS.FIRST
         si
 
         _new_session() -> Ghul.Repl.SESSION is
@@ -90,9 +97,7 @@ namespace Shell is
             // If several lines define a function with the same name, they are overloads.
             session.records_steps = true
 
-            // Lines can use `show` without a `use`.
-            session.bind("show", "use Pictures.show")
-            OWN_CALLS.functions |> Ghul.Pipes.each(name => session.bind(name, "use ShellCalls.{name}"))
+            library.bind(session)
 
             session
         si
@@ -135,7 +140,7 @@ namespace Shell is
 
             _is_interrupted = false
 
-            let added = await _run_line(text, 0, "")
+            let added = await _run_line(text, 0)
 
             if added.status == CellStatus.INTERRUPTED then
                 return
@@ -151,10 +156,10 @@ namespace Shell is
             fi
         si
 
-        /// The number for the next cell that you type. It is a new number, or that of the cell that `:edit` chose.
+        /// The number for the next cell that you type. It is a new number, or that of the cell that `:change` chose.
         next_number: int => _editing ?? _notebook.next_number
 
-        /// Runs what was typed, as a new cell or in place of the one that `:edit` chose.
+        /// Runs what was typed, as a new cell or in place of the one that `:change` chose.
         run(source: string) -> Future is
             let number = next_number
 
@@ -168,7 +173,7 @@ namespace Shell is
         // only roll back to its state before the last line.
         missing: Collections.Iterable[string] => [":ref", ":nuget", ":replay"]
 
-        why_no_restore(number: int) -> string? => ":run {number}.. runs the cells again on top of this session"
+        why_no_restore(number: int) -> string? => ":redo {number}.. runs the cells again on top of this session"
 
         restore_before(number: int) -> Future[int?] is return null si
 
@@ -184,7 +189,7 @@ namespace Shell is
             _editing = cell.number
         si
 
-        /// The source of the cell that `:edit` chose, to start editing with.
+        /// The source of the cell that `:change` chose, to start editing with.
         chosen: string? => if let number = _editing then _notebook.cell(number)?.source else null fi
 
         reset() -> Future is
@@ -195,6 +200,7 @@ namespace Shell is
             _program_source = ""
             _program_cells.clear()
             _placed.clear()
+            _next_address = CELL_BUILDS.FIRST
         si
 
         complete(text: string, line: int, column: int) -> Future[Collections.List[ANALYSIS_COMPLETION]?] is
@@ -225,8 +231,8 @@ namespace Shell is
                 fi
             od
 
-            if let name = OWN_CALLS.functions |> Ghul.Pipes.find(n => shown? /\ shown.ends_with("{n}(...)")) then
-                return OWN_CALLS.description(name, 0)
+            if let name = library.overloaded(shown ?? "") then
+                return signature_lines(library.functions(name))
             fi
 
             return shown
@@ -239,7 +245,32 @@ namespace Shell is
             let request = _session.prepare(text)
             let reply = await _ask(request, ANALYSIS_REQUESTS.call(Analysis.INPUT, request, line, column))
 
-            return if reply? then Ghul.Repl.ANALYSIS_MESSAGES.called(reply) else null fi
+            return if let given = reply, call = Ghul.Repl.ANALYSIS_MESSAGES.called(given) then _own_overloads(call) else null fi
+        si
+
+        _is_text(function: FUNCTION_SIGNATURE, index: int) -> bool =>
+            index >= 0 /\ index < function.parameters.count /\ function.parameters[index].type_name =~ "string" /\ !function.parameters[index].is_sequence
+
+        // Leaves out the overloads that ghūl's own libraries have, if a program or the shell's libraries have a function with the same
+        // name. There is a `Concurrency.run` too, for example, and a call of `run` nearly always means the shell's.
+        _own_overloads(call: Ghul.Repl.ANALYSIS_CALL) -> Ghul.Repl.ANALYSIS_CALL is
+            let name = call.signatures[call.best] |> Ghul.Pipes.take_while(c => c != '(' /\ c != '[') |> string()
+            let own = functions_named(name) |> Ghul.Pipes.filter(f => call.signatures |> Ghul.Pipes.any(s => s =~ f.label)) |> LIST()
+
+            if own.count == 0 \/ own.count == call.signatures.count then
+                return call
+            fi
+
+            let labels = own |> Ghul.Pipes.map(f => f.label) |> LIST()
+
+            let best = labels.index_of(call.signatures[call.best])
+
+            return Ghul.Repl.ANALYSIS_CALL(
+                labels,
+                if best >= 0 then call.parameters else own[0].parameters |> Ghul.Pipes.map(p => p.name) |> LIST() fi,
+                Ghul.Math.max(0, best),
+                call.current,
+                own |> Ghul.Pipes.all(f => _is_text(f, call.current)))
         si
 
         /// Has the analyser check the session, which takes seconds the first time, so that the first completion doesn't have to wait for that.
@@ -300,6 +331,18 @@ namespace Shell is
             return QUESTION_FILES(texts)
         si
 
+        /// The overloads of a function that a line can call. If you didn't define one with this name, a program's are used, which the session
+        /// only gets when a line needs them.
+        functions_named(name: string) -> Collections.List[FUNCTION_SIGNATURE] =>
+            if programs.has_function(name) /\ !_defines(name) then programs.functions_named(name) else _session.functions_named(name) fi
+
+        function_names: Collections.List[string] =>
+            _session.function_names |> Ghul.Pipes.cat(programs.functions |> Ghul.Pipes.map(f => f.name)) |> Ghul.Pipes.distinct() |> LIST()
+
+        complete_word(parameter: Ghul.Repl.FUNCTION_PARAMETER, word: string) -> Future[Collections.List[string]?] is
+            return await file_names.paths(parameter, word)
+        si
+
         read_file(path: string) -> Future[Result[string, string]] is
             return await builds.read(path_of(path)) ||> (error => "{error}")()
         si
@@ -317,6 +360,12 @@ namespace Shell is
             let status = await _run(source, number)
 
             _is_running = false
+
+            // A line that failed doesn't end the shell.
+            if status != CellStatus.OK then
+                own.wants_exit = false
+            fi
+
             _notebook.record(number, source, status)
 
             return if status == CellStatus.OK then CellOutcome.COMPLETED else CellOutcome.STOPPED fi
@@ -325,12 +374,9 @@ namespace Shell is
         _run(source: string, number: int) -> Future[CellStatus] is
             let name = source.trim([' ', '\n', ';'])
 
-            if programs.has_function(name) /\ !_defines(name) then
-                programs.explain(name)
-                return CellStatus.OK
-            elif OWN_CALLS.is_function(name) /\ !_defines(name) then
+            if (programs.has_function(name) \/ library.has_function(name)) /\ !_defines(name) then
                 write_line("{name} is a function, so it needs parentheses:")
-                write_line(OWN_CALLS.description(name, 0) ?? name)
+                write_line(signature_lines(functions_named(name)))
                 return CellStatus.OK
             fi
 
@@ -340,13 +386,11 @@ namespace Shell is
                 return CellStatus.INTERRUPTED
             fi
 
-            // Such a function has already written what there is to say.
             let name_called = Statements.called_in(source) ?? ""
-            let called = if (programs.has_function(name_called) \/ OWN_CALLS.is_function(name_called)) /\ !_defines(name_called) then name_called else "" fi
 
-            _is_only_program = called.length > 0
+            _is_only_program = (programs.has_function(name_called) \/ library.has_function(name_called)) /\ !_defines(name_called)
 
-            let ended = await _run_line(source, number, called)
+            let ended = await _run_line(source, number)
 
             _is_only_program = false
 
@@ -357,11 +401,15 @@ namespace Shell is
             return ended.status
         si
 
+        // Returns the type to write before the value of a line, or an empty text.
+        _type_to_show(report: CELL_REPORT) -> string =>
+            if !commands.shows_types \/ report.value_attributes |> Ghul.Pipes.any(a => a =~ "ShellLibrary.ShowWithoutType") then ""
+            else report.value_type ?? ""
+            fi
+
         // Compiles and runs a line. Returns how it ended. If the line couldn't run because something is wrong with
         // the system, `problem` says what.
-        //
-        // - called: as for `Steps.Step`
-        _run_line(source: string, number: int, called: string) -> Future[(status: CellStatus, problem: string?)] is
+        _run_line(source: string, number: int) -> Future[(status: CellStatus, problem: string?)] is
             let request mut = _session.prepare(source, number)
             let compiled mut = await _compile(request)
 
@@ -384,13 +432,16 @@ namespace Shell is
                     problem = if compiled.diagnostics.count == 0 then compiled.problem ?? "the compiler doesn't say why" else compiled.problem fi)
             fi
 
+            _placed.add((line = request, address = _next_address))
+            _next_address = await end_of(files, builds.path_of(request.name)) ?? _next_address + CELL_BUILDS.APART
+
             let report = await _report(request.name)
 
             if let failed: Result.ERROR = report then
                 return (status = CellStatus.FAILED, problem = cast string?(failed.error))
             fi
 
-            let ran = await _process.run(Steps.Step(builds.path_of(request.name), if commands.shows_types then report!.value_type ?? "" else "" fi, current_directory, called))
+            let ran = await _process.run(Steps.Step(builds.path_of(request.name), _type_to_show(report!), current_directory))
             let undone = if _is_interrupted then CellStatus.INTERRUPTED else CellStatus.THREW fi
 
             case ran
@@ -411,7 +462,10 @@ namespace Shell is
                 else
                     _cells.add(request.name)
                     _sources[request.name] = request.source
-                    _show(source, request, CELL_REPLY(compiled.diagnostics, LOADED_CELL(report!.exports, report!.functions, null)))
+                    let loaded = LOADED_CELL(report!.exports, report!.functions, null)
+
+                    loaded.signatures = report!.signatures
+                    _show(source, request, CELL_REPLY(compiled.diagnostics, loaded))
                     _show_replaced(report!)
                     await _show_places(ok.value.places)
 
@@ -437,12 +491,12 @@ namespace Shell is
             let count = (0..all.count |> Ghul.Pipes.filter(i => all[i] >= long(CELL_BUILDS.FIRST)) |> Ghul.Pipes.max() ?? -1) + 1
             let places = all |> Ghul.Pipes.take(count) |> LIST()
             let shown = LIST[string?](places |> Ghul.Pipes.map(p => cast string?(null)))
-            let lines = places |> Ghul.Pipes.map(p => if p < long(CELL_BUILDS.FIRST) then -1 else int((p - long(CELL_BUILDS.FIRST)) / long(CELL_BUILDS.APART)) fi) |> LIST()
+            let lines = places |> Ghul.Pipes.map(p => (_placed |> Ghul.Pipes.count(line => long(line.address) <= p)) - 1) |> LIST()
 
             for line in Collections.SET[int](lines) do
                 let here = 0..count |> Ghul.Pipes.filter(i => lines[i] == line) |> LIST()
-                let cell = if line < 0 then "" else _placed[line].name fi
-                let label = if line < 0 then "" else Ghul.Repl.cell_label_for(_session.label_of(_placed[line].index)) fi
+                let cell = if line < 0 then "" else _placed[line].line.name fi
+                let label = if line < 0 then "" else Ghul.Repl.cell_label_for(_session.label_of(_placed[line].line.index)) fi
                 let names = await functions_at(files, if line < 0 then CELL_BUILDS.FIRST_CELL else builds.path_of(cell) fi, here |> Ghul.Pipes.map(i => places[i]) |> LIST())
 
                 for i in 0..here.count do
@@ -487,16 +541,12 @@ namespace Shell is
         _compile(request: CELL_REQUEST) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC], problem: string?)] is
             let none = LIST[Ghul.Repl.CELL_DIAGNOSTIC]()
 
-            let address = CELL_BUILDS.FIRST + word(_placed.count) * CELL_BUILDS.APART
-
-            _placed.add(request)
-
             let sources = LIST[string]([CELL_BUILDS.FIRST_SOURCE])
 
             sources.add_range(_cells |> Ghul.Pipes.map(name => builds.source_of(name)))
             sources.add(builds.source_of(request.name))
 
-            if let failed: Result.ERROR = await _write(request, address, sources) then
+            if let failed: Result.ERROR = await _write(request, _next_address, sources) then
                 return (is_made = false, diagnostics = none, problem = "{failed.error}")
             fi
 
@@ -524,18 +574,18 @@ namespace Shell is
             uses.name = "compiler: a line"
 
             let built = await tools.start("{CELL_BUILDS.SYSTEM}/compiler", ["@{builds.arguments}"], uses)
-            let diagnostics = diagnostics_in(_output.take())
+            let written = diagnostics_in(_output.take())
 
-            let problem =
-                if let failed: Result.ERROR = built /\ diagnostics.count == 0 then
-                    if TOOLS.is_short_of_memory(failed.error) then "there isn't enough memory to compile this. Stop a program or close an editor first"
-                    else "the compiler {words(failed.error)}"
-                    fi
-                else
-                    null
-                fi
+            // What the compiler wrote is then only that it ran out of memory.
+            if let failed: Result.ERROR = built /\ TOOLS.is_short_of_memory(failed.error) then
+                return (
+                    is_made = false, diagnostics = none,
+                    problem = "there isn't enough memory to compile it")
+            fi
 
-            return (is_made = built?, diagnostics = diagnostics, problem = problem)
+            let problem = if let failed: Result.ERROR = built /\ written.count == 0 then "the compiler {words(failed.error)}" else null fi
+
+            return (is_made = built?, diagnostics = written, problem = problem)
         si
 
         // Writes a cell's source, and the compiler's arguments for it.

@@ -1,0 +1,125 @@
+// What the processors measure of their own speed, temperature, voltage and energy.
+namespace Sensors is
+    /// What a processor read from its own registers the last time that it looked, at most 10 times a second. A processor that has nothing to do
+    /// doesn't look.
+    ///
+    /// - time: when that was, in microseconds since the kernel started, or 0 if it hasn't looked yet
+    /// - cycles: how many cycles it has run for, at the speeds that it ran at. This stops while it has nothing to do
+    /// - base_cycles: the same, as if it always ran at `READING.base_speed`
+    /// - temperature: in degrees Celsius
+    /// - voltage: in volts, or 0 if it isn't known
+    /// - asked_for: the speed that the firmware or the kernel asked for, in MHz, or 0 if it isn't known
+    struct PROCESSOR(time: word public, cycles: word public, base_cycles: word public, temperature: int public, voltage: double public, asked_for: int public)
+
+    /// What the whole chip and each processor measured.
+    ///
+    /// - time: when this was read, in microseconds since the kernel started
+    /// - base_speed: the speed that the processor is sold with, in MHz
+    /// - max_speeds: the highest speed with one core busy, and with two, in MHz, or 0 if they aren't known
+    /// - boosts: whether it can run faster than `base_speed`, or null if that isn't known
+    /// - max_temperature: how hot it can get before it slows itself down
+    /// - energy: how much energy the chip has used, in microjoules, or null if it isn't known. This starts again from 0 after some hours
+    class READING(
+        time: word public, base_speed: double public, max_speeds: (int, int) public, boosts: bool? public, max_temperature: int public, energy: word? public,
+        processors: PROCESSOR[] public)
+
+    /// How fast a processor ran between two readings, in MHz, and which part of the time it was busy for, from 0 to 1. The speed is null
+    /// if it was busy for so little that it says nothing.
+    struct SPEED(speed: double? public, busy: double public)
+
+    // The maximum number of processors that this reads, and where they start.
+    MAX_PROCESSORS: int => 64
+    HEADER: int => 64
+    RECORD: int => 48
+
+    // How much a processor has to be busy for its speed to mean something.
+    MIN_BUSY: double => 0.01
+
+    // How old a temperature can be, in microseconds. A processor that has nothing to do keeps its last one, which it could have read
+    // when it was much hotter.
+    MAX_AGE: word => 1_000_000w
+
+    /// Asks the kernel. Returns null if the machine doesn't have sensors that it can read, for example because it is a virtual machine.
+    read() -> READING? is
+        let page = Memory.allocate_page()
+        let found = int(SystemCalls.sensors(page, word(MAX_PROCESSORS)))
+        let result = decode([Ghul.Interop.read[word](page, i * 8) for i in 0..(HEADER + Ghul.Math.min(found, MAX_PROCESSORS) * RECORD) / 8])
+
+        SystemCalls.unmap_memory(page, Memory.PAGE)
+
+        return result
+    si
+
+    /// Returns what the words from the system call mean, or null if there aren't any sensors.
+    decode(words: word[]) -> READING? is
+        let kind = words[0]
+
+        if kind == 0w then
+            return null
+        fi
+
+        let has_all = kind == 2w
+        let limit = int(words[2])
+
+        // The registers have speeds as multiples of 100 MHz.
+        let speed = (register: word, shift: int) => int((register >> shift) & 0xFFw) * 100
+
+        let processor = (at: int) => PROCESSOR(
+            words[at], words[at + 1], words[at + 2],
+            // The sensor counts down from the limit.
+            limit - int((words[at + 3] >> 16) & 0x7Fw),
+            double((words[at + 4] >> 32) & 0xFFFFw) / 8192.0,
+            speed(words[at + 5], 8))
+
+        return READING(
+            words[7],
+            double(words[1]) / 1000.0,
+            (speed(words[5], 0), speed(words[5], 8)),
+            if has_all then (words[6] >> 38) & 1w == 0w else null fi,
+            limit,
+            if has_all then words[3] else null fi,
+            [processor(at) for at in HEADER / 8..words.count if (at - HEADER / 8) % (RECORD / 8) == 0])
+    si
+
+    /// Returns how fast a processor ran between two readings.
+    ///
+    /// - number: which one, from 0
+    speed_between(before: READING, after: READING, number: int) -> SPEED is
+        let first = before.processors[number], last = after.processors[number]
+        let base = last.base_cycles - first.base_cycles
+
+        if first.time == 0w \/ last.time <= first.time \/ base <= 0w then
+            return SPEED(null, 0.0)
+        fi
+
+        // The count at the base speed goes up by `base_speed` each microsecond while the processor is busy.
+        let busy = Ghul.Math.min(1.0, double(base) / (double(last.time - first.time) * after.base_speed))
+
+        return SPEED(
+            if busy < MIN_BUSY then null else double(last.cycles - first.cycles) / double(base) * after.base_speed fi,
+            busy)
+    si
+
+    /// Returns how much power the chip used between two readings, in watts, or null if it isn't known.
+    power_between(before: READING, after: READING) -> double? is
+        if let first = before.energy, last = after.energy /\ last >= first /\ after.time > before.time then
+            // Microjoules in a microsecond are watts.
+            return double(last - first) / double(after.time - before.time)
+        fi
+
+        return null
+    si
+
+    /// Returns the temperature of the hottest processor, of those that looked in the last second, or null if none did.
+    temperature(reading: READING) -> int? is
+        let result: int? mut = null
+
+        for processor in reading.processors do
+            if processor.time > 0w /\ reading.time - processor.time <= MAX_AGE /\ (!result? \/ processor.temperature > result) then
+                result = processor.temperature
+            fi
+        od
+
+        return result
+    si
+si

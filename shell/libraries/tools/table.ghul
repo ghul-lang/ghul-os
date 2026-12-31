@@ -1,0 +1,204 @@
+// Writes records as a table.
+namespace ToolsLibrary is
+    use default
+
+    /// Writes records or tuples as a table, with a column for each member. It writes anything else as one column. The columns of a tuple don't have
+    /// names. If a row is longer than 158 characters, which is what fits on a screen 1280 pixels wide, this cuts the longest texts.
+    table[T](rows: T{}) is table(rows, 158) si
+
+    /// Writes records or tuples as a table, with a column for each member. It writes anything else as one column.
+    ///
+    /// - width: how many characters a row can have. If a row is longer, this cuts the longest texts.
+    table[T](rows: T{}, width: int) is
+        for line in ToolsTables.table_lines([ToolsTables.cells(row) for row in rows], width) do
+            write_line(line)
+        od
+    si
+si
+
+// The parts of `table`. A line can't use these without the namespace.
+namespace ToolsTables is
+    use default
+    use Ghul
+
+    /// A cell of a table. A part of a tuple without names has an empty name.
+    struct Cell(name: string public, text: string public)
+
+    /// The members of a record or tuple.
+    //
+    // A line's records don't have reflection data, so this takes apart what `inspect` writes, such as Point(x = 1, y = 2).
+    // Text inside it is in quotes, so a comma or a bracket in a member can't be mistaken for the record's own.
+    cells(row: object?) -> LIST[Cell] is
+        let shown = inspect(row)
+        let open = shown.index_of('(')
+
+        if isa string(row) \/ open < 0 \/ !shown.ends_with(')') \/ !_is_type_name(shown.substring(0, open)) then
+            return LIST([Cell("", shown)])
+        fi
+
+        return LIST([_cell(part) for part in _split(shown.substring(open + 1, shown.length - open - 2))])
+    si
+
+    _is_word(c: char) -> bool => c == '_' \/ (c >= '0' /\ c <= '9') \/ (c >= 'A' /\ c <= 'Z') \/ (c >= 'a' /\ c <= 'z')
+
+    _is_type_name(text: string) -> bool =>
+        text |> all(c => _is_word(c) \/ c == '.' \/ c == '[' \/ c == ']' \/ c == ',')
+
+    // Splits at each comma that isn't in quotes or brackets.
+    _split(text: string) -> LIST[string] is
+        let result = LIST[string]()
+        let start mut = 0
+        let depth mut = 0
+        let quote: char? mut = null
+        let i mut = 0
+
+        while i < text.length do
+            let c = text[i]
+
+            if let mark = quote then
+                if c == '\\' then
+                    i = i + 1
+                elif c == mark then
+                    quote = null
+                fi
+            elif (c == '"' \/ c == '\'') /\ (i == 0 \/ text[i - 1] == ' ' \/ text[i - 1] == '(' \/ text[i - 1] == '[') then
+                // Anywhere else it is an apostrophe, in what a type's own to_string wrote.
+                quote = c
+            elif c == '(' \/ c == '[' then
+                depth = depth + 1
+            elif c == ')' \/ c == ']' then
+                depth = depth - 1
+            elif c == ',' /\ depth == 0 then
+                result.add(text.substring(start, i - start).trim())
+                start = i + 1
+            fi
+
+            i = i + 1
+        od
+
+        result.add(text.substring(start).trim())
+        return result
+    si
+
+    _cell(part: string) -> Cell is
+        let equals = part.index_of(" = ")
+
+        if equals > 0 /\ (part.substring(0, equals) |> all(c => _is_word(c))) then
+            return Cell(part.substring(0, equals), _without_quotes(part.substring(equals + 3)))
+        fi
+
+        return Cell("", _without_quotes(part))
+    si
+
+    // Line breaks and tabs stay as \n and \t, so a cell is always one line.
+    _without_quotes(text: string) -> string is
+        if text.length < 2 \/ !(text[0] == '"' \/ text[0] == '\'') then
+            return text
+        fi
+
+        let result = Text.StringBuilder()
+        let i mut = 1
+
+        while i < text.length - 1 do
+            if text[i] == '\\' /\ (text[i + 1] == '\\' \/ text[i + 1] == '"' \/ text[i + 1] == '\'') then
+                i = i + 1
+            fi
+
+            result.append(text[i])
+            i = i + 1
+        od
+
+        return result.to_string()
+    si
+
+    /// The lines of a table: the names of the columns, if they have any, and then the rows.
+    table_lines(rows: LIST[Cell]{}, width: int) -> LIST[string] is
+        let names = LIST[string]()
+        let positions = MAP[string, int]()
+        let grid = LIST[LIST[string]]()
+
+        for row in rows do
+            let line = LIST[string]()
+
+            for (i, cell) in row |> index() do
+                // Rows of different types share the columns whose names they share.
+                let key = if cell.name =~ "" then "#{i}" else cell.name fi
+
+                if !positions.contains_key(key) then
+                    positions[key] = names.count
+                    names.add(cell.name)
+                fi
+
+                while line.count < names.count do line.add("") od
+                line[positions[key]] = cell.text
+            od
+
+            grid.add(line)
+        od
+
+        let is_number = [_is_number_column(grid, i) for i in 0..names.count]
+
+        if names |> any(name => name.length > 0) then
+            grid.insert(0, names)
+        fi
+
+        for line in grid do
+            while line.count < names.count do line.add("") od
+        od
+
+        let widths = _fit([grid |> map(line => line[i].length) |> reduce(0, (a, b) => max(a, b)) for i in 0..names.count], width)
+
+        return LIST([_line(line, widths, is_number) for line in grid])
+    si
+
+    _is_number_column(grid: LIST[LIST[string]], column: int) -> bool is
+        for line in grid do
+            if column < line.count /\ line[column].length > 0 /\ !_is_number(line[column]) then
+                return false
+            fi
+        od
+
+        return true
+    si
+
+    _is_number(text: string) -> bool is
+        let number: double mut = 0.0
+
+        return double.try_parse(text, number ref)
+    si
+
+    // Makes the widest columns narrower until all of them fit, with two spaces between them.
+    _fit(widths: int{}, width: int) -> LIST[int] is
+        let result = widths |> LIST()
+        let left mut = (result |> sum()) + 2 * (result.count - 1) - width
+
+        while left > 0 do
+            let widest mut = 0
+
+            for i in 1..result.count do
+                if result[i] > result[widest] then widest = i fi
+            od
+
+            if result[widest] <= 4 then
+                break
+            fi
+
+            result[widest] = result[widest] - 1
+            left = left - 1
+        od
+
+        return result
+    si
+
+    _line(line: LIST[string], widths: LIST[int], is_number: bool[]) -> string =>
+        ([_pad(line[i], widths[i], is_number[i]) for i in 0..line.count] |> join("  ")).trim_end()
+
+    _pad(text: string, width: int, is_number: bool) -> string =>
+        if text.length > width then
+            "{text.substring(0, width - 3)}..."
+        elif is_number then
+            text.pad_left(width)
+        else
+            text.pad_right(width)
+        fi
+si

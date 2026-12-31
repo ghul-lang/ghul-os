@@ -19,7 +19,7 @@ is used for saved/=>
 is a keyboard=>
 1>=>@ r u n shift-9 shift-apostrophe r o s e t t a slash s u d o k u shift-apostrophe shift-0 ret
 puzzle:=>
-1>=>@ e x i t shift-9 shift-0 ret
+2>=>@ e x i t shift-9 shift-0 ret
 the first process exited with status 0=>@end
 TYPED
 

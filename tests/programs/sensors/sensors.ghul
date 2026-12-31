@@ -1,0 +1,57 @@
+// Reads what the processors measure. A virtual machine doesn't have these registers, so the words from a real one are made up here.
+// expect: a virtual machine doesn't have them: true
+// expect: base 1596.289, maximum 2700 and 2500, boosts true, 105 degrees at most
+// expect: 57 degrees, 0.95 V, asked for 2700 MHz
+// expect: 2.5 GHz, half busy: true true
+// expect: almost idle: true
+// expect: hasn't looked: true true
+// expect: an old temperature doesn't count: true true
+// expect: 9.5 W
+// expect: no power after the count starts again: true
+// expect: without the other registers: true true true
+// expect: the process exited with status 0
+use default
+
+write_line("a virtual machine doesn't have them: {!Sensors.read()?}")
+
+// The temperature is 48 degrees below the limit, and 0.95 V is 7782 parts of 8192.
+let thermal = 0x8030_0000w, status = 7782w << 32
+
+words(kind: word, time: word, energy: word, processors: word[]) -> word[] =>
+    [kind, 1_596_289w, 105w, energy, 0x1000w, 0x191Bw, 0w, time] ++ processors |> ARRAY()
+
+// A second in which the first processor was busy for half of the time at 2.5 GHz, the second one for very little, and the third
+// one hasn't looked at its registers yet.
+let before = Sensors.decode(words(2w, 1_000_000w, 5_000_000w, [
+    1_000_000w, 100w, 100w, thermal, status, 0x1B00w,
+    1_000_000w, 100w, 100w, thermal, status, 0x1B00w,
+    0w, 0w, 0w, 0w, 0w, 0w]))!
+
+let after = Sensors.decode(words(2w, 2_000_000w, 14_500_000w, [
+    2_000_000w, 1_250_000_100w, 798_144_600w, thermal, status, 0x1B00w,
+    2_000_000w, 200_100w, 100_100w, thermal, status, 0x1B00w,
+    0w, 0w, 0w, 0w, 0w, 0w]))!
+
+let (one, two) = after.max_speeds
+let first = after.processors[0]
+
+write_line("base {after.base_speed:F3}, maximum {one} and {two}, boosts {after.boosts}, {after.max_temperature} degrees at most")
+write_line("{first.temperature} degrees, {first.voltage:F2} V, asked for {first.asked_for} MHz")
+
+let busy = Sensors.speed_between(before, after, 0)
+
+write_line("2.5 GHz, half busy: {abs((busy.speed ?? 0.0) - 2500.0) < 0.1} {abs(busy.busy - 0.5) < 0.001}")
+write_line("almost idle: {!Sensors.speed_between(before, after, 1).speed?}")
+write_line("hasn't looked: {!Sensors.speed_between(before, after, 2).speed?} {Sensors.temperature(after)! == 57}")
+// The first processor looked now, and the second one was 20 degrees hotter, but 5 seconds ago. Then both of them looked too long ago.
+let hotter = 0x801C_0000w
+let mixed = Sensors.decode(words(2w, 9_000_000w, 0w, [9_000_000w, 100w, 100w, thermal, status, 0w, 4_000_000w, 100w, 100w, hotter, status, 0w]))!
+let old = Sensors.decode(words(2w, 20_000_000w, 0w, [9_000_000w, 100w, 100w, thermal, status, 0w, 4_000_000w, 100w, 100w, hotter, status, 0w]))!
+
+write_line("an old temperature doesn't count: {Sensors.temperature(mixed)! == 57} {!Sensors.temperature(old)?}")
+write_line("{(Sensors.power_between(before, after)!):F1} W")
+write_line("no power after the count starts again: {!Sensors.power_between(after, before)?}")
+
+let less = Sensors.decode(words(1w, 1_000_000w, 0w, [1_000_000w, 100w, 100w, thermal, 0w, 0w]))!
+
+write_line("without the other registers: {!less.boosts?} {!less.energy?} {less.processors[0].voltage == 0.0}")

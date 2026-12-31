@@ -62,8 +62,6 @@
 # - fat: finding a file on images of USB sticks. This runs on Linux
 # - stick: the same as saved, with a file on a USB stick, which is also behind a hub and unplugged. Nothing else on the stick
 #   changes
-# - edit: the text editor changes a file, on a machine without a screen
-# - editors: the text editor opens files in windows
 # - pc: the whole system on a machine with no serial port and no virtio disk. The disk is in the kernel's image
 # - hangs: a kernel that never ends stops at its time limit, and then restarts the machine
 # - keys: a kernel shows the codes of the keys that are pressed, to try a real keyboard with
@@ -113,22 +111,6 @@ put_counter() (
 )
 export -f put_counter
 
-# put_tools <directory> <disk>: puts the session manager on the disk, for the system to start, and the shell with a tool that it can run.
-put_tools() (
-    set -e
-    source "$here/tools.sh"
-    RTTI=1 build_program "$1/tool" "$here/tests/shell/tool"
-    RTTI=1 build_program "$1/session-manager" "$here/session-manager"
-    mkdir -p "$1/tools" "$1/system"
-    cp "$1/session-manager/program.elf" "$1/system/session-manager"
-    cp "$1/tool/program.elf" "$1/tools/tool"
-    "$here/files/image.sh" "$2" put system "$1/system"
-    "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
-    "$here/files/image.sh" "$2" put tools "$1/tools"
-    for name in start notes.txt; do "$here/files/image.sh" "$2" put "$name" "$here/tests/shell/$name"; done
-)
-export -f put_tools
-
 # put_system <directory> <disk> <folder>: makes a disk with the program in that folder of tests, for the system to start.
 put_system() (
     set -e
@@ -167,25 +149,6 @@ put_crashes() (
 )
 export -f put_crashes
 
-# put_editor <directory> <image>: puts the session manager, the shell, the editor and a directory with a file on the disk.
-put_editor() (
-    set -e
-    source "$here/tools.sh"
-    RTTI=1 build_program "$1/edit" "$here/tools/edit"
-    RTTI=1 build_program "$1/terminal" "$here/services/terminal"
-    mkdir -p "$1/tools" "$1/system"
-    cp "$1/terminal/program.elf" "$1/system/terminal"
-    RTTI=1 build_program "$1/session-manager" "$here/session-manager"
-    cp "$1/session-manager/program.elf" "$1/system/session-manager"
-    cp "$1/edit/program.elf" "$1/tools/edit"
-    "$here/files/image.sh" "$2" put shell "$1/program/program.elf"
-    "$here/files/image.sh" "$2" put tools "$1/tools"
-    "$here/files/image.sh" "$2" put system "$1/system"
-    "$here/files/image.sh" "$2" put start "$here/tests/shell/start"
-    "$here/files/image.sh" "$2" put notes "$here/tests/edit/notes"
-)
-export -f put_editor
-
 # start_peer <directory> <messages or frames>: builds and starts the program on this computer that tests/network sends
 # messages to. Its process ID is then in `peer`, and `connected` says what to connect the network card to.
 start_peer() {
@@ -209,12 +172,13 @@ export -f start_peer
 take_apart() (
     set -e
     source "$here/tools.sh"
-    build_linux "$1/calls" "$here/tests/shell/calls"
+    build_linux "$1/manifests" "$here/tests/shell/manifests"
     build_linux "$1/statements" "$here/tests/shell/statements"
     build_linux "$1/drawn" "$here/tests/shell/drawn"
     build_linux "$1/pool" "$here/tests/shell/pool"
+    build_linux "$1/tools" "$here/tests/shell/tools"
     build_linux "$1/window-order" "$here/tests/shell/window-order"
-    "$1/calls" && "$1/statements" && "$1/drawn" && "$1/pool" && "$1/window-order"
+    "$1/manifests" && "$1/statements" && "$1/drawn" && "$1/pool" && "$1/tools" && "$1/window-order"
 )
 export -f take_apart
 
@@ -414,15 +378,6 @@ check() {
         library) file="$here/tests/kernels/starts"; rtti=1; services="console disk files"; disk="$out/disk.img"
                  run="$here/tests/library"
                  mapfile -t expected < "$here/tests/library/expected" ;;
-        shell)   file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/shell/typed"
-                 run="$here/shell"
-                 mapfile -t expected < "$here/tests/shell/expected" ;;
-        editors) file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/editors/typed"; memory=1024
-                 run="$here/shell"
-                 mapfile -t expected < "$here/tests/editors/expected" ;;
-        edit)    file="$here/src"; rtti=1; no_screen=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/edit/typed"; memory=512
-                 run="$here/shell"
-                 mapfile -t expected < "$here/tests/edit/expected" ;;
         crashes) file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; type="$here/tests/crashes/typed"; memory=512
                  run="$here/tests/crashes"
                  mapfile -t expected < "$here/tests/crashes/expected" ;;
@@ -505,10 +460,6 @@ check() {
             for image in "$disk" "$disk2"; do
                 "$here/files/image.sh" "$image" check > "$out/check" 2>&1 || { echo "failed: $name, after the machine was turned off: $(cat "$out/check")"; return 1; }
             done
-        elif [[ "$name" == shell ]]; then
-            put_tools "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
-        elif [[ "$name" == edit || "$name" == editors ]]; then
-            put_editor "$out" "$disk" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == crashes || "$name" == crashes-alone ]]; then
             put_crashes "$out" "$disk" "$name" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == restarts ]]; then
@@ -548,7 +499,7 @@ check() {
     fi
 
     if [[ "$name" == wheel-setting ]]; then
-        printf 'invert-wheel 0627:0001\nnewer 1\n' > "$out/settings.txt"
+        printf 'invert-wheel 0627:0001\ntime-offset -3:30\nnewer 1\n' > "$out/settings.txt"
         {
             "$here/files/image.sh" "$out/before.img" make 1024
             OUT="$out/tool" "$here/services/usb/test.sh" make "$stick" "$out/before.img" /dev/null "$out/settings.txt"
@@ -586,9 +537,6 @@ check() {
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
     serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" SIZE="$first_size" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
-
-    # Compare only the lines that are left on the terminal, not each step of the typing.
-    [[ "$name" == shell ]] && serial="$(LC_ALL=C awk -f "$here/shell/shown.awk" <<< "$serial")"
 
     [[ -n "$pc" ]] || serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
 
@@ -635,11 +583,6 @@ check() {
         return 1
     fi
 
-    if [[ "$name" == edit ]] && ! { "$here/files/image.sh" "$disk" get notes/a.txt "$out/saved" && diff "$here/tests/edit/saved" "$out/saved"; }; then
-        echo "failed: $name: the file isn't what the editor should have saved"
-        return 1
-    fi
-
     if [[ ( "$name" == screen || "$name" == wide-screen ) ]] && ! { draw_quarters "${first_size:-1280x800}" > "$out/quarters.ppm" && draw_quarters "${first_size:-1280x800}" second > "$out/opposite.ppm" && cmp "$out/quarters.ppm" "$out/screen.ppm" &&
         cmp "$out/quarters.ppm" "$out/hidden.ppm" && cmp "$out/opposite.ppm" "$out/second.ppm" && cmp "$out/quarters.ppm" "$out/first.ppm"; }; then
         echo "failed: $name: the screenshot isn't what was drawn"
@@ -677,7 +620,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source crashes crashes-alone restarts edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

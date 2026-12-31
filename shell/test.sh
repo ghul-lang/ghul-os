@@ -28,7 +28,7 @@ trap 'kill "$model" "$proxy" 2> /dev/null' EXIT
 mkdir -p "$out/for-disk" "$out/empty"
 cp "$out/network.txt" "$out/for-disk/network"
 
-"$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" "$root/tests/shell/agent/"{counts,several} "$out/empty" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
+"$here/system.sh" "$out/disk.img" "$out/for-disk/network" "$root/tests/shell/notes.txt" "$root/tests/shell/programs" "$root/tests/shell/agent/"{counts,several} "$root/tests/shell/edit/notes" "$out/empty" > "$out/system.log" 2>&1 || { tail -5 "$out/system.log"; exit 1; }
 
 # The release for QEMU has this kernel, which can use several processors. PROCESSORS sets how many the machine has.
 SMP="${SMP:-all}" OUT="$out" PROGRAM="$root/src" RTTI=1 SERVICES="first display console disk files network mount" \
@@ -96,6 +96,16 @@ OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 NETWORK=user TYPE="$root
 check_lines "$out/log-without-screen" lines-expected-without-screen
 # Nothing else runs when it compiles the first program, so there has to be enough memory.
 LC_ALL=C awk -f "$here/shown.awk" "$out/log-without-screen" | sed '/^types: 2/q' | grep '^compiling again' && { echo "failed: shell/test.sh: the build server couldn't compile a program with many types of list"; exit 1; }
+"$root/files/image.sh" "$out/disk.img" check
+
+# The editor, in the shell's own console and then in windows.
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 TYPE="$root/tests/shell/edit/typed" TIMEOUT="${TIMEOUT:-300}" "$root/run.sh" > "$out/log-edit" 2>&1 || true
+check_lines "$out/log-edit" edit/expected
+"$root/files/image.sh" "$out/disk.img" get notes/a.txt "$out/saved"
+diff "$root/tests/shell/edit/saved" "$out/saved" || { echo "failed: shell/test.sh: the file isn't what the editor should have saved"; exit 1; }
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 TYPE="$root/tests/shell/edit/windows-typed" TIMEOUT="${TIMEOUT:-300}" "$root/run.sh" > "$out/log-windows" 2>&1 || true
+check_lines "$out/log-windows" edit/windows-expected
+(cd "$out" && sha256sum --check --quiet "$root/tests/shell/edit/windows-pictures") || { echo "failed: shell/test.sh: a screenshot of the editor's windows has changed"; exit 1; }
 "$root/files/image.sh" "$out/disk.img" check
 
 # Compile, run and edit a program that is on this computer, using the file server.

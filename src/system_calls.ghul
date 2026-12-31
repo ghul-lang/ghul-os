@@ -54,6 +54,9 @@ namespace SystemCalls is
     START_COLLECTING: word => 0x22Ew
     WATCH_MEMORY: word => 0x22Fw
     ASK_FOR_MEMORY: word => 0x230w
+    SENSORS: word => 0x231w
+    LOCAL_OFFSET: word => 0x232w
+    SET_LOCAL_OFFSET: word => 0x233w
 
     // The length in bytes of the buffer that LOAD writes an error message to.
     WHY: word => 0x100w
@@ -129,6 +132,18 @@ namespace SystemCalls is
             return Clock.milliseconds
         elif number == DATE then
             return Clock.date
+        elif number == LOCAL_OFFSET then
+            // Returns how many minutes local time is ahead of UTC.
+            return word(Clock.local_offset)
+        elif number == SET_LOCAL_OFFSET then
+            // Sets that to `b`. `a` has to be a handle for the kernel's image, which ordinary programs don't have. Returns 1, or 0 if
+            // the process can't do this or the number is more than 14 hours.
+            if b >= -840w /\ b <= 840w then
+                if let view: Images.VIEW = process.handles.find(a) then
+                    Clock.local_offset = int(b)
+                    return 1w
+                fi
+            fi
         elif number == TOTALS then
             // Writes four words at `a`: how many milliseconds have passed since the kernel started, for how many of
             // those a processor had no process to run, how many bytes of memory the machine has, and how many of those are
@@ -156,6 +171,41 @@ namespace SystemCalls is
             write(a, 16, Memory.total / 0x10_0000w * 0x10_0000w)
             write(a, 24, Memory.free_bytes / 0x10_0000w * 0x10_0000w)
             return at
+        elif number == SENSORS then
+            // Writes 8 words at `a`: what the processors can measure, the six of `Machine.chip_sensor`, and how many
+            // microseconds have passed since the kernel started. Then writes the 6 words of `Machine.SENSORS` for each of the first
+            // `b` processors that run processes, and returns how many of those there are.
+            if b > 256w \/ b < 0w \/ !_allows(a, 64w + b * 48w, true, place) then
+                return 0w
+            fi
+
+            write(a, 0, Machine.sensors_kind())
+
+            for i in 0..6 do
+                write(a, 8 + i * 8, Machine.chip_sensor(i))
+            od
+
+            write(a, 56, Clock.microseconds)
+
+            let index mut = 0w
+
+            for processor in Processors.used do
+                if index < b then
+                    let sensors = processor.sensors
+                    let to = a + 64w + index * 48w
+
+                    write(to, 0, sensors.time)
+                    write(to, 8, sensors.cycles)
+                    write(to, 16, sensors.base_cycles)
+                    write(to, 24, sensors.thermal)
+                    write(to, 32, sensors.status)
+                    write(to, 40, sensors.asked_for)
+                fi
+
+                index = index + 1w
+            od
+
+            return index
         elif number == PROCESSES then
             // Describes processes at `a`, up to `b` of them, and returns how many there are. `c` is a handle for the right to see all
             // of them, or 0 for the process itself and those below it. `ProcessList` has the layout.

@@ -1,4 +1,4 @@
-// The settings for USB devices, and the file on a stick that people write them in.
+// The settings for USB devices and for local time, and the file on a stick that people write them in.
 namespace Usb is
     use default
 
@@ -6,6 +6,7 @@ namespace Usb is
     ///
     /// - `invert-wheel`: the vendor and the product of a mouse whose wheel scrolls the other way, such as `1234:abcd`. There can be
     ///   more than one of these lines
+    /// - `time-offset`: how far local time is ahead of UTC, such as `+1:00`, or `-3:30` if it is behind
     ///
     /// Empty lines, and lines that start with `#`, are ignored. So are lines that are wrong, but `problems` says why.
     class SETTINGS(text: string) is
@@ -14,6 +15,9 @@ namespace Usb is
 
         /// The vendors and products of the mice whose wheels are inverted, in lower case.
         inverted_wheels: SET[string]
+
+        /// How many minutes local time is ahead of UTC, or null if the file doesn't say.
+        time_offset: int?
 
         /// What is wrong with the lines that are ignored.
         problems: LIST[string]
@@ -34,7 +38,15 @@ namespace Usb is
                     continue
                 fi
 
-                if !(words[0] =~ "invert-wheel") then
+                if words[0] =~ "time-offset" then
+                    let offset = if words.count == 2 then _minutes(words[1]) else null fi
+
+                    if offset? then
+                        time_offset = offset
+                    else
+                        problems.add("line {number} is ignored, because time-offset needs hours and minutes such as +1:00, and at most 14:00")
+                    fi
+                elif !(words[0] =~ "invert-wheel") then
                     problems.add("line {number} is ignored, because this version doesn't know its name")
                 elif words.count != 2 \/ !_is_device(words[1]) then
                     problems.add("line {number} is ignored, because invert-wheel needs a device such as 1234:abcd")
@@ -42,6 +54,31 @@ namespace Usb is
                     inverted_wheels.add(words[1].to_lower())
                 fi
             od
+        si
+
+        // Returns the minutes in a text such as +1:00, or null if it isn't like that or is more than 14 hours.
+        _minutes(text: string) -> int? static is
+            let has_sign = text.starts_with('+') \/ text.starts_with('-')
+            let parts = (if has_sign then text.substring(1) else text fi).split([':'])
+
+            if parts.count != 2 \/ parts[0].length < 1 \/ parts[0].length > 2 \/ parts[1].length != 2 \/ !(parts |> all(p => p |> all(c => c >= '0' /\ c <= '9'))) then
+                return null
+            fi
+
+            let minutes = int.parse(parts[0]) * 60 + int.parse(parts[1])
+
+            if int.parse(parts[1]) > 59 \/ minutes > 14 * 60 then
+                return null
+            fi
+
+            return if text.starts_with('-') then -minutes else minutes fi
+        si
+
+        /// Returns a number of minutes as people write it in the file, such as `+1:00`.
+        offset_text(minutes: int) -> string static is
+            let size = if minutes < 0 then -minutes else minutes fi
+
+            return "{if minutes < 0 then "-" else "+" fi}{size / 60}:{size % 60:D2}"
         si
 
         _is_device(text: string) -> bool static =>

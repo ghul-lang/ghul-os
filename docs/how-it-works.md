@@ -257,6 +257,10 @@ The USB service also reads `ghul-os.settings` from the stick, for itself (`servi
 a mouse, and the service changes the sign of the wheel's steps in that mouse's reports before it sends them to the display service. It ignores the lines that
 it can't use, and writes the reason to the log.
 
+The `time-offset` line says how far local time is ahead of UTC. The first process asks each USB service for it before it starts the shell, and gives it to the
+kernel with `SET_LOCAL_OFFSET`, which needs a handle for the kernel's image. The kernel's own clock stays in UTC. When a program starts, `Program.start`
+asks the kernel for the offset and sets `Time.DateTime.local_offset`, so `Time.DateTime.now` is local time and `Time.DateTime.utc_now` isn't affected.
+
 A process that has a handle for the service can open UDP sockets, and send and receive datagrams (`services/network/sockets.ghul`). When the
 process closes its connection or exits, the service closes its sockets.
 
@@ -587,14 +591,12 @@ You type at the shell (`shell/`) with the editor of ghūl's REPL. The editor tak
 change any line of what you are typing until you enter it. Enter runs it if it's finished, and starts a new line if a block or a bracket is
 still open. After a block of several lines, press Enter on an empty line to run it. Tab completes a name, and F1 or Shift-Tab shows what a
 name is. In a string, Tab completes a path (`shell/file_names.ghul`). If the string is the program in a call of `run`, `run_with_input`, `start` or
-`start_with_memory`, it shows only directories and files whose names end with `.ghul`. The shell has the names and parameters of its own calls,
-such as `cd` and `run`, in `shell/own_calls.ghul`. The up arrow brings back what you
+`start_with_memory`, it shows only directories and files whose names end with `.ghul`. The up arrow brings back what you
 typed before, until the shell ends.
 [The keys](https://github.com/ghul-lang/ghul-cli/blob/main/docs/repl.md#editing) are the same as in the REPL.
 
-If you type a call of a tool, such as `words("notes.txt", 10)`, the shell starts the program
-`tools/words` on the disk. The arguments have to be literal strings or whole numbers. A tool has read-only access to every file, and
-its CPU time limit is a minute.
+The shell compiles every line, except the commands that start with `:`. Functions such as `cd`, `ls` and `run` are ordinary ghūl functions in
+[a library](#the-shells-functions).
 
 `edit("notes.txt")` starts a text editor, which is [ghul-edit](https://github.com/ghul-lang/ghul-edit) in a terminal window (`tools/edit`,
 `session-manager/editors.ghul`). The shell doesn't wait for it. To close the editor, press Ctrl-Q or close its window, and it asks whether to save your
@@ -625,15 +627,15 @@ only shows a message.
 
 `agent("examples/clock")` starts [a coding agent](#the-coding-agent) in a terminal window. In a second argument, you can list other directories that it can read.
 
-`list("programs", "sort")` shows the names in a directory that have "sort" in them (`tools/list`). To list all its names, leave out
-the second argument. To list the names in the current directory, leave out both arguments.
+`ls("programs", "sort")` lists the files and directories in a directory that have "sort" in their names. To list all of them, leave out
+the second argument. To list the current directory, leave out both arguments. The result is a sequence, and each of its elements has the members
+`name`, `path`, `is_directory` and `length`.
 
-`cd("programs")` changes the current directory, and `cd()` goes back to the top directory (`shell/directories.ghul`). The prompt shows the current
+`cd("programs")` changes the current directory, and `cd()` goes back to the top directory. The prompt shows the current
 directory, unless it is the top one. Paths that you type start from it, both in these calls and in lines such as
 `IO.File.read_all_text("notes.txt")`. A path that starts with `/` is from the top directory. A line can change the current directory too, with
 `IO.Directory.set_current_directory`. The process that runs the lines has its own current directory, so the shell sends the directory with each
-line, and the process sends it back afterwards. A tool also starts in the current directory. The path is in the bytes that hold the tool's arguments
-(`common/arguments.ghul`). A program from `run` or `start` still starts in the directory of its source, because it can't use any other.
+line, and the process sends it back afterwards. A program from `run` or `start` still starts in the directory of its source, because it can't use any other.
 
 `run("hello.ghul")` compiles a program and runs it (`shell/programs.ghul` and `shell/runs.ghul`). The arguments after the file's name go to the program. If you
 name a directory instead, the program is made of the files that `sources` lists in its `ghul-project.json`. If that doesn't list any, the
@@ -646,7 +648,7 @@ about it. The shell gives the compiler the names of those libraries with `--unde
 
 If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
 `/saved` and then `/examples` at first, so `run("clock")` finds `/examples/clock` from anywhere. Tab uses them too. `search_path()` lists them, and
-`search_path("saved", "examples", "programs")` replaces them, until the shell ends. If a path starts with `/` or a dot, as in `run("./clock")`,
+`search_path(["saved", "examples", "programs"])` replaces them, until the shell ends. If a path starts with `/` or a dot, as in `run("./clock")`,
 the shell only looks in that place.
 
 The shell can also call a program by name, as in `clock("10:08:36")`, if the section `shell` of its `ghul-project.json` describes that function
@@ -658,14 +660,13 @@ functions.
   the compiler compiles that before the line. This takes less than a second. The compiler then treats them like the functions that you define.
 - Such a function doesn't start the program itself. It sends a request to the shell (`call` in `shell/cells/steps.ghul`), and waits for the
   reply.
-- The function returns the program's exit status for `console`, or null if the program was terminated or didn't start. For `window` and
-  `terminal`, it returns the number that `stop` takes, or null if the program didn't start. Without a screen, a function for `terminal` returns
-  the exit status. If a line only calls such a function, the shell doesn't show the value.
+- For `console`, the function returns the same as `run`, and for `window` and `terminal` the same as `start`. [Those
+  values](#the-shells-functions) have the program's exit status or its number.
 - If you press Ctrl-C while a line waits for a program, the program ends. If the line does more than call that program, the line ends too. The
   time that a program takes doesn't count towards a line's one-minute limit.
 - `opens` in the manifest decides what happens next. For `console`, the shell does the same as for `run`, and for `window` the same as for `start`. For
   `terminal`, it does the same as for `start`, or as for `run` if the machine doesn't have a screen.
-- A program can't take a name that the shell, one of its tools or a function in `use default` has. If two programs have a function with the same
+- A program can't take a name that a function of the shell or a function in `use default` has. If two programs have a function with the same
   name, the first one in the search path gets it. If you define a function with the same name and parameters in a line, later lines call
   yours. If its parameters are different, later lines can call both. `programs()` lists the functions that the shell
   left out, and the manifests that it can't use.
@@ -673,25 +674,42 @@ functions.
   directory that you pass, or the one that contains the file, instead of its own. It can only change what is there if the parameter has `"access": "write"` in
   the manifest. `programs()` and F1 show which functions have that.
 
-The shell handles its own calls, such as `run("clock")`, without the compiler if a line is only that call and its arguments are literals. In any
-other line, they are ordinary functions (`shell/cells/calls.ghul`), so you can pass variables and use the results:
+### the shell's functions
+
+`cd`, `ls`, `run`, `exit` and the shell's other functions are in a source library, `shell/libraries/shell`. A second one, `shell/libraries/tools`, has
+`files`, `find_text`, `cat` and `table`. `shell/system.sh` compiles every library in `shell/libraries`
+into the first cell, and each line can use their functions and types without a `use`. The rest of the shell doesn't contain a list of them. It reads
+their names, parameters and doc comments from a report about the libraries (`shell/library.ghul`), which the compiler writes.
+
+To add a function, write it in one of the files there and build the system again. To add a library, make a folder beside `shell`, with a
+`ghul-project.json` and a file `namespaces`, which lists the namespaces whose functions a line can use.
+
+You can pass variables to these functions, and use what they return:
 
 ```ghul
 for name in names do run(name) od
 let clock = start("examples/clock")
 stop(clock)
-for name in list("programs") do write_line(name) od
+for file in ls("programs") do write_line("{file.name}: {file.size}") od
 ```
 
-- `run` and `run_with_input` return the exit status of the program, and `start`, `start_with_memory` and `monitor` return the number that `stop`
-  takes. All five return null if the program doesn't start.
-- `list`, `started`, `search_path` and `processes` return a list. The shell only shows it if that call is all that the line has.
-- You can pass up to 4 arguments of any type for a program, or a `string[]` with any number of them. `search_path` works the
-  same way.
-- `exit`, `programs`, `shell` and `version` aren't functions, so they only work alone on a line.
-- ghūl has a function `list` too, which makes a list from a sequence. `xs |> list()` still calls that one, unless `xs` is a string: `"abc" |> list()`
-  lists the directory `abc`. If you pass `list` itself as a function, the compiler sometimes can't tell which one you mean. Write
-  `xs => list(xs)` then.
+- `run` and `run_with_input` return a value with the program's exit status in `status`. That is null if the program was terminated or didn't start.
+- `start`, `start_with_memory` and `monitor` return a value that you can pass to `stop`. Its `number` is null if the program didn't start.
+- `files` finds the files in a directory and in all those below it, `find_text` finds the lines in them that contain a text, and `table` writes any
+  sequence of records as a table, as in `files("programs", "*.ghul") |> find_text("write") |> table()`. `ls` and `files` return the same type of record.
+- `ls` and `files` take patterns, as in `ls("examples/*.ghul")` and `files("examples", "*.ghul")`. The shell doesn't expand `*` itself, so `:ls c*` calls `ls("c*")`.
+- The text of those values is empty, because the shell has already shown the program's number or how it ended. The shell doesn't show a value whose
+  text is empty.
+- `ls`, `started`, `processes` and `search_path` return sequences. The text of the first three is what the shell shows for them: columns, lines or a table.
+- You can pass up to 4 arguments of any type for a program, or a `string[]` with any number of them.
+- A function that needs the shell itself, such as `run` or `exit`, sends it a request (`ShellRequests` in `shell/libraries/shell/requests.ghul`), and
+  the shell does the work while the line waits (`shell/line_calls.ghul`). `exit` only asks the shell to end after the line.
+- `:ls programs` calls `ls("programs")`. ghul-cli's REPL makes that call from the words after the name, with the types of the function's parameters, and
+  the shell runs it like any other line. For this, the shell gives the REPL the functions of its libraries, of the programs and of the lines that you typed.
+- The shell writes the type of a value before the value, unless the declaration of that type has the attribute `@ShowWithoutType()`, which you can use
+  on your own types too. The value's static type decides this, which is the type that `:type` shows. The compiler reports its attributes with the type.
+- If a parameter takes the path of a directory or of a program, it has the attribute `@DirectoryPath()` or `@ProgramPath()`. Tab then completes
+  only those.
 
 `run_with_input("numbers.txt", "adds.ghul")` runs `adds.ghul` as `run` does, but the program reads its input from `numbers.txt`.
 
@@ -711,7 +729,7 @@ It reserves half of what the terminal window of such a program usually needs, an
 
 If a program writes a PNG file and then calls ghul-raster's `show` with its name, you see the picture on the screen, below what the program
 has written so far. On the serial port you see its size instead. The program doesn't draw the picture itself: it asks the shell, which starts
-the tool `show` to read the file (`tools/show`). You can also call that tool yourself, as in `show("plot.png")`. If the picture is animated,
+the program `tools/show` to read the file. To show a PNG file yourself, call the shell's function, as in `show("plot.png")`. If the picture is animated,
 you see its first frame.
 
 A program can keep temporary files in `/tmp`, which is empty each time that a program starts. That directory is `system/temporary` on the
@@ -738,6 +756,9 @@ it after each line. Rolling back takes about 50 ms.
 
 The compiler process uses about 480 MB between lines. While it compiles, the copies of the pages that it changes also count as its memory.
 It then needs up to about 900 MB for most programs, and 1.2 GB for a program with 40 types of list. Its memory isn't limited or reserved.
+
+So if programs have used up the memory, the shell might not be able to compile any line, and that includes a call of `stop` or `exit`. You can
+still stop a program by pressing Ctrl-C in its window, because that doesn't need the compiler.
 
 The compiler process doesn't read the libraries again for each line. The session manager checks whether a file in the libraries' directories has
 changed, and restarts the compiler process if one has.

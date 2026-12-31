@@ -6,16 +6,23 @@ namespace Shell is
     use Ghul.Repl.CELL_DIAGNOSTIC
     use Ghul.Repl.CELL_LOCATION
     use Ghul.Repl.CELL_RELATED
+    use Ghul.Repl.FUNCTION_PARAMETER
+    use Ghul.Repl.FUNCTION_SIGNATURE
     use Json.Value
 
     /// What the compiler reports about a cell that it has compiled.
     ///
     /// - exports: the names that later cells can use
     /// - functions: which of those names are functions
+    /// - signatures: what each overload of those functions takes
     /// - value_type: the type of the value that the cell ends with, or null if it doesn't end with one
+    /// - value_attributes: the full names of the attributes on the declaration of that type
     /// - replaced: the types that the cell declares again. For each, the names in earlier cells that still use the
     ///   earlier type
-    class CELL_REPORT(exports: LIST[string], functions: LIST[string], value_type: string?, replaced: MAP[string, LIST[string]]) is
+    class CELL_REPORT(
+        exports: LIST[string], functions: LIST[string], signatures: LIST[FUNCTION_SIGNATURE], value_type: string?,
+        value_attributes: LIST[string], replaced: MAP[string, LIST[string]]
+    ) is
         /// Reads the part of a report that is about one cell.
         read(report: string, name: string) -> CELL_REPORT static is
             for cell in _items(_member(Json.parse(report), "cells")) do
@@ -28,13 +35,32 @@ namespace Shell is
                         fi
                     od
 
-                    return CELL_REPORT(_texts(cell, "exports"), _texts(cell, "functions"), _text(cell, "type"), replaced)
+                    return CELL_REPORT(_texts(cell, "exports"), _texts(cell, "functions"), _signatures(cell), _text(cell, "type"), _texts(cell, "value_attributes"), replaced)
                 fi
             od
 
-            CELL_REPORT(LIST[string](), LIST[string](), null, MAP[string, LIST[string]]())
+            CELL_REPORT(LIST[string](), LIST[string](), LIST[FUNCTION_SIGNATURE](), null, LIST[string](), MAP[string, LIST[string]]())
         si
     si
+
+    // Reads what each overload of a cell's functions takes. An older compiler doesn't report that.
+    _signatures(cell: Value) -> LIST[FUNCTION_SIGNATURE] =>
+        _items(_member(cell, "signatures")) |>
+            Ghul.Pipes.map(s => FUNCTION_SIGNATURE(
+                _text(s, "name") ?? "", _text(s, "label") ?? "", _text(s, "doc"),
+                _items(_member(s, "parameters")) |>
+                    Ghul.Pipes.map(p => FUNCTION_PARAMETER(
+                        _text(p, "name") ?? "", _text(p, "type") ?? "other", _is_true(_member(p, "sequence")), _texts(p, "attributes"))) |>
+                    LIST())) |>
+            LIST()
+
+    _is_true(value: Value?) -> bool => if let flag: Value.BOOLEAN = value then flag.value else false fi
+
+    /// Returns the signature of each function, with the first line of its comment, on a line each.
+    signature_lines(functions: Collections.Iterable[FUNCTION_SIGNATURE]) -> string =>
+        functions |>
+            Ghul.Pipes.map(f => if let doc = f.doc /\ doc.length > 0 then "{f.label} // {doc.split(['\n'])[0]}" else f.label fi) |>
+            Ghul.Pipes.join("\n")
 
     /// Returns the errors and warnings in what the compiler wrote. Each is one line of JSON. Any other line is a
     /// message too, except for the lines that say how the compilation went.

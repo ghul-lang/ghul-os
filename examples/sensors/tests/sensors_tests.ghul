@@ -1,0 +1,96 @@
+use default
+
+history_of(seconds: MEASURED[]) -> HISTORY is
+    let result = HISTORY(LIMITS(105.0, 2700.0))
+
+    for second in seconds do result.add(second) od
+
+    return result
+si
+
+known(speed: double?) -> MEASURED => MEASURED(50.0, 5.0, 0.9, [speed])
+unknown() -> MEASURED => MEASURED(null, null, null, _none())
+_none() -> double?[] => [null]
+
+// Returns how many pixels of an image have a color.
+count_of(image: Raster.IMAGE, color: (red: ubyte, green: ubyte, blue: ubyte)) -> int is
+    let result mut = 0
+
+    for y in 0..image.height do
+        for x in 0..image.width do
+            let pixel = image.pixel(x, y)
+
+            if pixel.red == color.red /\ pixel.green == color.green /\ pixel.blue == color.blue then result = result + 1 fi
+        od
+    od
+
+    return result
+si
+
+drawn(history: HISTORY) -> Raster.IMAGE is
+    let image = Raster.IMAGE(SENSORS_WIDTH, SENSORS_HEIGHT)
+
+    draw_sensors(image, history, 1, 20)
+
+    return image
+si
+
+@test()
+it_keeps_a_minute() is
+    let history = history_of([known(double(i)) for i in 0..100])
+
+    assert history.measured.count == 60
+    assert HISTORY.newest(history.values(second => second.speeds[0]))! == 99.0
+si
+
+@test()
+a_graph_grows_for_a_value_above_its_top() is
+    assert HISTORY.top([1.0, null, 3.0], 2.0, 1.0) == 3.0
+    assert HISTORY.top([1.0, null], 2.0, 1.0) == 2.0
+    assert HISTORY.top([], 2.0, 1.0) == 2.0
+si
+
+@test()
+the_top_of_a_graph_is_a_multiple_of_its_step() is
+    let power = [16.1, null], voltage = [1.0, null]
+
+    assert HISTORY.top([], 105.0, 20.0) == 120.0
+    assert HISTORY.top(power, 16.0, 4.0) == 20.0
+
+    // 0.4 isn't exact, and that mustn't add a step.
+    let volts = HISTORY.top(voltage, 1.6, 0.4)
+    assert volts > 1.59 /\ volts < 1.61 else "{volts}"
+si
+
+@test()
+a_value_that_is_not_known_is_a_gap() is
+    let all = count_of(drawn(history_of([known(1600.0) for i in 0..60])), VOLTAGE_COLOR)
+    let some = count_of(drawn(history_of([if i < 30 then known(1600.0) else unknown() fi for i in 0..60])), VOLTAGE_COLOR)
+
+    assert all > 0 /\ some > all / 3 /\ some < all * 2 / 3 else "{some} of {all}"
+    assert count_of(drawn(history_of([unknown() for i in 0..60])), VOLTAGE_COLOR) == 0
+si
+
+@test()
+one_value_between_gaps_can_be_seen() is
+    assert count_of(drawn(history_of([unknown(), known(1600.0), unknown()])), VOLTAGE_COLOR) > 0
+si
+
+@test()
+an_empty_history_can_be_drawn() is
+    drawn(history_of([]))
+    draw_sensors_thumbnail(Raster.IMAGE(120, 75), history_of([]))
+si
+
+@test()
+every_size_and_number_of_processors_can_be_drawn() is
+    for processors in [1, 4, 16] do
+        let history = history_of([made_up(i, processors) for i in 0..70])
+
+        for (width, height) in [(200, 200), (440, 560), (1600, 1200)] do
+            draw_sensors(Raster.IMAGE(width, height), history, if width > 1000 then 2 else 1 fi, 20)
+        od
+
+        draw_sensors_thumbnail(Raster.IMAGE(120, 75), history)
+    od
+si
