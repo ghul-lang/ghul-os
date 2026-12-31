@@ -32,6 +32,12 @@ class Panel(window: Window, now: () -> long) is
     // The button that is down, or -1.
     _pressed: int
 
+    // Whether the window has the keyboard. Only then does it have an x, so that a click that brings it to the front doesn't close it.
+    _is_focused: bool
+
+    // Whether the user has clicked the x.
+    _is_closed: bool
+
     // Whether the user is turning the dial.
     _is_winding: bool
 
@@ -40,6 +46,16 @@ class Panel(window: Window, now: () -> long) is
         watch = Watch()
         _pressed = -1
         _image = Raster.IMAGE(window.width, window.height)
+    si
+
+    // Makes it larger or smaller, but no larger than the screen.
+    _change_size(tenths: int) is
+        let height = window.height + tenths * HEIGHT / 10 * window.scale
+        let room = window.workspace ?? (width = 1000 * window.scale, height = 1000 * window.scale)
+
+        if height >= HEIGHT / 2 * window.scale /\ height <= room.height /\ height * WIDTH / HEIGHT <= room.width then
+            window.resize(height * WIDTH / HEIGHT, height)
+        fi
     si
 
     run() is
@@ -63,6 +79,8 @@ class Panel(window: Window, now: () -> long) is
                 fi
 
                 _handle(event)
+
+                if _is_closed then return fi
             fi
         od
     si
@@ -95,7 +113,8 @@ class Panel(window: Window, now: () -> long) is
                 if laps.count > 0 then "Lap {laps.count}: {clock_text(laps[laps.count - 1])}.{laps[laps.count - 1] / 100L % 10L}" else "Stopwatch" fi,
                 false,
                 [if watch.is_running then "Stop" else "Start" fi, if watch.is_running then "Lap" else "Reset" fi, "Timer"],
-                _pressed
+                _pressed,
+                _is_focused
             )
         fi
 
@@ -113,7 +132,8 @@ class Panel(window: Window, now: () -> long) is
             fi,
             is_done /\ -left / 500L % 2L == 0L,
             [if is_done then "OK" elif timer.is_running then "Pause" else "Start" fi, "Reset", "Stopwatch"],
-            _pressed
+            _pressed,
+            _is_focused
         )
     si
 
@@ -123,6 +143,10 @@ class Panel(window: Window, now: () -> long) is
         case event
         when resized: Event.RESIZED then
             _image = Raster.IMAGE(resized.width, resized.height)
+        when Event.FOCUSED then
+            _is_focused = true
+        when Event.UNFOCUSED then
+            _is_focused = false
         when down: Event.POINTER_DOWN then
             if down.button == 1 then
                 _pressed = place.button_at(down.x, down.y)
@@ -132,6 +156,10 @@ class Panel(window: Window, now: () -> long) is
                 elif !is_watch /\ place.is_on_dial(down.x, down.y) then
                     _is_winding = true
                     timer.set(minutes_at(place.turn_at(down.x, down.y), 30) * 60_000L)
+                elif _is_focused /\ place.is_on_close(down.x, down.y) then
+                    _is_closed = true
+                else
+                    window.drag()
                 fi
             elif !is_watch /\ (down.button == 4 \/ down.button == 5) then
                 _add(if down.button == 4 then 1 else -1 fi)
@@ -173,6 +201,8 @@ class Panel(window: Window, now: () -> long) is
             case key.character.to_lower()
             when ' ' then _push(0)
             when 'r', 'l' then _push(1)
+            when '+', '=' then _change_size(1)
+            when '-' then _change_size(-1)
             else
             esac
         else

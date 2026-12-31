@@ -365,6 +365,11 @@ calls `drag` when the user presses the button on the part that they can move the
 the button. The process can also choose where a window opens, and call `move` to put it somewhere else. The display keeps part of each window
 on the screen. A window that was opened with `open_with` gets the events `FOCUSED`, `UNFOCUSED` and `MOVED`.
 
+A window without a frame doesn't have to be a rectangle: the clock is round. If a process asks for `has_alpha` when it opens the window, the
+fourth byte of each pixel in the surface is its alpha. If that is 128 or more, the display copies the pixel to the screen. Otherwise it draws
+what is behind the window, and that also gets the clicks. A pixel can't be partly transparent. The display goes through the surface line by line,
+and only copies the pixels that are there, so the window doesn't flicker. It doesn't read the alpha of other windows.
+
 ### groups of windows
 
 A process can put windows in a group, as `notes` does with its notes. The group has one entry in the dock. If you click a window of the group, only that
@@ -466,7 +471,8 @@ To build a program with windows yourself, add the `.ghul` files in `windows/` to
 that runs before your program then makes `open_window` use the display. The process needs the service `display`. `tests/windows` is an example.
 
 A program can open several windows, and each is a view of its own. The windows of a `WindowGroup` are in a group. `examples/notes` opens a window
-without a frame for each note, with `WindowFeature.FRAMELESS`.
+without a frame for each note, with `WindowFeature.FRAMELESS`. `examples/clock` and `examples/timer` also use
+`WindowFeature.TRANSPARENT`, because they aren't rectangles.
 
 ## typing at the console
 

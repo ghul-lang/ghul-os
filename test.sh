@@ -53,6 +53,7 @@
 # - windows: a program with ghul-gui's widgets in a window
 # - two-windows: moves, covers and closes the windows of a program that has two
 # - groups: a program opens windows without a frame in a group, and moves, minimizes and closes them
+# - shapes: a program's windows are a ring and a disc, and get only the clicks in them
 # - large-screen: the same as two-windows, on a screen of 3840 by 2160 pixels, where text, windows and the pointer are larger
 # - resizes: windows get another size, and ones that are as sharp as the screen, on a screen of 3840 by 2160 pixels
 # - pictures: pictures among the text on the console
@@ -388,6 +389,8 @@ check() {
                  mapfile -t expected < "$here/tests/two-windows/expected" ;;
         groups) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/groups"; type="$here/tests/groups/typed"
                  mapfile -t expected < "$here/tests/groups/expected" ;;
+        shapes) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/shapes"; type="$here/tests/shapes/typed"
+                 mapfile -t expected < "$here/tests/shapes/expected" ;;
         large-screen) file="$here/tests/kernels/shown"; rtti=1; services="display console"; run="$here/tests/two-windows"; type="$here/tests/large-screen/typed"
                  size=3840x2160; memory=512
                  mapfile -t expected < "$here/tests/two-windows/expected" ;;
@@ -674,7 +677,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows groups large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source crashes crashes-alone restarts edit editors library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell shell-source crashes crashes-alone restarts edit editors library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

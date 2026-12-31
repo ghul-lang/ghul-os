@@ -22,6 +22,7 @@ namespace WindowTests is
             held = Displays.Modifiers(false, false, false)
             log = LIST[string]()
             changes = LIST[Area]()
+            _surfaces = LIST[(address: word, length: word)]()
             dock = Displays.DOCK(size, if has_dock then scale else 0 fi)
             windows = WINDOWS(size, dock, area is
                 if !area.is_empty() then changes.add(area) fi
@@ -49,15 +50,47 @@ namespace WindowTests is
         si
 
         // Adds a window without a frame, whose process is told about it.
-        add_frameless(name: string, width: int, height: int, x: int, y: int, beside: WINDOW?) -> WINDOW is
+        add_frameless(name: string, width: int, height: int, x: int, y: int, beside: WINDOW?) -> WINDOW =>
+            add_frameless(name, width, height, x, y, beside, null)
+
+        // Adds one that is only there where a function says so, unless that is null.
+        add_frameless(name: string, width: int, height: int, x: int, y: int, beside: WINDOW?, is_there: ((int, int) -> bool)?) -> WINDOW is
             let window = WINDOW(name, Size(width, height), false, false, null, 0w, scale, input => log.add("{name} {describe(input)}"))
 
             window.is_frameless = true
             window.is_watching = true
+
+            if is_there? then
+                window.has_alpha = true
+                window.pixels = surface(window.size, is_there)
+            fi
+
             if beside? then window.group = beside.group fi
             windows.add(window, (x = x, y = y), 0w, 0w, true)
 
             return window
+        si
+
+        // The memory of the surfaces, which `close` frees.
+        _surfaces: LIST[(address: word, length: word)]
+
+        // Returns the address of a surface for a window whose pixels are as large as the screen's or `scale` times that, with an alpha.
+        surface(size: Size, is_there: (int, int) -> bool) -> word is
+            let width = size.width / scale, height = size.height / scale
+            let length = word(max(1, width * height) * 4)
+            let address = SystemCalls.map_memory(length)
+
+            for y in 0..height do
+                for x in 0..width do Ghul.Interop.write(address, (y * width + x) * 4, if is_there(x, y) then 0x80123456u else 0x7F123456u fi) od
+            od
+
+            _surfaces.add((address, length))
+            return address
+        si
+
+        // Frees the surfaces.
+        close() is
+            for (address, length) in _surfaces do SystemCalls.unmap_memory(address, length) od
         si
 
         describe(input: Input) -> string =>
@@ -271,6 +304,8 @@ namespace WindowTests is
 
         frameless(check)
         grouped(check)
+        shaped(check)
+        same_pixels(check)
 
         for seed in 0..60 do drawn(check, seed) od
     si
@@ -856,6 +891,84 @@ namespace WindowTests is
         check("windows: a full-size one", "{sharp.zoom} {sharp.line} {sharp.title_height}, {sharp.pixel_x(sharp.x + 9)} {sharp.pixel_y(sharp.y - 5)}", "1 1600 48, 9 -5")
     si
 
+    // Returns a function that says where a window is: in stripes, everywhere or nowhere.
+    some_pixels(random: Ghul.Random) -> (int, int) -> bool is
+        let left = 1 + random.next(9), top = 1 + random.next(9), across = left + random.next(9), down = top + random.next(3)
+
+        return (x, y) => x % across < left /\ y % down < top
+    si
+
+    // A window that isn't a rectangle.
+    shaped(check: (string, string, string) -> void) is
+        let desk = DESK(Size(400, 300), 1, false)
+
+        desk.add("back", 400, 300, true)
+
+        let below = desk.add_frameless("below", 100, 100, 0, 0, null)
+
+        // Two squares beside each other, and a line below them.
+        let is_there = (x: int, y: int) => (y >= 10 /\ y < 30 /\ (x >= 10 /\ x < 30 \/ x >= 60 /\ x < 80)) \/ (y >= 50 /\ y < 55)
+        let one = desk.add_frameless("one", 100, 80, 20, 30, null, is_there)
+
+        desk.take()
+        check("alpha: where it is", (desk.click(30, 40); desk.take()), "one move 10 10, one down 10 10, one up 10 10")
+        check("alpha: between its parts", (desk.click(60, 45); desk.take()), "below move 60 45, one unfocused, below focused, below down 60 45, below up 60 45")
+        desk.windows.bring(one)
+        desk.take()
+        check("alpha: below it is the background", (desk.click(110, 90); desk.take()), "back move 110 90, one unfocused, back down 110 90, back up 110 90")
+
+        // What is visible in a line through both squares.
+        let parts = LIST[string]()
+
+        desk.windows.visible(Area(0, 45, 130, 1), (window, part) => parts.add("{window!.title} {desk.area(part)}"))
+        check("alpha: the parts of a line", parts |> join(", "), "below 20 45 10 1, one 30 45 20 1, below 50 45 30 1, one 80 45 20 1, back 100 45 20 1, below 0 45 20 1, back 120 45 10 1")
+
+        // What to draw again after a change of all of it, and of the window below it.
+        uncovered(window: WINDOW) -> string is
+            let areas = LIST[string]()
+
+            desk.windows.uncovered(window, window.inside, part => areas.add(desk.area(part)))
+            return areas |> join(", ")
+        si
+
+        check("alpha: all of the window is drawn again", uncovered(one), "20 30 100 80")
+        check("alpha: a change behind it is drawn again", uncovered(below), "0 0 100 100")
+
+        desk.windows.place(one, 390, 290)
+        check("alpha: half of it stays on the screen", "{one.x} {one.y}", "350 260")
+        desk.close()
+
+        // The pixels of its surface are two of the screen's wide and high.
+        let large = DESK(Size(400, 300), 2, false)
+        let two = large.add_frameless("two", 40, 20, 11, 7, null, (x, y) => x % 3 == 1 /\ y == 4)
+
+        parts.clear()
+        large.windows.visible(Area(12, 15, 8, 2), (window, part) => parts.add("{if window? then window.title else "none" fi} {large.area(part)}"))
+        check("alpha: large pixels", parts |> join(", "), "none 12 15 1 1, two 13 15 2 1, none 15 15 4 1, two 19 15 1 1, none 12 16 1 1, two 13 16 2 1, none 15 16 4 1, two 19 16 1 1")
+        large.close()
+    si
+
+    // How many pixels are the same as the first one, for lines that start at any place.
+    same_pixels(check: (string, string, string) -> void) is
+        let address = SystemCalls.map_memory(4096w)
+        let random = Ghul.Random(7)
+        let wrong mut = 0
+
+        for step in 0..2000 do
+            let count = 1 + random.next(20)
+            let line = 0..count |> map(_ => random.next(4) > 0) |> LIST()
+
+            for i in 0..count do Ghul.Interop.write(address, i * 4, if line[i] then 0x80000000u else 0x7FFFFFFFu fi) od
+
+            let wanted = 0..count |> find(i => line[i] != line[0]) ?? count
+
+            if Displays.same_pixels(address, count) != wanted then wrong = wrong + 1 fi
+        od
+
+        SystemCalls.unmap_memory(address, 4096w)
+        check("alpha: how many pixels are the same", "{wrong}", "0")
+    si
+
     // Does things at random, and only draws the areas that WINDOWS says have changed. Then the screen has to be the same
     // as if all of it was drawn.
     drawn(check: (string, string, string) -> void, seed: int) is
@@ -895,7 +1008,7 @@ namespace WindowTests is
                 is_dragging = false
             fi
 
-            case random.next(16)
+            case random.next(17)
             when 0, 1 then
                 if open.count < 5 then
                     open.add(desk.add("{step}", 1 + random.next(80), 1 + random.next(60), !desk.windows.has_background /\ random.next(2) == 0, if random.next(2) == 0 then Size(1, 1) else null fi))
@@ -904,7 +1017,9 @@ namespace WindowTests is
                 if open.count < 5 then
                     let beside = if window? /\ !window.is_background /\ random.next(3) > 0 then window else null fi
 
-                    open.add(desk.add_frameless("{step}", 1 + random.next(80), 1 + random.next(60), random.next(120) - 20, random.next(120) - 20, beside))
+                    let is_there = if random.next(3) > 0 then some_pixels(random) else null fi
+
+                    open.add(desk.add_frameless("{step}", (1 + random.next(80 / scale)) * scale, (1 + random.next(60 / scale)) * scale, random.next(120) - 20, random.next(120) - 20, beside, is_there))
                 fi
             when 8 then
                 if window? /\ !window.is_background then
@@ -927,8 +1042,18 @@ namespace WindowTests is
             when 3 then
                 if window? then desk.windows.bring(window) fi
             when 5 then
-                if window? /\ !window.is_background then
+                if window? /\ window.has_alpha then
+                    let size = Size((1 + random.next(80 / scale)) * scale, (1 + random.next(60 / scale)) * scale)
+
+                    desk.windows.resize(window, size, desk.surface(size, some_pixels(random)))
+                elif window? /\ !window.is_background then
                     desk.windows.resize(window, Size(1 + random.next(80), 1 + random.next(60)), 0w)
+                fi
+            when 14 then
+                // Show another picture in a window, which can be there in other places.
+                if window? /\ window.has_alpha then
+                    window.pixels = desk.surface(window.size, some_pixels(random))
+                    desk.windows.uncovered(window, window.inside, part => desk.changes.add(part))
                 fi
             when 6, 7 then
                 // Start to drag the corner of a window.
@@ -1017,5 +1142,7 @@ namespace WindowTests is
                 return
             fi
         od
+
+        desk.close()
     si
 si

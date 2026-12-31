@@ -48,6 +48,9 @@ namespace Displays is
         /// Whether it doesn't have a title bar and a border.
         is_frameless: bool public
 
+        /// Whether it is only there where the pixels of its surface have an alpha of 128 or more. Only a window without a frame can have this.
+        has_alpha: bool public
+
         /// The windows that it shares its entry in the dock with, and itself. Unless you assign another group before it is added, it is
         /// the only one.
         group: GROUP public
@@ -125,6 +128,31 @@ namespace Displays is
 
         /// Where its surface is on the screen.
         inside: Area => Area(x, y, size.width, size.height)
+
+        /// Whether a place on the screen is in its surface, and it is there.
+        contains(at_x: int, at_y: int) -> bool => inside.contains(at_x, at_y) /\ (!has_alpha \/ is_solid(_address(at_x, at_y)))
+
+        // The address of the pixel of its surface that is at a place on the screen.
+        _address(at_x: int, at_y: int) -> word => pixels + word(pixel_y(at_y) * line) + word(pixel_x(at_x) * 4)
+
+        /// Calls `draw` for each part of an area of the screen that is in its surface. The parts don't overlap, and are the whole area together.
+        ///
+        /// - draw: called with whether the window is there
+        split(area: Area, draw: (bool, Area) -> void) is
+            let right = area.x + area.width
+
+            for at_y in area.y..area.y + area.height do
+                let at_x mut = area.x
+
+                while at_x < right do
+                    let address = _address(at_x, at_y), first = pixel_x(at_x)
+                    let end = min(right, x + (first + same_pixels(address, pixel_x(right - 1) - first + 1)) * zoom)
+
+                    draw(is_solid(address), Area(at_x, at_y, end - at_x, 1))
+                    at_x = end
+                od
+            od
+        si
 
         /// Where the window is on the screen, with its frame.
         outside: Area => if is_background then inside else Area(x - border, y - title_height, size.width + border * 2, size.height + title_height + border) fi
@@ -623,11 +651,23 @@ namespace Displays is
         /// Calls `draw` for each part of an area of the screen, with the window that is visible there, or null if
         /// there isn't one. The parts don't overlap, and don't include the dock.
         visible(area: Area, draw: (WINDOW?, Area) -> void) is
-            _visible(overlap(area, workspace), 0, draw)
+            _visible(overlap(area, workspace), 0, null, draw)
+        si
+
+        /// Calls `draw` for each part of a window that has to be drawn again when an area of its surface has changed. Where a window isn't
+        /// there any more, what is behind it has to be drawn. So this doesn't depend on the surfaces of windows with an alpha.
+        ///
+        /// - area: where it is on the screen, inside the window
+        uncovered(window: WINDOW, area: Area, draw: (Area) -> void) is
+            _visible(overlap(area, workspace), 0, window, (there, part) is
+                if there == window then draw(part) fi
+            si)
         si
 
         // Does this for the windows from `at` in the order, for an area where those before it aren't visible.
-        _visible(area: Area, at: int, draw: (WINDOW?, Area) -> void) is
+        //
+        // - changed: if this isn't null, this window counts as a rectangle, and others with an alpha count as if they weren't there
+        _visible(area: Area, at: int, changed: WINDOW?, draw: (WINDOW?, Area) -> void) is
             if area.is_empty() then
                 return
             elif at == _order.count then
@@ -638,20 +678,26 @@ namespace Displays is
             let window = _order[at]
             let part = overlap(area, window.outside)
 
-            if window.is_minimized \/ part.is_empty() then
-                _visible(area, at + 1, draw)
+            if window.is_minimized \/ part.is_empty() \/ (window.has_alpha /\ changed? /\ window != changed) then
+                _visible(area, at + 1, changed, draw)
                 return
             fi
 
-            draw(window, part)
+            if window.has_alpha /\ !changed? then
+                window.split(part, (is_there, piece) is
+                    if is_there then draw(window, piece) else _visible(piece, at + 1, changed, draw) fi
+                si)
+            else
+                draw(window, part)
+            fi
 
             let part_right = part.x + part.width, part_bottom = part.y + part.height
 
             // What is above it, below it, to the left and to the right.
-            _visible(Area(area.x, area.y, area.width, part.y - area.y), at + 1, draw)
-            _visible(Area(area.x, part_bottom, area.width, area.y + area.height - part_bottom), at + 1, draw)
-            _visible(Area(area.x, part.y, part.x - area.x, part.height), at + 1, draw)
-            _visible(Area(part_right, part.y, area.x + area.width - part_right, part.height), at + 1, draw)
+            _visible(Area(area.x, area.y, area.width, part.y - area.y), at + 1, changed, draw)
+            _visible(Area(area.x, part_bottom, area.width, area.y + area.height - part_bottom), at + 1, changed, draw)
+            _visible(Area(area.x, part.y, part.x - area.x, part.height), at + 1, changed, draw)
+            _visible(Area(part_right, part.y, area.x + area.width - part_right, part.height), at + 1, changed, draw)
         si
 
         /// Returns what is at a place on the screen.
@@ -665,7 +711,7 @@ namespace Displays is
             for window in _order do
                 if window.is_minimized then
                     continue
-                elif window.inside.contains(x, y) then
+                elif window.contains(x, y) then
                     return (window, Part.CONTENT)
                 elif window.title_bar.contains(x, y) then
                     for button in window.buttons do
@@ -675,7 +721,7 @@ namespace Displays is
                     od
 
                     return (window, Part.TITLE_BAR)
-                elif window.outside.contains(x, y) then
+                elif window.has_frame /\ window.outside.contains(x, y) then
                     return (window, if window.min_size? /\ (x >= window.x \/ y >= window.y + window.size.height) then Part.RESIZE else Part.BORDER fi)
                 fi
             od
@@ -785,11 +831,13 @@ namespace Displays is
         // Returns the nearest place to another for a window where some of its title bar is on the screen, or some of its surface if it
         // doesn't have one.
         _visible_place(window: WINDOW, x: int, y: int) -> (x: int, y: int) is
-            let min_length = MIN_VISIBLE * window.scale
+            // A window that isn't a rectangle can be empty near its corners, so half of it stays on the screen.
+            let min_width = if window.has_alpha then window.size.width / 2 else MIN_VISIBLE * window.scale fi
+            let min_height = if window.has_alpha then window.size.height / 2 elif window.is_frameless then MIN_VISIBLE * window.scale else 0 fi
 
             return (
-                x = max(min_length - window.size.width, min(x, screen.width - min_length)),
-                y = max(window.title_height, min(y, workspace.height - if window.is_frameless then min_length else 0 fi))
+                x = max(min_width - window.size.width, min(x, screen.width - min_width)),
+                y = max(window.title_height, min(y, workspace.height - min_height))
             )
         si
 
