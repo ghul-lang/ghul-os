@@ -19,24 +19,43 @@ namespace Windows is
             return Result.ERROR(IO.Error.UNSUPPORTED("the program wasn't given a display"))
         fi
 
+        return open(service, title, width, height, features, null)
+    si
+
+    /// Opens a window through a handle for the display, which can be that of a group.
+    ///
+    /// - place: where the top left corner of its contents goes on the screen, in their pixels, or null for the usual place
+    open(
+        service: Messages.SERVICE, title: string, width: int, height: int, features: WindowFeature[], place: (x: int, y: int)?
+    ) -> Result[Gui.Window, IO.Error] is
         let is_sharp = features |> any(f => f == WindowFeature.SHARP)
         let screen_scale mut = 1
+        let workspace: Displays.Size mut
 
         case Displays.room(service).result
-        when room: Result.OK then screen_scale = room.value.scale
+        when room: Result.OK then
+            screen_scale = room.value.scale
+            workspace = room.value.workspace
         when failed: Result.ERROR then
             return Result.ERROR(IO.Error.UNSUPPORTED("{failed.error}"))
         esac
 
         let scale = if is_sharp then screen_scale else 1 fi
 
+        // How many pixels of the screen each of the window's is wide and high.
+        let zoom = screen_scale / scale
+
         // Larger sizes than the screen's are refused, so this only has to keep the numbers from overflowing.
         let size = Displays.Size(min(width, MAX_SIZE) * scale, min(height, MAX_SIZE) * scale)
         let is_resizable = features |> any(f => f == WindowFeature.RESIZABLE)
 
-        return case Displays.open(service, Displays.Wanted(title, size, false, is_sharp, is_resizable, size, 0w)).result
+        let wanted = Displays.Wanted(title, size, false, is_sharp, is_resizable, size, 0w)
+        let is_frameless = features |> any(f => f == WindowFeature.FRAMELESS)
+        let (x, y) = place ?? (x = 0, y = 0)
+
+        return case Displays.open(service, Displays.Options(wanted, is_frameless, place?, x, y)).result
         when ok: Result.OK then
-            Result.OK(WINDOW(ok.value, scale, if screen_scale == 1 then TEXT_HEIGHT else LARGE_SCREEN_TEXT_HEIGHT fi, features |> any(f => f == WindowFeature.THUMBNAIL)))
+            Result.OK(WINDOW(ok.value, (width = workspace.width / zoom, height = workspace.height / zoom), scale, if screen_scale == 1 then TEXT_HEIGHT else LARGE_SCREEN_TEXT_HEIGHT fi, features |> any(f => f == WindowFeature.THUMBNAIL)))
         when failed: Result.ERROR then Result.ERROR(IO.Error.UNSUPPORTED(Connections.why(failed.error)))
         esac
     si
@@ -49,7 +68,7 @@ namespace Windows is
     TEXT_HEIGHT: int => 20
     LARGE_SCREEN_TEXT_HEIGHT: int => 16
 
-    class WINDOW(view: Displays.View, scale: int, text_height: int, draws_thumbnails: bool): Gui.Window is
+    class WINDOW(view: Displays.View, room: (width: int, height: int), scale: int, text_height: int, draws_thumbnails: bool): Gui.Window is
         _events: Collections.QUEUE[Event]
 
         // The call to the display for the next events, if there is one.
@@ -59,6 +78,9 @@ namespace Windows is
 
         // The image that the surface is a copy of, except for what has changed since.
         _shown: Raster.IMAGE?
+
+        // The handle that opens windows in this one's group, or null if the program hasn't opened any.
+        _group: Messages.SERVICE?
 
         // Completes when that call does, or when the time to wait is over.
         _wait: Future?
@@ -79,6 +101,60 @@ namespace Windows is
 
         width: int => view.surface.width
         height: int => view.surface.height
+
+        workspace: (width: int, height: int)? => room
+
+        // If the display is gone, reading the next event reports it. So these ignore an error.
+        move(x: int, y: int) is view.move(Displays.Place(x, y)).wait() si
+        drag() is view.drag().wait() si
+        raise() is view.bring_to_front().wait() si
+
+        // The window gets the size when the program takes this event, as it does after the user has resized it.
+        resize(width: int, height: int) is
+            if width != self.width \/ height != self.height then
+                _events.enqueue(Event.RESIZED(min(width, MAX_SIZE), min(height, MAX_SIZE)))
+            fi
+        si
+
+        open_another(
+            title: string, width: int, height: int, features: WindowFeature[], place: (x: int, y: int)?
+        ) -> Result[Gui.Window, IO.Error] is
+            let group mut = _group
+
+            if !group? then
+                case view.group().result
+                when ok: Result.OK then group = ok.value
+                when failed: Result.ERROR then return Result.ERROR(IO.Error.UNSUPPORTED(Connections.why(failed.error)))
+                esac
+
+                _group = group
+            fi
+
+            return open(group!, title, width, height, features, place)
+        si
+
+        wait_for_any(windows: Collections.List[Gui.Window], wait_ms: int) is
+            let wait = Future()
+            let ours = LIST[WINDOW]()
+
+            for window in windows do
+                if let one: WINDOW = window then
+                    if one._events.count > 0 \/ one._ask().is_completed then return fi
+
+                    ours.add(one)
+                fi
+            od
+
+            for window in ours do window._wait = wait od
+
+            let delay = Future.delay(wait_ms)
+
+            delay.state.on_completed(() is if !wait.is_completed then wait.state.complete() fi si)
+            wait.wait()
+            SCHEDULER.cancel_delay(delay.state)
+
+            for window in ours do window._wait = null od
+        si
 
         copy(text: string) -> IO.Error? =>
             if let failed: Result.ERROR = view.set_clipboard(text).result then
@@ -204,12 +280,16 @@ namespace Windows is
             return null
         si
 
-        dispose() is view.close() si
+        dispose() is
+            if let group = _group then group.close() fi
+
+            view.close()
+        si
 
         _wake() is
             if let wait = _wait then
                 _wait = null
-                wait.state.complete()
+                if !wait.is_completed then wait.state.complete() fi
             fi
         si
 
@@ -249,6 +329,9 @@ namespace Windows is
             when resized: Displays.Input.RESIZED then Event.RESIZED(resized.width, resized.height)
             when _: Displays.Input.MINIMIZED then Event.MINIMIZED
             when _: Displays.Input.RESTORED then Event.RESTORED
+            when _: Displays.Input.FOCUSED then Event.FOCUSED
+            when _: Displays.Input.UNFOCUSED then Event.UNFOCUSED
+            when moved: Displays.Input.MOVED then Event.MOVED(moved.x, moved.y)
             when closed: Displays.Input.CLOSE then Event.CLOSE
             esac
 

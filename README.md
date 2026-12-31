@@ -259,8 +259,10 @@ run("examples/notes")
 - `timer` is a kitchen timer and a stopwatch. `timer(3.5)` starts it with three and a half minutes.
 - `blocks` is a game of falling blocks.
 - `reader` shows a text or Markdown file. You can also call it by name, as in `reader("examples/clock/face.ghul")`.
-- `notes` is a board of sticky notes. It saves them in `examples/notes/saved/notes.txt`. On a PC that you start from a USB stick, only the files in
-  `/saved` are kept, so your notes are gone after a restart.
+- `notes` puts sticky notes on the screen, in front of the console. Click a color in the window `Notes` to add one, and drag a note by its top edge
+  to move it. If you close that window, the notes go away until you run `notes` again. The program saves them in
+  `examples/notes/saved/notes.txt`. On a PC that you start from a USB stick, only the files in `/saved` are kept, so your notes are gone after a
+  restart.
 
 The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
 `monitor()`, as described in [listing the processes](#listing-the-processes).
@@ -333,7 +335,7 @@ resized it yourself.
 `started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use as much memory as there is. To
 set a limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
-The screen can have 7 windows. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
+The screen can have 7 windows, and all the notes together count as one. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
 program with a window of its own can need a second one for the text that it writes.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.

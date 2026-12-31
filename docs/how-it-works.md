@@ -344,7 +344,8 @@ waits for input events: a key or button is pressed or released, the mouse moves,
 hasn't read yet.
 
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
-windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces.
+windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces. The windows
+of a [group](#groups-of-windows) count as one.
 
 One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus, except
 for a program that [the coding agent](#the-coding-agent) runs. If you
@@ -359,11 +360,28 @@ the new surface, the window keeps its size, and its title bar is amber and shows
 A process can also call `resize` when the user hasn't resized the window. If the window grows past the right or the bottom of the screen, the
 display moves it so that it fits.
 
+A process can open a window without a frame, with `open_with`. It then draws everything in the window itself, and has to handle closing it. It
+calls `drag` when the user presses the button on the part that they can move the window by. The window then follows the mouse until they release
+the button. The process can also choose where a window opens, and call `move` to put it somewhere else. The display keeps part of each window
+on the screen. A window that was opened with `open_with` gets the events `FOCUSED`, `UNFOCUSED` and `MOVED`.
+
+### groups of windows
+
+A process can put windows in a group, as `notes` does with its notes. The group has one entry in the dock. If you click a window of the group, only that
+window comes to the front. If you click the entry, all of them do, in the order that they were in. If the group is in front already, the display
+minimizes it. If you minimize one window, the others are minimized too. A group can have up to 24 windows.
+
+To open a window in a group, the process calls `group` for one of its views. That returns a new handle for the display service, and
+each view that the process opens through that handle is in the group. Another process can't add a window to the group, unless it is given the handle. A program that the coding
+agent runs can't have a group.
+
+### maximizing and the dock
+
 To maximize a window, click the button with the square, double-click the title bar or press Alt-F10. Do the same again to restore it. The process gets the
 same event as when you drag a border, and the window changes when the process shows a surface of the new size. A maximized window doesn't
 have a border, and you can't move or resize it until you restore it.
 
-The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window, in the
+The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window or group, in the
 order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
 If you click the console's entry, the display minimizes all windows. If they are all minimized already, it restores the ones that it minimized the last time.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
@@ -447,7 +465,8 @@ If a program has to do something differently on ghūl OS, put `@IF.ghul_os()` be
 To build a program with windows yourself, add the `.ghul` files in `windows/` to your sources, and define `without_x11` in the manifest. The code
 that runs before your program then makes `open_window` use the display. The process needs the service `display`. `tests/windows` is an example.
 
-A program can open several windows, and each is a view of its own.
+A program can open several windows, and each is a view of its own. The windows of a `WindowGroup` are in a group. `examples/notes` opens a window
+without a frame for each note, with `WindowFeature.FRAMELESS`.
 
 ## typing at the console
 
@@ -490,9 +509,9 @@ would otherwise reach past the right or the bottom edge. If you have resized the
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
 
-The display allows 7 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`). If there are that many, `edit`, `monitor`,
+The display allows 7 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`), and counts [a group](#groups-of-windows) as one. If there are that many, `edit`, `monitor`,
 `explore` and `shell` don't start anything, and show the reason. The same is true for a program whose manifest says that it opens a window or
-needs a terminal. The session manager starts any other program, because it might not write anything. If a terminal window can't open when it is
+needs a terminal. The session manager starts any other program, because that program might not write anything. If a terminal window can't open when it is
 needed, the session manager stops its program. The shell on the console then shows the program's number and the reason above its prompt.
 
 When you resize the window, its columns and rows change. Lines that were split because they were too long are split again to fit
