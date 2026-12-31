@@ -27,6 +27,7 @@ class FAKE: Worker is
     is_for_cells: bool public
     is_running: bool public
     stopped: STOPPED? public
+    first_line: string? => "{{\"kind\":\"listen\"}}"
 
     /// The project that it shows, or "spare".
     shows: string
@@ -620,6 +621,33 @@ class LOADED(text: string) is
     is_closed: bool public
 si
 
+// Compiled programs that are kept to start them again.
+programs() is
+    let closed = LIST[string]()
+    let programs = Analysers.KEPT_PROGRAMS[string](100L, value => closed.add(value))
+    let key = (n: int) => [ubyte(n), 7ub]
+    let add = (n: int, value: string, length: long) => programs.add(Analysers.KEPT_PROGRAM[string](key(n), value, length, "report of {value}"))
+    let found = (n: int) => programs.find(key(n))?.value ?? "none"
+
+    check("a program that wasn't kept isn't found", found(1) =~ "none" /\ !programs.free_one())
+
+    add(1, "one", 40L)
+    add(2, "two", 40L)
+    check("programs are found by their keys", found(1) =~ "one" /\ found(2) =~ "two" /\ programs.find(key(1))!.report =~ "report of one")
+
+    add(3, "three", 40L)
+    check("the one that was unused for longest goes first", found(2) =~ "none" /\ found(1) =~ "one" /\ found(3) =~ "three" /\ closed =~ ["two"])
+
+    add(3, "new three", 60L)
+    check("a program replaces the one with the same key", found(3) =~ "new three" /\ programs.length == 100L /\ closed =~ ["two", "three"])
+
+    add(4, "too long", 101L)
+    check("a program that is too long isn't kept", found(4) =~ "none" /\ programs.count == 2 /\ closed[2] =~ "too long")
+
+    check("they can be freed one by one", programs.free_one() /\ found(1) =~ "none" /\ programs.free_one() /\ !programs.free_one() /\ programs.length == 0L)
+    check("each one is closed once", closed =~ ["two", "three", "too long", "one", "new three"])
+si
+
 // A file that is kept while it doesn't change.
 kept() is
     let text mut = "one", change: Ghul.Result[long, string] mut = Ghul.Result.OK(1L), gate: Future[int]? mut = null
@@ -697,6 +725,7 @@ collections()
 sessions()
 project_sources()
 kept()
+programs()
 
 if failed > 0 then
     throw Ghul.Exception("{failed} failed")

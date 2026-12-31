@@ -1,0 +1,281 @@
+use default
+use Gui
+use IO.KeyCode
+
+/// Shows the notes until the user closes the window. Gives the board as it then is.
+run_notes(window: Window, store: Store) -> Board is
+    let desk = Desk(window, store)
+
+    desk.run()
+    return desk.board
+si
+
+/// What the user does with the board.
+class Desk(window: Window, store: Store) is
+    board: Board
+
+    _drawing: Drawing
+    _image: Raster.IMAGE
+
+    // Why the notes can't be saved, or null.
+    _problem: string?
+
+    _is_changed: bool
+
+    // Where the pointer is on the note that is being dragged, or null.
+    _held: (x: int, y: int)?
+
+    // Whether the pointer is selecting text.
+    _is_selecting: bool
+
+    init(..) is
+        _image = Raster.IMAGE(window.width, window.height)
+        _drawing = Drawing(_image, window.scale)
+        board = Board(_drawing.width, _drawing.height - LEDGE)
+
+        try
+            board.notes.add_range(store.read())
+        catch e: Ghul.Exception
+            _problem = "The notes can't be read: {e.message}"
+        yrt
+
+        for note in board.notes do
+            _drawing.lines_of(note)
+        od
+
+        board.keep_inside()
+    si
+
+    run() is
+        do
+            _drawing.draw(board, _message)
+            window.present(_image)
+
+            let event = if _is_changed then window.next_event(1000) else window.next_event() fi
+
+            if !event? then
+                _save()
+            elif event =~ Event.CLOSE then
+                board.choose(null)
+                _save()
+                return
+            else
+                _handle(event)
+            fi
+        od
+    si
+
+    _message: string =>
+        if let problem = _problem then problem
+        elif board.notes.count == 0 then "Click a pad to write a note"
+        elif board.current? then "Drag a note by its top edge"
+        else ""
+        fi
+
+    _save() is
+        if _is_changed then
+            _is_changed = false
+
+            let error = store.write(board.notes |> filter(note => note.editor.text.trim().length > 0))
+
+            _problem = if error? then "The notes can't be saved: {error}" else null fi
+        fi
+    si
+
+    _fit() is
+        _image = Raster.IMAGE(window.width, window.height)
+        _drawing = Drawing(_image, window.scale)
+    si
+
+    _handle(event: Event) is
+        case event
+        when resized: Event.RESIZED then
+            _fit()
+            board.width = _drawing.width
+            board.height = _drawing.height - LEDGE
+            board.keep_inside()
+        when down: Event.POINTER_DOWN then
+            if down.button == 1 then
+                _press(down.x / window.scale, down.y / window.scale)
+            fi
+        when move: Event.POINTER_MOVE then
+            _drag(move.x / window.scale, move.y / window.scale)
+        when up: Event.POINTER_UP then
+            _held = null
+            _is_selecting = false
+        when down: Event.KEY_DOWN then
+            _key(down.key)
+        else
+        esac
+    si
+
+    _press(x: int, y: int) is
+        if y >= _drawing.height - LEDGE then
+            for color in 0..COLORS do
+                if x >= pad_left(color) /\ x < pad_left(color) + PAD /\ y >= _drawing.height - PAD - 8 then
+                    board.add(color)
+                fi
+            od
+        else
+            _press_board(x, y)
+        fi
+    si
+
+    _press_board(x: int, y: int) is
+        let note = board.note_at(x, y)
+        let was_current = note? /\ note == board.current
+
+        board.choose(note)
+
+        if !note? then
+            return
+        elif was_current /\ y < note.y + EDGE /\ x >= note.x + NOTE - CROSS then
+            _is_changed = true
+            board.remove(note)
+        elif y < note.y + EDGE then
+            board.end_change()
+            _held = (x = x - note.x, y = y - note.y)
+        else
+            _is_selecting = true
+            _point(note, x, y, false)
+        fi
+    si
+
+    _drag(x: int, y: int) is
+        if let note = board.current then
+            if let held = _held then
+                board.will_change("drag")
+                board.move(note, x - held.x, y - held.y)
+                _is_changed = true
+            elif _is_selecting then
+                _point(note, x, y, true)
+            fi
+        fi
+    si
+
+    // Puts the caret at a position on the board.
+    _point(note: Note, x: int, y: int, selects: bool) is
+        let lines = _drawing.lines_of(note)
+        let line = clamp((y - note.y - EDGE - 6) / LINE, 0, lines.count - 1)
+
+        note.editor.go(note.editor.place_at(lines[line], double(x - note.x - INSET), text => _drawing.measure(text)), selects)
+    si
+
+    _key(key: IO.Key) is
+        if key.control /\ key.code == KeyCode.CHARACTER then
+            _control(key.character.to_lower())
+        elif key.code == KeyCode.TAB then
+            board.next(key.shift)
+        elif key.code == KeyCode.ESCAPE then
+            board.choose(null)
+        elif let note = board.current then
+            if key.control then
+                _move(note, key.code)
+            else
+                _edit(note, key)
+            fi
+        elif key.code == KeyCode.CHARACTER /\ !key.alt then
+            // Writing without a note starts one.
+            _edit(board.add(0), key)
+        fi
+    si
+
+    _move(note: Note, code: KeyCode) is
+        let (x, y) =
+            case code
+            when KeyCode.LEFT then (-10, 0)
+            when KeyCode.RIGHT then (10, 0)
+            when KeyCode.UP then (0, -10)
+            when KeyCode.DOWN then (0, 10)
+            else (0, 0)
+            esac
+
+        if x != 0 \/ y != 0 then
+            board.will_change("move")
+            board.move(note, note.x + x, note.y + y)
+            _is_changed = true
+        fi
+    si
+
+    _edit(note: Note, key: IO.Key) is
+        let editor = note.editor
+        let measure = (text: string) -> double => _drawing.measure(text)
+
+        case key.code
+        when KeyCode.LEFT then
+            editor.go(if editor.from < editor.to /\ !key.shift then editor.from else editor.caret - 1 fi, key.shift)
+        when KeyCode.RIGHT then
+            editor.go(if editor.from < editor.to /\ !key.shift then editor.to else editor.caret + 1 fi, key.shift)
+        when KeyCode.UP then editor.go_lines(_drawing.lines_of(note), -1, key.shift, measure)
+        when KeyCode.DOWN then editor.go_lines(_drawing.lines_of(note), 1, key.shift, measure)
+        when KeyCode.HOME, KeyCode.END then
+            let lines = _drawing.lines_of(note)
+            let line = lines[editor.line_of(lines)]
+
+            // The end of a line that was broken is before its last space.
+            editor.go(if key.code == KeyCode.HOME then line.start else editor.place_at(line, 10000.0, measure) fi, key.shift)
+        when KeyCode.BACKSPACE then _change(note, "erase", () => editor.erase(true))
+        when KeyCode.DELETE then _change(note, "erase", () => editor.erase(false))
+        when KeyCode.ENTER then _change(note, "", () => editor.insert("\n"))
+        when KeyCode.CHARACTER then
+            if !key.alt then
+                _change(note, "type", () => editor.insert("{key.character}"))
+            fi
+        else
+        esac
+    si
+
+    // Changes what is on a note, which can make it higher.
+    _change(note: Note, kind: string, change: () -> void) is
+        board.will_change(kind)
+        change()
+        _drawing.lines_of(note)
+        board.keep_inside()
+        _is_changed = true
+    si
+
+    _control(letter: char) is
+        case letter
+        when 'n' then
+            board.add(board.notes.count % COLORS)
+            return
+        when 'z' then
+            if board.undo() then
+                _is_changed = true
+            fi
+
+            return
+        else
+        esac
+
+        let note = board.current
+
+        if !note? then
+            return
+        fi
+
+        let editor = note.editor
+
+        case letter
+        when 'd' then
+            board.remove(note)
+            _is_changed = true
+        when 'a' then editor.select_all()
+        when 'c', 'x' then
+            if editor.selected.length > 0 then
+                if let error = window.copy(editor.selected) then
+                    _problem = "The text can't be copied: {error}"
+                elif letter == 'x' then
+                    _change(note, "", () => editor.insert(""))
+                fi
+            fi
+        when 'v' then
+            let text = (window.paste() ?? "").replace("\r", "").replace("\t", "    ")
+
+            if text.length > 0 then
+                _change(note, "", () => editor.insert(text))
+            fi
+        else
+        esac
+    si
+si

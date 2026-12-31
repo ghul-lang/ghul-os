@@ -1,0 +1,260 @@
+use default
+
+/// The size of the board. The two rows at the top can't be seen: pieces start there.
+ACROSS: int => 10
+DOWN: int => 22
+HIDDEN: int => 2
+
+/// How many kinds of piece there are. They are numbered from 1, and 0 is an empty place.
+KINDS: int => 7
+
+/// Where the four blocks of a piece are.
+///
+/// - turn: how many times it is turned to the right
+blocks_of(kind: int, turn: int) -> (x: int, y: int)[] is
+    let (size, blocks) =
+        case kind
+        when 1 then (4, [(0, 1), (1, 1), (2, 1), (3, 1)])
+        when 2 then (2, [(0, 0), (1, 0), (0, 1), (1, 1)])
+        when 3 then (3, [(1, 0), (0, 1), (1, 1), (2, 1)])
+        when 4 then (3, [(1, 0), (2, 0), (0, 1), (1, 1)])
+        when 5 then (3, [(0, 0), (1, 0), (1, 1), (2, 1)])
+        when 6 then (3, [(0, 0), (0, 1), (1, 1), (2, 1)])
+        else (3, [(2, 0), (0, 1), (1, 1), (2, 1)])
+        esac
+
+    return [
+        case turn % 4
+        when 0 then (x = x, y = y)
+        when 1 then (x = size - 1 - y, y = x)
+        when 2 then (x = size - 1 - x, y = size - 1 - y)
+        else (x = y, y = size - 1 - x)
+        esac
+        for (x, y) in blocks
+    ]
+si
+
+/// Gives the kinds of piece in groups that have each kind once, so that none is away for long.
+class Bag(random: Ghul.Random) is
+    _left: LIST[int]
+
+    init(..) is _left = LIST[int]() si
+
+    next() -> int is
+        if _left.count == 0 then
+            _left.add_range(1::KINDS)
+        fi
+
+        let at = random.next(_left.count)
+        let kind = _left[at]
+
+        _left.remove_at(at)
+        return kind
+    si
+si
+
+/// A piece on the board.
+struct Piece(kind: int public, turn: int public, x: int public, y: int public) is
+    blocks: (x: int, y: int)[] => [(x = x + right, y = y + down) for (right, down) in blocks_of(kind, turn)]
+si
+
+/// One game.
+///
+/// - next_kind: chooses the pieces
+class Game(next_kind: () -> int) is
+    _next_kind
+
+    // The kind of piece that each block came from, row by row.
+    _places: LIST[int]
+
+    piece: Piece
+
+    /// The pieces that come after this one.
+    coming: LIST[int]
+
+    /// The piece that the user keeps for later, or 0.
+    kept: int
+    _can_keep: bool
+
+    /// The rows that are full. The next `step` removes them.
+    full: LIST[int]
+
+    score: int
+    lines: int
+    is_over: bool
+
+    init(..) is
+        _places = repeat(0, ACROSS * DOWN) |> LIST()
+        coming = LIST[int]()
+        full = LIST[int]()
+
+        while coming.count < 3 do coming.add(_next_kind()) od
+        _start_piece(_take_next())
+        _can_keep = true
+    si
+
+    level: int => lines / 10 + 1
+
+    /// The kind of piece that the block at a place came from, or 0.
+    at(x: int, y: int) -> int => _places[y * ACROSS + x]
+
+    /// How many milliseconds there are until the next step.
+    delay: int is
+        if full.count > 0 then
+            return 150
+        fi
+
+        let fall = max(60, int(800.0 * pow(0.82, double(level - 1))))
+
+        // A piece that has landed can always be moved for a moment.
+        return if _fits(_moved(0, 1, 0)) then fall else max(500, fall) fi
+    si
+
+    /// Where the piece would land.
+    landing: Piece is
+        let result mut = piece
+
+        do
+            let below = Piece(result.kind, result.turn, result.x, result.y + 1)
+
+            if !_fits(below) then
+                return result
+            fi
+
+            result = below
+        od
+
+        return result
+    si
+
+    /// Removes full rows, or lets the piece fall by a row. If it can't, it stays where it is and the next one comes.
+    step() is
+        if is_over then
+            return
+        elif full.count > 0 then
+            _remove_full()
+            _start_piece(_take_next())
+        elif !_try(_moved(0, 1, 0)) then
+            _land()
+        fi
+    si
+
+    move(by: int) is
+        if _can_act then
+            _try(_moved(by, 0, 0))
+        fi
+    si
+
+    /// Turns the piece to the right, or to the left if `by` is -1. If there is no room, it moves a little.
+    turn(by: int) is
+        if _can_act then
+            for (x, y) in [(0, 0), (-1, 0), (1, 0), (0, -1), (-1, -1), (1, -1), (-2, 0), (2, 0)] do
+                if _try(_moved(x, y, by)) then
+                    return
+                fi
+            od
+        fi
+    si
+
+    /// Lowers the piece by a row, if it can.
+    lower() is
+        if _can_act /\ _try(_moved(0, 1, 0)) then
+            score = score + 1
+        fi
+    si
+
+    drop() is
+        if _can_act then
+            let to = landing
+
+            score = score + 2 * (to.y - piece.y)
+            piece = to
+            _land()
+        fi
+    si
+
+    /// Keeps the piece for later, and goes on with the one that was kept. That can be done once for each piece.
+    keep() is
+        if _can_act /\ _can_keep then
+            let kind = if kept == 0 then _take_next() else kept fi
+
+            kept = piece.kind
+            _start_piece(kind)
+            _can_keep = false
+        fi
+    si
+
+    _can_act: bool => !is_over /\ full.count == 0
+
+    _moved(x: int, y: int, turn: int) -> Piece => Piece(piece.kind, (piece.turn + turn + 4) % 4, piece.x + x, piece.y + y)
+
+    _fits(piece: Piece) -> bool =>
+        piece.blocks |> all(b => b.x >= 0 /\ b.x < ACROSS /\ b.y >= 0 /\ b.y < DOWN /\ at(b.x, b.y) == 0)
+
+    _try(moved: Piece) -> bool is
+        if !_fits(moved) then
+            return false
+        fi
+
+        piece = moved
+        return true
+    si
+
+    _take_next() -> int is
+        let kind = coming[0]
+
+        coming.remove_at(0)
+        coming.add(_next_kind())
+        return kind
+    si
+
+    _start_piece(kind: int) is
+        let x = if kind == 2 then 4 else 3 fi
+
+        // Its lowest row can be seen at once, if there is room.
+        piece = Piece(kind, 0, x, 1)
+        _can_keep = true
+
+        if !_fits(piece) then
+            piece = Piece(kind, 0, x, 0)
+        fi
+
+        if !_fits(piece) then
+            is_over = true
+        fi
+    si
+
+    _land() is
+        for (x, y) in piece.blocks do
+            _places[y * ACROSS + x] = piece.kind
+        od
+
+        // A piece that is completely above the board ends the game.
+        if piece.blocks |> all(b => b.y < HIDDEN) then
+            is_over = true
+            return
+        fi
+
+        for y in 0..DOWN do
+            if 0..ACROSS |> all(x => at(x, y) != 0) then
+                full.add(y)
+            fi
+        od
+
+        if full.count == 0 then
+            _start_piece(_take_next())
+        fi
+    si
+
+    _remove_full() is
+        score = score + level * [0, 100, 300, 500, 800][full.count]
+
+        for y in full do
+            _places.remove_range(y * ACROSS, ACROSS)
+            _places.insert_range(0, repeat(0, ACROSS))
+        od
+
+        lines = lines + full.count
+        full.clear()
+    si
+si

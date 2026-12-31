@@ -60,8 +60,8 @@ SYSTEM_VERSION="${SYSTEM_VERSION#v}"
 export SYSTEM_VERSION="${SYSTEM_VERSION%%-*}"
 # The oldest compiler that compiles the lines of a session, and the programs that `run` starts, correctly. With an older
 # one, `run` can't start a program that has several files, some errors of the file service aren't returned, and an analyser
-# runs out of memory or loses types after some edits.
-COMPILER_VERSION=98.1.0
+# runs out of memory or loses types after some edits. The editor also needs this version to indent new lines.
+COMPILER_VERSION=98.5.0
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
 RUNTIME_VERSION=65.0.2

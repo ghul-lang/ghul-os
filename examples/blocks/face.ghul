@@ -1,0 +1,185 @@
+// Draws the game. Everything here is in the units of a window that the user hasn't resized.
+use default
+use Raster.IMAGE
+use Raster.Anchor
+
+/// The size of the window when it opens.
+WIDTH: int => 420
+HEIGHT: int => 520
+
+/// The width and height of a block, and where the board is.
+BLOCK: double => 24.0
+BOARD: double => 20.0
+
+/// What there is to say over the board.
+///
+/// - title: in large letters. If it is empty, nothing is over the board
+struct Notice(title: string public, lines: string[] public)
+
+// The colors of the style guide, with two more for the seven kinds.
+_COLORS: (red: ubyte, green: ubyte, blue: ubyte)[] => [
+    (red = 44ub, green = 52ub, blue = 72ub),
+    (red = 80ub, green = 180ub, blue = 250ub),
+    (red = 224ub, green = 163ub, blue = 60ub),
+    (red = 225ub, green = 120ub, blue = 200ub),
+    (red = 76ub, green = 192ub, blue = 140ub),
+    (red = 250ub, green = 140ub, blue = 60ub),
+    (red = 140ub, green = 150ub, blue = 180ub),
+    (red = 210ub, green = 215ub, blue = 225ub)
+]
+
+draw_blocks(image: IMAGE, game: Game, best: int, notice: Notice) is
+    Face(image).draw(game, best, notice)
+si
+
+/// Draws the game's thumbnail, which is only the board.
+draw_blocks_thumbnail(image: IMAGE, game: Game) is
+    let size = min(double(image.width) / ACROSS, double(image.height) / (DOWN - HIDDEN))
+    let left = (image.width - size * ACROSS) / 2.0
+
+    block(x: int, y: int, kind: int) is
+        if y >= HIDDEN then
+            image.color(_COLORS[kind])
+            image.fill_rectangle(left + x * size, (y - HIDDEN) * size, left + (x + 1) * size, (y + 1 - HIDDEN) * size)
+        fi
+    si
+
+    image.clear(18ub, 22ub, 34ub)
+
+    for y in HIDDEN..DOWN do
+        for x in 0..ACROSS do
+            block(x, y, game.at(x, y))
+        od
+    od
+
+    for (x, y) in game.piece.blocks do
+        block(x, y, game.piece.kind)
+    od
+si
+
+class Face(image: IMAGE) is
+    _image
+    _scale: double
+    _left: double
+    _top: double
+
+    init(..) is
+        _scale = min(double(image.width) / WIDTH, double(image.height) / HEIGHT)
+        _left = (image.width - WIDTH * _scale) / 2.0
+        _top = (image.height - HEIGHT * _scale) / 2.0
+    si
+
+    draw(game: Game, best: int, notice: Notice) is
+        _image.clear(18ub, 22ub, 34ub)
+        _board(game)
+
+        _label(36.0, "Next")
+
+        for i in 0..game.coming.count do
+            _small_piece(game.coming[i], 54.0 + i * 50.0)
+        od
+
+        _label(224.0, "Kept")
+
+        if game.kept != 0 then
+            _small_piece(game.kept, 242.0)
+        fi
+
+        _number(312.0, "Score", game.score)
+        _number(362.0, "Best", max(best, game.score))
+        _number(412.0, "Rows", game.lines)
+        _number(462.0, "Level", game.level)
+
+        if notice.title.length > 0 then
+            _notice(notice)
+        fi
+    si
+
+    _board(game: Game) is
+        _fill(BOARD, BOARD, BLOCK * ACROSS, BLOCK * (DOWN - HIDDEN), (red = 44ub, green = 52ub, blue = 72ub))
+
+        // Thin lines between the columns, to see where a piece will land.
+        for x in 1..ACROSS do
+            _fill(BOARD + x * BLOCK - 0.5, BOARD, 1.0, BLOCK * (DOWN - HIDDEN), (red = 50ub, green = 58ub, blue = 78ub))
+        od
+
+        for y in HIDDEN..DOWN do
+            let is_full = game.full.contains(y)
+
+            for x in 0..ACROSS do
+                if is_full then
+                    _block(x, y, 7)
+                elif game.at(x, y) != 0 then
+                    _block(x, y, game.at(x, y))
+                fi
+            od
+        od
+
+        if game.full.count > 0 \/ game.is_over then
+            return
+        fi
+
+        for (x, y) in game.landing.blocks do
+            if y >= HIDDEN then
+                _outline(BOARD + x * BLOCK, BOARD + (y - HIDDEN) * BLOCK, _COLORS[game.piece.kind])
+            fi
+        od
+
+        for (x, y) in game.piece.blocks do
+            _block(x, y, game.piece.kind)
+        od
+    si
+
+    _block(x: int, y: int, kind: int) is
+        if y >= HIDDEN then
+            _fill(BOARD + x * BLOCK + 1.0, BOARD + (y - HIDDEN) * BLOCK + 1.0, BLOCK - 2.0, BLOCK - 2.0, _COLORS[kind])
+        fi
+    si
+
+    _small_piece(kind: int, top: double) is
+        for (x, y) in blocks_of(kind, 0) do
+            _fill(284.0 + x * 18.0, top + (if kind == 1 then y - 1 else y fi) * 18.0, 16.0, 16.0, _COLORS[kind])
+        od
+    si
+
+    _label(y: double, text: string) is
+        _image.color(210ub, 215ub, 225ub)
+        _image.sans_text(_x(284.0), _y(y), int(18.0 * _scale), text, Anchor.LEFT, Raster.Weight.MEDIUM)
+    si
+
+    _number(y: double, name: string, number: int) is
+        _label(y, name)
+
+        // This font needs an even height.
+        Gui.MONOSPACED_FONT(Raster.Weight.BOLD, max(2, int(11.0 * _scale) * 2)).write(_image, _x(284.0), _y(y + 21.0), "{number}", Anchor.LEFT)
+    si
+
+    _notice(notice: Notice) is
+        let height = 62.0 + notice.lines.count * 22.0
+        let top = BOARD + (BLOCK * (DOWN - HIDDEN) - height) / 2.0
+
+        _fill(BOARD + 10.0, top, BLOCK * ACROSS - 20.0, height, (red = 18ub, green = 22ub, blue = 34ub))
+        _image.color(210ub, 215ub, 225ub)
+        _image.sans_text(_x(BOARD + BLOCK * ACROSS / 2.0), _y(top + 34.0), int(28.0 * _scale), notice.title, Anchor.CENTER, Raster.Weight.BOLD)
+
+        for i in 0..notice.lines.count do
+            _image.sans_text(_x(BOARD + BLOCK * ACROSS / 2.0), _y(top + 62.0 + i * 22.0), int(18.0 * _scale), notice.lines[i], Anchor.CENTER, Raster.Weight.REGULAR)
+        od
+    si
+
+    _x(units: double) -> double => _left + units * _scale
+    _y(units: double) -> double => _top + units * _scale
+
+    _fill(x: double, y: double, width: double, height: double, color: (red: ubyte, green: ubyte, blue: ubyte)) is
+        _image.color(color)
+        _image.fill_rectangle(_x(x), _y(y), _x(x + width), _y(y + height))
+    si
+
+    _outline(x: double, y: double, color: (red: ubyte, green: ubyte, blue: ubyte)) is
+        let left = _x(x + 2.0), top = _y(y + 2.0), right = _x(x + BLOCK - 2.0), bottom = _y(y + BLOCK - 2.0)
+
+        _image.color(color)
+        _image.stroke(_scale)
+        _image.line([(x = left, y = top), (x = right, y = top), (x = right, y = bottom), (x = left, y = bottom), (x = left, y = top)])
+    si
+si

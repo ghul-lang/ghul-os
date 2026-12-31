@@ -1,0 +1,155 @@
+// The reader's window: a page, and where the link that the user points at leads.
+use default
+use Gui
+use Raster.Anchor
+use Raster.AREA
+use Raster.IMAGE
+
+/// Where the pointer is in the window, in pixels of its picture, or null if the user uses the keyboard.
+class Pointer is
+    position: (x: int, y: int)? public
+    init() is si
+si
+
+/// A window that also notes where the pointer is. A form only tells its widgets about that while a button is down.
+class PointerWindow(inner: Window, pointer: Pointer): Window is
+    _inner
+    _pointer
+
+    width: int => _inner.width
+    height: int => _inner.height
+    scale: int => _inner.scale
+    text_height: int => _inner.text_height
+    takes_scroll: bool public => _inner.takes_scroll, = value is _inner.takes_scroll = value si
+
+    present(image: IMAGE) is _inner.present(image) si
+    present(image: IMAGE, area: AREA) is _inner.present(image, area) si
+    present_thumbnail(image: IMAGE) is _inner.present_thumbnail(image) si
+    copy(text: string) -> IO.Error? => _inner.copy(text)
+    paste() -> Ghul.Result[string, IO.Error] => _inner.paste()
+    dispose() is _inner.dispose() si
+
+    next_event() -> Event is
+        let event = _inner.next_event()
+
+        _note(event)
+
+        return event
+    si
+
+    next_event(wait_ms: int) -> Event? is
+        let event = _inner.next_event(wait_ms)
+
+        if event? then
+            _note(event)
+        fi
+
+        return event
+    si
+
+    _note(event: Event) is
+        if let move: Event.POINTER_MOVE = event then
+            _pointer.position = (x = move.x, y = move.y)
+        fi
+    si
+si
+
+/// Shows where a link leads, in front of the bottom left corner of the page.
+class TargetLine(page: MarkdownPage, pointer: Pointer, bottom: int, room: int): Widget is
+    _page
+    _pointer
+
+    super(0, bottom - 26, room, 26)
+
+    takes_focus: bool => false
+
+    // The page is behind this, and gets the clicks.
+    contains(x: int, y: int) -> bool => false
+
+    draw(image: IMAGE) is
+        if let target = _page.target then
+            let font = SANS_FONT()
+            let text = _shortened(image, font, target)
+            let across = int(font.width_of(image, text)) + 20
+            let above = _top(image)
+            let baseline = above + (height + font.capital_height) / 2.0
+
+            image.color(255ub, 255ub, 255ub)
+            image.fill_rectangle(double(x), double(above), double(x + across), double(above + height))
+            ink(image)
+            box(image, 0, above - y, across, height, 1.0)
+            font.write(image, double(x + 10), baseline, text, Anchor.LEFT)
+        fi
+    si
+
+    // At the top of the window if the pointer is where this usually is, so that it doesn't hide the link.
+    _top(image: IMAGE) -> int is
+        if let (_, down) = _pointer.position then
+            return if down / scale_of(image) >= y - 4 then 0 else y fi
+        fi
+
+        return y
+    si
+
+    // Leaves out the middle of an address that is too long, because the start and the end say the most.
+    _shortened(image: IMAGE, font: Font, target: string) -> string is
+        let room = double(width - 40)
+
+        if font.width_of(image, target) <= room then
+            return target
+        fi
+
+        let kept mut = min(target.length - 1, width)
+        let text mut = target
+
+        do
+            text = "{target.substring(0, kept - kept / 2)}…{target.substring(target.length - kept / 2)}"
+
+            if kept <= 2 \/ font.width_of(image, text) <= room then
+                break
+            fi
+
+            kept = kept - 1
+        od
+
+        return text
+    si
+si
+
+/// Whether a file's name is that of a Markdown document.
+is_markdown(path: string) -> bool is
+    let name = path.to_lower()
+
+    return name.ends_with(".md") \/ name.ends_with(".markdown")
+si
+
+/// Shows a text in a window until the user closes it.
+show(window: Window, text: string, as_markdown: bool) is
+    let pointer = Pointer()
+    let form = Form(PointerWindow(window, pointer))
+    let width = window.width / window.scale, height = window.height / window.scale
+
+    add_view(content: ScrollContent) -> ScrollView is
+        let view = form.add(ScrollView(0, 0, width, height, content))
+
+        view.across = Fit.BOTH
+        view.down = Fit.BOTH
+        form.focus(view)
+
+        return view
+    si
+
+    if as_markdown then
+        let page = MarkdownPage(text, pointer)
+        let view = add_view(page)
+        let line = form.add(TargetLine(page, pointer, height, width))
+
+        page.on_choose = (top: int, bottom: int) is view.show(top - 40, bottom + 40) si
+        line.across = Fit.BOTH
+        line.down = Fit.END
+    else
+        add_view(TextPage(text))
+    fi
+
+    form.run()
+si

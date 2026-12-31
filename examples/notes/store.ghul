@@ -1,0 +1,79 @@
+use default
+
+/// The notes as text. Each starts with a line such as `note 10 20 0`, and `>` is before each line of what is on it.
+write_notes(notes: Note{}) -> string is
+    let result = Text.StringBuilder()
+
+    for note in notes do
+        result.append("note {note.x} {note.y} {note.color}\n")
+
+        for line in note.editor.text.split(['\n']) do
+            result.append(">{line}\n")
+        od
+    od
+
+    return result.to_string()
+si
+
+/// The notes in some text. Lines that it doesn't know are left out, so that a damaged file loses as little as possible.
+read_notes(text: string) -> LIST[Note] is
+    let result = LIST[Note]()
+    let lines = LIST[string]()
+    let place mut = (x = 0, y = 0, color = 0)
+    let is_in_note mut = false
+
+    finish() is
+        if is_in_note then
+            result.add(Note(place.x, place.y, place.color, lines |> join("\n")))
+        fi
+
+        lines.clear()
+    si
+
+    for line in text.replace("\r", "").split(['\n']) do
+        if line.starts_with(">") then
+            lines.add(line.substring(1))
+        elif line.starts_with("note ") then
+            finish()
+
+            let numbers = LIST([_number(part) for part in line.split([' ']) |> skip(1)])
+
+            while numbers.count < 3 do numbers.add(0) od
+            place = (x = numbers[0], y = numbers[1], color = clamp(numbers[2], 0, COLORS - 1))
+            is_in_note = true
+        fi
+    od
+
+    finish()
+    return result
+si
+
+_number(text: string) -> int is
+    let result: int mut = 0
+
+    return if int.try_parse(text, result ref) then result else 0 fi
+si
+
+/// The file that the notes are in.
+class Store(path: string) is
+    /// The notes in the file, or none if there is no file yet.
+    read() -> LIST[Note] => if IO.File.exists(path) then read_notes(IO.File.read_all_text(path)) else LIST[Note]() fi
+
+    /// Saves the notes. Returns why it couldn't, or null.
+    write(notes: Note{}) -> string? is
+        try
+            let folder = IO.Path.get_directory_name(path) ?? ""
+
+            if folder.length > 0 /\ !IO.Directory.exists(folder) then
+                IO.Directory.create_directory(folder)
+            fi
+
+            // The old file stays until the new one is complete.
+            IO.File.write_all_text("{path}.new", write_notes(notes))
+            IO.File.move("{path}.new", path, true)
+            return null
+        catch e: Ghul.Exception
+            return e.message
+        yrt
+    si
+si

@@ -1,0 +1,156 @@
+use default
+use Gui
+
+check(actual: string, expected: string) is
+    assert actual =~ expected else "'{actual}' and not '{expected}'"
+si
+
+@test()
+times_are_written_as_on_a_clock() is
+    check(clock_text(0L), "00:00")
+    check(clock_text(299_999L), "04:59")
+    check(clock_text(3_661_000L), "1:01:01")
+    check(left_text(60_000L), "01:00")
+    check(left_text(59_999L), "01:00")
+    check(left_text(59_000L), "00:59")
+    check(left_text(1L), "00:01")
+    check(left_text(-2500L), "+00:02")
+si
+
+@test()
+a_timer_counts_down_and_can_pause() is
+    let timer = Countdown()
+
+    timer.start(5L)
+    assert !timer.is_running
+    timer.set(60_000L)
+    timer.start(1000L)
+    assert timer.left(11_000L) == 50_000L
+    timer.pause(11_000L)
+    assert timer.left(99_000L) == 50_000L
+    timer.start(100_000L)
+    assert !timer.is_done(149_999L) /\ timer.is_done(150_000L)
+    timer.add(60_000L, 140_000L)
+    assert timer.left(140_000L) == 70_000L
+    timer.reset()
+    assert timer.left(140_000L) == 60_000L /\ !timer.is_running
+si
+
+@test()
+a_timer_stays_in_its_limits() is
+    let timer = Countdown()
+
+    timer.add(-60_000L, 0L)
+    assert timer.left(0L) == 0L
+    timer.add(90L * 60_000L, 0L)
+    assert timer.left(0L) == 3_600_000L
+    timer.start(0L)
+    timer.add(-90L * 60_000L, 0L)
+    assert !timer.is_running /\ !timer.is_done(5L)
+si
+
+@test()
+laps_are_measured_one_by_one() is
+    let watch = Watch()
+
+    watch.toggle(1000L)
+    watch.lap(3000L)
+    watch.lap(6000L)
+    watch.toggle(7000L)
+    assert watch.elapsed(50_000L) == 6000L
+    check(watch.laps |> join(" "), "2000 3000")
+si
+
+@test()
+the_dial_stops_at_both_ends() is
+    assert minutes_at(0.25, 10) == 15
+    assert minutes_at(0.98, 5) == 0
+    assert minutes_at(0.02, 58) == 60
+    assert minutes_at(0.998, 50) == 60 \/ minutes_at(0.998, 50) == 0
+    assert minutes_at(0.999, 30) == 0
+si
+
+// Runs with a clock that goes on by `step` each time it is read.
+run_with(scale: int, minutes: double, step: long, events: Event{}) -> (panel: Panel, window: SCRIPTED_WINDOW, time: long) is
+    let window = SCRIPTED_WINDOW(WIDTH * scale, HEIGHT * scale, events)
+    let time mut = 0L
+
+    window.scale = scale
+
+    let panel = run_timer(window, () => (time = time + step; time), minutes)
+
+    return (panel, window, time)
+si
+
+key(code: IO.KeyCode) -> Event => Event.KEY_DOWN(IO.Key(code, '\u0000', false, false, false))
+character(c: char) -> Event => Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, c, false, false, false))
+
+@test()
+winding_it_up_starts_it() is
+    for scale in [1, 2] do
+        // To a quarter past on the dial.
+        let drag = [
+            Event.POINTER_DOWN(150 * scale, 60 * scale, 1), Event.POINTER_MOVE(240 * scale, 152 * scale), Event.POINTER_UP(240 * scale, 152 * scale, 1)
+        ]
+        let panel = run_with(scale, 0.0, 0L, drag).panel
+
+        assert panel.timer.is_running /\ panel.timer.length == 15L * 60_000L else "{panel.timer.length}"
+        check(panel.view(0L).time, "15:00")
+        check(panel.view(0L).note, "15 minute timer")
+    od
+si
+
+@test()
+buttons_and_keys_do_the_same() is
+    for start in [[character(' ')], [Event.POINTER_DOWN(50, 380, 1), Event.POINTER_UP(50, 380, 1)]] do
+        let panel = run_with(1, 0.0, 0L, [key(IO.KeyCode.PAGE_UP), key(IO.KeyCode.DOWN)] ++ start).panel
+
+        assert panel.timer.is_running /\ panel.timer.length == 240_000L
+        check(panel.view(0L).buttons |> join(" "), "Pause Reset Stopwatch")
+    od
+si
+
+@test()
+it_flashes_when_the_time_is_up() is
+    let panel = run_with(1, 0.5, 0L, []).panel
+
+    check(panel.view(30_000L).note, "Time's up")
+    assert panel.view(30_000L).is_lit /\ !panel.view(30_500L).is_lit /\ panel.view(31_200L).is_lit
+    check(panel.view(42_000L).time, "+00:12")
+    check("{panel.until_next(30_100L)}", "400")
+si
+
+@test()
+a_finished_timer_comes_to_the_front_and_stops() is
+    // One second passes at each reading of the clock.
+    let done = run_with(1, 0.1, 1000L, [key(IO.KeyCode.TAB)] ++ ([Event.KEY_UP(IO.Key(IO.KeyCode.F12, '\u0000', false, false, false))] |> repeat(8) |> flat_map(e => e)))
+
+    assert !done.panel.is_watch
+    done.panel.press(0)
+    assert !done.panel.timer.is_running /\ done.panel.timer.length == 6000L
+si
+
+@test()
+it_only_wakes_up_when_something_changes() is
+    let panel = run_with(1, 0.0, 0L, [key(IO.KeyCode.UP)]).panel
+
+    assert !panel.until_next(0L)?
+    panel.timer.start(0L)
+    check("{panel.until_next(0L)} {panel.until_next(250L)} {panel.until_next(999L)}", "1000 750 1")
+    panel.press(2)
+    check("{panel.until_next(250L)}", "750")
+    panel.press(0)
+    check("{panel.until_next(250L)}", "50")
+si
+
+@test()
+the_longest_texts_fit() is
+    let image = Raster.IMAGE(10, 10)
+
+    for label in ["Stopwatch", "Pause", "Reset"] do
+        assert image.sans_text_width(18, label, Raster.Weight.MEDIUM) <= 80 else label
+    od
+
+    assert image.mono_text_width(36, "+1:00:00.0") <= 196
+    assert image.sans_text_width(17, "Drag the dial to set it") <= 196
+si

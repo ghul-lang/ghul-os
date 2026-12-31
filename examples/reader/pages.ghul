@@ -1,0 +1,212 @@
+// What the window shows: a Markdown document or a plain text.
+use default
+use Gui
+use Raster.Anchor
+use Raster.IMAGE
+use IO.KeyCode
+
+/// A Markdown document.
+///
+/// - pointer: where the user points
+class MarkdownPage(text: string, pointer: Pointer): ScrollContent is
+    _blocks: LIST[Block]
+    _pointer
+    _layout: Layout?
+
+    // Which link the user chose with the keyboard, or -1.
+    _chosen: int
+
+    /// Where the link leads that the user points at or chose, or null. This is up to date after `draw`.
+    target: string?
+
+    /// Called with the top and the bottom of a link that the user chose, to scroll to it.
+    on_choose: (int, int) -> void public
+
+    init(..) is
+        _blocks = blocks_of(text)
+        _chosen = -1
+        on_choose = (_: int, _: int) is si
+    si
+
+    arrange(image: IMAGE, width: int, top: int) -> (height: int, top: int) is
+        // The text at the top stays there. This is where it is among the document's words, and how far it is scrolled.
+        let first = if let before = _layout then before.pieces |> find(piece => piece.top + piece.height > top) else null fi
+        let at = first?.at ?? 0
+        let below = top - (first?.top ?? 0)
+
+        // Two layouts of a long document might not fit in memory.
+        _layout = null
+
+        let layout = Layout(image, width)
+
+        layout.add(_blocks)
+        _layout = layout
+
+        return (height = layout.height, top = if first? /\ top > 0 then _place_of(layout, at, below) else top fi)
+    si
+
+    _place_of(layout: Layout, at: int, below: int) -> int is
+        let result mut = 0
+
+        for piece in layout.pieces do
+            if piece.at <= at then
+                result = piece.top + min(below, piece.height)
+            fi
+        od
+
+        return result
+    si
+
+    draw(image: IMAGE, top: int, bottom: int) is
+        let layout = _layout!
+        let link = _pointed_link(layout, image, top, bottom)
+
+        target = if link >= 0 then layout.links[link] else null fi
+
+        for box in layout.boxes do
+            if box.bottom > top /\ box.top < bottom then
+                image.color(box.shade, box.shade, box.shade)
+                image.fill_rectangle(
+                    double(box.left), double(max(box.top, top)), double(box.right), double(min(box.bottom, bottom))
+                )
+            fi
+        od
+
+        for piece in layout.pieces do
+            if piece.top + piece.height > top /\ piece.top < bottom then
+                _draw(image, piece, piece.link >= 0 /\ piece.link == link)
+            fi
+        od
+    si
+
+    // The link to show the target of, or -1. It's the one that the user points at, or else the one chosen with the keyboard.
+    _pointed_link(layout: Layout, image: IMAGE, top: int, bottom: int) -> int is
+        if let (x, y) = _pointer.position then
+            // The image has the content's positions now.
+            let at = image.to_user(double(x), double(y))
+
+            if at.y >= top /\ at.y < bottom then
+                if let piece = layout.pieces |> find(piece => piece.link >= 0 /\ piece.contains(at.x, at.y)) then
+                    return piece.link
+                fi
+            fi
+        fi
+
+        return _chosen
+    si
+
+    _draw(image: IMAGE, piece: Piece, is_pointed: bool) is
+        let right = piece.x + piece.width
+
+        if is_pointed then
+            image.color(205ub, 222ub, 250ub)
+            image.fill_rectangle(piece.x, double(piece.top), right, double(piece.top + piece.height))
+        elif piece.style.code then
+            image.color(235ub, 235ub, 235ub)
+            image.fill_rectangle(piece.x, double(piece.top + 1), right, double(piece.top + piece.height - 1))
+        fi
+
+        if piece.link >= 0 then
+            image.color(0ub, 70ub, 190ub)
+            image.fill_rectangle(piece.x, piece.baseline + 2.0, right, piece.baseline + 3.0)
+        else
+            image.color(0ub, 0ub, 0ub)
+        fi
+
+        piece.font.write(image, piece.x, piece.baseline, piece.text, Anchor.LEFT)
+
+        if piece.style.strike then
+            let middle = piece.baseline - piece.font.capital_height * 0.4
+
+            image.fill_rectangle(piece.x, middle, right, middle + 1.0)
+        fi
+    si
+
+    // Left and right choose the link before or after, so that the keyboard can show where links lead too.
+    key(key: IO.Key) -> bool is
+        case key.code
+        when KeyCode.LEFT then _choose(-1)
+        when KeyCode.RIGHT then _choose(1)
+        when KeyCode.ESCAPE then _chosen = -1
+        else return false
+        esac
+
+        return true
+    si
+
+    _choose(step: int) is
+        let layout = _layout!
+
+        if layout.links.count == 0 then
+            return
+        fi
+
+        _pointer.position = null
+        _chosen = clamp(_chosen + step, 0, layout.links.count - 1)
+
+        let parts = layout.pieces |> filter(piece => piece.link == _chosen) |> LIST()
+
+        if parts.count > 0 then
+            on_choose(parts[0].top, parts[parts.count - 1].top + parts[parts.count - 1].height)
+        fi
+    si
+si
+
+/// A line of a plain text, or a part of one that is wrapped.
+///
+/// - start: how many characters of the text are before it
+struct TextRow(start: int public, text: string public)
+
+/// A plain text, in a font whose characters all have the same width.
+class TextPage(text: string): ScrollContent is
+    _lines: LIST[string]
+
+    _rows: LIST[TextRow]
+
+    _height: int => usual_text_height
+
+    init(..) is
+        _lines = lines_of(text)
+        _rows = LIST[TextRow]()
+    si
+
+    arrange(image: IMAGE, width: int, top: int) -> (height: int, top: int) is
+        let character = MONOSPACED_FONT().width_of(image, "m")
+        let columns = max(1, int((width - Layout.MARGIN) / character))
+        let first = top / _height
+        let old = if first < _rows.count then _rows[first].start else 0 fi
+        let new mut = 0
+        let start mut = 0
+
+        _rows.clear()
+
+        for line in _lines do
+            for part in wrap(line, columns) do
+                if start <= old then
+                    new = _rows.count
+                fi
+
+                _rows.add(TextRow(start, part))
+                start = start + part.length
+            od
+
+            // The line end counts, so that an empty line has a place of its own.
+            start = start + 1
+        od
+
+        return (height = _rows.count * _height + Layout.MARGIN, top = new * _height + top % _height)
+    si
+
+    draw(image: IMAGE, top: int, bottom: int) is
+        let font = MONOSPACED_FONT()
+        let above = Layout.MARGIN / 2
+
+        image.color(0ub, 0ub, 0ub)
+
+        for i in max(0, (top - above) / _height)..min((bottom - above) / _height + 1, _rows.count) do
+            let baseline = above + i * _height + (_height + font.capital_height) / 2.0
+
+            font.write(image, double(above), baseline, _rows[i].text, Anchor.LEFT)
+        od
+    si
+si

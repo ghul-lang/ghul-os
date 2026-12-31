@@ -1,0 +1,206 @@
+use default
+use Gui
+use IO.KeyCode
+
+enum State is
+    READY,
+    PLAYING,
+    PAUSED,
+    OVER,
+si
+
+/// Plays until the user closes the window. Gives the last game.
+///
+/// - now: a clock that only goes forward, in milliseconds
+/// - next_kind: chooses the pieces
+/// - best_path: the file for the best score
+run_blocks(window: Window, now: () -> long, next_kind: () -> int, best_path: string) -> Game is
+    let play = Play(window, now, next_kind, best_path)
+
+    play.run()
+    return play.game
+si
+
+class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: string) is
+    _now
+    _next_kind
+
+    game: Game
+    state: State
+
+    _best: int
+    _image: Raster.IMAGE
+    _thumbnail: Raster.IMAGE?
+
+    // When the game last made a step.
+    _stepped: long
+
+    // The keys that are down. The keyboard repeats a key that is held, and a held Space shouldn't drop the next piece too.
+    _held: SET[string]
+
+    init(..) is
+        game = Game(next_kind)
+        state = State.READY
+        _held = SET[string]()
+        _image = Raster.IMAGE(window.width, window.height)
+        _best = _read_best()
+    si
+
+    run() is
+        do
+            _show()
+
+            let left = if state == State.PLAYING then max(0, game.delay - int(_now() - _stepped)) else -1 fi
+            let event = if left < 0 then window.next_event() elif left == 0 then null else window.next_event(left) fi
+
+            if event? then
+                if event =~ Event.CLOSE then
+                    _keep_best()
+                    return
+                fi
+
+                _handle(event)
+            fi
+
+            if state == State.PLAYING then
+                if _now() - _stepped >= game.delay then
+                    game.step()
+                    _stepped = _now()
+                fi
+
+                if game.is_over then
+                    state = State.OVER
+                    _keep_best()
+                fi
+            fi
+        od
+    si
+
+    _notice: Notice =>
+        case state
+        when State.READY then Notice("Blocks", ["\u2190 \u2192  move", "\u2191 or Z  turn", "\u2193  lower", "Space  drop", "C  keep for later", "P  pause", "", "Press Enter to play"])
+        when State.PAUSED then Notice("Paused", ["Press P to go on"])
+        when State.OVER then Notice("Game over", [if game.score >= _best /\ game.score > 0 then "Your best score yet" else "Best: {_best}" fi, "Press Enter to play again"])
+        else Notice("", [])
+        esac
+
+    _show() is
+        draw_blocks(_image, game, _best, _notice)
+        window.present(_image)
+
+        if let image = _thumbnail then
+            draw_blocks_thumbnail(image, game)
+            window.present_thumbnail(image)
+        fi
+    si
+
+    _handle(event: Event) is
+        case event
+        when resized: Event.RESIZED then
+            _image = Raster.IMAGE(resized.width, resized.height)
+        when wanted: Event.THUMBNAIL then
+            _thumbnail = Raster.IMAGE(wanted.width, wanted.height)
+        when Event.MINIMIZED then
+            if state == State.PLAYING then
+                state = State.PAUSED
+            fi
+        when down: Event.POINTER_DOWN then
+            if down.button == 1 /\ state != State.PLAYING then
+                _go_on()
+            fi
+        when down: Event.KEY_DOWN then
+            if !down.key.control /\ !down.key.alt then
+                _key(down.key, !_held.add(_name(down.key)))
+            fi
+        when up: Event.KEY_UP then
+            _held.remove(_name(up.key))
+        else
+        esac
+    si
+
+    _name(key: IO.Key) -> string => "{key.code} {key.character.to_lower()}"
+
+    // Starts a game, or goes on with one that is paused.
+    _go_on() is
+        if state == State.OVER then
+            game = Game(_next_kind)
+        fi
+
+        state = State.PLAYING
+        _stepped = _now()
+    si
+
+    _key(key: IO.Key, is_repeated: bool) is
+        let letter = key.character.to_lower()
+
+        if state != State.PLAYING then
+            if !is_repeated /\ (key.code == KeyCode.ENTER \/ (state == State.PAUSED /\ (letter == 'p' \/ key.code == KeyCode.ESCAPE))) then
+                _go_on()
+            fi
+
+            return
+        fi
+
+        // Only moving goes on while a key is held.
+        case key.code
+        when KeyCode.LEFT then game.move(-1)
+        when KeyCode.RIGHT then game.move(1)
+        when KeyCode.DOWN then
+            let before = game.piece.y
+
+            game.lower()
+
+            if game.piece.y != before then
+                _stepped = _now()
+            fi
+        else
+            if !is_repeated then
+                _press(key.code, letter)
+            fi
+        esac
+    si
+
+    _press(code: KeyCode, letter: char) is
+        if code == KeyCode.UP \/ letter == 'x' then
+            game.turn(1)
+        elif letter == 'z' then
+            game.turn(-1)
+        elif letter == ' ' then
+            game.drop()
+            _stepped = _now()
+        elif letter == 'c' then
+            game.keep()
+            _stepped = _now()
+        elif letter == 'p' \/ code == KeyCode.ESCAPE then
+            state = State.PAUSED
+        fi
+    si
+
+    _read_best() -> int is
+        try
+            return if IO.File.exists(best_path) then int.parse(IO.File.read_all_text(best_path).trim()) else 0 fi
+        catch e: Ghul.Exception
+            return 0
+        yrt
+    si
+
+    // The game goes on without a best score if it can't be saved.
+    _keep_best() is
+        if game.score <= _best then
+            return
+        fi
+
+        _best = game.score
+
+        try
+            let folder = IO.Path.get_directory_name(best_path) ?? ""
+
+            if folder.length > 0 /\ !IO.Directory.exists(folder) then
+                IO.Directory.create_directory(folder)
+            fi
+
+            IO.File.write_all_text(best_path, "{_best}\n")
+        catch e: Ghul.Exception
+        yrt
+    si
+si

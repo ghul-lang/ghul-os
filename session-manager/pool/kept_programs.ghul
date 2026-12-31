@@ -1,0 +1,96 @@
+namespace Analysers is
+    use Collections.LIST
+
+    /// Keeps compiled programs until the system restarts, so that starting one again doesn't compile it again. If they need more than
+    /// `max_bytes`, those that were unused for longest go first.
+    ///
+    /// - max_bytes: the maximum length of all of them together
+    /// - close: frees the memory of a program
+    class KEPT_PROGRAMS[T](max_bytes: long, close: T -> void) is
+        // The one that was used last is at the end.
+        _programs: LIST[KEPT_PROGRAM[T]]
+
+        /// The length of all of them together, in bytes.
+        length: long
+
+        count: int => _programs.count
+
+        init(..) is
+            _programs = LIST[KEPT_PROGRAM[T]]()
+        si
+
+        /// Returns the program that was compiled from the same things, or null.
+        ///
+        /// - key: a hash of all that the result of compiling the program depends on
+        find(key: ubyte[]) -> KEPT_PROGRAM[T]? is
+            let index = _index_of(key)
+
+            if index < 0 then
+                return null
+            fi
+
+            let result = _programs[index]
+
+            _programs.remove_at(index)
+            _programs.add(result)
+
+            return result
+        si
+
+        /// Keeps a program, in place of one with the same key. If it is too long, this closes it.
+        add(program: KEPT_PROGRAM[T]) is
+            let index = _index_of(program.key)
+
+            if index >= 0 then
+                _remove_at(index)
+            fi
+
+            if program.length > max_bytes then
+                close(program.value)
+                return
+            fi
+
+            while length + program.length > max_bytes do free_one() od
+
+            _programs.add(program)
+            length = length + program.length
+        si
+
+        /// Frees the program that was unused for longest. Returns false if there isn't one.
+        free_one() -> bool is
+            if _programs.count == 0 then
+                return false
+            fi
+
+            _remove_at(0)
+
+            return true
+        si
+
+        _remove_at(index: int) is
+            let program = _programs[index]
+
+            _programs.remove_at(index)
+            length = length - program.length
+            close(program.value)
+        si
+
+        _index_of(key: ubyte[]) -> int is
+            for i in 0.._programs.count do
+                if _programs[i].key =~ key then
+                    return i
+                fi
+            od
+
+            return -1
+        si
+    si
+
+    /// A compiled program.
+    ///
+    /// - key: a hash of all that the result of compiling it depends on
+    /// - value: the executable
+    /// - length: its length in bytes
+    /// - report: what the compiler reported, such as warnings
+    class KEPT_PROGRAM[T](key: ubyte[] public, value: T public, length: long public, report: string public);
+si

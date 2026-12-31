@@ -1,0 +1,389 @@
+// The Markdown within a paragraph: bold, italic, code, links and so on.
+use default
+
+/// How some text looks, and where it links to.
+struct Style(bold: bool public, italic: bool public, code: bool public, strike: bool public, link: string? public) is
+    PLAIN: Style static => Style(false, false, false, false, null)
+
+    with_bold() -> Style => Style(true, italic, code, strike, link)
+    with_italic() -> Style => Style(bold, true, code, strike, link)
+    with_code() -> Style => Style(bold, italic, true, strike, link)
+    with_strike() -> Style => Style(bold, italic, code, true, link)
+    with_link(target: string) -> Style => Style(bold, italic, code, strike, target)
+si
+
+/// Some text in one style. A line end in it is where the text has to start a new line.
+class Span(text: string public, style: Style public)
+
+/// Splits the Markdown of a paragraph into spans.
+///
+/// - links: where the names in links such as `[text][name]` lead, by their lowercase name
+spans_of(source: string, links: MAP[string, string]) -> LIST[Span] is
+    let result = LIST[Span]()
+
+    SpanReader(links, result).read(source, Style.PLAIN)
+
+    return result
+si
+
+class SpanReader(links: MAP[string, string], result: LIST[Span]) is
+    _links
+    _result
+
+    _ESCAPABLE: string static => "\\`*_{{}}[]()<>#+-.!|~\"'&:/"
+
+    read(source: string, style: Style) is
+        let plain = Text.StringBuilder()
+        let i mut = 0
+
+        flush() is
+            if plain.length > 0 then
+                _result.add(Span(plain.to_string(), style))
+                plain.clear()
+            fi
+        si
+
+        while i < source.length do
+            let c = source[i]
+
+            // Each of these gives where to go on, or null if this is ordinary text.
+            let next: int? =
+                case c
+                when '\\' then
+                    if i + 1 < source.length /\ _ESCAPABLE.index_of(source[i + 1]) >= 0 then
+                        plain.append(source[i + 1])
+                        i + 2
+                    else null fi
+                when '`' then _code(source, i, style, flush)
+                when '*', '_', '~' then _emphasis(source, i, style, flush)
+                when '!' then
+                    if i + 1 < source.length /\ source[i + 1] == '[' then _link(source, i + 1, style, true, flush) else null fi
+                when '[' then _link(source, i, style, false, flush)
+                when '<' then _tag(source, i, style, flush)
+                when '&' then _entity(source, i, plain)
+                when 'h' then _address(source, i, style, flush)
+                else null
+                esac
+
+            if next? then
+                i = next
+            elif c == '*' \/ c == '_' \/ c == '~' \/ c == '`' then
+                // The rest of a run of marks can't start anything either.
+                let end = i + run_at(source, i)
+
+                plain.append(source.substring(i, end - i))
+                i = end
+            else
+                plain.append(c)
+                i = i + 1
+            fi
+        od
+
+        flush()
+    si
+
+    _code(source: string, at: int, style: Style, flush: () -> void) -> int? is
+        let length = run_at(source, at)
+        let end = _code_end(source, at)
+
+        if end < 0 then
+            return null
+        fi
+
+        let start = at + length
+        let text = source.substring(start, end - length - start).replace("\n", " ")
+
+        // One space at each end is for code that starts or ends with a backtick.
+        let is_padded = text.length > 2 /\ text[0] == ' ' /\ text[text.length - 1] == ' '
+
+        flush()
+        _result.add(Span(if is_padded then text.substring(1, text.length - 2) else text fi, style.with_code()))
+
+        return end
+    si
+
+    // Where the code that starts at a place ends, after its last backtick, or -1.
+    _code_end(source: string, at: int) -> int static is
+        let length = run_at(source, at)
+        let i mut = source.index_of('`', at + length)
+
+        while i >= 0 do
+            let run = run_at(source, i)
+
+            if run == length then
+                return i + run
+            fi
+
+            i = source.index_of('`', i + run)
+        od
+
+        return -1
+    si
+
+    _emphasis(source: string, at: int, style: Style, flush: () -> void) -> int? is
+        let mark = source[at]
+        let run = run_at(source, at)
+        let length = if mark == '~' then run else min(run, 2) fi
+        let start = at + length
+
+        if
+            (mark == '~' /\ run > 2) \/
+            start >= source.length \/
+            source[start].is_white_space \/
+            // snake_case isn't italic.
+            (mark == '_' /\ at > 0 /\ _is_word(source[at - 1]))
+        then
+            return null
+        fi
+
+        let end = _emphasis_end(source, start, mark, length)
+
+        if end < 0 then
+            return null
+        fi
+
+        flush()
+
+        read(
+            source.substring(start, end - start),
+            if mark == '~' then style.with_strike() elif length == 2 then style.with_bold() else style.with_italic() fi
+        )
+
+        return end + length
+    si
+
+    // Where the marks are that end what starts at `start`, or -1.
+    _emphasis_end(source: string, start: int, mark: char, length: int) -> int static is
+        let i mut = start
+
+        while i < source.length do
+            let c = source[i]
+
+            if c == '\\' then
+                i = i + 2
+            elif c == '`' then
+                let end = _code_end(source, i)
+
+                i = if end >= 0 then end else i + run_at(source, i) fi
+            elif c == mark then
+                let run = run_at(source, i)
+                let end = i + run
+
+                // A pair inside italic text belongs to bold text.
+                let fits = if mark == '~' then run == length elif length == 2 then run >= 2 else run != 2 fi
+
+                if
+                    fits /\ i > start /\ !source[i - 1].is_white_space /\
+                    (mark != '_' \/ end == source.length \/ !_is_word(source[end]))
+                then
+                    return end - length
+                fi
+
+                i = end
+            else
+                i = i + 1
+            fi
+        od
+
+        return -1
+    si
+
+    // A link or a picture, whose `[` is at a place.
+    _link(source: string, at: int, style: Style, is_picture: bool, flush: () -> void) -> int? is
+        let close = _closing(source, at, '[', ']')
+
+        if close < 0 then
+            return null
+        fi
+
+        let text = source.substring(at + 1, close - at - 1)
+        let end mut = close + 1
+        let target: string? mut = null
+
+        if end < source.length /\ source[end] == '(' then
+            let last = _closing(source, end, '(', ')')
+
+            if last >= 0 then
+                target = target_of(source.substring(end + 1, last - end - 1))
+                end = last + 1
+            fi
+        elif end < source.length /\ source[end] == '[' then
+            let last = source.index_of(']', end)
+
+            if last >= 0 then
+                let name = source.substring(end + 1, last - end - 1)
+
+                target = _named(if name.length > 0 then name else text fi)
+                end = last + 1
+            fi
+        else
+            target = _named(text)
+        fi
+
+        if !target? then
+            return null
+        fi
+
+        flush()
+
+        if is_picture then
+            // A picture in a link leads where the link does.
+            let linked = if style.link? then style else style.with_link(target) fi
+
+            _result.add(Span("[image{if text.length > 0 then ": {text}" else "" fi}]", linked.with_italic()))
+        else
+            read(text, style.with_link(target))
+        fi
+
+        return end
+    si
+
+    _named(name: string) -> string? is
+        let key = name.trim().to_lower()
+
+        return if _links.contains_key(key) then _links[key] else null fi
+    si
+
+    // The bracket that closes the one at a place, or -1.
+    _closing(source: string, at: int, open: char, close: char) -> int static is
+        let depth mut = 0
+        let i mut = at
+
+        while i < source.length do
+            let c = source[i]
+
+            if c == '\\' then
+                i = i + 1
+            elif c == '`' then
+                let end = _code_end(source, i)
+
+                i = if end >= 0 then end - 1 else i fi
+            elif c == open then
+                depth = depth + 1
+            elif c == close then
+                depth = depth - 1
+
+                if depth == 0 then
+                    return i
+                fi
+            fi
+
+            i = i + 1
+        od
+
+        return -1
+    si
+
+    // An address such as <https://ghul.dev>, or a line break. Other HTML is shown as it is.
+    _tag(source: string, at: int, style: Style, flush: () -> void) -> int? is
+        let end = source.index_of('>', at)
+
+        if end < 0 then
+            return null
+        fi
+
+        let inside = source.substring(at + 1, end - at - 1)
+        let name = inside.to_lower().trim_end(['/', ' '])
+
+        if name =~ "br" then
+            flush()
+            _result.add(Span("\n", style))
+        elif inside.index_of(' ') < 0 /\ (inside.index_of("://") > 0 \/ name.starts_with("mailto:")) then
+            flush()
+            _result.add(Span(inside, style.with_link(inside)))
+        else
+            return null
+        fi
+
+        return end + 1
+    si
+
+    _entity(source: string, at: int, plain: Text.StringBuilder) -> int? is
+        let end = source.index_of(';', at)
+
+        if end < 0 \/ end > at + 8 then
+            return null
+        fi
+
+        let text: string? =
+            case source.substring(at + 1, end - at - 1)
+            when "amp" then "&"
+            when "lt" then "<"
+            when "gt" then ">"
+            when "quot" then "\""
+            when "apos", "#39" then "'"
+            when "nbsp" then "\u00a0"
+            when "mdash" then "\u2014"
+            when "ndash" then "\u2013"
+            when "hellip" then "\u2026"
+            when "copy" then "\u00a9"
+            else null
+            esac
+
+        if !text? then
+            return null
+        fi
+
+        plain.append(text)
+
+        return end + 1
+    si
+
+    // An address without any marks around it.
+    _address(source: string, at: int, style: Style, flush: () -> void) -> int? is
+        let is_address =
+            source.substring(at, min(8, source.length - at)) =~ "https://" \/
+            source.substring(at, min(7, source.length - at)) =~ "http://"
+
+        if !is_address \/ style.link? \/ (at > 0 /\ _is_word(source[at - 1])) then
+            return null
+        fi
+
+        let end mut = at
+
+        while end < source.length /\ !source[end].is_white_space /\ "<>\"`*|".index_of(source[end]) < 0 do
+            end = end + 1
+        od
+
+        // What ends a sentence isn't a part of it.
+        while
+            ".,;:!?'".index_of(source[end - 1]) >= 0 \/
+            (source[end - 1] == ')' /\ source.substring(at, end - at).index_of('(') < 0)
+        do
+            end = end - 1
+        od
+
+        let address = source.substring(at, end - at)
+
+        flush()
+        _result.add(Span(address, style.with_link(address)))
+
+        return end
+    si
+
+    _is_word(c: char) -> bool static => c.is_letter_or_digit \/ c == '_'
+si
+
+/// How many times the character at a place is repeated.
+run_at(source: string, at: int) -> int is
+    let end mut = at
+
+    while end < source.length /\ source[end] == source[at] do
+        end = end + 1
+    od
+
+    return end - at
+si
+
+/// Where a link leads, without its title: `a.md "A title"` and `<a.md>` both give `a.md`.
+target_of(source: string) -> string is
+    let text = source.trim()
+
+    if text.starts_with("<") /\ text.index_of('>') > 0 then
+        return text.substring(1, text.index_of('>') - 1)
+    fi
+
+    let space = text.index_of(' ')
+
+    return if space >= 0 then text.substring(0, space) else text fi
+si

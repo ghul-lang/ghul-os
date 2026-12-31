@@ -222,10 +222,15 @@ press() {
     done
 }
 
-# wait_for_window <x> <y> <text>: waits until the text is in the terminal's window whose contents start there.
+# wait_for_window <x> <y> <text>: waits until the text is in the terminal's window whose contents start there. The last screenshot
+# is kept as waited.ppm, and if the text never comes, the text that is there instead is printed.
 wait_for_window() {
-    until { take_one_screenshot "$out/now.ppm" && "$here/fonts/read.sh" "$out/now.ppm" "$1" "$2"; } 2> /dev/null | grep -qF -- "$3"; do
-        [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the window had '$3'" >&2; return 1; }
+    until { take_one_screenshot "$out/now.ppm" && cp "$out/now.ppm" "$out/waited.ppm" && "$here/fonts/read.sh" "$out/now.ppm" "$1" "$2"; } 2> /dev/null | grep -qF -- "$3"; do
+        if [[ ! -e "$out/typing" ]]; then
+            echo "run: QEMU ended before the window at $1,$2 had '$3'. The last screenshot is $out/waited.ppm. The text there is:" >&2
+            "$here/fonts/read.sh" "$out/waited.ppm" "$1" "$2" 2> /dev/null | grep '[^ ?]' >&2
+            return 1
+        fi
         sleep 0.3
     done
 }
@@ -327,7 +332,7 @@ watch_time() {
 }
 
 if [[ -n "${TYPE:-}" ]]; then
-    rm -f "$out/stuck"
+    rm -f "$out/stuck" "$out/waited.ppm"
     : > "$out/typing"; : > "$out/serial"
     # QEMU stops if nothing reads what its monitor prints, which is a lot after many screenshots.
     cat "$out/monitor.out" > "$out/monitor.log" &

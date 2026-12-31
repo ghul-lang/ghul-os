@@ -1,0 +1,493 @@
+// Splits a Markdown document into its blocks: headings, paragraphs, lists, tables and so on.
+//
+// It covers what README files use, and not every rule of CommonMark. HTML is shown as it is written, apart from comments,
+// which are left out.
+use default
+
+enum Align is
+    LEFT,
+    CENTER,
+    RIGHT,
+si
+
+/// An item of a list.
+///
+/// - marker: what is in front of the item, such as • or 2.
+class Item(marker: string public, blocks: LIST[Block] public)
+
+/// A cell of a table.
+class Cell(spans: LIST[Span] public)
+
+/// A row of a table.
+class Row(cells: LIST[Cell] public, is_heading: bool public)
+
+union Block is
+    HEADING(level: int, spans: LIST[Span])
+    PARAGRAPH(spans: LIST[Span])
+    CODE(lines: LIST[string])
+    QUOTE(blocks: LIST[Block])
+    /// - is_loose: whether there is space between the items
+    ITEMS(items: LIST[Item], is_loose: bool)
+    /// - aligns: how each column is aligned
+    /// - rows: each has as many cells as there are columns
+    TABLE(aligns: LIST[Align], rows: LIST[Row])
+    RULE
+si
+
+/// Reads a Markdown document.
+blocks_of(text: string) -> LIST[Block] is
+    let lines = lines_of(text)
+
+    return BlockReader(_definitions(lines)).read(lines)
+si
+
+/// The lines of a text, with spaces for its tabs.
+lines_of(text: string) -> LIST[string] is
+    let lines = text.replace("\r\n", "\n").replace('\r', '\n').split(['\n']) |> map(expand_tabs) |> LIST()
+
+    // The line end of the last line doesn't start another one.
+    if lines[lines.count - 1].length == 0 then
+        lines.remove_at(lines.count - 1)
+    fi
+
+    return lines
+si
+
+/// Replaces each tab with spaces up to the next multiple of four characters.
+expand_tabs(line: string) -> string pure is
+    if line.index_of('\t') < 0 then
+        return line
+    fi
+
+    let result = Text.StringBuilder()
+
+    for c in line do
+        if c == '\t' then
+            result.append(' ', 4 - result.length % 4)
+        else
+            result.append(c)
+        fi
+    od
+
+    return result.to_string()
+si
+
+// Where the names in links lead, from lines such as [name]: https://ghul.dev
+_definitions(lines: LIST[string]) -> MAP[string, string] is
+    let result = MAP[string, string]()
+    let is_code mut = false
+
+    for line in lines do
+        if _fence_at(line) > 0 then
+            is_code = !is_code
+        elif let (name, target) = _definition_in(line) /\ !is_code /\ !result.contains_key(name) then
+            result[name] = target
+        fi
+    od
+
+    return result
+si
+
+_definition_in(line: string) -> (name: string, target: string)? is
+    let text = line.trim()
+    let end = text.index_of("]:")
+
+    // [^1]: is a footnote, which is shown as text.
+    if !text.starts_with("[") \/ text.starts_with("[^") \/ end < 2 \/ text.length == end + 2 then
+        return null
+    fi
+
+    return (name = text.substring(1, end - 1).trim().to_lower(), target = target_of(text.substring(end + 2)))
+si
+
+_indent_of(line: string) -> int is
+    let count mut = 0
+
+    while count < line.length /\ line[count] == ' ' do
+        count = count + 1
+    od
+
+    return count
+si
+
+_is_blank(line: string) -> bool => _indent_of(line) == line.length
+
+// A line without up to this many spaces at its start.
+_outdent(line: string, count: int) -> string => line.substring(min(count, _indent_of(line)))
+
+// How many ` or ~ start or end a block of code on this line, or 0.
+_fence_at(line: string) -> int is
+    let text = line.trim()
+
+    if text.length < 3 \/ (text[0] != '`' /\ text[0] != '~') then
+        return 0
+    fi
+
+    let run = run_at(text, 0)
+
+    // ```code``` is code within a line.
+    return if run >= 3 /\ text.index_of('`', run) < 0 then run else 0 fi
+si
+
+_heading_level(line: string) -> int is
+    let text = line.trim()
+
+    if !text.starts_with("#") then
+        return 0
+    fi
+
+    let run = run_at(text, 0)
+
+    return if run <= 6 /\ (run == text.length \/ text[run] == ' ') then run else 0 fi
+si
+
+// Three or more of -, * or _, with only spaces between them.
+_is_rule(line: string) -> bool is
+    let marks = line.replace(" ", "")
+
+    return
+        marks.length >= 3 /\ (marks[0] == '-' \/ marks[0] == '*' \/ marks[0] == '_') /\ run_at(marks, 0) == marks.length
+si
+
+// The start of an item of a list.
+//
+// - kind: what the marker ends with. Another kind starts another list
+// - content: where the item's text starts
+struct Marker(kind: char public, text: string public, indent: int public, content: int public)
+
+_marker_in(line: string) -> Marker? is
+    let indent = _indent_of(line)
+    let end mut = indent
+
+    while end < line.length /\ end < indent + 9 /\ line[end].is_ascii_digit do
+        end = end + 1
+    od
+
+    if end == line.length then
+        return null
+    fi
+
+    let kind = line[end]
+    let is_marker = if end > indent then kind == '.' \/ kind == ')' else kind == '-' \/ kind == '*' \/ kind == '+' fi
+
+    if !is_marker \/ (end + 1 < line.length /\ line[end + 1] != ' ') \/ _is_rule(line) then
+        return null
+    fi
+
+    let after = end + 1
+    let spaces = _indent_of(line.substring(after))
+
+    // An item can start with an empty line, or with a block of code, which has spaces of its own.
+    let gap = if after + spaces == line.length \/ spaces > 4 then 1 else spaces fi
+
+    return Marker(kind, if end > indent then line.substring(indent, after - indent) else "•" fi, indent, after + gap)
+si
+
+// The cells of a line of a table.
+_cells_in(line: string) -> LIST[string] is
+    let text mut = line.trim()
+
+    if text.starts_with("|") then
+        text = text.substring(1)
+    fi
+
+    if text.ends_with("|") /\ !text.ends_with("\\|") then
+        text = text.substring(0, text.length - 1)
+    fi
+
+    let result = LIST[string]()
+    let start mut = 0
+
+    for i in 0::text.length do
+        if i == text.length \/ (text[i] == '|' /\ (i == 0 \/ text[i - 1] != '\\')) then
+            // The | is a part of the text, also in code, where a \ is usually shown.
+            result.add(text.substring(start, i - start).replace("\\|", "|").trim())
+            start = i + 1
+        fi
+    od
+
+    return result
+si
+
+// How the columns are aligned, if this is the line below a table's heading, such as | --- | :-: |, or else null.
+_aligns_in(line: string) -> LIST[Align]? is
+    if line.index_of('-') < 0 \/ line.index_of('|') < 0 then
+        return null
+    fi
+
+    let cells = _cells_in(line)
+
+    is_mark(cell: string) -> bool pure is
+        let dashes = cell.trim([':'])
+
+        return dashes.length > 0 /\ dashes[0] == '-' /\ run_at(dashes, 0) == dashes.length
+    si
+
+    return if cells |> all(is_mark) then cells |> map(_align_of) |> LIST() else null fi
+si
+
+_align_of(mark: string) -> Align =>
+    if !mark.ends_with(":") then Align.LEFT
+    elif mark.starts_with(":") then Align.CENTER
+    else Align.RIGHT fi
+
+class BlockReader(links: MAP[string, string]) is
+    _links
+
+    read(lines: LIST[string]) -> LIST[Block] is
+        let result = LIST[Block]()
+        let i mut = 0
+
+        while i < lines.count do
+            let line = lines[i]
+            let level = _heading_level(line)
+
+            if _is_blank(line) \/ _definition_in(line)? then
+                i = i + 1
+            elif _indent_of(line) >= 4 then
+                i = _indented_code(lines, i, result)
+            elif _fence_at(line) > 0 then
+                i = _fenced_code(lines, i, result)
+            elif line.trim().starts_with("<!--") then
+                while i < lines.count /\ lines[i].index_of("-->") < 0 do
+                    i = i + 1
+                od
+
+                i = i + 1
+            elif level > 0 then
+                result.add(Block.HEADING(level, _spans(_heading_text(line, level))))
+                i = i + 1
+            elif _is_rule(line) then
+                result.add(Block.RULE)
+                i = i + 1
+            elif line.trim().starts_with(">") then
+                i = _quote(lines, i, result)
+            elif _marker_in(line)? then
+                i = _items(lines, i, result)
+            elif _is_table(lines, i) then
+                i = _table(lines, i, result)
+            else
+                i = _paragraph(lines, i, result)
+            fi
+        od
+
+        return result
+    si
+
+    _spans(text: string) -> LIST[Span] => spans_of(text, _links)
+
+    // A heading can end with # characters too.
+    _heading_text(line: string, level: int) -> string is
+        let text = line.trim().substring(level).trim()
+        let short = text.trim_end(['#'])
+
+        return if short.length == 0 \/ short.ends_with(" ") then short.trim() else text fi
+    si
+
+    _indented_code(lines: LIST[string], start: int, result: LIST[Block]) -> int is
+        let code = LIST[string]()
+        let i mut = start
+
+        while i < lines.count /\ (_is_blank(lines[i]) \/ _indent_of(lines[i]) >= 4) do
+            code.add(_outdent(lines[i], 4))
+            i = i + 1
+        od
+
+        while _is_blank(code[code.count - 1]) do
+            code.remove_at(code.count - 1)
+        od
+
+        result.add(Block.CODE(code))
+
+        return i
+    si
+
+    _fenced_code(lines: LIST[string], start: int, result: LIST[Block]) -> int is
+        let fence = _fence_at(lines[start])
+        let mark = lines[start].trim()[0]
+        let indent = _indent_of(lines[start])
+        let code = LIST[string]()
+        let i mut = start + 1
+
+        is_end(line: string) -> bool is
+            let text = line.trim()
+
+            return text.length >= fence /\ text[0] == mark /\ run_at(text, 0) == text.length
+        si
+
+        while i < lines.count /\ !is_end(lines[i]) do
+            code.add(_outdent(lines[i], indent))
+            i = i + 1
+        od
+
+        result.add(Block.CODE(code))
+
+        return i + 1
+    si
+
+    _quote(lines: LIST[string], start: int, result: LIST[Block]) -> int is
+        let inside = LIST[string]()
+        let i mut = start
+
+        while i < lines.count /\ (lines[i].trim().starts_with(">") \/ _goes_on(lines, i)) do
+            let text = lines[i].trim_start()
+
+            inside.add(if text.starts_with(">") then _outdent(text.substring(1), 1) else text fi)
+            i = i + 1
+        od
+
+        result.add(Block.QUOTE(read(inside)))
+
+        return i
+    si
+
+    // Whether a line goes on with the paragraph of the line above it, although it isn't marked as a part of the same quote or
+    // item.
+    _goes_on(lines: LIST[string], i: int) -> bool => !_is_blank(lines[i]) /\ !_is_blank(lines[i - 1]) /\ !_starts_block(lines, i)
+
+    // Whether a line can't be a part of the paragraph above it.
+    _starts_block(lines: LIST[string], i: int) -> bool is
+        let line = lines[i]
+
+        if _heading_level(line) > 0 \/ _fence_at(line) > 0 \/ _is_rule(line) \/ line.trim().starts_with(">") then
+            return true
+        fi
+
+        // A number at the start of a line is usually a part of the sentence.
+        return if let marker = _marker_in(line) then marker.text =~ "•" \/ marker.text =~ "1." \/ marker.text =~ "1)" else _is_table(lines, i) fi
+    si
+
+    _items(lines: LIST[string], start: int, result: LIST[Block]) -> int is
+        let items = LIST[Item]()
+        let first = _marker_in(lines[start])!
+        let is_loose mut = false
+        let i mut = start
+
+        while i < lines.count do
+            let marker = _marker_in(lines[i])
+
+            if !marker? \/ marker.kind != first.kind then
+                break
+            fi
+
+            let inside = LIST[string]()
+
+            inside.add(lines[i].substring(min(marker.content, lines[i].length)))
+            i = i + 1
+
+            while i < lines.count do
+                let line = lines[i]
+
+                if _is_blank(line) \/ _indent_of(line) >= marker.content then
+                    inside.add(_outdent(line, marker.content))
+                elif !_marker_in(line)? /\ _goes_on(lines, i) then
+                    inside.add(line.trim())
+                else
+                    break
+                fi
+
+                i = i + 1
+            od
+
+            let has_space = inside.count > 1 /\ _is_blank(inside[inside.count - 1])
+
+            while inside.count > 0 /\ _is_blank(inside[inside.count - 1]) do
+                inside.remove_at(inside.count - 1)
+            od
+
+            // Space after the last item doesn't count.
+            if has_space /\ i < lines.count then
+                if let next = _marker_in(lines[i]) then
+                    is_loose = is_loose \/ next.kind == first.kind
+                fi
+            fi
+
+            items.add(_item(marker.text, inside))
+        od
+
+        result.add(Block.ITEMS(items, is_loose))
+
+        return i
+    si
+
+    _item(marker: string, inside: LIST[string]) -> Item is
+        if inside.count > 0 then
+            let line = inside[0]
+
+            if line.starts_with("[ ] ") then
+                inside[0] = line.substring(4)
+                return Item("☐", read(inside))
+            elif line.starts_with("[x] ") \/ line.starts_with("[X] ") then
+                inside[0] = line.substring(4)
+                return Item("☑", read(inside))
+            fi
+        fi
+
+        return Item(marker, read(inside))
+    si
+
+    _is_table(lines: LIST[string], i: int) -> bool =>
+        i + 1 < lines.count /\ lines[i].index_of('|') >= 0 /\
+        (if let aligns = _aligns_in(lines[i + 1]) then aligns.count == _cells_in(lines[i]).count else false fi)
+
+    _table(lines: LIST[string], start: int, result: LIST[Block]) -> int is
+        let aligns = _aligns_in(lines[start + 1])!
+        let rows = LIST[Row]()
+        let i mut = start
+
+        while i < lines.count /\ lines[i].index_of('|') >= 0 do
+            if i != start + 1 then
+                let texts = _cells_in(lines[i])
+
+                // A row can have too few cells, or too many.
+                let cells = [Cell(_spans(if column < texts.count then texts[column] else "" fi)) for column in 0..aligns.count]
+
+                rows.add(Row(cells |> LIST(), i == start))
+            fi
+
+            i = i + 1
+        od
+
+        result.add(Block.TABLE(aligns, rows))
+
+        return i
+    si
+
+    _paragraph(lines: LIST[string], start: int, result: LIST[Block]) -> int is
+        let text = Text.StringBuilder()
+        let i mut = start
+
+        while i < lines.count /\ !_is_blank(lines[i]) do
+            let line = lines[i]
+
+            if i > start then
+                // A line of = or - below some text makes it a heading.
+                let marks = line.trim()
+
+                if (marks[0] == '=' \/ marks[0] == '-') /\ run_at(marks, 0) == marks.length then
+                    result.add(Block.HEADING(if marks[0] == '=' then 1 else 2 fi, _spans(text.to_string().trim_end())))
+                    return i + 1
+                fi
+
+                if _starts_block(lines, i) then
+                    break
+                fi
+            fi
+
+            let words = line.trim()
+
+            // Two spaces or a \ at the end of a line break it there.
+            if words.ends_with("\\") then
+                text.append(words.substring(0, words.length - 1)).append('\n')
+            else
+                text.append(words).append(if line.ends_with("  ") then '\n' else ' ' fi)
+            fi
+
+            i = i + 1
+        od
+
+        result.add(Block.PARAGRAPH(_spans(text.to_string().trim_end())))
+
+        return i
+    si
+si
