@@ -63,9 +63,9 @@ si
 
 @test()
 new_notes_go_where_there_is_room() is
-    let board = Board(616, 396)
+    let board = Board(616, 496)
 
-    for i in 0..8 do
+    for i in 0..6 do
         board.add(i % COLORS).editor.insert("{i}")
     od
 
@@ -77,106 +77,213 @@ new_notes_go_where_there_is_room() is
         od
     od
 
-    assert board.notes |> all(n => n.x >= 0 /\ n.x + NOTE <= 616 /\ n.y >= 0 /\ n.y + NOTE <= 396)
+    // The first one is in the top right corner, and all of them leave room for the pads.
+    assert board.notes[0].x == 616 - NOTE - 12 /\ board.notes[0].y == 8
+    assert board.notes |> all(n => n.x >= 0 /\ n.x + NOTE <= 616 /\ n.y >= 0 /\ n.y + NOTE <= 496 - PADS)
+
+    board.add(0).editor.insert("another")
+    assert board.notes[6].x >= 0
 si
 
 character(c: char, control: bool) -> Event => Event.KEY_DOWN(IO.Key(IO.KeyCode.CHARACTER, c, false, control, false))
 
 key(code: IO.KeyCode) -> Event => Event.KEY_DOWN(IO.Key(code, '\u0000', false, false, false))
 
-typed(text: string) -> Event{} => [character(c, false) for c in text]
+// The program with a screen of 1000 by 800, and a file of its own.
+class Try(scale: int, before: string) is
+    main: SCRIPTED_WINDOW
+    desk: Desk
 
-click(x: int, y: int) -> Event{} => [Event.POINTER_DOWN(x, y, 1), Event.POINTER_UP(x, y, 1)]
+    _folder: string
+    _path: string
 
-// Uses a file of its own, with some notes in it, and gives what is in it at the end.
-saved_after(scale: int, before: string, events: Event{}) -> string is
-    let folder = IO.Path.combine(IO.Path.get_temp_path(), "notes-tests-{Ghul.Random().next(1_000_000_000)}")
-    let path = IO.Path.combine(folder, "notes.txt")
+    init(..) is
+        _folder = IO.Path.combine(IO.Path.get_temp_path(), "notes-tests-{Ghul.Random().next(1_000_000_000)}")
+        _path = IO.Path.combine(_folder, "notes.txt")
+        IO.Directory.create_directory(_folder)
 
-    IO.Directory.create_directory(folder)
+        if before.length > 0 then IO.File.write_all_text(_path, before) fi
 
-    if before.length > 0 then
-        IO.File.write_all_text(path, before)
-    fi
+        main = SCRIPTED_WINDOW(WIDTH * scale, HEIGHT * scale, [])
+        main.scale = scale
+        main.workspace = (width = 1000 * scale, height = 800 * scale)
+        desk = Desk(WindowGroup(main), Store(_path))
+    si
 
-    let window = SCRIPTED_WINDOW(WIDTH * scale, HEIGHT * scale, events)
+    // The windows of notes that are open.
+    pages: Collections.List[SCRIPTED_WINDOW] => main.others |> filter(w => !w.is_closed) |> LIST()
 
-    window.scale = scale
-    run_notes(window, Store(path))
+    // Sends events to a window.
+    to(window: Window, events: Event{}) is
+        for event in events do
+            desk.handle(window, event)
+            desk.show()
 
-    let result = if IO.File.exists(path) then IO.File.read_all_text(path) else "no file" fi
+            // A window that gets another size says so.
+            for page in pages do
+                if let next = page.next_event(0) then
+                    desk.handle(page, next)
+                    desk.show()
+                fi
+            od
+        od
+    si
 
-    IO.Directory.delete(folder, true)
-    return result
+    types(text: string) is to(main, [character(c, false) for c in text]) si
+
+    // Clicks a note as the system does: a click on one without the keyboard gives it that first.
+    click(page: SCRIPTED_WINDOW, x: int, y: int, has_keyboard: bool) is
+        if !has_keyboard then to(page, [Event.FOCUSED]) fi
+
+        to(page, [Event.POINTER_DOWN(x * scale, y * scale, 1), Event.POINTER_UP(x * scale, y * scale, 1)])
+    si
+
+    // Closes the program, and gives what is in the file.
+    saved() -> string is
+        desk.run()
+
+        let result = if IO.File.exists(_path) then IO.File.read_all_text(_path) else "no file" fi
+
+        IO.Directory.delete(_folder, true)
+        return result
+    si
 si
 
 @test()
 a_pad_gives_a_note_of_its_color() is
     for scale in [1, 2] do
-        let pad = click((pad_left(2) + 10) * scale, (HEIGHT - 20) * scale)
+        let run = Try(scale, "")
 
-        check(saved_after(scale, "", pad ++ typed("milk")), "note 8 8 2\n>milk\n")
+        run.to(run.main, [Event.POINTER_DOWN((pad_left(2) + 10) * scale, (HEIGHT - 20) * scale, 1)])
+
+        let page = run.pages[0]
+
+        assert page.width == NOTE * scale /\ page.height == NOTE * scale
+        assert page.place! =~ (x = 828 * scale, y = 8 * scale)
+        assert page.features |> any(f => f == WindowFeature.FRAMELESS)
+        run.types("milk")
+        check(run.saved(), "note 828 8 2\n>milk\n")
     od
 si
 
 @test()
 typing_without_a_note_starts_one() is
-    check(saved_after(1, "", typed("a") ++ [key(IO.KeyCode.ENTER)] ++ typed("b")), "note 8 8 0\n>a\n>b\n")
+    let run = Try(1, "")
+
+    run.types("a")
+    run.to(run.pages[0], [Event.FOCUSED, key(IO.KeyCode.ENTER), character('b', false)])
+    check(run.saved(), "note 828 8 0\n>a\n>b\n")
+si
+
+@test()
+the_saved_notes_open_where_they_were() is
+    let run = Try(2, "note 10 20 0\n>x\nnote 5000 5000 1\n>y\n")
+
+    assert run.pages.count == 2 /\ run.pages[0].place! =~ (x = 20, y = 40)
+    // The screen was larger when this one was saved.
+    assert run.pages[1].place! =~ (x = (1000 - NOTE) * 2, y = (800 - NOTE) * 2)
+    // The pads are in the bottom right corner, and have the keyboard.
+    assert run.main.raises == 1 /\ run.main.place! =~ (x = (1000 - WIDTH - 8) * 2, y = (800 - HEIGHT - 8) * 2)
+    run.saved()
 si
 
 @test()
 an_empty_note_isnt_kept() is
-    check(saved_after(1, "", click(pad_left(0) + 5, HEIGHT - 20) ++ click(400, 300)), "no file")
+    let run = Try(1, "")
+
+    run.to(run.main, [Event.POINTER_DOWN(pad_left(0) + 5, HEIGHT - 20, 1)])
+    run.to(run.pages[0], [Event.FOCUSED, Event.UNFOCUSED])
+    assert run.pages.count == 0
+    check(run.saved(), "no file")
 si
 
 @test()
 a_note_is_dragged_by_its_edge() is
-    let drag = [Event.POINTER_DOWN(30, 20, 1), Event.POINTER_MOVE(130, 70), Event.POINTER_UP(130, 70, 1), Event.POINTER_MOVE(300, 300)]
+    let run = Try(2, "note 0 0 0\n>x\n")
+    let page = run.pages[0]
 
-    check(saved_after(1, "note 0 0 0\n>x\n", drag), "note 100 50 0\n>x\n")
-    check(saved_after(1, "note 0 0 0\n>x\n", [Event.POINTER_DOWN(30, 20, 1), Event.POINTER_MOVE(-500, 9000)]), "note 0 200 0\n>x\n")
-    check(saved_after(1, "note 0 0 0\n>x\n", drag ++ [character('z', true)]), "note 0 0 0\n>x\n")
+    run.click(page, 30, 100, false)
+    assert page.drags == 0
+    run.click(page, 30, 20, true)
+    assert page.drags == 1
+
+    // The system moves it.
+    run.to(page, [Event.MOVED(200, 101)])
+    assert page.place! =~ (x = 0, y = 0) else "the program moved it too"
+
+    run.to(page, [character('z', true)])
+    assert page.place! =~ (x = 0, y = 0)
+    run.click(page, 30, 20, true)
+    run.to(page, [Event.MOVED(200, 101)])
+    check(run.saved(), "note 100 50 0\n>x\n")
 si
 
 @test()
-the_x_only_removes_the_note_in_front() is
-    let two = "note 0 0 0\n>x\nnote 300 0 1\n>y\n"
-    let cross = click(NOTE - 10, 12)
+the_x_only_removes_a_note_that_has_the_keyboard() is
+    let run = Try(1, "note 0 0 0\n>x\nnote 300 0 1\n>y\n")
+    let page = run.pages[0]
 
-    check(saved_after(1, two, cross), two)
-    check(saved_after(1, two, cross ++ cross), "note 300 0 1\n>y\n")
-    check(saved_after(1, two, cross ++ cross ++ [character('z', true)]), "note 300 0 1\n>y\nnote 0 0 0\n>x\n")
+    run.click(page, NOTE - 10, 12, false)
+    assert run.pages.count == 2 /\ page.drags == 1
+    run.click(page, NOTE - 10, 12, true)
+    assert run.pages.count == 1 /\ page.is_closed
+
+    // Taking that back opens a new window for it.
+    run.to(run.main, [character('z', true)])
+    assert run.pages.count == 2
+    check(run.saved(), "note 300 0 1\n>y\nnote 0 0 0\n>x\n")
 si
 
 @test()
 text_can_be_selected_cut_and_pasted() is
-    let events = [key(IO.KeyCode.TAB), character('a', true), character('x', true), character('v', true), character('v', true)]
+    let run = Try(1, "note 0 0 0\n>ab\n>c\n")
 
-    check(saved_after(1, "note 0 0 0\n>ab\n>c\n", events), "note 0 0 0\n>ab\n>cab\n>c\n")
+    run.to(run.main, [key(IO.KeyCode.TAB)])
+
+    let page = run.pages[0]
+
+    assert page.raises == 1
+    run.to(page, [Event.FOCUSED, character('a', true), character('x', true), character('v', true), character('v', true)])
+    check(page.clipboard, "ab\nc")
+    check(run.saved(), "note 0 0 0\n>ab\n>cab\n>c\n")
 si
 
 @test()
 words_are_taken_back_together() is
-    check(saved_after(1, "note 0 0 0\n>x\n", [key(IO.KeyCode.TAB)] ++ typed("yz") ++ [character('z', true)]), "note 0 0 0\n>x\n")
+    let run = Try(1, "note 0 0 0\n>x\n")
+
+    run.to(run.pages[0], [Event.FOCUSED, character('y', false), character('z', false), character('z', true)])
+    check(run.saved(), "note 0 0 0\n>x\n")
 si
 
 @test()
-a_long_note_gets_higher_and_stays_on_the_board() is
-    let window = SCRIPTED_WINDOW(WIDTH, HEIGHT, [key(IO.KeyCode.TAB)] ++ ([key(IO.KeyCode.ENTER)] |> repeat(10) |> flat_map(k => k)))
-    let store = Store("/nothing/here/notes.txt")
-    let desk = Desk(window, store)
+a_long_note_gets_higher_and_stays_on_the_screen() is
+    let run = Try(2, "note 0 630 0\n>x\n")
+    let page = run.pages[0]
 
-    desk.board.notes.add(Note(0, 230, 0, "x"))
+    run.to(page, [Event.FOCUSED] ++ ([key(IO.KeyCode.ENTER)] |> repeat(10) |> flat_map(k => k)))
+
+    let height = 26 + 6 + 11 * 20 + 10
+
+    assert page.height == height * 2 /\ page.place! =~ (x = 0, y = (800 - height) * 2)
+    assert page.frames[page.frames.count - 1].height == height * 2
+    run.saved()
+si
+
+@test()
+a_note_that_cant_open_is_still_saved() is
+    let text = "note 0 0 0\n>x\nnote 300 0 1\n>y\n"
+    let window = SCRIPTED_WINDOW(WIDTH, HEIGHT, [])
+    let path = IO.Path.combine(IO.Path.get_temp_path(), "notes-tests-{Ghul.Random().next(1_000_000_000)}.txt")
+
+    window.on_open = (title, number) => if number < 1 then [] else null fi
+    IO.File.write_all_text(path, text)
+
+    let desk = Desk(WindowGroup(window), Store(path))
+
+    desk.handle(window.others[0], Event.FOCUSED)
+    desk.handle(window.others[0], character('z', false))
     desk.run()
-
-    let note = desk.board.notes[0]
-
-    assert note.height == 26 + 6 + 11 * 20 + 10 /\ note.y + note.height <= desk.board.height
-si
-
-@test()
-the_board_can_be_resized() is
-    let text = saved_after(1, "note 2000 2000 0\n>x\n", [Event.RESIZED(900, 700), character('n', true)] ++ typed("y"))
-
-    check(text, "note 480 200 0\n>x\nnote 8 8 1\n>y\n")
+    check(IO.File.read_all_text(path), "note 300 0 1\n>y\nnote 0 0 0\n>xz\n")
+    IO.File.delete(path)
 si

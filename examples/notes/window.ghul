@@ -1,37 +1,83 @@
 use default
+use Ghul.Result
 use Gui
 use IO.KeyCode
 
 /// Shows the notes until the user closes the window. Gives the board as it then is.
+///
+/// - window: the one with the pads. This closes it
 run_notes(window: Window, store: Store) -> Board is
-    let desk = Desk(window, store)
+    let group = use WindowGroup(window)
+    let desk = Desk(group, store)
 
     desk.run()
     return desk.board
 si
 
-/// What the user does with the board.
-class Desk(window: Window, store: Store) is
+/// A note's window.
+class Page(note: Note public, window: Window public) is
+    image: Raster.IMAGE
+    drawing: Drawing
+
+    /// Where the window is, and how high it is, as far as this program knows. These are counted as a note's are.
+    x: int public
+    y: int public
+    height: int public
+
+    /// Whether the user can't have seen the x yet, because the click that they are making gave the note the keyboard.
+    is_fresh: bool public
+
+    /// Whether to draw it again.
+    is_changed: bool public
+
+    init(..) is
+        x = note.x
+        y = note.y
+        height = note.height
+        fit()
+    si
+
+    /// Makes an image of the window's size.
+    fit() is
+        image = Raster.IMAGE(window.width, window.height)
+        drawing = Drawing(image, window.scale)
+        is_changed = true
+    si
+si
+
+/// What the user does with the notes.
+class Desk(group: WindowGroup, store: Store) is
     board: Board
 
+    // The pads.
+    _pads: Raster.IMAGE
     _drawing: Drawing
-    _image: Raster.IMAGE
 
-    // Why the notes can't be saved, or null.
+    _pages: LIST[Page]
+
+    // The note that was the current one when the pages were last drawn.
+    _drawn: Note?
+
+    // Why the notes can't be saved or shown, or null.
     _problem: string?
 
     _is_changed: bool
-
-    // Where the pointer is on the note that is being dragged, or null.
-    _held: (x: int, y: int)?
 
     // Whether the pointer is selecting text.
     _is_selecting: bool
 
     init(..) is
-        _image = Raster.IMAGE(window.width, window.height)
-        _drawing = Drawing(_image, window.scale)
-        board = Board(_drawing.width, _drawing.height - LEDGE)
+        let main = group.main
+        let room = main.workspace ?? (width = main.width, height = main.height)
+
+        _pages = LIST[Page]()
+        _pads = Raster.IMAGE(main.width, main.height)
+        _drawing = Drawing(_pads, main.scale)
+        board = Board(room.width / main.scale, room.height / main.scale)
+
+        if main.workspace? then
+            main.move((board.width - WIDTH - 8) * main.scale, (board.height - HEIGHT - 8) * main.scale)
+        fi
 
         try
             board.notes.add_range(store.read())
@@ -44,25 +90,80 @@ class Desk(window: Window, store: Store) is
         od
 
         board.keep_inside()
+        show()
+
+        // The last note has the keyboard now, but the user hasn't chosen it.
+        if _pages.count > 0 then main.raise() fi
     si
 
     run() is
         do
-            _drawing.draw(board, _message)
-            window.present(_image)
+            let next = if _is_changed then group.next_event(1000) else group.next_event() fi
 
-            let event = if _is_changed then window.next_event(1000) else window.next_event() fi
-
-            if !event? then
+            if !next? then
                 _save()
-            elif event =~ Event.CLOSE then
+                show()
+            elif next.event =~ Event.CLOSE then
                 board.choose(null)
                 _save()
                 return
             else
-                _handle(event)
+                handle(next.window, next.event)
+                show()
             fi
         od
+    si
+
+    /// Opens, closes, moves and draws windows, so that they are the same as the notes on the board.
+    show() is
+        for page in _pages |> filter(p => !board.notes.contains(p.note)) |> LIST() do
+            _pages.remove(page)
+            group.close(page.window)
+        od
+
+        for note in board.notes do
+            if !(_pages |> any(p => p.note == note)) /\ !_open(note) then break fi
+        od
+
+        for page in _pages do
+            let note = page.note, scale = page.window.scale
+
+            if page.x != note.x \/ page.y != note.y then
+                page.x = note.x
+                page.y = note.y
+                page.window.move(note.x * scale, note.y * scale)
+            fi
+
+            // It is drawn again when the window has that size.
+            if page.height != note.height then
+                page.height = note.height
+                page.window.resize(NOTE * scale, note.height * scale)
+            fi
+
+            if page.is_changed \/ note == board.current \/ note == _drawn then
+                page.is_changed = false
+                page.drawing.draw_note(note, note == board.current)
+                page.window.present(page.image)
+            fi
+        od
+
+        _drawn = board.current
+        _drawing.draw_pads(_message)
+        group.main.present(_pads)
+    si
+
+    // Opens a note's window. If it can't, the note stays on the board, so it is still saved.
+    _open(note: Note) -> bool is
+        let scale = group.main.scale
+
+        case group.open("Note", NOTE, note.height, [WindowFeature.SHARP, WindowFeature.FRAMELESS], (x = note.x * scale, y = note.y * scale))
+        when ok: Result.OK then
+            _pages.add(Page(note, ok.value))
+            return true
+        when failed: Result.ERROR then
+            _problem = "Can't show a note: {failed.error}"
+            return false
+        esac
     si
 
     _message: string =>
@@ -82,83 +183,94 @@ class Desk(window: Window, store: Store) is
         fi
     si
 
-    _fit() is
-        _image = Raster.IMAGE(window.width, window.height)
-        _drawing = Drawing(_image, window.scale)
+    /// Does what an event of one of the windows asks for.
+    handle(window: Window, event: Event) is
+        if let down: Event.KEY_DOWN = event then
+            // The key can be for a note whose window hasn't got the keyboard yet.
+            if let page = _page_of(window) then page.is_fresh = false fi
+
+            _key(down.key)
+        elif let page = _page_of(window) then
+            _handle_page(page, event)
+        elif let down: Event.POINTER_DOWN = event /\ window == group.main /\ down.button == 1 then
+            _press_pads(down.x / window.scale, down.y / window.scale)
+        fi
     si
 
-    _handle(event: Event) is
+    _page_of(window: Window) -> Page? => _pages |> find(p => p.window == window)
+
+    _handle_page(page: Page, event: Event) is
+        let note = page.note, scale = page.window.scale
+
         case event
-        when resized: Event.RESIZED then
-            _fit()
-            board.width = _drawing.width
-            board.height = _drawing.height - LEDGE
-            board.keep_inside()
+        when Event.FOCUSED then
+            board.choose(note)
+            page.is_fresh = true
+        when Event.UNFOCUSED then
+            _is_selecting = false
+
+            if note == board.current then board.choose(null) fi
+        when moved: Event.MOVED then
+            page.x = moved.x / scale
+            page.y = moved.y / scale
+
+            if page.x != note.x \/ page.y != note.y then
+                board.will_change("drag")
+                note.x = page.x
+                note.y = page.y
+                _is_changed = true
+            fi
+        when resized: Event.RESIZED then page.fit()
         when down: Event.POINTER_DOWN then
             if down.button == 1 then
-                _press(down.x / window.scale, down.y / window.scale)
+                _press(page, down.x / scale, down.y / scale)
             fi
+
+            page.is_fresh = false
         when move: Event.POINTER_MOVE then
-            _drag(move.x / window.scale, move.y / window.scale)
-        when up: Event.POINTER_UP then
-            _held = null
-            _is_selecting = false
-        when down: Event.KEY_DOWN then
-            _key(down.key)
+            page.is_fresh = false
+
+            if _is_selecting /\ note == board.current then
+                _point(note, move.x / scale, move.y / scale, true)
+            fi
+        when up: Event.POINTER_UP then _is_selecting = false
         else
         esac
     si
 
-    _press(x: int, y: int) is
-        if y >= _drawing.height - LEDGE then
-            for color in 0..COLORS do
-                if x >= pad_left(color) /\ x < pad_left(color) + PAD /\ y >= _drawing.height - PAD - 8 then
-                    board.add(color)
-                fi
-            od
-        else
-            _press_board(x, y)
-        fi
+    _press_pads(x: int, y: int) is
+        for color in 0..COLORS do
+            if x >= pad_left(color) /\ x < pad_left(color) + PAD /\ y >= HEIGHT - PAD - 8 then
+                board.add(color)
+            fi
+        od
     si
 
-    _press_board(x: int, y: int) is
-        let note = board.note_at(x, y)
-        let was_current = note? /\ note == board.current
+    _press(page: Page, x: int, y: int) is
+        let note = page.note
+        let was_current = note == board.current /\ !page.is_fresh
 
         board.choose(note)
 
-        if !note? then
-            return
-        elif was_current /\ y < note.y + EDGE /\ x >= note.x + NOTE - CROSS then
+        if was_current /\ y < EDGE /\ x >= NOTE - CROSS then
             _is_changed = true
             board.remove(note)
-        elif y < note.y + EDGE then
+        elif y < EDGE then
+            // What the user drags after this is taken back by itself.
             board.end_change()
-            _held = (x = x - note.x, y = y - note.y)
+            page.window.drag()
         else
             _is_selecting = true
             _point(note, x, y, false)
         fi
     si
 
-    _drag(x: int, y: int) is
-        if let note = board.current then
-            if let held = _held then
-                board.will_change("drag")
-                board.move(note, x - held.x, y - held.y)
-                _is_changed = true
-            elif _is_selecting then
-                _point(note, x, y, true)
-            fi
-        fi
-    si
-
-    // Puts the caret at a position on the board.
+    // Puts the caret at a position on the note.
     _point(note: Note, x: int, y: int, selects: bool) is
         let lines = _drawing.lines_of(note)
-        let line = clamp((y - note.y - EDGE - 6) / LINE, 0, lines.count - 1)
+        let line = clamp((y - EDGE - 6) / LINE, 0, lines.count - 1)
 
-        note.editor.go(note.editor.place_at(lines[line], double(x - note.x - INSET), text => _drawing.measure(text)), selects)
+        note.editor.go(note.editor.place_at(lines[line], double(x - INSET), text => _drawing.measure(text)), selects)
     si
 
     _key(key: IO.Key) is
@@ -166,8 +278,10 @@ class Desk(window: Window, store: Store) is
             _control(key.character.to_lower())
         elif key.code == KeyCode.TAB then
             board.next(key.shift)
+            _raise_current()
         elif key.code == KeyCode.ESCAPE then
             board.choose(null)
+            group.main.raise()
         elif let note = board.current then
             if key.control then
                 _move(note, key.code)
@@ -178,6 +292,11 @@ class Desk(window: Window, store: Store) is
             // Writing without a note starts one.
             _edit(board.add(0), key)
         fi
+    si
+
+    // Gives the current note's window the keyboard.
+    _raise_current() is
+        if let page = _pages |> find(p => p.note == board.current) then page.window.raise() fi
     si
 
     _move(note: Note, code: KeyCode) is
@@ -227,11 +346,16 @@ class Desk(window: Window, store: Store) is
 
     // Changes what is on a note, which can make it higher.
     _change(note: Note, kind: string, change: () -> void) is
+        let height = note.height
+
         board.will_change(kind)
         change()
         _drawing.lines_of(note)
-        board.keep_inside()
         _is_changed = true
+
+        if note.height > height then
+            note.y = max(0, min(note.y, board.height - note.height))
+        fi
     si
 
     _control(letter: char) is
@@ -242,6 +366,11 @@ class Desk(window: Window, store: Store) is
         when 'z' then
             if board.undo() then
                 _is_changed = true
+
+                // An undone change can bring back a note, or make one higher or lower.
+                for note in board.notes do _drawing.lines_of(note) od
+                for page in _pages do page.is_changed = true od
+                _raise_current()
             fi
 
             return
@@ -263,14 +392,14 @@ class Desk(window: Window, store: Store) is
         when 'a' then editor.select_all()
         when 'c', 'x' then
             if editor.selected.length > 0 then
-                if let error = window.copy(editor.selected) then
+                if let error = _with_keyboard.copy(editor.selected) then
                     _problem = "The text can't be copied: {error}"
                 elif letter == 'x' then
                     _change(note, "", () => editor.insert(""))
                 fi
             fi
         when 'v' then
-            let text = (window.paste() ?? "").replace("\r", "").replace("\t", "    ")
+            let text = (_with_keyboard.paste() ?? "").replace("\r", "").replace("\t", "    ")
 
             if text.length > 0 then
                 _change(note, "", () => editor.insert(text))
@@ -278,4 +407,7 @@ class Desk(window: Window, store: Store) is
         else
         esac
     si
+
+    // The window of the current note. Only the window that has the keyboard can use the clipboard.
+    _with_keyboard: Window => if let page = _pages |> find(p => p.note == board.current) then page.window else group.main fi
 si

@@ -15,21 +15,24 @@ COLORS: int => 4
 
 /// A sticky note.
 ///
-/// - x, y: its top left corner on the board
+/// - x, y: where its top left corner is on the screen, as in a window with a scale of 1
 /// - color: which paper it is, from 0
 class Note(x: int public, y: int public, color: int public, text: string) is
-    editor: Editor
+    editor: Editor public
     height: int public
 
     init(..) is
         editor = Editor(text)
         height = NOTE
     si
-
-    contains(x: int, y: int) -> bool => x >= self.x /\ x < self.x + NOTE /\ y >= self.y /\ y < self.y + height
 si
 
-/// The notes on the board. The last one is on top.
+/// How a note was before a change.
+struct Before(note: Note public, x: int public, y: int public, text: string public)
+
+/// The notes on the screen. The last one is on top.
+///
+/// - width, height: the size of the area that they can be in
 class Board(width: int public, height: int public) is
     notes: LIST[Note]
 
@@ -37,12 +40,12 @@ class Board(width: int public, height: int public) is
     current: Note?
 
     // Earlier states of the board, for Ctrl-Z, and what the last change was.
-    _earlier: LIST[string]
+    _earlier: LIST[LIST[Before]]
     _last_change: string
 
     init(..) is
         notes = LIST[Note]()
-        _earlier = LIST[string]()
+        _earlier = LIST[LIST[Before]]()
         _last_change = ""
     si
 
@@ -51,7 +54,7 @@ class Board(width: int public, height: int public) is
     /// - change: which kind it is, or empty for one that is never together with others
     will_change(change: string) is
         if change =~ "" \/ !(change =~ _last_change) then
-            _earlier.add(write_notes(notes))
+            _earlier.add(notes |> map(n => Before(n, n.x, n.y, n.editor.text)) |> LIST())
 
             if _earlier.count > 200 then
                 _earlier.remove_at(0)
@@ -70,7 +73,19 @@ class Board(width: int public, height: int public) is
             return false
         fi
 
-        notes = read_notes(_earlier[_earlier.count - 1])
+        notes = LIST[Note]()
+
+        for before in _earlier[_earlier.count - 1] do
+            let note = before.note
+
+            note.x = before.x
+            note.y = before.y
+
+            if !(note.editor.text =~ before.text) then note.editor = Editor(before.text) fi
+
+            notes.add(note)
+        od
+
         _earlier.remove_at(_earlier.count - 1)
         _last_change = ""
         current = if notes.count > 0 then notes[notes.count - 1] else null fi
@@ -92,19 +107,17 @@ class Board(width: int public, height: int public) is
         current = note
     si
 
-    /// The note at a position, or null.
-    note_at(x: int, y: int) -> Note? => notes |> reverse() |> find(note => note.contains(x, y))
-
-    /// Adds an empty note where there is room, or a little below another one if there is none.
+    /// Adds an empty note where there is room, from the top right corner of the screen, or a little below another one if there isn't
+    /// any. The console's text is mostly on the left, and the pads are at the bottom.
     add(color: int) -> Note is
         choose(null)
         will_change("")
 
         let step = NOTE + 12
-        let places = [(x = 8 + x * step, y = 8 + y * step) for y in 0..max(1, (height - 8) / step) for x in 0..max(1, (width - 8) / step)]
+        let places = [(x = max(0, width - (x + 1) * step), y = 8 + y * step) for x in 0..max(1, width / step) for y in 0..max(1, (height - PADS) / step)]
         let free = places |> find(p => !(notes |> any(n => p.x < n.x + NOTE /\ n.x < p.x + NOTE /\ p.y < n.y + n.height /\ n.y < p.y + NOTE)))
         let shift = 8 + notes.count % 8 * 24
-        let note = if free? then Note(free.x, free.y, color, "") else Note(shift, shift, color, "") fi
+        let note = if free? then Note(free.x, free.y, color, "") else Note(max(0, width - NOTE - shift), shift, color, "") fi
 
         choose(note)
         return note
@@ -121,13 +134,13 @@ class Board(width: int public, height: int public) is
         current = null
     si
 
-    /// Moves a note, but never off the board.
+    /// Moves a note, but never off the screen.
     move(note: Note, x: int, y: int) is
         note.x = clamp(x, 0, max(0, width - NOTE))
         note.y = clamp(y, 0, max(0, height - note.height))
     si
 
-    /// Moves notes that aren't on the board, after its size changed.
+    /// Moves notes that aren't on the screen, because it was larger when they were saved.
     keep_inside() is
         for note in notes do
             move(note, note.x, note.y)

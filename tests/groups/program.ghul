@@ -1,0 +1,84 @@
+// Opens a window with ghul-gui, and others without a frame in its group, and writes what happens to each. test.sh compares screenshots.
+//
+// The left button drags one of the others. The keys m, r, g and c move the last one, bring it to the front, make it larger and close it.
+use default
+use Gui
+
+class SHOWN(name: string public, window: Window public, red: ubyte) is
+    // Fills the window with a color, with a line around it.
+    draw() is
+        let image = Raster.IMAGE(window.width, window.height)
+
+        image.clear(0ub, 0ub, 0ub)
+        image.clear(red, 160ub, 60ub, Raster.AREA(1, 1, window.width - 2, window.height - 2))
+        window.present(image)
+    si
+si
+
+entry() -> Concurrency.Future is
+    let group = WindowGroup(open_window("Group", 240, 60)!)
+    let all = [SHOWN("Group", group.main, 40ub)] |> LIST()
+
+    let open = (name: string, x: int, y: int, red: ubyte) is
+        let shown = SHOWN(name, group.open(name, 100, 80, [WindowFeature.FRAMELESS], (x = x, y = y))!, red)
+
+        all.add(shown)
+        return shown
+    si
+
+    open("One", 200, 100, 120ub)
+
+    let last = open("Two", 240, 140, 220ub)
+
+    all |> each(s => s.draw())
+    write_line("the workspace is {group.main.workspace}")
+
+    // The most that a group can have.
+    let more = LIST[Window]()
+
+    while let window: Ghul.Result.OK = group.open("More", 10, 10, [WindowFeature.FRAMELESS], (x = 0, y = 0)) do more.add(window.value) od
+
+    write_line("{group.windows.count} windows: {group.open("More", 10, 10, [], null)}")
+
+    for window in more do group.close(window) od
+
+    while group.next_event(100)? do od
+
+    write_line("ready")
+
+    let is_open mut = true
+
+    while is_open do
+        let (window, event) = group.next_event()
+        let shown = (all |> find(s => s.window == window))!
+
+        case event
+        when Event.CLOSE then
+            write_line("{shown.name}: close")
+            is_open = false
+        when Event.FOCUSED then write_line("{shown.name}: focused")
+        when moved: Event.MOVED then write_line("{shown.name}: moved to {moved.x} {moved.y}")
+        when resized: Event.RESIZED then
+            shown.draw()
+            write_line("{shown.name}: {resized.width} by {resized.height}")
+        when down: Event.POINTER_DOWN then
+            write_line("{shown.name}: down at {down.x} {down.y}")
+
+            if window != group.main then window.drag() fi
+        when down: Event.KEY_DOWN then
+            case down.key.character
+            when 'm' then last.window.move(400, 300)
+            when 'r' then last.window.raise()
+            when 'g' then last.window.resize(100, 120)
+            when 'c' then group.close(last.window)
+            else
+            esac
+
+            write_line("{shown.name}: {down.key.character}")
+        else
+        esac
+    od
+
+    group.dispose()
+    await (await Terminals.connect(Program.service("console")))!.read_line("closed? ")
+si
