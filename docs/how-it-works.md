@@ -365,10 +365,11 @@ calls `drag` when the user presses the button on the part that they can move the
 the button. The process can also choose where a window opens, and call `move` to put it somewhere else. The display keeps part of each window
 on the screen. A window that was opened with `open_with` gets the events `FOCUSED`, `UNFOCUSED` and `MOVED`.
 
-A window without a frame can have another shape than a rectangle, as the clock does. The process calls `set_shape` with a list of the rectangles
-that the shape consists of. A disc has at most one rectangle for each line of pixels. The display only copies those parts of the surface to the screen, and
-draws the windows behind it in the rest of the area. If you click there, the window behind it gets the click. Each pixel is in the shape or
-not, so a window can't be partly transparent. The code is in `services/display/shape.ghul`.
+A window without a frame can have another shape than a rectangle, as the clock does. The shape is a mask with one bit for each pixel, so a
+window can't be partly transparent. The process sends the mask with `set_shape`, run-length encoded as a list of rectangles: one for each run of
+pixels in a line, and lines that are the same share theirs. X11 stores the shapes of windows in the same way. The display only copies those
+rectangles of the surface to the screen, and draws the windows behind it in the rest of the area. If you click there, the window behind it gets
+the click. The code is in `services/display/shape.ghul`.
 
 When a window with a shape gets another size, the process sends the new shape before it calls `show`, and the display changes both at once.
 
