@@ -223,10 +223,14 @@ press() {
 }
 
 # wait_for_window <x> <y> <text>: waits until the text is in the terminal's window whose contents start there. The last screenshot
-# is kept as waited.ppm, which shows why if the text never comes.
+# is kept as waited.ppm, and if the text never comes, the text that is there instead is printed.
 wait_for_window() {
     until { take_one_screenshot "$out/now.ppm" && cp "$out/now.ppm" "$out/waited.ppm" && "$here/fonts/read.sh" "$out/now.ppm" "$1" "$2"; } 2> /dev/null | grep -qF -- "$3"; do
-        [[ -e "$out/typing" ]] || { echo "run: QEMU ended before the window at $1,$2 had '$3'. The last screenshot is $out/waited.ppm" >&2; return 1; }
+        if [[ ! -e "$out/typing" ]]; then
+            echo "run: QEMU ended before the window at $1,$2 had '$3'. The last screenshot is $out/waited.ppm. The text there is:" >&2
+            "$here/fonts/read.sh" "$out/waited.ppm" "$1" "$2" 2> /dev/null | grep '[^ ?]' >&2
+            return 1
+        fi
         sleep 0.3
     done
 }
