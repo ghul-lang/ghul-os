@@ -78,7 +78,8 @@ namespace Kernel is
         let before = others |> map(p => p.time) |> ARRAY()
         let end = Clock.milliseconds + 1000w
 
-        while Clock.milliseconds < end do
+        // On a busy computer, it can take longer than that to run enough of them.
+        while Clock.milliseconds < end \/ count < 20 do
             let child = child_of(parent, "short")
 
             Processes.wait_for(child)
@@ -89,7 +90,7 @@ namespace Kernel is
         let had = others |> index() |> map(p => (p.value.time - before[p.index]) / 1000w) |> ARRAY()
         let least = had |> reduce(had[0], (a, b) => if a < b then a else b fi)
 
-        report("short processes, one after another, don't get more", count > 20 /\ least * 5w > short * 4w, "{count} had {short} ms, the others {had}")
+        report("short processes, one after another, don't get more", least * 5w > short * 4w, "{count} had {short} ms, the others {had}")
         stop(others)
         Processes.terminate(parent)
     si
@@ -123,22 +124,49 @@ namespace Kernel is
         Processes.terminate(late)
     si
 
+    /// The time in microseconds, and how many times the timer had interrupted.
+    struct READING(time: word public, ticks: word public)
+
     /// A process that has had less time than the others doesn't wait for the end of their time slices.
+    ///
+    /// While a virtual machine is paused, the clock runs on, but the timer's interrupts are lost. So this takes the time of the lost
+    /// ones off each wait. It only knows about those of the first processor.
     runs_when_ready() is
         let others = [start_one("computes") for i in 0..processors + 1]
         let sleeps = start_one("sleeps")
 
         Processes.run_for(200w)
 
-        let waited = sleeps.waited
-        let slices = sleeps.slices
+        let readings = Collections.LIST[READING]()
+        let waits = Collections.LIST[word]()
 
-        Processes.run_for(1000w)
+        readings.add(READING(Clock.microseconds, Clock.ticks))
 
-        let turns = sleeps.slices - slices
-        let average = if turns == 0w then 0w else (sleeps.waited - waited) / turns fi
+        while waits.count < 50 do
+            let waited = sleeps.waited
+            let time = sleeps.time
+            let slices = sleeps.slices
 
-        report("a process that sleeps runs soon after it wakes", turns > 40w /\ average < 3000w, "{turns} time slices, waited for {average} us on average")
+            Processes.run_next()
+
+            let now = READING(Clock.microseconds, Clock.ticks)
+
+            if sleeps.slices > slices then
+                let wait = (sleeps.waited - waited) / (sleeps.slices - slices)
+                let woke = now.time - (sleeps.time - time) - wait
+                let before = readings |> filter(r => r.time <= woke) |> reduce(readings[0], (_, r) => r)
+                let lost = now.time - before.time - (now.ticks - before.ticks) * 1000w
+
+                waits.add(if lost <= 0w then wait elif lost < wait then wait - lost else 0w fi)
+                readings.clear()
+            fi
+
+            readings.add(now)
+        od
+
+        let average = (waits |> sum()) / word(waits.count)
+
+        report("a process that sleeps runs soon after it wakes", average < 2500w, "waited for {average} us on average, without the lost interrupts")
         stop(others)
         Processes.terminate(sleeps)
     si
