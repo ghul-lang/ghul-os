@@ -1,0 +1,171 @@
+// Saves what ghul-os sends when it records its screen, on another computer.
+//
+//   ghul-os-screen-receiver receive <address>:<port> <file>   saves the packets in a file until it is stopped. The first line has the port
+//   ghul-os-screen-receiver about <file>                      says how many frames a file has, and which packets are missing
+//   ghul-os-screen-receiver picture <file> <frame> <picture>  writes one frame as a PPM file. Frame 0 is the last one
+//   ghul-os-screen-receiver find <file> <picture>             says which frame is the same as a PPM file
+//
+// In the file, each packet has its length before it, as two bytes with the highest first.
+use default
+use ScreenStreams.PICTURE
+
+// The pictures don't have the pointer if the graphics card showed it.
+
+write_error(text: string) is IO.Std.error.write_line(text) si
+
+receive(endpoint: string, path: string) is
+    let socket = SOCKET(parse_endpoint(endpoint))
+    let file = use IO.File.create(path)
+
+    write_line("port {socket.port}")
+    IO.Std.out.flush()
+
+    do
+        if let packet = socket.receive().bytes /\ ScreenStreams.read_header(packet)? then
+            file.write_byte(ubyte(packet.count >> 8))
+            file.write_byte(ubyte(packet.count & 0xFF))
+            file.write(packet |> ARRAY(), 0, packet.count)
+            file.flush()
+        fi
+    od
+si
+
+/// The packets of a frame, by their number. The frame is complete if there are `count`.
+class FRAME(number: uint, time: uint, count: int) is
+    packets: MAP[int, LIST[ubyte]]
+
+    init(..) is packets = MAP[int, LIST[ubyte]]() si
+
+    is_complete: bool => packets.count == count
+si
+
+/// Reads the frames of the last recording in a file, in their order. A packet that arrived twice is only there once.
+read_frames(path: string) -> LIST[FRAME] is
+    let bytes = IO.File.read_all_bytes(path)
+    let frames = MAP[uint, FRAME]()
+    let recording mut = -1
+    let at mut = 0
+
+    while at + 2 <= bytes.count do
+        let length = (int(bytes[at]) << 8) | int(bytes[at + 1])
+
+        // The last packet isn't complete if the program was stopped while it wrote.
+        if at + 2 + length > bytes.count then
+            break
+        fi
+
+        let packet = [bytes[i] for i in at + 2..at + 2 + length] |> LIST()
+
+        at = at + 2 + length
+
+        if let header = ScreenStreams.read_header(packet) then
+            if header.recording != recording then
+                recording = header.recording
+                frames.clear()
+            fi
+
+            if !frames.contains_key(header.frame) then
+                frames[header.frame] = FRAME(header.frame, header.time, header.packets)
+            fi
+
+            frames[header.frame].packets[header.packet] = packet
+        fi
+    od
+
+    frames |> map(f => f.value) |> sort((a, b) => a.number <> b.number) |> LIST()
+si
+
+/// Calls `use_it` with the picture after each frame, until it returns false.
+play(frames: LIST[FRAME], use_it: (FRAME, PICTURE) -> bool) is
+    if frames.count == 0 then
+        throw Ghul.Exception("the file doesn't have a recording")
+    fi
+
+    let any_packet = frames[0].packets |> first()
+    let header = ScreenStreams.read_header(any_packet!.value)!
+    let picture = PICTURE(header.width, header.height)
+
+    for frame in frames do
+        for packet in frame.packets do
+            if !ScreenStreams.decode(packet.value, picture) then
+                throw Ghul.Exception("packet {packet.key} of frame {frame.number} is damaged")
+            fi
+        od
+
+        if !use_it(frame, picture) then
+            return
+        fi
+    od
+si
+
+about(frames: LIST[FRAME]) is
+    let missing = frames |> filter(f => !f.is_complete) |> map(f => f.number) |> LIST()
+    let last = if frames.count == 0 then 0u else frames[frames.count - 1].number fi
+    let bytes = frames |> map(f => f.packets |> map(p => p.value.count) |> sum()) |> sum()
+
+    write_line("{frames.count} frames, {last - uint(frames.count)} missing, {missing.count} not complete")
+    write_line("{bytes} bytes in {if frames.count == 0 then 0u else frames[frames.count - 1].time - frames[0].time fi} ms")
+si
+
+ppm(picture: PICTURE) -> ARRAY[ubyte] is
+    let result = LIST[ubyte](Text.Encoding.utf8.get_bytes("P6\n{picture.width} {picture.height}\n255\n"))
+
+    for pixel in picture.pixels do
+        result.add(ubyte((pixel >> 16) & 0xFFu))
+        result.add(ubyte((pixel >> 8) & 0xFFu))
+        result.add(ubyte(pixel & 0xFFu))
+    od
+
+    result |> ARRAY()
+si
+
+find(frames: LIST[FRAME], path: string) -> bool is
+    let wanted = IO.File.read_all_bytes(path)
+    let found mut = false
+
+    play(frames, (frame, picture) is
+        let start = wanted.count - picture.pixels.count * 3
+
+        found =
+            start > 0 /\
+            0..picture.pixels.count |> all(i =>
+                picture.pixels[i] == ((uint(wanted[start + i * 3]) << 16) | (uint(wanted[start + i * 3 + 1]) << 8) | uint(wanted[start + i * 3 + 2])))
+
+        if found then write_line("frame {frame.number} is the same") fi
+
+        !found
+    si)
+
+    found
+si
+
+entry(args: string[]) -> int is
+    try
+        if args.count == 3 /\ args[0] =~ "receive" then
+            receive(args[1], args[2])
+        elif args.count == 2 /\ args[0] =~ "about" then
+            about(read_frames(args[1]))
+        elif args.count == 4 /\ args[0] =~ "picture" then
+            let frames = read_frames(args[1])
+            let number = if args[2] =~ "0" /\ frames.count > 0 then frames[frames.count - 1].number else uint.parse(args[2]) fi
+
+            play(frames, (frame, picture) is
+                if frame.number == number then IO.File.write_all_bytes(args[3], ppm(picture)) fi
+                frame.number != number
+            si)
+        elif args.count == 3 /\ args[0] =~ "find" then
+            if !find(read_frames(args[1]), args[2]) then
+                write_line("no frame is the same")
+                return 1
+            fi
+        else
+            write_error("usage: ghul-os-screen-receiver receive <address>:<port> <file>, about <file>, picture <file> <frame> <picture> or find <file> <picture>")
+            return 2
+        fi
+
+        return 0
+    catch e: Ghul.Exception
+        write_error("ghul-os-screen-receiver: {e.message}")
+        return 1
+    yrt
+si

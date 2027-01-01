@@ -1,0 +1,139 @@
+// Tests the encoding of screen recordings on Linux.
+use default
+use Ghul.Interop.write
+use ScreenStreams.PICTURE
+
+@extern("c", "calloc")
+c_calloc(count: word, size: word) -> word
+
+let failed mut = 0
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        failed = failed + 1
+        write_line("failed: {what}")
+    fi
+si
+
+/// A screen in memory. The fourth byte of each pixel is random, because it doesn't mean anything.
+class SCREEN(width: int, height: int, has_red_first: bool, color: (int, int) -> uint) is
+    line: int
+    address: word
+
+    init(..) is
+        let random = Ghul.Random(1)
+
+        line = width * 4 + 64
+        address = c_calloc(word(height), word(line))
+
+        for y in 0..height do
+            for x in 0..width do
+                let c = color(x, y)
+                let pixel = if has_red_first then ((c & 0xFFu) << 16) | (c & 0xFF00u) | (c >> 16) else c fi
+
+                write(address + word(y) * word(line), x * 4, pixel | (uint(random.next(256)) << 24))
+            od
+        od
+    si
+
+    /// Encodes all of it, in packets.
+    packets() -> LIST[LIST[ubyte]] is
+        let encoder = ScreenStreams.ENCODER(has_red_first)
+        let result = ScreenStreams.PACKETS()
+
+        for row in 0..ScreenStreams.rows(height) do
+            for column in 0..ScreenStreams.columns(width) do
+                let x = column * ScreenStreams.TILE_WIDTH, y = row * ScreenStreams.TILE_HEIGHT
+
+                encoder.encode(
+                    address + word(y) * word(line) + word(x * 4), line, min(ScreenStreams.TILE_WIDTH, width - x), min(ScreenStreams.TILE_HEIGHT, height - y))
+                result.add(row * ScreenStreams.columns(width) + column, encoder)
+            od
+        od
+
+        result.finish(ScreenStreams.Header(7, 1u, 0, 0, 12_345u, -1, -1, width, height))
+    si
+
+    is_same(picture: PICTURE) -> bool => 0..width * height |> all(i => picture.pixels[i] == color(i % width, i / width))
+si
+
+/// Encodes and decodes some pictures, with the packets in the opposite order. Each pixel has to be the same.
+pictures() is
+    let random = Ghul.Random(2)
+    let noise = [uint(random.next(0x100_0000)) for i in 0..4099] |> ARRAY()
+
+    for (name, color, most) in [
+        ("one color", (x: int, y: int) => 0x12_3456u, 13),
+        ("black", (x: int, y: int) => 0u, 9),
+        ("letters", (x: int, y: int) => if (x / 2 * 7 + y / 2 * 5) % 11 < 3 then 0xFF_FFFFu else 0x20_2020u fi, 400),
+        ("stripes", (x: int, y: int) => uint(x % 9) * 0x1_0101u, 64),
+        ("gradient", (x: int, y: int) => uint(x * 7 + y * 3) & 0xFF_FFFFu, 1346),
+        ("noise", (x: int, y: int) => noise[(x * 31 + y * 1009) % 4099], 1346)
+    ] do
+        for (width, height) in [(1280, 800), (1283, 797), (31, 13), (33, 15), (1, 1)] do
+            for has_red_first in [false, true] do
+                let screen = SCREEN(width, height, has_red_first, color)
+                let packets = screen.packets()
+                let picture = PICTURE(width, height)
+                let what = "{name}, {width}x{height}"
+                let tiles = ScreenStreams.columns(width) * ScreenStreams.rows(height)
+                let bytes = packets |> map(p => p.count - ScreenStreams.HEADER) |> sum()
+
+                check("{what}: length of the packets", packets |> all(p => p.count <= ScreenStreams.MAX_PACKET))
+                check("{what}: decodes", packets |> ARRAY() |> reverse() |> all(p => ScreenStreams.decode(p, picture)))
+                check("{what}: is the same", screen.is_same(picture))
+                check("{what}: {bytes / tiles} bytes for each tile, and not {most}", bytes <= tiles * most)
+            od
+        od
+    od
+si
+
+headers() is
+    let encoder = ScreenStreams.ENCODER(false)
+    let packets = ScreenStreams.PACKETS()
+    let header = packets.finish(ScreenStreams.Header(65_535, 0xFFFF_FFFEu, 0, 0, 0x8000_0001u, 3839, 0, 3840, 2160))
+
+    check("a frame without tiles has one packet", header.count == 1)
+
+    if let h = ScreenStreams.read_header(header[0]) then
+        check("header", h =~ ScreenStreams.Header(65_535, 0xFFFF_FFFEu, 0, 1, 0x8000_0001u, 3839, 0, 3840, 2160))
+    else
+        check("the header can be read", false)
+    fi
+
+    check("an empty packet", !ScreenStreams.read_header(LIST[ubyte]())?)
+si
+
+/// Changes bytes of packets, and cuts some off. Decoding can fail, but not with an exception.
+damaged() is
+    let random = Ghul.Random(3)
+    let packets = SCREEN(320, 200, false, (x, y) => if x % 5 == y % 7 then uint(x * y) else 0xFFu fi).packets()
+    let picture = PICTURE(320, 200)
+    let wrong mut = 0
+
+    for i in 0..20_000 do
+        let packet = LIST[ubyte](packets[i % packets.count])
+
+        for j in 0..random.next(1, 4) do
+            packet[random.next(packet.count)] = ubyte(random.next(256))
+        od
+
+        if i % 3 == 0 then
+            packet.remove_range(packet.count - 7, 7)
+        fi
+
+        if !ScreenStreams.decode(packet, picture) then wrong = wrong + 1 fi
+    od
+
+    check("damaged packets are noticed: {wrong}", wrong > 10_000)
+si
+
+pictures()
+headers()
+damaged()
+
+if failed > 0 then
+    throw Ghul.Exception("{failed} tests failed")
+fi
+
+write_line("all tests passed")

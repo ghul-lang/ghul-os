@@ -1,0 +1,62 @@
+// How a process gets what is on the screen, to record it.
+namespace Displays is
+    use default
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// A copy of the screen, which the display service draws and the process reads. The fields are those of `Machine.Screen`.
+    ///
+    /// - pixels: the handle for the memory that it is in
+    @reflected()
+    struct Recorded(width: int public, height: int public, line: int public, has_red_first: bool public, pixels: Messages.SERVICE public);
+
+    /// What is new in the copy.
+    ///
+    /// - time: when it was drawn, in milliseconds since the computer started
+    /// - areas: what was drawn again. That doesn't mean that it is different. It is empty if only the pointer moved, and once in a while if nothing changes
+    /// - pointer_x, pointer_y: where the graphics card shows the pointer's tip, or -1 for both if the copy has the pointer or it is hidden
+    @reflected()
+    struct RecordedFrame(time: word public, areas: LIST[Area] public, pointer_x: int public, pointer_y: int public);
+
+    /// The copy of the screen, for the process that records it.
+    class SCREEN_COPY(connection: Connections.CONNECTION, region: Shared.REGION, screen: Machine.Screen) is
+        /// Waits until something has changed. The display service doesn't change the copy from then until the next call. What changes in that time
+        /// is in the next frame, so a slow process gets fewer frames.
+        next() -> Future[Result[RecordedFrame, Error]] => connection.call[int, RecordedFrame]("next_frame", 0)
+
+        /// Stops recording.
+        close() is
+            connection.close()
+            region.close()
+        si
+    si
+
+    /// Starts to record the screen. The first frame has all of it.
+    ///
+    /// - service: the handle for the display service that the first process gives to the recorder. Others can't be used for this
+    record(service: Messages.SERVICE) -> Future[Result[SCREEN_COPY, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, Recorded]("record")
+        operations.operation[int, RecordedFrame]("next_frame")
+
+        let connection = await Connections.connect(service, operations)!
+        let answer = await connection.call[int, Recorded]("record", 0)
+
+        if let failed: Result.ERROR = answer then
+            connection.close()
+            return Result.ERROR(failed.error)
+        fi
+
+        let recorded = answer!
+
+        if let region = Shared.open(recorded.pixels.handle) then
+            return Result.OK(SCREEN_COPY(connection, region, Machine.Screen(region.address, recorded.width, recorded.height, recorded.line, recorded.has_red_first)))
+        fi
+
+        connection.close()
+
+        return Result.ERROR(Error.FAILED("the process can't have enough memory for a copy of the screen"))
+    si
+si

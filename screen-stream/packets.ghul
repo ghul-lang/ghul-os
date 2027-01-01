@@ -1,0 +1,138 @@
+// The packets of a screen recording. This doesn't use the kernel. Numbers have their highest byte first.
+//
+// A packet is a header and then tiles. A tile has two bytes before its own: its number, with the highest bit set if it is raw.
+namespace ScreenStreams is
+    use default
+
+    /// What the header of a packet says.
+    ///
+    /// - recording: a number for the recording, so that the packets of two recordings can't be mixed up
+    /// - frame: the frame's number. The first is 1, and it has the whole screen
+    /// - packet: which of the frame's packets this is, from 0
+    /// - packets: how many packets the frame has, which is at least 1
+    /// - time: when the frame was drawn, in milliseconds since the computer started. It starts again at 0 after 49 days
+    /// - pointer_x, pointer_y: where the tip of the pointer is, or -1 for both if the picture has it already or it is hidden
+    /// - width, height: the size of the picture
+    struct Header(
+        recording: int public, frame: uint public, packet: int public, packets: int public, time: uint public, pointer_x: int public, pointer_y: int public,
+        width: int public, height: int public);
+
+    /// The maximum length of a packet, so that it is one Ethernet frame.
+    MAX_PACKET: int => 1472
+    HEADER: int => 24
+
+    // What the first two bytes of a packet are: what it is, and the version of the format.
+    _TILES: int => 1
+    _VERSION: int => 1
+
+    _put_16(to: LIST[ubyte], at: int, value: int) is
+        to[at] = ubyte((value >> 8) & 0xFF)
+        to[at + 1] = ubyte(value & 0xFF)
+    si
+
+    _put_32(to: LIST[ubyte], at: int, value: uint) is
+        _put_16(to, at, int(value >> 16))
+        _put_16(to, at + 2, int(value & 0xFFFFu))
+    si
+
+    _get_16(from: LIST[ubyte], at: int) -> int => (int(from[at]) << 8) | int(from[at + 1])
+    _get_32(from: LIST[ubyte], at: int) -> uint => (uint(_get_16(from, at)) << 16) | uint(_get_16(from, at + 2))
+
+    /// Puts the tiles of a frame in packets.
+    class PACKETS is
+        _packets: LIST[LIST[ubyte]]
+
+        init() is _start() si
+
+        _start() is
+            _packets = LIST[LIST[ubyte]]()
+            _add_packet()
+        si
+
+        _add_packet() is
+            let packet = LIST[ubyte](MAX_PACKET)
+
+            packet.add_range(repeat(0ub, HEADER))
+            _packets.add(packet)
+        si
+
+        /// Adds the tile that was encoded last.
+        add(number: int, tile: ENCODER) is
+            if _packets[_packets.count - 1].count + 2 + tile.length > MAX_PACKET then
+                _add_packet()
+            fi
+
+            let packet = _packets[_packets.count - 1]
+
+            packet.add(ubyte((number >> 8) | if tile.is_raw then 0x80 else 0 fi))
+            packet.add(ubyte(number & 0xFF))
+
+            for i in 0..tile.length do
+                packet.add(tile.bytes[i])
+            od
+        si
+
+        /// Returns the packets of the frame, and starts the next one. `packet` and `packets` of the header are filled in here.
+        finish(header: Header) -> LIST[LIST[ubyte]] is
+            let result = _packets
+
+            for (i, packet) in result |> index() do
+                packet[0] = ubyte(_TILES)
+                packet[1] = ubyte(_VERSION)
+                _put_16(packet, 2, header.recording)
+                _put_32(packet, 4, header.frame)
+                _put_16(packet, 8, i)
+                _put_16(packet, 10, result.count)
+                _put_32(packet, 12, header.time)
+                _put_16(packet, 16, header.pointer_x)
+                _put_16(packet, 18, header.pointer_y)
+                _put_16(packet, 20, header.width)
+                _put_16(packet, 22, header.height)
+            od
+
+            _start()
+
+            result
+        si
+    si
+
+    /// Returns the header of a packet, or null if it isn't one of a recording or this version doesn't know its format.
+    read_header(packet: LIST[ubyte]) -> Header? is
+        if packet.count < HEADER \/ int(packet[0]) != _TILES \/ int(packet[1]) != _VERSION then
+            return null
+        fi
+
+        let place = (at: int) => if _get_16(packet, at) == 0xFFFF then -1 else _get_16(packet, at) fi
+        let result = Header(
+            _get_16(packet, 2), _get_32(packet, 4), _get_16(packet, 8), _get_16(packet, 10), _get_32(packet, 12), place(16), place(18), _get_16(packet, 20),
+            _get_16(packet, 22))
+
+        return if result.packet < result.packets /\ result.width > 0 /\ result.height > 0 then result else null fi
+    si
+
+    /// Decodes the tiles of a packet into the picture. Returns false if they aren't right, or if the picture has another size.
+    decode(packet: LIST[ubyte], picture: PICTURE) -> bool is
+        let header = read_header(packet)
+        let at mut = HEADER
+
+        if !header? \/ header.width != picture.width \/ header.height != picture.height then
+            return false
+        fi
+
+        while at < packet.count do
+            if packet.count - at < 2 then
+                return false
+            fi
+
+            let number = _get_16(packet, at)
+
+            at = picture.decode(number & 0x7FFF, number >= 0x8000, packet, at + 2)
+
+            if at < 0 then
+                return false
+            fi
+        od
+
+        return true
+    si
+si

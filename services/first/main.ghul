@@ -26,6 +26,9 @@ NETWORK_CARDS: word[] => [0x1041_1AF4w, 0x10C9_8086w, 0x1539_8086w]
 NETWORK_FILE: string => "network"
 NETWORK_IN_QEMU: string => "address 10.0.2.15/24\ngateway 10.0.2.2\nproxy 10.0.2.2:4680"
 
+// The name of the service that records the screen. Systems that can't do that don't have it.
+RECORDER: string => "recorder"
+
 // The class of a USB controller that follows the xHCI standard.
 USB: word => 0x0C_0330w
 
@@ -37,6 +40,7 @@ DISK_MEMORY: word => 0x100_0000w
 USB_MEMORY: word => 0x100_0000w
 NETWORK_MEMORY: word => 0x400_0000w
 MOUNT_MEMORY: word => 0x800_0000w
+RECORDER_MEMORY: word => 0x200_0000w
 OWN_MEMORY: word => 0x80_0000w
 
 /// Returns how much memory the file service can use. If the machine has more memory, it gets more, because it keeps
@@ -59,10 +63,17 @@ MAX_FULL_SIZE_SURFACES: word => 5w
 FOR_THIS: word => 1w
 FOR_OTHERS: word => 2w
 
+// The number in the recorder's handle for the display service, which is the only one that can record the screen.
+FOR_RECORDER: word => 3w
+
 /// Starts a service from the kernel's image. Returns two handles for it: one for this process, and one for the
 /// others.
 start_service(image: Processes.IMAGE, name: string, memory: word, services: Iterable[(name: string, service: SERVICE)], assigned: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
-    let port = PORT.open()
+    start_service_on(PORT.open(), image, name, [], memory, services, assigned)
+si
+
+/// Does the same with a port for it that is open already.
+start_service_on(port: PORT, image: Processes.IMAGE, name: string, arguments: string[], memory: word, services: Iterable[(name: string, service: SERVICE)], assigned: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
     let own = port.service(FOR_THIS)
     let others = port.service(FOR_OTHERS)
     let file = image.file(name)
@@ -71,7 +82,7 @@ start_service(image: Processes.IMAGE, name: string, memory: word, services: Iter
         throw Ghul.Exception("the kernel's image has no {name}")
     fi
 
-    if let failed: Result.ERROR = Processes.start(file, [], Processes.LIMITS(memory, 0w), services, [(name = "port", port = port)], assigned) then
+    if let failed: Result.ERROR = Processes.start(file, arguments, Processes.LIMITS(memory, 0w), services, [(name = "port", port = port)], assigned) then
         throw Ghul.Exception("{name} wasn't started: {failed.error.why}")
     fi
 
@@ -164,6 +175,24 @@ start_mount(image: Processes.IMAGE, console: SERVICE, network: SERVICE, files: S
         return Connections.why(failed.error)
     elif let failed: Result.ERROR = await FileSystems.mount(files, FileSystems.Mount(Mounts.NAME, others)) then
         return Connections.why(failed.error)
+    fi
+
+    return null
+si
+
+/// Starts the recorder, which waits until a program tells it to record the screen. Returns the handle for it, or null if the settings don't say where
+/// to send the recording.
+///
+/// - display: the recorder's handle for the display service
+/// - surface: how many bytes the screen has
+start_recorder(image: Processes.IMAGE, console: SERVICE, network: SERVICE, display: SERVICE?, surface: word, settings: Network.Settings) -> SERVICE? is
+    if let receiver = settings.screen_receiver, shown_by = display /\ image.file(RECORDER)? then
+        let arguments = ["{Network.address_text(receiver.address)}:{receiver.port}"]
+
+        return start_service_on(
+            PORT.open(), image, RECORDER, arguments, RECORDER_MEMORY + surface * 2w,
+            [(name = "console", service = console), (name = "network", service = network), (name = "display", service = shown_by)],
+            LIST[(name: string, handle: word)]()).others
     fi
 
     return null
@@ -364,13 +393,19 @@ entry() -> Future is
     let for_others = LIST[(name: string, service: SERVICE)]()
     let surface mut = 0w
     let shown_by: SERVICE? mut = null
+    let for_recorder: SERVICE? mut = null
 
     if let screen = Machine.screen(Program.handle("screen")) then
         surface = word(screen.height) * word(screen.line)
 
         let assigned = ["screen", "keyboard", "mouse"] |> map(name => (name, handle = Program.handle(name))) |> filter(l => l.handle != 0w)
-        let (own_display, others_display) = start_service(
-            image, "display", DISPLAY_MEMORY + MAX_FULL_SIZE_SURFACES * surface, LIST[(name: string, service: SERVICE)](), assigned
+        let port = PORT.open()
+        let surfaces = MAX_FULL_SIZE_SURFACES + if image.file(RECORDER)? then 1w else 0w fi
+
+        for_recorder = port.service(FOR_RECORDER)
+
+        let (own_display, others_display) = start_service_on(
+            port, image, "display", [], DISPLAY_MEMORY + surfaces * surface, LIST[(name: string, service: SERVICE)](), assigned
         )
 
         shown_by = own_display
@@ -448,6 +483,10 @@ entry() -> Future is
 
                 if let why = await start_mount(image, others_console, ok.value.network, own_files, ok.value.settings) then
                     (await terminal.write(Terminals.Line("first: the files of the file server can't be used, because {why}", Terminals.Style.PLAIN, null)))!
+                fi
+
+                if let recorder = start_recorder(image, others_console, ok.value.network, for_recorder, surface, ok.value.settings) then
+                    for_others.add((name = RECORDER, service = recorder))
                 fi
             when failed: Result.ERROR then
                 (await terminal.write(Terminals.Line("first: programs can't use the network, because {failed.error}", Terminals.Style.PLAIN, null)))!

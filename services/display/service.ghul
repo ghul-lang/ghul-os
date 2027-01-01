@@ -267,6 +267,9 @@ namespace Displays is
         // How long to wait for a page flip, in milliseconds. If it takes longer, only one framebuffer is used from then on.
         FLIP_TIMEOUT: word static => 200w
 
+        // How long a process that records the screen waits for a frame at most, in milliseconds.
+        MAX_RECORDED_WAIT: int static => 500
+
         _views: LIST[SHOWN]
         _windows: WINDOWS
 
@@ -304,6 +307,9 @@ namespace Displays is
 
         // Whether a process waits for the next frame without a change of its own, so that there is one even if nothing changes.
         _needs_frame: bool
+
+        // What a process records, or null.
+        _recording: RECORDING?
 
         init(..) is
             _views = LIST[SHOWN]()
@@ -348,6 +354,10 @@ namespace Displays is
                 _has_moved = false
                 SystemCalls.move_pointer(
                     handle, if _is_pointing then word(_windows.pointer_x) else nowhere fi, word(_windows.pointer_y))
+
+                if let recording = _recording /\ recording.is_ready then
+                    recording.give(SystemCalls.milliseconds(), LIST[Area](), _recorded_pointer)
+                fi
             fi
 
             if _is_waiting \/ (_changes.is_empty /\ !_needs_frame) then
@@ -396,6 +406,23 @@ namespace Displays is
 
             let areas = _back_buffer.take(_changes)
 
+            _draw_areas(areas)
+
+            if _back_buffer.is_double_buffered then
+                SystemCalls.flip_to(handle, word(_back_buffer.number), word(areas |> map(a => a.width * a.height) |> sum()))
+                _back_buffer.flip()
+                _flip_at = SystemCalls.milliseconds()
+            fi
+
+            if let recording = _recording then
+                _record(recording)
+            fi
+
+            drawn.state.complete()
+        si
+
+        // Draws areas in `_target`.
+        _draw_areas(areas: Collections.List[Area]) is
             for area in areas do
                 _windows.visible(area, (window, part) => _draw_part(window, part))
 
@@ -417,14 +444,88 @@ namespace Displays is
                     _target.pointer.draw(_windows.pointer_x, _windows.pointer_y, overlap(area, Area(0, 0, screen.width, screen.height)))
                 fi
             od
+        si
 
-            if _back_buffer.is_double_buffered then
-                SystemCalls.flip_to(handle, word(_back_buffer.number), word(areas |> map(a => a.width * a.height) |> sum()))
-                _back_buffer.flip()
-                _flip_at = SystemCalls.milliseconds()
+        // Draws what has changed for the recorder too, unless it still uses the last frame. The processes wait for this, because they can
+        // change their surfaces after it.
+        _record(recording: RECORDING) is
+            for area in _back_buffer.changed do
+                recording.changes.add(area)
+            od
+
+            if !recording.is_ready \/ recording.changes.is_empty then
+                return
             fi
 
-            drawn.state.complete()
+            let areas = recording.changes.take()
+            let target = _target
+
+            _target = recording.target
+            _draw_areas(areas)
+            _target = target
+            recording.give(_last, areas, _recorded_pointer)
+        si
+
+        // Where the graphics card shows the pointer, or -1 for both if it doesn't.
+        _recorded_pointer: (x: int, y: int) =>
+            if _is_on_card /\ _is_pointing then (x = _windows.pointer_x, y = _windows.pointer_y) else (x = -1, y = -1) fi
+
+        /// Starts to give a connection what is on the screen, for the "record" operation. There can only be one.
+        record(client: CLIENT) -> Future[Ghul.Result[Recorded, Error]] is
+            if _recording? \/ client.on_closed? then
+                return await fail[Recorded]("the screen is recorded already")
+            fi
+
+            let line = screen.width * 4
+            let region = Shared.make(word(screen.height) * word(line))
+
+            if !region? then
+                return await fail[Recorded]("there isn't enough memory to record the screen")
+            fi
+
+            let recorded = Machine.Screen(region.address, screen.width, screen.height, line, screen.has_red_first)
+            let recording = RECORDING(client, region, TARGET(recorded, title_font(scale_for(screen.width))))
+
+            recording.changes.add(Area(0, 0, screen.width, screen.height))
+            _recording = recording
+            Concurrency.detach(_give_regularly(recording))
+            client.on_closed = () is
+                _recording = null
+                region.close()
+            si
+
+            return Ghul.Result.OK(Recorded(screen.width, screen.height, line, screen.has_red_first, Messages.SERVICE(region.handle)))
+        si
+
+        // Gives the process a frame without changes when it has waited for a while. It can then find out that it has to stop.
+        _give_regularly(recording: RECORDING) -> Future is
+            while _recording == recording do
+                let given = recording.given
+
+                await Concurrency.sleep(MAX_RECORDED_WAIT)
+
+                if recording.given == given then
+                    recording.give(SystemCalls.milliseconds(), LIST[Area](), _recorded_pointer)
+                fi
+            od
+        si
+
+        /// Waits for the next frame, for the "next_frame" operation. The process doesn't use the last one any more.
+        next_frame(client: CLIENT) -> Future[Ghul.Result[RecordedFrame, Error]] is
+            let recording = _recording
+
+            if !recording? \/ recording.client != client \/ recording.is_ready then
+                return await fail[RecordedFrame]("the connection doesn't record the screen, or waits for a frame already")
+            fi
+
+            let result = recording.next()
+
+            if !recording.changes.is_empty then
+                _needs_frame = true
+                update()
+            fi
+
+            return Ghul.Result.OK(await result)
         si
 
         // Draws an area where one window is visible, or the background, or neither.
@@ -937,6 +1038,9 @@ namespace Displays is
     // can't pretend to be a keyboard.
     FOR_DRIVERS: word => 1w
 
+    // The number in the handle for the process that records the screen. Other processes can't see it.
+    FOR_RECORDER: word => 3w
+
     /// Shares the screen that the process was given as "screen", and answers calls until its port is closed.
     run() -> Future is
         let handle = Program.handle("screen")
@@ -1044,6 +1148,16 @@ namespace Displays is
             display.update()
             return Ghul.Result.OK(unit())
         si)
+
+        operations.operation[int, Recorded]("record", (client, _) is
+            if client.opener != FOR_RECORDER then
+                return await fail[Recorded]("only the recorder can record the screen")
+            fi
+
+            return await display.record(client)
+        si)
+
+        operations.operation[int, RecordedFrame]("next_frame", (client, _) => display.next_frame(client))
 
         await Connections.SERVER(port, operations, (_: ubyte[]) is si).serve()
     si

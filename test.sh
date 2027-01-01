@@ -41,6 +41,8 @@
 # - proxy: a process sends requests to the proxy, which runs on this computer
 # - proxy-stick: the same on a machine like a PC, with an Intel 82576 and the network's settings on a USB stick. It also starts without
 #   the settings and with wrong ones
+# - recorder: a process records the screen, and a program on this computer saves it. Screenshots have to be the same as a frame of it
+# - screen-stream: the encoding of those recordings, on Linux
 # - proxy-services: the proxy forwards requests to a simulated HTTP service, on Linux
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, which analyser each project gets, and
@@ -168,6 +170,33 @@ start_peer() {
 }
 export -f start_peer
 
+# start_receiver <directory>: builds and starts the program on this computer that saves recordings of the screen. It is like start_peer, and it
+# writes the network's settings.
+start_receiver() {
+    OUT="$1" "$here/screen-stream/receiver/build.sh" > "$1/receiver.log" 2>&1 || return 1
+    rm -f "$1/port"
+    "$1/ghul-os-screen-receiver" receive 127.0.0.1:0 "$1/stream" > "$1/port" 2>> "$1/receiver.log" &
+    peer=$!
+    until [[ -s "$1/port" ]]; do
+        kill -0 "$peer" 2> /dev/null || return 1
+        sleep 0.1
+    done
+    connected=user
+    printf 'address 10.0.2.15/24\ngateway 10.0.2.2\nproxy 10.0.2.2:4680\nscreen-receiver 10.0.2.2:%s\n' "$(sed 's/^port //' "$1/port")" > "$1/network.txt"
+}
+export -f start_receiver
+
+# check_recording <directory>: checks that screenshots are in the recording.
+check_recording() {
+    local picture
+    "$1/ghul-os-screen-receiver" about "$1/stream" | tee "$1/about"
+    for picture in first-2 without-2; do
+        "$1/ghul-os-screen-receiver" find "$1/stream" "$1/$picture.ppm" || { echo "$picture isn't in the recording"; return 1; }
+    done
+    grep -q ' 0 missing, 0 not complete' "$1/about"
+}
+export -f check_recording
+
 # take_apart <directory>: runs the tests of the shell's source that can run on Linux.
 take_apart() (
     set -e
@@ -218,7 +247,7 @@ check() {
     local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= first_size= modules= port= port_is_used=0 peer= connected= network_card=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == file-server || "$name" == mount ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == screen-stream || "$name" == file-server || "$name" == mount ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/; s/^network-protocols$/network/; s/^proxy-services$/proxy/; s/^mount$/services\/mount/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
@@ -326,6 +355,9 @@ check() {
         dev-box) file="$here/src"; rtti=1; services="first display console disk files network mount"; disk="$out/disk.img"; memory=768
                  run="$here/tests/dev-box"
                  mapfile -t expected < "$here/tests/dev-box/expected" ;;
+        recorder) file="$here/src"; rtti=1; services="first display console disk files network recorder"; disk="$out/disk.img"; memory=512
+                 run="$here/tests/recorder"; type="$here/tests/recorder/typed"
+                 mapfile -t expected < "$here/tests/recorder/expected" ;;
         proxy-stick) file="$here/src"; rtti=1; services="first display console disk files usb network"; in_kernel="$out/disk.img"; stick="$out/stick.img"; memory=512
                  network_card=igb; type="$here/tests/proxy/typed-stick"
                  mapfile -t expected < <(cat "$here/tests/proxy/expected" "$here/tests/proxy/expected-stick") ;;
@@ -453,6 +485,10 @@ check() {
             connected=user
             "$here/files/image.sh" "$disk" put network "$out/network.txt" && "$here/files/image.sh" "$disk" put start "$here/tests/dev-box/start" &&
                 "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
+        elif [[ "$name" == recorder ]]; then
+            start_receiver "$out" || { echo "failed: $name:"; tail -5 "$out/receiver.log"; return 1; }
+            "$here/files/image.sh" "$disk" put network "$out/network.txt" && "$here/files/image.sh" "$disk" put start "$here/tests/recorder/start" &&
+                "$here/files/image.sh" "$disk" put program "$out/program/program.elf" || return 1
         elif [[ "$name" == saved ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/saved/start" &&
                 "$here/files/image.sh" "$disk2" make 1024 || return 1
@@ -543,6 +579,10 @@ check() {
     # The expected lines are from both times that this test starts the machine.
     [[ "$name" == saved ]] && serial+=$'\n'"$(tr -d '\r' < "$out/turned-off")"
 
+    if [[ "$name" == recorder ]]; then
+        check_recording "$out" > "$out/check" 2>&1 || { echo "failed: $name: $(cat "$out/check")"; return 1; }
+    fi
+
     [[ "$name" == proxy-stick ]] && serial+=$'\n'"$(cat "$out/none" "$out/wrong" | tr -d '\r')"
 
     if [[ "$name" == stick ]]; then
@@ -620,7 +660,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
