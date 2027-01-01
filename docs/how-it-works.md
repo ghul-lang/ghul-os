@@ -348,7 +348,7 @@ waits for input events: a key or button is pressed or released, the mouse moves,
 hasn't read yet.
 
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
-windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces. The windows
+windows, and doesn't have a frame. There can be 16 views, including the console's, if there is enough memory for their surfaces. The windows
 of a [group](#groups-of-windows) count as one.
 
 One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus, except
@@ -410,7 +410,8 @@ and covers part of the tiles beside it. The tiles are in `services/display/tiles
 ### the dock
 
 The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window or group, in the
-order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
+order that they were opened. An entry is as wide as its thumbnail and its title, and shows up to 16 characters of the title. If the entries don't fit, those
+of programs that draw their own thumbnail lose their titles, because they are easier to recognize. If that isn't enough, all of them do. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
 If you click the console's entry, the display minimizes all windows. If they are all minimized already, it restores the ones that it minimized the last time.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
 
@@ -419,9 +420,10 @@ a change, the display makes the picture again, but at most once a second for eac
 of the surface. The code is in `services/display/small_picture.ghul`.
 
 A program can draw the thumbnail itself, as the clock and the monitor do. It opens its window with `WindowFeature.THUMBNAIL`, and gets the event
-`THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size and calls `present_thumbnail`. The display copies the image
+`THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size, or a smaller one, and calls `present_thumbnail`. The display copies the image
 to the dock without scaling it, whether or not the window is minimized. The program decides how often the thumbnail changes, up to 10 times a second. If
-it draws more than that, the display leaves some out, but always shows the last one.
+it draws more than that, the display leaves some out, but always shows the last one. If the
+image is narrower than the place, the entry becomes narrower too, as the clock's does.
 
 A minimized window keeps its surface and its size, and its process keeps running. If the program draws its own thumbnail, it gets the event `MINIMIZED`, and later
 `RESTORED`. It can stop drawing the window's contents in between. While it is minimized, `show` waits until a second has passed since the last call,
@@ -539,7 +541,7 @@ would otherwise reach past the right or the bottom edge. If you have resized the
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
 
-The display allows 7 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`), and counts [a group](#groups-of-windows) as one. If there are that many, `edit`, `monitor`,
+The display allows 15 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`), and counts [a group](#groups-of-windows) as one. If there are that many, `edit`, `monitor`,
 `explore` and `shell` don't start anything, and show the reason. The same is true for a program whose manifest says that it opens a window or
 needs a terminal. The session manager starts any other program, because that program might not write anything. If a terminal window can't open when it is
 needed, the session manager stops its program. The shell on the console then shows the program's number and the reason above its prompt.

@@ -337,7 +337,7 @@ start("examples/pendulums")
 
 When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
-The dock at the bottom of the screen lists the console and the windows, with a small picture of each. Click a name to go to that window, or to restore it if you minimized it. If you
+The dock at the bottom of the screen lists the console and the windows, with a small picture of each. If there isn't room for all the names, some entries or all of them only have the picture. Click a name to go to that window, or to restore it if you minimized it. If you
 can already type in the window, a click on its name minimizes it.
 
 To minimize all windows, click `Console` in the dock or press Ctrl-Alt-D. Do that again to bring the same windows back.
@@ -352,7 +352,7 @@ resized it yourself.
 `started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use as much memory as there is. To
 set a limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
-The screen can have 7 windows, and all the notes together count as one. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
+The screen can have 15 windows, and all the notes together count as one. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
 program with a window of its own can need a second one for the text that it writes.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.

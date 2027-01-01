@@ -3,41 +3,104 @@
 namespace Displays is
     use default
 
-    /// How many entries the dock has room for, with the console's. Each is for a window, or for a group of them. MAX_WINDOWS in
-    /// display.ghul has to be one less.
-    MAX_ENTRIES: int => 8
+    /// The maximum number of entries, with the console's. Each is for a window, or for a group of them. There is room for the pictures of
+    /// all of them on a screen that is 1280 pixels wide. MAX_WINDOWS in display.ghul has to be one less.
+    MAX_ENTRIES: int => 16
 
-    /// The dock.
+    /// What is in an entry of the dock.
+    ///
+    /// - title: the window's title
+    /// - picture_width: how wide the place for its small picture is, in the screen's pixels
+    /// - is_drawn: whether the program draws the picture. Those are easier to recognize than a window at a smaller size
+    struct DOCK_ITEM(title: string, picture_width: int, is_drawn: bool)
+
+    /// Which entries have their titles.
+    enum DockTitles is
+        ALL,
+        /// Only those whose picture the display makes.
+        SOME,
+        NONE
+    si
+
+    /// The dock. Each entry is as wide as its picture and its title. If there isn't room for that, the programs that draw their own pictures
+    /// lose their titles, and then all do. This never depends on which window was used last, so that entries don't move when the user
+    /// goes to another window.
     ///
     /// - screen: the size of the screen
     /// - scale: how many times larger than usual it is. If this is 0, the screen doesn't have a dock
     class DOCK(screen: Size, scale: int) is
+        /// How many characters of a title it shows.
+        MAX_TITLE: int static => 16
+
+        _items: LIST[DOCK_ITEM]
+        _entries: LIST[Area]
+        _titles: DockTitles
+
+        init(..) is
+            _items = LIST[DOCK_ITEM]()
+            _entries = LIST[Area]()
+            _titles = DockTitles.ALL
+        si
+
         /// Where it is on the screen.
         area: Area => Area(0, screen.height - Style.DOCK * scale, screen.width, Style.DOCK * scale)
 
-        /// Where an entry is.
+        /// Chooses the places of the entries.
         ///
-        /// - at: which entry it is. The first one is 0
-        entry(at: int) -> Area is
+        /// - items: what is in them, from left to right
+        lay_out(items: Iterable[DOCK_ITEM]) is
             let gap = Style.GAP * scale
 
-            // The distance between the starts of two entries. On a narrow screen it is less, so that there is room for all of them.
-            let step = min((Style.ENTRY + Style.GAP) * scale, (screen.width - gap) / MAX_ENTRIES / 4 * 4)
+            _items = LIST(items)
+            _entries = LIST[Area]()
 
-            Area(gap + at * step, area.y + gap, step - gap, area.height - gap * 2)
+            // The space between the entries isn't for them.
+            let room = screen.width - gap * (_items.count + 1)
+            let total = (titles: DockTitles) => _items |> map(item => _width(item, titles)) |> sum()
+
+            _titles = [DockTitles.ALL, DockTitles.SOME] |> find(titles => total(titles) <= room) ?? DockTitles.NONE
+
+            // On a narrow screen, even the pictures don't fit. Then the entries have the same width, and the pictures are cut off.
+            let is_narrow = total(_titles) > room
+            let x mut = gap
+
+            for item in _items do
+                let width = if is_narrow then max(1, room / _items.count) else _width(item, _titles) fi
+
+                _entries.add(Area(x, area.y + gap, width, area.height - gap * 2))
+                x = x + width + gap
+            od
         si
+
+        _has_title(item: DOCK_ITEM, titles: DockTitles) -> bool =>
+            name_of(item.title).length > 0 /\ (titles == DockTitles.ALL \/ (titles == DockTitles.SOME /\ !item.is_drawn))
+
+        // Returns how wide an entry is, which is a multiple of 4.
+        _width(item: DOCK_ITEM, titles: DockTitles) -> int is
+            let text = if _has_title(item, titles) then Style.BEFORE_TITLE * 2 + name_of(item.title).length * Style.CHARACTER else Style.GAP fi
+
+            return (Style.GAP * scale + item.picture_width + text * scale + 3) / 4 * 4
+        si
+
+        /// Where an entry is. This is empty if there isn't one.
+        ///
+        /// - at: which entry it is. The first one is 0
+        entry(at: int) -> Area => if at < _entries.count then _entries[at] else Area(0, 0, 0, 0) fi
+
+        /// Whether an entry has its title.
+        has_title(at: int) -> bool => _has_title(_items[at], _titles)
 
         /// Where a small picture is in an entry. It is in the middle of the place for one.
         picture(at: int, size: Size) -> Area is
             let place = entry(at)
 
             Area(
-                place.x + Style.GAP * scale + (Style.PICTURE_WIDTH * scale - size.width) / 2,
+                place.x + Style.GAP * scale + (_items[at].picture_width - size.width) / 2,
                 place.y + (place.height - size.height) / 2, size.width, size.height)
         si
 
         /// Where the name starts in an entry.
-        name_x(at: int) -> int => entry(at).x + (Style.GAP + Style.PICTURE_WIDTH + Style.BEFORE_TITLE) * scale
+        name_x(at: int) -> int => entry(at).x + (Style.GAP + Style.BEFORE_TITLE) * scale + _items[at].picture_width
 
         /// Returns which entry is at a place on the screen, or null if there isn't one.
         ///
@@ -45,11 +108,12 @@ namespace Displays is
         entry_at(x: int, y: int, count: int) -> int? =>
             0..count |> find(i => entry(i).contains(x, y))
 
-        /// Returns the name in an entry. For a path, this is only the last part, because there isn't room for all of it.
+        /// Returns the name in an entry. For a path, this is only the last part. There isn't room for all of a long one.
         name_of(title: string) -> string is
             let start = title.last_index_of('/') + 1
+            let name = if start < title.length then title.substring(start) else title fi
 
-            if start < title.length then title.substring(start) else title fi
+            if name.length > MAX_TITLE then "{name.substring(0, MAX_TITLE - 1)}…" else name fi
         si
     si
 si

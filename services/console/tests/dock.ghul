@@ -1,0 +1,62 @@
+// Tests where the entries of the dock are, and which of them have titles.
+namespace DockTests is
+    use default
+    use Displays.DOCK
+    use Displays.DOCK_ITEM
+    use Displays.Size
+
+    // An entry with the title "window 1", or that of another window, and a picture that the display makes.
+    plain(i: int, scale: int) -> DOCK_ITEM => DOCK_ITEM("window {i}", 64 * scale, false)
+
+    // One with a square picture that the program draws.
+    drawn(i: int, scale: int) -> DOCK_ITEM => DOCK_ITEM("clock {i}", 40 * scale, true)
+
+    dock(width: int, height: int, scale: int, items: Iterable[DOCK_ITEM]) -> DOCK is
+        let result = DOCK(Size(width, height), scale)
+
+        result.lay_out(items)
+        return result
+    si
+
+    // Returns where the entries start and how wide they are, and "t" for each that has a title.
+    describe(dock: DOCK, count: int) -> string =>
+        0..count |> map(i => "{dock.entry(i).x}+{dock.entry(i).width}{if dock.has_title(i) then "t" else "" fi}") |> join(" ")
+
+    places(check: (string, string, string) -> void) is
+        let mixed = (count: int, scale: int) => 0..count |> map(i => if i % 2 == 0 then plain(i, scale) else drawn(i, scale) fi)
+
+        check("dock: each entry fits its title", describe(dock(1280, 800, 1, mixed(4, 1)), 4), "4+148t 156+116t 276+148t 428+116t")
+        check("dock: twice as large", describe(dock(2560, 1600, 2, mixed(4, 2)), 4), "8+296t 312+232t 552+296t 856+232t")
+        check("dock: drawn pictures lose their titles first", describe(dock(600, 800, 1, mixed(5, 1)), 5), "4+148t 156+48 208+148t 360+48 412+148t")
+        check("dock: then all do", describe(dock(500, 800, 1, mixed(5, 1)), 5), "4+72 80+48 132+72 208+48 260+72")
+        check("dock: no title", describe(dock(1280, 800, 1, [DOCK_ITEM("", 64, false)]), 1), "4+72")
+        check("dock: an entry that isn't there", "{dock(1280, 800, 1, mixed(2, 1)).entry(2).is_empty()}", "true")
+
+        check("dock: a long title", DOCK(Size(1280, 800), 1).name_of("/a/seventeen letters"), "seventeen lette…")
+        check("dock: a path", DOCK(Size(1280, 800), 1).name_of("/a/sixteen_letters_"), "sixteen_letters_")
+
+        // The entries are in order, don't overlap and are on the screen, however many there are. The pointer finds each of them.
+        for (width, scale) in [(640, 1), (1024, 1), (1280, 1), (1600, 1), (1920, 1), (2560, 2), (3840, 2)] do
+            for count in 1::Displays.MAX_ENTRIES do
+                for items in [mixed(count, scale), 0..count |> map(i => plain(i, scale))] do
+                    let it = dock(width, 800, scale, items)
+                    let end mut = 0
+
+                    for i in 0..count do
+                        let entry = it.entry(i)
+
+                        assert entry.x >= end + 4 * scale /\ entry.width > 0 else "{width} {count}: {describe(it, count)}"
+                        assert it.entry_at(entry.x, entry.y, count) =~ i /\ it.entry_at(entry.x + entry.width - 1, entry.y, count) =~ i
+                        assert !it.entry_at(entry.x - 1, entry.y, count)?
+                        end = entry.x + entry.width
+                    od
+
+                    assert end <= width - 4 * scale else "{width} {count}: {describe(it, count)}"
+
+                    // All pictures fit if the screen is at least 1280 wide in the dock's own pixels.
+                    assert width / scale < 1280 \/ it.entry(0).width >= 72 * scale
+                od
+            od
+        od
+    si
+si
