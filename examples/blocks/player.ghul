@@ -7,20 +7,25 @@ enum Action is
     RIGHT,
     LOWER,
     DROP,
-    WAIT,
 si
 
-/// From these levels on, the player lowers a piece that is above its place, and drops it. Before that, it lets the piece fall.
-LOWER_LEVEL: int => 3
+/// From this level on, the player drops a piece that is above its place. Before that, it lowers the piece row by row.
 DROP_LEVEL: int => 8
 
 /// How many milliseconds the player takes between two actions at the first level, and the least that it takes in any other.
 SLOWEST_ACTION: int => 450
 FASTEST_ACTION: int => 30
 
+/// How much longer or shorter than usual the time between two actions can be, as a part of that time. A person isn't as regular as a clock.
+VARIATION: double => 0.3
+
 /// Plays the game by itself, slowly enough at the first levels that a person can follow it. For each piece, it tries every place where the
 /// piece can land, and chooses the one that leaves the best board. Then it does one thing at a time, as a person does with one key.
-class Player is
+///
+/// - random: varies the time between two actions
+class Player(random: Ghul.Random) is
+    _random
+
     // How many times the piece should be turned, and which column it should be in, or null if that isn't decided yet.
     _goal: Piece?
 
@@ -30,7 +35,10 @@ class Player is
     // The piece before it was last turned or moved, to notice when something is in the way.
     _before: Piece?
 
-    init() is si
+    // How long the next action takes, as a part of the usual time.
+    _pace: double
+
+    init(..) is _vary() si
 
     /// Does one thing with the piece.
     act(game: Game) is
@@ -47,8 +55,9 @@ class Player is
         when Action.RIGHT then game.move(1)
         when Action.LOWER then game.lower()
         when Action.DROP then game.drop()
-        else
         esac
+
+        _vary()
 
         _before = if action == Action.TURN \/ action == Action.LEFT \/ action == Action.RIGHT then piece else null fi
     si
@@ -81,20 +90,19 @@ class Player is
         let actions = (goal.turn - piece.turn + 4) % 4 + abs(goal.x - piece.x)
 
         if actions == 0 /\ _let_down(game) == Action.LOWER then
-            return game.fall_time / 4
+            return int(_pace * game.fall_time / 4.0)
         fi
 
-        let usual = int(double(SLOWEST_ACTION) * pow(0.87, double(game.level - 1)))
+        let usual = int(_pace * SLOWEST_ACTION * pow(0.87, double(game.level - 1)))
         let left = (game.landing.y - piece.y) * game.fall_time
 
         return max(FASTEST_ACTION, min(usual, left / (actions + 1)))
     si
 
-    _let_down(game: Game) -> Action =>
-        if game.level >= DROP_LEVEL then Action.DROP
-        elif game.level >= LOWER_LEVEL then Action.LOWER
-        else Action.WAIT
-        fi
+    _let_down(game: Game) -> Action => if game.level >= DROP_LEVEL then Action.DROP else Action.LOWER fi
+
+    // The sum of two random numbers is more often near the middle, so most actions take about the usual time.
+    _vary() is _pace = 1.0 + VARIATION * (_random.next_double() + _random.next_double() - 1.0) si
 
     _plan(game: Game) -> Piece is
         if _piece_number != game.piece_number then
