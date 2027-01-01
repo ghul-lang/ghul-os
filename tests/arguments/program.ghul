@@ -19,6 +19,9 @@ STOP: word => -1w
 // An address that only the kernel can use.
 KERNEL: word => 0x10_0000w
 TIMES: int => 400
+
+// How many times at most, if the other process doesn't change the memory during a system call in the first TIMES.
+MAX_TIMES: int => 40_000
 LENGTH: int => 64
 
 // The layout of an event. See src/messages.ghul.
@@ -105,7 +108,11 @@ class CALLER(region: word) is
         _words(0w, _bytes, LENGTH, 0)
         _change(WORDS + 8, _bytes, KERNEL)
 
-        for i in 0..TIMES do
+        let tried mut = 0
+
+        while tried < TIMES \/ (sent == 0 \/ sent == tried) /\ tried < MAX_TIMES do
+            tried = tried + 1
+
             if Checkpoints.create(0w) =~ Return.CREATED then
                 let why = SystemCalls.call(_service, region + word(WORDS))
 
@@ -118,7 +125,7 @@ class CALLER(region: word) is
         od
 
         _leave()
-        write_line("calls: {wrong} wrong, and {if sent > 0 /\ sent < TIMES then "some were refused" else "{sent} were made" fi}")
+        write_line("calls: {wrong} wrong, and {if sent > 0 /\ sent < tried then "some were refused" else "{sent} were made" fi}")
     si
 
     /// Does the same with replies.
@@ -126,7 +133,10 @@ class CALLER(region: word) is
         let sent mut = 0
         let wrong mut = 0
 
-        for i in 0..TIMES do
+        let tried mut = 0
+
+        while tried < TIMES \/ (sent == 0 \/ sent == tried) /\ tried < MAX_TIMES do
+            tried = tried + 1
             _words(1w, _bytes, LENGTH, 0)
             assert SystemCalls.call(_service, region + word(WORDS)) == 0w else "a call wasn't made"
             _receive(CALLED)
@@ -150,7 +160,7 @@ class CALLER(region: word) is
             fi
         od
 
-        write_line("replies: {wrong} wrong, and {if sent > 0 /\ sent < TIMES then "some were refused" else "{sent} were made" fi}")
+        write_line("replies: {wrong} wrong, and {if sent > 0 /\ sent < tried then "some were refused" else "{sent} were made" fi}")
     si
 
     /// Passes a handle that changes between one for answering a call, which the message takes away, and one for a service, which it
@@ -159,7 +169,10 @@ class CALLER(region: word) is
         let wrong mut = 0
         let services mut = 0
 
-        for i in 0..TIMES do
+        let tried mut = 0
+
+        while tried < TIMES \/ (services == 0 \/ services == tried) /\ tried < MAX_TIMES do
+            tried = tried + 1
             _words(1w, _bytes, LENGTH, 0)
             assert SystemCalls.call(_service, region + word(WORDS)) == 0w else "a call wasn't made"
             _receive(CALLED)
@@ -185,7 +198,7 @@ class CALLER(region: word) is
             wrong = wrong + (if has_service then 0 else 1 fi)
         od
 
-        write_line("handles: {wrong} wrong, and {if services > 0 /\ services < TIMES then "both were passed" else "{services} services were passed" fi}")
+        write_line("handles: {wrong} wrong, and {if services > 0 /\ services < tried then "both were passed" else "{services} services were passed" fi}")
     si
 si
 

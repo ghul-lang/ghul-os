@@ -188,16 +188,25 @@ namespace Messages is
         // The calls that have arrived and that `receive` hasn't returned.
         _calls: QUEUE[CALL]
 
+        // How many calls have arrived.
+        _arrived: long
+
+        // Services that nobody can call any more, and how many calls had arrived before that. `on_unreachable` is called with them once
+        // `receive` has returned those calls.
+        _unreachable: QUEUE[(number: word, after: long)]
+
         // The tags of the calls of `receive` that are waiting.
         _receivers: QUEUE[word]
         _is_closed: bool
 
         /// Called with the number of a service when nobody can call it any more, because the last handle for it was
-        /// closed.
+        /// closed. If there are calls that came before that, this is called after `receive` has returned them. Set this before you first
+        /// call `receive`.
         on_unreachable: ((word) -> void)? public
 
         init(..) is
             _calls = QUEUE[CALL]()
+            _unreachable = QUEUE[(number: word, after: long)]()
             _receivers = QUEUE[word]()
             Events.add_port(self)
         si
@@ -211,11 +220,24 @@ namespace Messages is
 
         /// Returns the next call. If there isn't one yet, it waits. Returns null once the port is closed.
         receive() -> Future[CALL?] is
+            _tell_unreachable()
+
             if _calls.count == 0 /\ !_is_closed then
                 await _arrival()
             fi
 
             return if _calls.count > 0 then _calls.dequeue() else null fi
+        si
+
+        // Calls `on_unreachable` for each service that became unreachable before the next call arrived.
+        _tell_unreachable() is
+            while _unreachable.count > 0 /\ _unreachable.peek().after <= _arrived - long(_calls.count) do
+                let number = _unreachable.dequeue().number
+
+                if let handler = on_unreachable then
+                    handler(number)
+                fi
+            od
         si
 
         // Waits for a call to arrive, or for the port to close.
@@ -240,9 +262,15 @@ namespace Messages is
         deliver(event: Events.EVENT) is
             if event.kind == Events.CALLED then
                 _calls.enqueue(CALL(event.message, event.number, HANDLE(event.tag)))
+                _arrived = _arrived + 1L
                 _wake(event)
-            elif let handler = on_unreachable then
-                handler(event.number)
+            else
+                _unreachable.enqueue((event.number, _arrived))
+
+                // Before the process sets `on_unreachable`, this waits until it calls `receive`.
+                if on_unreachable? then
+                    _tell_unreachable()
+                fi
             fi
         si
 
