@@ -5,11 +5,14 @@
 #   release/test.sh <archive.tar.xz>
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/../tools.sh"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 tar -C "$work" -xf "$1"
 : > "$work/log"
+
+has_services "$work/ghul-os/esp/EFI/BOOT/BOOTX64.EFI" $RELEASE_SERVICES || { echo "failed: release/test.sh" >&2; exit 1; }
 
 # wait_for <text>: waits until the text is there, after the place where this found the last one. It gives up if the system has
 # stopped.

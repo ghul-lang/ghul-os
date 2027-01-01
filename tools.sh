@@ -1,6 +1,20 @@
 # Finds the tools, and has functions that build programs with them. Other scripts source this file.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# The services in the kernel of each release. The one for a real PC also has usb.
+RELEASE_SERVICES="first display console disk files network mount"
+
+# has_services <kernel> <service>...: whether the kernel has all of those services. It names those that are missing.
+has_services() {
+    local kernel="$1" names service missing=0
+    shift
+    names="$(strings -n 3 "$kernel")"
+    for service in "$@"; do
+        grep -qx -e "$service" <<< "$names" || { echo "the kernel doesn't have the service $service" >&2; missing=1; }
+    done
+    return $missing
+}
+
 # newest <file>...: prints the file with the highest version, or nothing if there aren't any. The version is the
 # directory in the path whose name has only numbers and dots.
 newest() {
