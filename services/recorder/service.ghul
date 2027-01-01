@@ -1,0 +1,243 @@
+// The recorder. It sends each frame to one address, in the format that `screen-stream/` describes.
+namespace Recorders is
+    use default
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use ScreenStreams.TILE_HEIGHT
+    use ScreenStreams.TILE_WIDTH
+
+    /// One recording.
+    ///
+    /// - number: the number of the recording, which its packets have
+    /// - copy: the display service's copy of the screen
+    /// - socket: where to send the packets from, to `port` of `address`
+    class RECORDING(number: int, copy: Displays.SCREEN_COPY, socket: Sockets.UDP_SOCKET, address: uint, port: int) is
+        // How many packets to give the network service before it has answered for the first.
+        _TOGETHER: int static => 8
+
+        // How long to wait after a frame that only has another place for the pointer, in milliseconds. The mouse can move a thousand times in a
+        // second.
+        _BETWEEN: int static => 16
+
+        // How many bytes of packets to keep, in case the receiver asks for them again.
+        _KEPT: int static => 0x80_0000
+
+        // How long the receiver can ask for packets after the last frame, in milliseconds.
+        _AFTER: int static => 300
+
+        /// Set this to stop after the next frame.
+        is_stopping: bool public
+
+        frames: int
+        pointer_frames: int
+        tiles: int
+        compared: int
+        packets: int
+        bytes: long
+        resent: int
+        refused: int
+        encode_time: long
+        send_time: long
+
+        // This process's own picture, which is what the last frame had.
+        _last: word
+        _length: word
+
+        _encoder: ScreenStreams.ENCODER
+        _packets: ScreenStreams.PACKETS
+        _sent: ScreenStreams.SENT
+        _seen: VECTOR[bool]
+        _clock: Time.Stopwatch
+
+        init(..) is
+            _length = word(copy.screen.height) * word(copy.screen.line)
+            _last = SystemCalls.map_memory(_length)
+
+            if _last == 0w then
+                throw Ghul.Exception("there isn't enough memory for the picture")
+            fi
+
+            _encoder = ScreenStreams.ENCODER(copy.screen.has_red_first)
+            _packets = ScreenStreams.PACKETS()
+            _sent = ScreenStreams.SENT(_KEPT)
+            _seen = repeat(false) |> VECTOR(ScreenStreams.columns(copy.screen.width) * ScreenStreams.rows(copy.screen.height))
+            _clock = Time.Stopwatch.start_new()
+        si
+
+        totals: Totals => Totals(frames, pointer_frames, tiles, compared, packets, bytes, resent, refused, encode_time, send_time)
+
+        /// Sends frames until `is_stopping`. Returns an error if the display service doesn't give any more.
+        run() -> Future[Result[unit, Error]] is
+            Concurrency.detach(_answer_requests())
+
+            try
+                let next mut = copy.next()
+
+                while !is_stopping do
+                    let frame = await next!
+                    let from = _clock.elapsed_milliseconds
+                    let encoded = _encode(frame)
+
+                    encode_time = encode_time + _clock.elapsed_milliseconds - from
+
+                    if frame.areas.count == 0 then
+                        await _send(encoded)
+                        await Concurrency.sleep(_BETWEEN)
+                        next = copy.next()
+                    else
+                        // The display service can draw the next one while this one is sent.
+                        next = copy.next()
+                        await _send(encoded)
+                    fi
+                od
+
+                await Concurrency.sleep(_AFTER)
+
+                return Result.OK(unit())
+            finally
+                copy.close()
+                SystemCalls.unmap_memory(_last, _length)
+            yrt
+        si
+
+        // Updates `_last`, and returns the packets for what is different.
+        _encode(frame: Displays.RecordedFrame) -> LIST[LIST[ubyte]] is
+            let screen = copy.screen
+            let columns = ScreenStreams.columns(screen.width)
+            let numbers = tiles_of(frame.areas, screen.width, screen.height, _seen)
+
+            for number in numbers do
+                let x = number % columns * TILE_WIDTH, y = number / columns * TILE_HEIGHT
+                let at = word(y) * word(screen.line) + word(x * 4)
+                let width = min(TILE_WIDTH, screen.width - x), height = min(TILE_HEIGHT, screen.height - y)
+
+                // The first frame has every tile, because the receiver doesn't have a picture yet.
+                if update_tile(_last + at, screen.address + at, screen.line, width, height) \/ frames == 0 then
+                    _encoder.encode(_last + at, screen.line, width, height)
+                    _packets.add(number, _encoder)
+                    tiles = tiles + 1
+                fi
+            od
+
+            compared = compared + numbers.count
+            frames = frames + 1
+            if frame.areas.count == 0 then pointer_frames = pointer_frames + 1 fi
+
+            let result = _packets.finish(ScreenStreams.Header(
+                number, uint(frames), 0, 0, uint(frame.time & 0xFFFF_FFFFw), frame.pointer_x, frame.pointer_y, screen.width, screen.height))
+
+            _sent.add(result)
+
+            result
+        si
+
+        // Sends packets again when the receiver asks for them, until the socket is closed.
+        _answer_requests() -> Future is
+            while let answer: Result.OK = await socket.receive(Sockets.MAX_TIMEOUT) do
+                if let datagram = answer.value, missing = ScreenStreams.read_request(datagram.bytes, number) /\ datagram.from == address then
+                    let again = _sent.find(missing)
+
+                    resent = resent + again.count
+                    await _send(again)
+                fi
+            od
+        si
+
+        _send(all: LIST[LIST[ubyte]]) -> Future is
+            let from = _clock.elapsed_milliseconds
+            let at mut = 0
+
+            while at < all.count do
+                let count = min(_TOGETHER, all.count - at)
+                let sent = [_send_one(all[i]) for i in at..at + count]
+
+                for answer in sent do await answer od
+
+                at = at + count
+            od
+
+            send_time = send_time + _clock.elapsed_milliseconds - from
+        si
+
+        _send_one(packet: LIST[ubyte]) -> Future is
+            while !(await socket.send(address, port, packet))? do
+                refused = refused + 1
+                await Concurrency.sleep(1)
+                if is_stopping then return fi
+            od
+
+            packets = packets + 1
+            bytes = bytes + long(packet.count)
+        si
+    si
+
+    /// The operations.
+    ///
+    /// - receiver: the address and port of the receiver
+    class RECORDER_SERVICE(port: Messages.PORT, receiver: string) is
+        _recording: RECORDING?
+
+        // What completes when the recording has ended.
+        _ended: Future[Result[unit, Error]]?
+
+        init(..) is si
+
+        start() -> Future[Result[unit, Error]] is
+            if let ended = _ended /\ !ended.is_completed then
+                return Result.ERROR(Error.FAILED("the screen is recorded already"))
+            fi
+
+            let parts = receiver.split([':'])
+            let address = Network.parse_address(parts[0])!
+            let to = int.parse(parts[1])
+            let network = await Sockets.connect(Program.service("network"))!
+            let socket = await network.open_udp(0)!
+            let copy = await Displays.record(Program.service("display"))!
+
+            let recording = RECORDING(int(SystemCalls.milliseconds() & 0xFFFFw), copy, socket, address, to)
+
+            _recording = recording
+            _ended = _run(recording, network)
+
+            return Result.OK(unit())
+        si
+
+        _run(recording: RECORDING, network: Sockets.REMOTE) -> Future[Result[unit, Error]] is
+            let result = await recording.run()
+
+            network.close()
+
+            return result
+        si
+
+        stop() -> Future[Result[Totals, Error]] is
+            if let recording = _recording, ended = _ended then
+                recording.is_stopping = true
+
+                let result = await ended
+
+                _recording = null
+                _ended = null
+
+                if let failed: Result.ERROR = result then
+                    return Result.ERROR(failed.error)
+                fi
+
+                return Result.OK(recording.totals)
+            fi
+
+            return Result.ERROR(Error.FAILED("the screen isn't recorded"))
+        si
+
+        /// Answers calls until the port is closed.
+        serve() -> Future is
+            let operations = Connections.OPERATIONS()
+
+            operations.operation[int, unit]("start", (_, _) => start())
+            operations.operation[int, Totals]("stop", (_, _) => stop())
+
+            await Connections.SERVER(port, operations, (_: ubyte[]) is si).serve()
+        si
+    si
+si

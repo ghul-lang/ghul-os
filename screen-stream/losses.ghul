@@ -1,0 +1,191 @@
+// Which packets of a recording are lost, and how the receiver asks for them again. This doesn't use the kernel.
+//
+// A request is a header of 4 bytes, and then the number of a frame and the number of a packet for each packet that is missing.
+namespace ScreenStreams is
+    use default
+
+    // What the first byte of a request is. The second byte is the version.
+    _REQUEST: int => 2
+    _REQUEST_HEADER: int => 4
+    _REQUEST_ENTRY: int => 6
+
+    /// The packet number that asks for all the packets of a frame. The receiver doesn't know how many there are if none arrived.
+    WHOLE_FRAME: int => 0xFFFF
+
+    /// The maximum number of packets in one request.
+    MAX_REQUESTED: int => 200
+
+    /// A packet that is missing. `packet` can be `WHOLE_FRAME`.
+    struct Missing(frame: uint public, packet: int public);
+
+    /// Returns the request for some packets, of which there can be `MAX_REQUESTED`.
+    write_request(recording: int, missing: LIST[Missing]) -> LIST[ubyte] is
+        let result = repeat(0ub, _REQUEST_HEADER + missing.count * _REQUEST_ENTRY) |> LIST()
+
+        result[0] = ubyte(_REQUEST)
+        result[1] = ubyte(_VERSION)
+        _put_16(result, 2, recording)
+
+        for (i, m) in missing |> index() do
+            _put_32(result, _REQUEST_HEADER + i * _REQUEST_ENTRY, m.frame)
+            _put_16(result, _REQUEST_HEADER + i * _REQUEST_ENTRY + 4, m.packet)
+        od
+
+        result
+    si
+
+    /// Returns the packets that a request is for, or null if it isn't a request for this recording.
+    read_request(packet: LIST[ubyte], recording: int) -> LIST[Missing]? is
+        if
+            packet.count < _REQUEST_HEADER \/ int(packet[0]) != _REQUEST \/ int(packet[1]) != _VERSION \/ _get_16(packet, 2) != recording \/
+            (packet.count - _REQUEST_HEADER) % _REQUEST_ENTRY != 0
+        then
+            return null
+        fi
+
+        return
+            0..(packet.count - _REQUEST_HEADER) / _REQUEST_ENTRY
+                |> map(i => _REQUEST_HEADER + i * _REQUEST_ENTRY)
+                |> map(at => Missing(_get_32(packet, at), _get_16(packet, at + 4)))
+                |> LIST()
+    si
+
+    /// The packets that were sent last, so that they can be sent again.
+    ///
+    /// - most: how many bytes to keep. The last frame is always kept
+    class SENT(most: int) is
+        _frames: MAP[uint, LIST[LIST[ubyte]]]
+        _first: uint
+        _next: uint
+        _bytes: int
+
+        init(..) is
+            _frames = MAP[uint, LIST[LIST[ubyte]]]()
+            _first = 1u
+            _next = 1u
+        si
+
+        _length(packets: LIST[LIST[ubyte]]) -> int => packets |> map(p => p.count) |> sum()
+
+        /// Keeps the packets of the next frame. The first frame is number 1.
+        add(packets: LIST[LIST[ubyte]]) is
+            _frames[_next] = packets
+            _next = _next + 1u
+            _bytes = _bytes + _length(packets)
+
+            while _bytes > most /\ _first + 1u < _next do
+                _bytes = _bytes - _length(_frames[_first])
+                _frames.remove(_first)
+                _first = _first + 1u
+            od
+        si
+
+        /// Returns the packets that are still here.
+        find(missing: LIST[Missing]) -> LIST[LIST[ubyte]] is
+            let result = LIST[LIST[ubyte]]()
+
+            for m in missing do
+                if _frames.contains_key(m.frame) then
+                    let packets = _frames[m.frame]
+
+                    if m.packet == WHOLE_FRAME then
+                        result.add_range(packets)
+                    elif m.packet < packets.count then
+                        result.add(packets[m.packet])
+                    fi
+                fi
+            od
+
+            result
+        si
+    si
+
+    /// A frame of which not every packet has arrived.
+    ///
+    /// - since: when it was noticed
+    class _INCOMPLETE(since: long) is
+        /// How many packets it has, or 0 if none has arrived.
+        count: int public
+
+        arrived: SET[int]
+
+        /// When the last packet arrived, or was asked for.
+        last: long public
+
+        init(..) is
+            arrived = SET[int]()
+            last = since
+        si
+    si
+
+    /// Finds out which packets of a recording haven't arrived. Times are in milliseconds.
+    class LOSSES is
+        // How long to wait for a packet before asking for it, and before asking again.
+        _WAIT: long static => 30L
+
+        // When to give up. The recorder doesn't keep packets for long.
+        _MAX_WAIT: long static => 5_000L
+
+        // How many frames without any packets to ask for at once. There are more if the receiver was started late.
+        _MAX_GAP: uint static => 300u
+
+        _frames: MAP[uint, _INCOMPLETE]
+        _last: uint
+
+        init() is _frames = MAP[uint, _INCOMPLETE]() si
+
+        /// Call this for each packet that arrives.
+        arrived(header: Header, now: long) is
+            if header.frame > _last then
+                let from = if header.frame - _last > _MAX_GAP then header.frame - _MAX_GAP else _last + 1u fi
+                let number mut = from
+
+                while number <= header.frame do
+                    _frames[number] = _INCOMPLETE(now)
+                    number = number + 1u
+                od
+
+                _last = header.frame
+            fi
+
+            if _frames.contains_key(header.frame) then
+                let frame = _frames[header.frame]
+
+                frame.count = header.packets
+                frame.last = now
+                frame.arrived.add(header.packet)
+
+                if frame.arrived.count == frame.count then
+                    _frames.remove(header.frame)
+                fi
+            fi
+        si
+
+        /// Returns the packets to ask for now.
+        due(now: long) -> LIST[Missing] is
+            let result = LIST[Missing]()
+
+            for number in _frames |> map(f => f.key) |> sort() |> LIST() do
+                let frame = _frames[number]
+
+                if now - frame.since > _MAX_WAIT then
+                    _frames.remove(number)
+                elif now - frame.last >= _WAIT /\ result.count < MAX_REQUESTED then
+                    frame.last = now
+
+                    if frame.count == 0 then
+                        result.add(Missing(number, WHOLE_FRAME))
+                    else
+                        for packet in 0..frame.count do
+                            if !frame.arrived.contains(packet) /\ result.count < MAX_REQUESTED then
+                                result.add(Missing(number, packet))
+                            fi
+                        od
+                    fi
+                fi
+            od
+
+            result
+        si
+    si
+si

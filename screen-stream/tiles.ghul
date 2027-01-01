@@ -1,0 +1,223 @@
+// The lossless encoding of a screen recording. This doesn't use the kernel, so `tests/` can test it on Linux.
+//
+// The picture is divided into tiles, and each tile is encoded on its own, so a lost packet only affects the tiles in it. A tile is a list of
+// operations that fill its pixels line by line. The two highest bits of an operation say what it does, and the others are a number:
+//
+//   0  repeats the last pixel, number + 1 times
+//   1  copies the pixels above, number + 1 times
+//   2  uses a recent color, from that entry of a table with 64 entries
+//   3  a color that isn't in the table: red, green and blue follow in a byte each. It goes into the table
+namespace ScreenStreams is
+    use default
+    use Ghul.Interop.read
+
+    /// The size of a tile in pixels. Those at the right and the bottom of the picture can be smaller.
+    TILE_WIDTH: int => 32
+    TILE_HEIGHT: int => 14
+
+    /// The maximum number of bytes that an encoded tile has, without its number. If the operations would take more, the tile has three bytes
+    /// for each pixel instead.
+    MAX_TILE_BYTES: int => TILE_WIDTH * TILE_HEIGHT * 3
+
+    /// How many tiles there are next to each other in a picture, and how many above each other.
+    columns(width: int) -> int => (width + TILE_WIDTH - 1) / TILE_WIDTH
+    rows(height: int) -> int => (height + TILE_HEIGHT - 1) / TILE_HEIGHT
+
+    // How many pixels an operation can fill.
+    _MAX_RUN: int => 64
+
+    // Returns the entry of the table for a color.
+    _entry(color: uint) -> int => int((color * 2654435761u) >> 26)
+
+    /// Encodes tiles.
+    ///
+    /// - has_red_first: the order of the colors in a pixel, as in `Machine.Screen`
+    class ENCODER(has_red_first: bool) is
+        /// The bytes of the last tile that was encoded, of which there are `length`.
+        bytes: VECTOR[ubyte]
+        length: int
+
+        /// Whether they are three bytes for each pixel, and not operations.
+        is_raw: bool
+
+        _pixels: VECTOR[uint]
+        _colors: VECTOR[uint]
+
+        init(..) is
+            // If no operation fills more than one pixel, each can take four bytes.
+            bytes = repeat(0ub) |> VECTOR(TILE_WIDTH * TILE_HEIGHT * 4)
+            _pixels = repeat(0u) |> VECTOR(TILE_WIDTH * TILE_HEIGHT)
+            _colors = repeat(0u) |> VECTOR(64)
+        si
+
+        /// Encodes a tile.
+        ///
+        /// - at: the address of its first pixel
+        /// - line: how many bytes there are from one line to the next
+        /// - width, height: its size
+        encode(at: word, line: int, width: int, height: int) is
+            let count = width * height
+
+            _load(at, line, width, height)
+            _encode(width, count)
+            is_raw = length > count * 3
+
+            if is_raw then
+                length = 0
+
+                for i in 0..count do
+                    _put_color(_pixels[i])
+                od
+            fi
+        si
+
+        // Copies the pixels to `_pixels`, with red in the highest of their three bytes.
+        _load(at: word, line: int, width: int, height: int) is
+            for y in 0..height do
+                let row = at + word(y) * word(line)
+
+                for x in 0..width do
+                    let pixel = read[uint](row, x * 4)
+
+                    _pixels[y * width + x] =
+                        if has_red_first then ((pixel & 0xFFu) << 16) | (pixel & 0xFF00u) | ((pixel >> 16) & 0xFFu) else pixel & 0xFF_FFFFu fi
+                od
+            od
+        si
+
+        _encode(width: int, count: int) is
+            let left mut = 0u
+            let at mut = 0
+
+            length = 0
+            for i in 0..64 do _colors[i] = 0u od
+
+            while at < count do
+                let most = min(count - at, _MAX_RUN)
+                let same mut = 0
+                let above mut = 0
+
+                while same < most /\ _pixels[at + same] == left do same = same + 1 od
+
+                // A run that is as long as it can be isn't improved by the other kind.
+                if at >= width /\ same < most then
+                    while above < most /\ _pixels[at + above] == _pixels[at + above - width] do above = above + 1 od
+                fi
+
+                if same > 0 \/ above > 0 then
+                    if same >= above then
+                        _put(ubyte(same - 1))
+                        at = at + same
+                    else
+                        _put(ubyte(0x40 | (above - 1)))
+                        at = at + above
+                        left = _pixels[at - 1]
+                    fi
+                else
+                    let entry = _entry(_pixels[at])
+
+                    left = _pixels[at]
+
+                    if _colors[entry] == left then
+                        _put(ubyte(0x80 | entry))
+                    else
+                        _colors[entry] = left
+                        _put(0xC0`ub)
+                        _put_color(left)
+                    fi
+
+                    at = at + 1
+                fi
+            od
+        si
+
+        _put(value: ubyte) is
+            bytes[length] = value
+            length = length + 1
+        si
+
+        _put_color(color: uint) is
+            _put(ubyte((color >> 16) & 0xFFu))
+            _put(ubyte((color >> 8) & 0xFFu))
+            _put(ubyte(color & 0xFFu))
+        si
+    si
+
+    /// A picture that is put together from tiles. Each pixel is a color, with red in the highest of its three bytes.
+    class PICTURE(width: int, height: int) is
+        pixels: VECTOR[uint]
+
+        _colors: VECTOR[uint]
+
+        init(..) is
+            pixels = repeat(0u) |> VECTOR(width * height)
+            _colors = repeat(0u) |> VECTOR(64)
+        si
+
+        /// Decodes a tile. Returns the position in `from` after it, or -1 if the bytes aren't right. The tile can then have changed partly.
+        ///
+        /// - number: the tile's number. They are counted from left to right, and then from top to bottom
+        /// - at: where the tile starts in `from`
+        decode(number: int, is_raw: bool, from: LIST[ubyte], at: int) -> int is
+            if number < 0 \/ number >= columns(width) * rows(height) then
+                return -1
+            fi
+
+            let left = number % columns(width) * TILE_WIDTH, top = number / columns(width) * TILE_HEIGHT
+            let tile_width = min(TILE_WIDTH, width - left)
+            let count = tile_width * min(TILE_HEIGHT, height - top)
+            let place = (i: int) => (top + i / tile_width) * width + left + i % tile_width
+            let next mut = at
+            let filled mut = 0
+            let last mut = 0u
+
+            if is_raw then
+                if from.count - at < count * 3 then
+                    return -1
+                fi
+
+                for i in 0..count do
+                    pixels[place(i)] = _color(from, at + i * 3)
+                od
+
+                return at + count * 3
+            fi
+
+            for i in 0..64 do _colors[i] = 0u od
+
+            while filled < count do
+                if next >= from.count then
+                    return -1
+                fi
+
+                let kind = int(from[next]) >> 6, value = int(from[next]) & 0x3F
+                let run = if kind < 2 then value + 1 else 1 fi
+
+                next = next + 1
+
+                if run > count - filled \/ (kind == 1 /\ filled < tile_width) \/ (kind == 3 /\ (value != 0 \/ from.count - next < 3)) then
+                    return -1
+                fi
+
+                if kind == 2 then
+                    last = _colors[value]
+                elif kind == 3 then
+                    last = _color(from, next)
+                    _colors[_entry(last)] = last
+                    next = next + 3
+                fi
+
+                for i in filled..filled + run do
+                    if kind == 1 then last = pixels[place(i - tile_width)] fi
+                    pixels[place(i)] = last
+                od
+
+                filled = filled + run
+            od
+
+            return next
+        si
+
+        _color(from: LIST[ubyte], at: int) -> uint => (uint(from[at]) << 16) | (uint(from[at + 1]) << 8) | uint(from[at + 2])
+    si
+si

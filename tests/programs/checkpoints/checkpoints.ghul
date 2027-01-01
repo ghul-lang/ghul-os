@@ -3,12 +3,12 @@
 // expect: rolled back 1000 times: 0 wrong
 // expect: ended: Return.EXITED(status = 7)
 // expect: process rolled back: memory was used that can't be
-// expect: faulted: Return.FAULTED
+// expect: faulted: Return.FAULTED(why = it used an invalid memory address)
 // expect: process rolled back: it used more CPU time than its checkpoint allows
 // expect: too long: Return.OUT_OF_TIME
 // expect: process rolled back: there isn't enough memory to keep what it changes
-// expect: too much: Return.FAULTED
-// expect: a full stack: Return.FAULTED
+// expect: too much: Return.FAULTED(why = there isn't enough memory to keep what it changes)
+// expect: a full stack: Return.FAULTED(why = the stack is full)
 // expect: 0 wrong after those
 // expect: kept: true, true, true
 // expect: told again that its service was closed: true, true
@@ -38,6 +38,9 @@ class STATE is
     objects: LIST[string] public
     allowed: word public
     changed: int public
+
+    /// How many times something was different after a rollback.
+    wrong: int public
 
     init() is
         block = SystemCalls.map_memory(LENGTH)
@@ -134,7 +137,7 @@ entry() is
 
     try_it("a full stack", 0w, state, () is fill_stack(1) si)
 
-    write_line("{if state.is_wrong then 1 else 0 fi} wrong after those")
+    write_line("{state.wrong} wrong after those")
 
     // Changes that are kept have to stay after rolling back.
     let first = Checkpoints.create(0w)
@@ -304,5 +307,12 @@ try_it(what: string, milliseconds: word, state: STATE, it: () -> void) is
         Checkpoints.roll_back(0)
     fi
 
+    if state.is_wrong then
+        state.wrong = state.wrong + 1
+    fi
+
     write_line("{what}: {result}")
+
+    // The heap can grow when this writes the result, and that isn't undone.
+    state.allowed = SystemCalls.any(0x214w, 0w, 0w, 0w)
 si

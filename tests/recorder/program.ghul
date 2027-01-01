@@ -1,0 +1,48 @@
+// Records the screen while a window changes. test.sh looks for its screenshots in the recording.
+use default
+use Concurrency.Future
+
+/// Draws a frame: squares that move over a pattern.
+draw(view: Displays.View, step: int) -> Future is
+    let surface = view.surface
+
+    for y in 0..surface.height do
+        for x in 0..surface.width do
+            let is_square = (x - step * 5) % 90 < 30 /\ (y + step * 3) % 70 < 30
+            let pixel = if is_square then surface.pixel(x % 256, y % 256, step) else surface.pixel(20, (x / 8 + y / 8) % 2 * 40, 60) fi
+
+            Ghul.Interop.write(surface.address + word(y) * word(surface.line), x * 4, pixel)
+        od
+    od
+
+    (await view.show(Displays.Area(0, 0, surface.width, surface.height)))!
+si
+
+entry() -> Future is
+    let terminal = await Terminals.connect(Program.service("console"))!
+    let recorder = await Recorders.connect(Program.service("recorder"))!
+
+    if let failed: Ghul.Result.ERROR = await recorder.stop() then write_line("stop: {Connections.why(failed.error)}") fi
+
+    for round in 1..3 do
+        let view = await Displays.open(Program.service("display"), "Recorded", Displays.Size(500, 300))!
+
+        await recorder.start()!
+
+        if let failed: Ghul.Result.ERROR = await recorder.start() then write_line("start: {Connections.why(failed.error)}") fi
+
+        for step in 0..60 do await draw(view, step) od
+
+        await terminal.read_line("{round}: the first picture? ")!
+        view.close()
+        await terminal.read_line("{round}: without the window? ")!
+
+        let totals = await recorder.stop()!
+
+        write_line("{round}: some frames: {totals.frames > 20}, only some tiles: {totals.tiles < totals.compared}")
+        write_line("{round}: {totals}")
+    od
+
+    // Another process can't record the screen itself.
+    if let failed: Ghul.Result.ERROR = await Displays.record(Program.service("display")) then write_line("record: {Connections.why(failed.error)}") fi
+si

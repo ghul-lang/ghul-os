@@ -1,0 +1,40 @@
+// The operations of the recorder, and how a process calls them. The service uses this file too.
+namespace Recorders is
+    use default
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// What a recording has sent.
+    ///
+    /// - frames: how many frames, and `pointer_frames` of those only had another place for the pointer
+    /// - tiles: how many tiles were different and were sent, and `compared` is how many could have been different
+    /// - packets, bytes: how much was sent, without the headers of UDP
+    /// - resent: how many of the packets were sent again, because the receiver asked for them
+    /// - refused: how many times the network service couldn't take a packet at once
+    /// - encode_time, send_time: how long it took to encode the frames and to send them, in milliseconds. These overlap
+    @reflected()
+    struct Totals(
+        frames: int public, pointer_frames: int public, tiles: int public, compared: int public, packets: int public, bytes: long public, resent: int public,
+        refused: int public, encode_time: long public, send_time: long public);
+
+    /// A connection to the recorder.
+    class REMOTE(connection: Connections.CONNECTION) is
+        /// Starts a recording. It goes on until `stop`, even if this process ends.
+        start() -> Future[Result[unit, Error]] => connection.call[int, unit]("start", 0)
+
+        /// Stops the recording when the last frame is sent.
+        stop() -> Future[Result[Totals, Error]] => connection.call[int, Totals]("stop", 0)
+
+        close() is connection.close() si
+    si
+
+    connect(service: Messages.SERVICE) -> Future[Result[REMOTE, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, unit]("start")
+        operations.operation[int, Totals]("stop")
+
+        return Result.OK(REMOTE(await Connections.connect(service, operations)!))
+    si
+si

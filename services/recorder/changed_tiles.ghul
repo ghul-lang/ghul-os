@@ -1,0 +1,73 @@
+// Finds the tiles that are different from the last frame. This doesn't use the kernel.
+namespace Recorders is
+    use default
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use ScreenStreams.TILE_HEIGHT
+    use ScreenStreams.TILE_WIDTH
+
+    // The bits of two pixels that are colors. The fourth byte of a pixel can have anything.
+    _COLORS: word => 0x00FF_FFFF_00FF_FFFFw
+
+    /// Copies the pixels of a tile that are different, and returns whether there were any. Both pictures have the same number of bytes in a line.
+    ///
+    /// - to, from: the address of the tile's first pixel
+    /// - width, height: the tile's size
+    update_tile(to: word, from: word, line: int, width: int, height: int) -> bool is
+        let result mut = false
+
+        for y in 0..height do
+            let to_row = to + word(y) * word(line), from_row = from + word(y) * word(line)
+            let at mut = 0
+
+            while at + 8 <= width * 4 do
+                let pixels = read[word](from_row, at)
+
+                if ((pixels ^ read[word](to_row, at)) & _COLORS) != 0w then
+                    write(to_row, at, pixels)
+                    result = true
+                fi
+
+                at = at + 8
+            od
+
+            if at < width * 4 then
+                let pixel = read[uint](from_row, at)
+
+                if ((pixel ^ read[uint](to_row, at)) & 0xFF_FFFFu) != 0u then
+                    write(to_row, at, pixel)
+                    result = true
+                fi
+            fi
+        od
+
+        return result
+    si
+
+    /// Returns the numbers of the tiles that the areas touch, each once.
+    ///
+    /// - seen: a mark for each tile. All of them are false before and after this
+    tiles_of(areas: Collections.List[Displays.Area], width: int, height: int, seen: VECTOR[bool]) -> LIST[int] is
+        let result = LIST[int]()
+        let columns = ScreenStreams.columns(width)
+
+        for area in areas |> map(a => Displays.overlap(a, Displays.Area(0, 0, width, height))) |> filter(a => !a.is_empty()) do
+            for row in area.y / TILE_HEIGHT..(area.y + area.height - 1) / TILE_HEIGHT + 1 do
+                for column in area.x / TILE_WIDTH..(area.x + area.width - 1) / TILE_WIDTH + 1 do
+                    let number = row * columns + column
+
+                    if !seen[number] then
+                        seen[number] = true
+                        result.add(number)
+                    fi
+                od
+            od
+        od
+
+        for number in result do
+            seen[number] = false
+        od
+
+        result
+    si
+si
