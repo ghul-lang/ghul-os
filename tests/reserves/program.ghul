@@ -33,7 +33,10 @@ TAKE_WAITING: ubyte => 12ub
 /// How many more bytes this process can have.
 allowed() -> word => SystemCalls.any(0x214w, 0w, 0w, 0w)
 
-/// The same, by its own limit only.
+/// Whether a process is charged for `length` bytes, and for page tables. Each maps 2 MB, and there can be one more for the end.
+is_charged(amount: word, length: word) -> bool => amount >= length /\ amount <= length + (length / (2w * MB) + 2w) * Memory.PAGE
+
+/// How many more bytes this process can have by its own limit only.
 allowed_by_own_limit() -> word => SystemCalls.any(0x214w, 1w, 0w, 0w)
 
 console() -> (name: string, service: SERVICE) => (name = "console", service = Program.service("console"))
@@ -122,7 +125,7 @@ charged(file: Processes.FILE) -> Future is
 
     let took = await a.ask(TAKE, 4)
 
-    write_line("and for more: {took}, {before - allowed() == a_used + 4w * MB}")
+    write_line("and for more: {took}, {is_charged(before - allowed() - a_used, 4w * MB)}")
     await a.stop()
     write_line("nothing after the first ended: {before == allowed()}")
 
@@ -174,11 +177,11 @@ unmaps(file: Processes.FILE) -> Future is
 
     for i in 0..3 do
         results.add(await a.ask(TAKE, 3))
-        results.add(usual - allowed() == 3w * MB)
+        results.add(is_charged(usual - allowed(), 3w * MB))
         results.add(await a.ask(UNMAP))
         results.add(usual == allowed())
         results.add(await a.ask(SHARE, 5))
-        results.add(usual - allowed() == 5w * MB)
+        results.add(is_charged(usual - allowed(), 5w * MB))
         results.add(await a.ask(CLOSE))
         results.add(usual == allowed())
         results.add(await a.ask(COMMIT))
@@ -212,15 +215,15 @@ generations(file: Processes.FILE) -> Future is
     let b_used = await b.used()
 
     await c.ask(TAKE, 3)
-    write_line("charged to the child: {await b.used() - b_used == 3w * MB}, but not to this one: {before - allowed() == 24w * MB}")
+    write_line("charged to the child: {is_charged(await b.used() - b_used, 3w * MB)}, but not to this one: {before - allowed() == 24w * MB}")
     await c.ask(TAKE, 8)
 
     let used = await b.used()
 
-    write_line("charged to both: {used - b_used == 11w * MB}, {before - allowed() == used}")
+    write_line("charged to both: {is_charged(used - b_used, 11w * MB)}, {before - allowed() == used}")
     write_line("over its own limit: {await c.ask(TAKE, 16)}")
     await c.ask(UNMAP)
-    write_line("unmapped by the last one: {await b.used() - b_used == 3w * MB}, {before - allowed() == 24w * MB}")
+    write_line("unmapped by the last one: {is_charged(await b.used() - b_used, 3w * MB)}, {before - allowed() == 24w * MB}")
     write_line("the child stopped it: {await b.ask(STOP)}, {await b.used() < b_used}, {before - allowed() == 24w * MB}")
     await b.stop()
 
