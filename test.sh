@@ -68,6 +68,7 @@
 # - hangs: a kernel that never ends stops at its time limit, and then restarts the machine
 # - keys: a kernel shows the codes of the keys that are pressed, to try a real keyboard with
 # - pc-fault: on a machine like that, the kernel shows a report of a fault on the screen, keeps it in memory and restarts
+# - pc-restarts: on a machine without a serial port, the reason why the system stopped stays on the screen
 # - library: a program uses files through the runtime library, as it does on Linux. Its output must be the same as
 #   there
 # - calls: a program starts a service from the disk and calls it
@@ -428,6 +429,8 @@ check() {
         restarts) file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"
                  run="$here/tests/restarts"
                  mapfile -t expected < "$here/tests/restarts/expected" ;;
+        pc-restarts) file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/restarts/typed-pc"
+                 mapfile -t expected < "$here/tests/restarts/expected-pc" ;;
         failures) file="$here/tests/kernels/failures"; rtti=1; services="first display console disk files"; disk="$out/disk.img"
                  run="$here/tests/failures"
                  mapfile -t expected < "$here/tests/failures/expected" ;;
@@ -465,7 +468,7 @@ check() {
     esac
 
     mkdir -p "$out"
-    if [[ -n "$in_kernel" ]] && ! put_system "$out" "$in_kernel" "$(case "$name" in stick) echo saved ;; proxy-stick) echo proxy ;; *) echo system ;; esac)" > "$out/system.log" 2>&1; then
+    if [[ -n "$in_kernel" ]] && ! put_system "$out" "$in_kernel" "$(case "$name" in stick) echo saved ;; proxy-stick) echo proxy ;; pc-restarts) echo restarts ;; *) echo system ;; esac)" > "$out/system.log" 2>&1; then
         echo "failed: $name:"; tail -5 "$out/system.log"
         return 1
     fi
@@ -674,7 +677,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts failures library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
