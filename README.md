@@ -495,6 +495,10 @@ programs in it without copying them to the disk:
 run("/dev-box/hello.ghul")
 ```
 
+### recording the screen
+
+ghul-os can [record its screen](screen-stream/README.md) and send the recording to your Linux computer over the network. This also works on a real PC.
+
 ### Rosetta Code programs
 
 You can put about 1,700 of [ghūl's Rosetta Code solutions](https://github.com/ghul-lang/ghul-rosetta-code) on the disk. Run these commands
@@ -613,6 +617,7 @@ it. Set `KVM=1` to make any of them faster.
 | `requests/` | a request and response protocol over UDP, with retransmission and streamed replies |
 | `proxy/` | [the proxy](proxy/README.md), a Linux program that forwards requests to HTTP services |
 | `file-server/` | [the file server](file-server/README.md), a Linux program that lets ghul-os use the files in one directory |
+| `screen-stream/` | [recording the screen](screen-stream/README.md): the encoding, and a Linux program that saves recordings |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, the ghūl logo, a calculator, a calendar, a timer, a game, a reader for text and Markdown, sticky notes, and graphs of the processor's sensors |

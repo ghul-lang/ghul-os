@@ -2,7 +2,7 @@
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The services in the kernel of each release. In QEMU, usb is for the tablet that start.sh gives the machine.
-RELEASE_SERVICES="first display console disk files usb network mount"
+RELEASE_SERVICES="first display console disk files usb network mount recorder"
 
 # has_services <kernel> <service>...: whether the kernel has all of those services. It names those that are missing.
 has_services() {

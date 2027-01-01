@@ -1,0 +1,59 @@
+// The calls that start and stop a recording of the screen.
+namespace Shell is
+    use Concurrency.Future
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// Handles the calls `start_recording()` and `stop_recording()`. Only the session manager has the right to record the screen, so a program that
+    /// you start can't do that by itself.
+    ///
+    /// - service: the recorder, or null if the system doesn't have one or doesn't know where to send a recording
+    class RECORDING_CALLS(service: SERVICE?) is
+        START: string static => "start_recording"
+        STOP: string static => "stop_recording"
+
+        // The connection, from the first call on.
+        _recorder: Recorders.REMOTE?
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ START \/ call.name =~ STOP
+
+        /// Does what the call says. Returns the reason if it can't.
+        run(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
+            if !service? then
+                return Result.ERROR("needs a screen, a network card, and a screen-receiver in the network's settings")
+            fi
+
+            if !_recorder? then
+                let connected = await Recorders.connect(service)
+
+                if let failed: Result.ERROR = connected then
+                    return Result.ERROR(Connections.why(failed.error))
+                fi
+
+                _recorder = connected!
+            fi
+
+            let recorder = _recorder!
+
+            if call.name =~ START then
+                if let failed: Result.ERROR = await recorder.start() then
+                    return Result.ERROR(Connections.why(failed.error))
+                fi
+            else
+                let stopped = await recorder.stop()
+
+                if let failed: Result.ERROR = stopped then
+                    return Result.ERROR(Connections.why(failed.error))
+                fi
+
+                let totals = stopped
+
+                caller.say(
+                    "recorded {totals.frames} frames in {totals.bytes / 1000L} KB, of which {totals.resent} packets were sent again. Encoding took {totals.encode_time} ms and sending {totals.send_time} ms")
+            fi
+
+            return Result.OK(unit())
+        si
+    si
+si

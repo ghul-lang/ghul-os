@@ -128,4 +128,22 @@ OUT="$out" DISK="$out/disk.img" MEMORY=3072 NO_SCREEN=1 NETWORK=user TYPE="$root
 check_lines "$out/log-dev-box" dev-box-expected
 diff "$root/tests/shell/dev-box-saved" "$out/served/greets/greets.ghul" || { echo "failed: shell/test.sh: the editor didn't save the file on this computer"; exit 1; }
 "$root/files/image.sh" "$out/disk.img" check
+
+# Record the screen, and save it on this computer.
+OUT="$out" "$root/screen-stream/receiver/build.sh" > "$out/receiver.log" 2>&1 || { tail -5 "$out/receiver.log"; exit 1; }
+rm -f "$out/receiver-port"
+"$out/ghul-os-screen-receiver" receive 127.0.0.1:0 "$out/recording" > "$out/receiver-port" 2>> "$out/receiver.log" &
+receiver=$!
+trap 'kill "$proxy" "$files" "$change" "$receiver" 2> /dev/null' EXIT
+until [[ -s "$out/receiver-port" ]]; do
+    kill -0 "$receiver" 2> /dev/null || { tail -5 "$out/receiver.log"; exit 1; }
+    sleep 0.1
+done
+sed 's/^port /screen-receiver 10.0.2.2:/' "$out/receiver-port" >> "$out/network.txt"
+"$root/files/image.sh" "$out/disk.img" put network "$out/network.txt"
+OUT="$out" DISK="$out/disk.img" MEMORY=3072 NETWORK=user TYPE="$root/tests/shell/recording/typed" TIMEOUT="${TIMEOUT:-300}" "$root/run.sh" > "$out/log-recording" 2>&1 || true
+LC_ALL=C awk -f "$here/shown.awk" "$out/log-recording" | sed -e '1,/^BdsDxe: starting/d' -e '/^starting: /d' -e '/^recorded /s/[0-9][0-9]*/#/g' > "$out/log-recording.shown"
+diff "$root/tests/shell/recording/expected" "$out/log-recording.shown" || { echo "failed: shell/test.sh: recording the screen"; exit 1; }
+"$out/ghul-os-screen-receiver" about "$out/recording" > "$out/recording-about"
+grep -q '^[1-9][0-9]* frames, 0 missing, 0 not complete' "$out/recording-about" || { echo "failed: shell/test.sh: $(cat "$out/recording-about")"; exit 1; }
 echo "passed: shell/test.sh"
