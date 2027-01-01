@@ -1,0 +1,58 @@
+// Runs processes that roll back to a checkpoint after they have made handles and services, and after they have received events.
+// What they undid must not have an effect on them, on other processes, or on the kernel's memory.
+namespace Kernel is
+    use Processes.LIMITS
+    use Processes.PROCESS
+
+    // The kernel's memory can grow by this much while it collects garbage.
+    MAX_GROWTH: word => 0x600_0000w
+
+    run() is
+        handles()
+        services()
+        events()
+        Console.write_line("kernel: works")
+    si
+
+    // A process with a memory limit tries to start a child when it can't have another handle.
+    handles() is
+        let image: Messages.Thing = Images.VIEW()
+
+        Processes.wait_for(start("parent", [("image", image)]))
+        Console.write_line("kernel: processes left: {Processes.count}")
+
+        for process in Processes.all |> Collections.LIST() do
+            Processes.terminate(process)
+        od
+    si
+
+    services() is
+        let port = Messages.PORT()
+        let service: Messages.Thing = Messages.SERVICE(port, 1w)
+        let port_thing: Messages.Thing = port
+        let server = start("server", [("port", port_thing)])
+
+        Processes.wait_for(start("client", [("service", service)]))
+        Processes.wait_for(server)
+    si
+
+    events() is
+        let process = start("closes", [])
+
+        Processes.run_for(500w)
+
+        let before = Memory.used
+
+        Processes.run_for(2_500w)
+        Console.write_line("kernel: {if Memory.used - before < MAX_GROWTH then "doesn't keep the events" else "has {(Memory.used - before) / 0x10_0000w} MB more" fi}")
+        Processes.terminate(process)
+    si
+
+    start(role: string, given: Collections.Iterable[(name: string, thing: Messages.Thing)]) -> PROCESS is
+        let serial: Messages.Thing = Serial.DEVICE(false)
+        let things = Collections.LIST[(name: string, thing: Messages.Thing)]([("serial", serial)])
+
+        things.add_range(given)
+        Processes.start(Processes.file("program"), [role], LIMITS(0x200_0000w, 0w), things)
+    si
+si

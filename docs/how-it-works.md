@@ -106,7 +106,8 @@ process rolls back when:
 A process can also commit its changes with `Checkpoints.commit`, which discards the checkpoint.
 
 Rolling back only undoes changes to the process itself. If it wrote a file, the file stays written. The kernel closes handles that the
-process was given after the checkpoint, and opens again those that it closed. The process doesn't get the replies to calls that it made after
+process was given after the checkpoint, and opens again those that it closed. It doesn't return a handle that the process passed to another
+process and no longer has. If the process made a service after the checkpoint and passed it on, calls to that service fail with `CLOSED`. The process doesn't get the replies to calls that it made after
 the checkpoint. If the reply to an earlier call arrived after the checkpoint, the kernel delivers it again. A process can't make a checkpoint
 while a device is assigned to it, or while it has a child process.
 

@@ -122,6 +122,15 @@ namespace Messages is
         // How many handles and messages refer to it.
         _copies: int
 
+        /// The epoch that the port's owner made it in, or null if the kernel made it. See `Checkpoints.EPOCH`.
+        epoch: Checkpoints.EPOCH?
+
+        init(..) is epoch = port.owner?.epoch si
+
+        /// Whether the port's owner rolled back to before it made the service. Nobody can call the service then, even if the
+        /// owner passed it on, because the owner may have given the same number to another one.
+        is_undone: bool => epoch? /\ epoch.is_undone
+
         share() is
             if _copies == 0 then
                 port.services = port.services + 1
@@ -134,8 +143,10 @@ namespace Messages is
             _copies = _copies - 1
 
             if _copies == 0 then
-                if let process = port.owner then
-                    process.notify(EVENT(UNREACHABLE, null, port, number, BODY(0w, 0w), []))
+                if is_undone then
+                    port.services = port.services - 1
+                elif let process = port.owner then
+                    process.notify(EVENT(UNREACHABLE, null, self, number, BODY(0w, 0w), []))
                 fi
             fi
         si
@@ -244,21 +255,25 @@ namespace Messages is
     ///
     /// - kind: which kind of event it is, such as CALLED
     /// - call: the call, for CALLED, ANSWERED and FAILED
-    /// - port: the port, for CALLED and UNREACHABLE
+    /// - service: the service, for CALLED and UNREACHABLE
     /// - value: the number of the service, the reason that the call failed, or a handle, depending on the kind
     /// - body: the bytes of the message
     /// - things: what the message passes to the process
     class EVENT(
-        kind: word, call: CALL?, port: PORT?, value: word, body: BODY,
+        kind: word, call: CALL?, service: SERVICE?, value: word, body: BODY,
         things: Collections.List[Thing]
     ) is
+        /// The port, for CALLED and UNREACHABLE.
+        port: PORT? => service?.port
+
         /// Whether a process has to receive this event again if it rolls back to its checkpoint. It does for the result
-        /// of a call that it made before the checkpoint, and for an UNREACHABLE event.
+        /// of a call that it made before the checkpoint, and for an UNREACHABLE event for a service that it made before
+        /// that.
         is_redelivered(process: PROCESS) -> bool is
             if !(process.checkpoint? /\ process.checkpoint.is_active) then
                 false
             elif kind == UNREACHABLE then
-                true
+                service? /\ service.epoch != process.epoch
             elif kind == ANSWERED \/ kind == FAILED then
                 call? /\ call.epoch != process.epoch
             else
@@ -444,7 +459,8 @@ namespace Messages is
             _has_checkpoint = false
 
             for i in 0.._things.count do
-                if _is_new[i] then
+                // The process can have closed a new handle already, or passed it on.
+                if _is_new[i] /\ _things[i]? then
                     _take(i)?.close()
                 fi
 
@@ -548,7 +564,7 @@ namespace Messages is
 
         let owner = service.port.owner
 
-        if !owner? then
+        if !owner? \/ service.is_undone then
             return CLOSED
         fi
 
@@ -574,7 +590,7 @@ namespace Messages is
 
         process.held = process.held + cost
         _pass(process, what.handles, things)
-        owner.notify(EVENT(CALLED, CALL(process, tag), service.port, service.number, body, things))
+        owner.notify(EVENT(CALLED, CALL(process, tag), service, service.number, body, things))
 
         NONE
     si
