@@ -384,11 +384,30 @@ To open a window in a group, the process calls `group` for one of its views. Tha
 each view that the process opens through that handle is in the group. Another process can't add a window to the group, unless it is given the handle. A program that the coding
 agent runs can't have a group.
 
-### maximizing and the dock
+### maximizing
 
 To maximize a window, click the button with the square, double-click the title bar or press Alt-F10. Do the same again to restore it. The process gets the
 same event as when you drag a border, and the window changes when the process shows a surface of the new size. A maximized window doesn't
-have a border, and you can't move or resize it until you restore it.
+have a border, and you can't resize it until you restore it. If you drag its title bar, it gets its old size back and follows the mouse.
+
+### tiles
+
+You can also put a window in a half or a quarter of the screen, if you can resize it:
+
+- Drag it by its title bar to the left or the right edge of the screen for that half, or to an edge near a corner for that quarter. The top edge
+  maximizes it. An outline shows where the window will go, until you release the button
+- Hold the button with the square. A grid opens, with a cell for each half and quarter, and one in the middle that maximizes the window. Move the
+  pointer to a cell and release the button
+- Press Ctrl-Alt with an arrow key for the half on that side. A second arrow makes it a quarter: left and then up is the top left one. The
+  arrow back from a half restores the window
+
+To take a window out of its tile, drag it away by its title bar, and it gets its old size back. If you resize it by its border instead, it stays where it is. For the
+process, a tile is the same as any other size: it gets an event, and the window changes when it shows a surface of that size.
+
+A window in a tile is never smaller than the minimum size that its process chose. If that is larger than the tile, the window starts at the same corner of the screen
+and covers part of the tiles beside it. The tiles are in `services/display/tiles.ghul`. A process can't find out where the windows of other processes are.
+
+### the dock
 
 The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window or group, in the
 order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
@@ -425,6 +444,7 @@ You can also use these keys:
 - Alt-F4 asks the program to close its window, as the button does
 - Alt-F9 minimizes the window
 - Alt-F10 maximizes the window, or restores it
+- Ctrl-Alt with an arrow key puts the window in [a half or a quarter of the screen](#tiles)
 
 `services/display/windows.ghul` decides which window an event is for, and which parts of the screen to draw again. It doesn't use the kernel, so
 `services/console/tests` can test it on Linux. The display draws the parts that changed, at most once every 16 milliseconds, and copies only the

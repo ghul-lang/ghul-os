@@ -320,7 +320,8 @@ directory that `notes.txt` is in, but not its own directory. To let it change th
 
 You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border, or the corner between
 them. To maximize one, click the square button in the title bar or press Alt-F10. Do the same
-again to restore it. To minimize it, click the button with the line or press Alt-F9. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
+again to restore it. To put one in a half of the screen, drag it to the left or the right edge, or press Ctrl-Alt with an arrow key. For a quarter, drag
+it to a corner or press a second arrow key. To choose from a grid instead, hold the square button. To minimize a window, click the button with the line or press Alt-F9. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
 editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
 
 `run` waits until the program ends. To keep a program open while you do something else, use `start` instead:
