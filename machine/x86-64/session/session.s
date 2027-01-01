@@ -1,5 +1,5 @@
-# Functions that a process needs to link if it loads others while it runs, but that this system doesn't have. The
-# first cell of a session has everything in the runtime library that its types use, which includes the files,
+# Functions that a base program needs to link, but that this system doesn't have. A
+# base program has everything in the runtime library that its types use, which includes the files,
 # connections and processes of Linux.
 #
 # Calling one of these terminates the process, with a message that names the function. They are weak symbols, so a

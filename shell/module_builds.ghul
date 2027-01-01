@@ -6,26 +6,27 @@ namespace Shell is
     use Ghul.Result
     use Text.Encoding
 
-    /// Writes what the compiler needs for a cell, and asks it to compile that.
+    /// Writes what the compiler needs for a module, and asks it to compile that. A module is a line of the shell, which is a cell, or a
+    /// program. The base program loads it. The compiler builds both in the way that its REPL builds a cell, so its options have that name.
     ///
     /// - files: the shell's own files
     /// - own: where this keeps its files in SYSTEM: the path of a directory, with a / at the end, or "" for SYSTEM itself.
     ///   Each shell has a different one, so that they don't overwrite each other's files
-    class CELL_BUILDS(files: FileSystems.Directory, compiler: Compiler, own: string) is
+    class MODULE_BUILDS(files: FileSystems.Directory, compiler: Compiler, own: string) is
         /// The directory with the compiler and the libraries. The compiler can't use anything outside it.
         SYSTEM: string static => "system"
 
-        // The directory that has the cells.
+        // The directory that has the base program and the modules.
         CELLS: string static => "cells"
 
-        /// The name of the first cell. That cell is the program that a session runs in.
+        /// The name of the base program, which a session runs in.
         START: string static => "start"
 
-        /// The path of that program, which also loads and runs what `compile_program` made.
-        FIRST_CELL: string static => "{SYSTEM}/{CELLS}/{START}"
+        /// The path of the base program, which also loads and runs what `compile_program` made.
+        BASE_PROGRAM: string static => "{SYSTEM}/{CELLS}/{START}"
 
         /// The path of its source, from SYSTEM.
-        FIRST_SOURCE: string static => "{CELLS}/{START}.ghul"
+        BASE_SOURCE: string static => "{CELLS}/{START}.ghul"
 
         // The file with the compiler's arguments for the libraries.
         LIBRARIES: string static => "library-arguments"
@@ -43,16 +44,16 @@ namespace Shell is
         /// The path of the directory for this one's files, from the top directory. It ends with a /.
         directory: string => "{SYSTEM}/{own}"
 
-        /// The path of the directory with the cells.
+        /// The path of the directory with the modules.
         cells_directory: string => "{directory}{CELLS}"
 
-        /// The file with the compiler's arguments for a cell, from SYSTEM.
+        /// The file with the compiler's arguments for a module, from SYSTEM.
         arguments: string => "{own}cell-arguments"
 
-        /// The path of a cell, from the top directory.
+        /// The path of a module, from the top directory.
         path_of(name: string) -> string => "{cells_directory}/{name}"
 
-        /// The path of a cell's source, from SYSTEM.
+        /// The path of a module's source, from SYSTEM.
         source_of(name: string) -> string => "{own}{CELLS}/{name}.ghul"
 
         /// Makes the directories, and removes what was in them before.
@@ -67,10 +68,10 @@ namespace Shell is
             let _ = await files.make_directory(cells_directory)
         si
 
-        /// Writes the compiler's arguments for a cell.
+        /// Writes the compiler's arguments for a module.
         ///
-        /// - earlier: how many of the sources belong to earlier cells
-        /// - is_program: whether all the other sources are one whole program, which no later cell uses. The compiler then uses the rules
+        /// - earlier: how many of the sources belong to the base program and earlier cells
+        /// - is_program: whether all the other sources are one whole program, which no later module uses. The compiler then uses the rules
         ///   for a program, and `name` is its namespace. Otherwise each of them is a cell
         /// - sources: the paths of the sources, from SYSTEM
         /// - undeclared: the libraries that the compiler warns about if the sources use them
@@ -96,17 +97,17 @@ namespace Shell is
         undeclared_options(libraries: Collections.Iterable[string]) -> string static =>
             libraries |> Ghul.Pipes.map(name => "--undeclared-library\n{name}\n") |> string()
 
-        /// Compiles the cell that `write_arguments` wrote the arguments for. The result is that of `Compiler.compile`. If the
+        /// Compiles the module that `write_arguments` wrote the arguments for. The result is that of `Compiler.compile`. If the
         /// scope is cancelled, this tells the compiler, and waits until it has stopped.
         compile() -> Future[(is_made: bool, report: string)?] => Waits.stopped_with(() => compiler.compile(arguments), () is cancel() si)
 
         /// Cancels that, if it hasn't ended.
         cancel() is compiler.cancel(arguments) si
 
-        /// Compiles a program that the first cell can load and run. This is much faster than compiling the libraries
+        /// Compiles a program as a module, which the base program can load and run. This is much faster than compiling the libraries
         /// with the program. The result is null if the compiler couldn't do it, for example because there wasn't enough memory.
         ///
-        /// - name: the name for the compiled program, in the directory of the cells
+        /// - name: the name for the compiled program, in the directory of the modules
         /// - sources: the paths of the source files, from SYSTEM
         /// - is_evaluated: whether the last source file has code that runs instead of the program. This leaves out the warning that the
         ///   program itself doesn't run, because the compiler process can't compile with other options than the ones it was started with
@@ -114,7 +115,7 @@ namespace Shell is
         compile_program(
             name: string, sources: Collections.Iterable[string], is_evaluated: bool, undeclared: Collections.Iterable[string]
         ) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC])?] is
-            if !(await write_arguments(FIRST, 1, name, true, [FIRST_SOURCE] |> Ghul.Pipes.cat(sources), undeclared))? then
+            if !(await write_arguments(FIRST, 1, name, true, [BASE_SOURCE] |> Ghul.Pipes.cat(sources), undeclared))? then
                 return null
             fi
 
