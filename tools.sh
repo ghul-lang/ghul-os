@@ -1,8 +1,8 @@
 # Finds the tools, and has functions that build programs with them. Other scripts source this file.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# The services in the kernel of each release. The one for a real PC also has usb.
-RELEASE_SERVICES="first display console disk files network mount"
+# The services in the kernel of each release. In QEMU, usb is for the tablet that start.sh gives the machine.
+RELEASE_SERVICES="first display console disk files usb network mount"
 
 # has_services <kernel> <service>...: whether the kernel has all of those services. It names those that are missing.
 has_services() {

@@ -13,7 +13,7 @@ tar -C "$work" -xf "$1"
 
 mkdir "$work/esp"
 mv "$work/ghul-os-pc/EFI" "$work/esp"
-has_services "$work/esp/EFI/BOOT/BOOTX64.EFI" $RELEASE_SERVICES usb || { echo "failed: release/test-pc.sh" >&2; exit 1; }
+has_services "$work/esp/EFI/BOOT/BOOTX64.EFI" $RELEASE_SERVICES || { echo "failed: release/test-pc.sh" >&2; exit 1; }
 OUT="$work/tool" "$root/services/usb/test.sh" make "$work/stick.img" "$work/ghul-os-pc/ghul-os.files"
 cat > "$work/typed" <<'TYPED'
 is used for saved/=>
