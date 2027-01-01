@@ -75,6 +75,12 @@ When a process allocates memory, the kernel adds the size to what the process us
 process (`src/processes.ghul`). If that would put any of them over its limit, the allocation fails. The kernel only grants an allocation if
 there is physical memory for all of it, and subtracts it again when the process frees it. The physical memory can be in up to 64 pieces.
 
+A process is also charged for its page tables, except for the first 16 KB. Each 2 MB of its address space that has something mapped needs a
+page table of 4 KB, unless the kernel can map all of it with one large page. So memory that the process uses costs about 0.2% more than its size.
+The kernel frees a page table when nothing is mapped with it any more, and the process can then use the addresses again (`src/addresses.ghul`).
+Shared memory and the screen's framebuffers need page tables in each process that maps them. An allocation fails if there isn't enough memory
+for the page tables, and the message that the program shows then says how much they need.
+
 A memory limit is optional. A process without one can use whatever its parent has left, and the kernel grants allocations in the order that they
 arrive. A limit is the most that a process can use, but the kernel doesn't guarantee that much. The limits of a process's children can add up to
 more than its own limit, so an allocation can also fail because other processes are using the memory. To guarantee a child some of its memory, the parent
@@ -109,8 +115,9 @@ Rolling back only undoes changes to the process itself. If it wrote a file, the 
 process was given after the checkpoint, and opens again those that it closed. It doesn't return a handle that the process passed to another
 process and no longer has. If the process made a service after the checkpoint and passed it on, calls to that service fail with `CLOSED`.
 The process doesn't get the replies to calls that it made after the checkpoint. If the reply to an earlier call arrived after the
-checkpoint, the kernel delivers it again. A process can't make a checkpoint while a device is assigned to it, or while it has a child
-process.
+checkpoint, the kernel delivers it again. A process can't make a checkpoint while a device is assigned to it, while it has a child
+process, or if there isn't enough memory for the page tables. A checkpoint needs more of them because the kernel has to protect each 4 KB page by
+itself, so it splits large pages.
 
 Checkpoints are copy-on-write: the kernel copies a page the first time that the process writes to it after a checkpoint. The copies count
 towards the process's memory limit. When the process rolls back, the scheduler restores its pages in time slices and copies them without
@@ -177,8 +184,9 @@ closes its handle (`src/assignments.ghul`).
 
 If a service ends, the first process saves the files if it can, ends the other services and the session, and starts all of them again
 (`services/first`). It restarts all of them because a handle can't be redirected to a new process, so the clients of a failed service can't
-carry on. Only the disk service for a disk in memory keeps running, because what was written to that disk would be lost. After three failures in a
-minute, the first process exits and the machine stops.
+carry on. Only the disk service for a disk in memory keeps running, because what was written to that disk would be lost. The console then shows
+which service ended. If services or the session fail three times in a minute, the first process exits and the machine stops. The reason stays on
+the screen, because the kernel shows what the first process writes to the serial port with its own text.
 
 DMA can write to any physical memory, so a driver could change any other process or the kernel. An IOMMU can prevent that, but the kernel
 doesn't use it yet.

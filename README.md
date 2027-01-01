@@ -533,6 +533,13 @@ example of input. You can type your own, or use the file: `run_with_input("roset
 
 Type `exit()` or `:quit` to shut the system down, or press Ctrl-A and then X to stop the virtual machine. What you save stays in `out/shell.img`.
 
+### when a service fails
+
+If one of the system's own services fails, such as the display or the file system, the system restarts all its services and the shell. The console
+shows which service it was. You lose what wasn't in a file: all programs close, text in an editor that you haven't saved is gone, and
+so are the shell's variables and history. Saved files stay. If something fails three times in a minute, the system stops, and the reason stays on
+the screen.
+
 ### keeping your files on a second disk
 
 When you make a new `out/shell.img`, you lose the files that you saved in the old one. To keep them, make a second disk, here with 64 MB:

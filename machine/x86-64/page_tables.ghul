@@ -69,8 +69,23 @@ namespace Machine.X86_64 is
 
         root: word => _root
 
+        // How many tables there are, without those that a process's page tables share with the kernel's.
+        _count: int
+
+        size: word => word(_count) * Memory.PAGE
+
         init() is
-            _root = Memory.allocate_page()
+            _root = _new_table()
+        si
+
+        _new_table() -> word is
+            _count = _count + 1
+            Memory.allocate_page()
+        si
+
+        _free_table(table: word) is
+            _count = _count - 1
+            Memory.free_pages(table, Memory.PAGE)
         si
 
         map(address: word, physical: word, length: word, access: Access) is
@@ -187,8 +202,16 @@ namespace Machine.X86_64 is
             let page mut = address
 
             while page < end do
-                let table = _table(page)
                 let stop = _next_table(page, end)
+                let large = _existing(page, 1)
+
+                // An entry for 2 MB doesn't need a table if all of it goes.
+                if large != 0w /\ stop - page == LARGE_PAGE /\ read[word](large, 0) & LARGE != 0w then
+                    write(large, 0, 0w)
+                    page = stop
+                fi
+
+                let table = if page < stop then _table(page) else 0w fi
 
                 if table == 0w then
                     page = stop
@@ -199,6 +222,150 @@ namespace Machine.X86_64 is
                     page = page + Memory.PAGE
                 od
             od
+        si
+
+        // With more pages than this, it takes less time to make the processor read every entry again.
+        MAX_FORGOTTEN: word static => 64w
+
+        forget(address: word, length: word) is
+            if length > MAX_FORGOTTEN * Memory.PAGE then
+                activate()
+                return
+            fi
+
+            let at mut = 0w
+
+            while at < length do
+                _forget(address + at)
+                at = at + Memory.PAGE
+            od
+        si
+
+        free_unused(address: word, length: word) is
+            let end = address + length
+            let page mut = address
+
+            // The tables to free. Each has the address of the one before it in its first entry. The processor can still read a table
+            // here, and that entry doesn't have PRESENT.
+            let unused mut = 0w
+
+            while page < end do
+                unused = _remove_if_empty(_existing(page, 1), unused)
+                page = _next_table(page, end)
+
+                // This was the last table under an entry of the second level.
+                if page == end \/ page % (LARGE_PAGE * 512w) == 0w then
+                    unused = _remove_if_empty(_existing(page - 1w, 2), unused)
+                fi
+            od
+
+            if unused == 0w then
+                return
+            fi
+
+            // The processor can have cached where the tables are. This makes it read all the entries above the last level again.
+            _forget(address)
+
+            while unused != 0w do
+                let next = read[word](unused, 0)
+
+                _free_table(unused)
+                unused = next
+            od
+        si
+
+        // If the entry at `slot` has an empty table, removes the table and adds it to those in `unused`. Returns the new list.
+        _remove_if_empty(slot: word, unused: word) -> word is
+            let entry = if slot == 0w then 0w else read[word](slot, 0) fi
+
+            if entry & PRESENT == 0w \/ entry & LARGE != 0w then
+                return unused
+            fi
+
+            let table = entry & ADDRESS
+
+            for i in 0..512 do
+                if read[word](table, i * 8) & PRESENT != 0w then
+                    return unused
+                fi
+            od
+
+            write(slot, 0, 0w)
+            write(table, 0, unused)
+            table
+        si
+
+        // Returns the address of the entry for `address` in the table that is `level` levels above the last one, or 0 if there isn't such a
+        // table.
+        _existing(address: word, level: int) -> word is
+            let table mut = _root
+
+            for i in 0..3 - level do
+                let entry = read[word](_slot(table, address, 3 - i), 0)
+
+                if entry & PRESENT == 0w \/ entry & LARGE != 0w then
+                    return 0w
+                fi
+
+                table = entry & ADDRESS
+            od
+
+            _slot(table, address, level)
+        si
+
+        needed_for(address: word, physical: word, length: word) -> word is
+            let end = address + length
+            let page mut = address
+            let count mut = 0
+
+            // The address after those under the last entry of each level that this has counted a table for.
+            let covered_2 mut = 0w
+            let covered_3 mut = 0w
+
+            while page < end do
+                let stop = _next_table(page, end)
+                let slot = _existing(page, 1)
+                let entry = if slot == 0w then 0w else read[word](slot, 0) fi
+
+                if slot == 0w /\ page >= covered_2 then
+                    if _existing(page, 2) == 0w /\ page >= covered_3 then
+                        count = count + 1
+                        covered_3 = page / ROOT_ENTRY * ROOT_ENTRY + ROOT_ENTRY
+                    fi
+
+                    count = count + 1
+                    covered_2 = page / (LARGE_PAGE * 512w) * (LARGE_PAGE * 512w) + LARGE_PAGE * 512w
+                fi
+
+                let has_table = entry & PRESENT != 0w /\ entry & LARGE == 0w
+                let is_large = stop - page == LARGE_PAGE /\ (physical + (page - address)) % LARGE_PAGE == 0w
+
+                if !has_table /\ !is_large then
+                    count = count + 1
+                fi
+
+                page = stop
+            od
+
+            word(count) * Memory.PAGE
+        si
+
+        needed_to_protect(address: word, length: word) -> word is
+            let end = address + length
+            let page mut = address
+            let count mut = 0
+
+            while page < end do
+                let slot = _existing(page, 1)
+
+                if slot != 0w /\ read[word](slot, 0) & LARGE != 0w then
+                    count = count + 1
+                fi
+
+                page = _next_table(page, end)
+            od
+
+            word(count) * Memory.PAGE
         si
 
         // Returns the address of the table in the last level for `address`, or 0 if there isn't one. If an entry maps
@@ -249,7 +416,7 @@ namespace Machine.X86_64 is
 
         release() is
             _release_under(read[word](_root, USER_SLOT * 8), 3)
-            Memory.free_pages(_root, Memory.PAGE)
+            _free_table(_root)
         si
 
         // Frees the table that an entry points to, and the tables under it, but not the memory that they map.
@@ -262,7 +429,7 @@ namespace Machine.X86_64 is
                 _release_under(read[word](entry & ADDRESS, i * 8), level - 1)
             od
 
-            Memory.free_pages(entry & ADDRESS, Memory.PAGE)
+            _free_table(entry & ADDRESS)
         si
 
         // Returns the address of the entry for `address`, in the table that is `level` levels above the last one.
@@ -292,7 +459,7 @@ namespace Machine.X86_64 is
                 return entry & ADDRESS
             fi
 
-            let table = Memory.allocate_page()
+            let table = _new_table()
 
             if entry & PRESENT != 0w then
                 for i in 0..512 do

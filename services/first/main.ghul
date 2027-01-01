@@ -165,13 +165,16 @@ class FAILURES is
     _clock: Time.Stopwatch
     _times: LIST[long]
 
+    /// Whether there have been too many in a minute to start anything again.
+    are_too_many: bool
+
     init() is
         _clock = Time.Stopwatch.start_new()
         _times = LIST[long]()
     si
 
-    /// Counts one more. Returns whether there have been too many in the last minute to start anything again.
-    are_too_many() -> bool is
+    /// Counts one more.
+    add() is
         let now = _clock.elapsed_milliseconds
 
         _times.add(now)
@@ -180,12 +183,16 @@ class FAILURES is
             _times.remove_at(0)
         od
 
-        return _times.count >= MAX_FAILURES
+        are_too_many = _times.count >= MAX_FAILURES
     si
 si
 
 /// The disk service for the disk in the kernel's image. It has what was written to the disk, so it keeps running when the others start again.
 class DISK_IN_MEMORY(process: Processes.PROCESS, service: SERVICE)
+
+/// Returns the limits for a service that uses `memory` bytes, with room for its page tables. Each 2 MB needs 4 KB of them, and the display
+/// service also needs them for two framebuffers.
+limits(memory: word) -> Processes.LIMITS => Processes.LIMITS(memory + memory / 256w, 0w)
 
 /// Starts a service from the kernel's image. Returns two handles for it: one for this process, and one for the
 /// others.
@@ -203,7 +210,7 @@ start_service_on(system: SYSTEM, port: PORT, image: Processes.IMAGE, name: strin
         throw Ghul.Exception("the kernel's image has no {name}")
     fi
 
-    case Processes.start(file, arguments, Processes.LIMITS(memory, 0w), services, [(name = "port", port = port)], assigned)
+    case Processes.start(file, arguments, limits(memory), services, [(name = "port", port = port)], assigned)
     when ok: Result.OK then system.add(name, ok.value)
     when failed: Result.ERROR then throw Ghul.Exception("{name} wasn't started: {failed.error.why}")
     esac
@@ -267,7 +274,7 @@ start_network(system: SYSTEM, file: Processes.FILE, text: string) -> Result[(net
     let result = (network = port.service(FOR_OTHERS), proxy = proxy.service(FOR_OTHERS), settings = settings!)
 
     let started = Processes.start(
-        file, settings!.arguments, Processes.LIMITS(NETWORK_MEMORY, 0w),
+        file, settings!.arguments, limits(NETWORK_MEMORY),
         LIST[(name: string, service: SERVICE)](), [(name = "port", port = port), (name = "proxy", port = proxy)], cards |> index() |> map((i, c) => (name = "device{i}", handle = c))
     )
 
@@ -334,7 +341,7 @@ start_disk_in_image(image: Processes.IMAGE, console: SERVICE, file: Processes.FI
     let service = port.service(FOR_THIS)
 
     let started = Processes.start(
-        image.file("disk")!, [], Processes.LIMITS(DISK_MEMORY + changes, 0w), [(name = "console", service = console)], [(name = "port", port = port)],
+        image.file("disk")!, [], limits(DISK_MEMORY + changes), [(name = "console", service = console)], [(name = "port", port = port)],
         [(name = "image", handle = Program.handle("image"))]
     )
 
@@ -451,8 +458,12 @@ start_from_disk(
 
         if !restarts \/ !ended.has_failed \/ (await system.find_failure())? then
             return ended.how
-        elif failures.are_too_many() then
-            return too_many(ended.how)
+        fi
+
+        failures.add()
+
+        if failures.are_too_many then
+            return ended.how
         fi
 
         (await terminal.write(Terminals.Line("first: {ended.how}. It starts again, but the programs that were running have ended", Terminals.Style.PLAIN, null)))!
@@ -460,9 +471,6 @@ start_from_disk(
 
     return ""
 si
-
-/// Returns why nothing is started again.
-too_many(how: string) -> string => "{how}, and that was failure {MAX_FAILURES} in a minute"
 
 /// Starts a program with all the memory that is left, and waits for it to exit. Returns how it ended, and whether it was started and then
 /// failed.
@@ -686,11 +694,22 @@ entry() -> Future is
         // A call to a service that has ended can be why that failed.
         let failure = if how? then system.failure else await system.find_failure() fi
 
-        if !failure? then
-            await say(system.terminal, "first: {how ?? why}")
-            return
-        elif failures.are_too_many() then
-            await say(system.terminal, "first: {too_many(failure)}")
+        if failure? then
+            failures.add()
+        fi
+
+        if !failure? \/ failures.are_too_many then
+            let end = failure ?? how ?? why
+
+            await say(system.terminal, "first: {end}")
+
+            if failures.are_too_many then
+                // The kernel shows its own text again when this process exits, so the reason has to be there. This process can only write to
+                // the serial port itself once the console has ended.
+                await system.end()
+                await say(null, "first: the system has stopped, because something failed {MAX_FAILURES} times in a minute. The last time, {end}")
+            fi
+
             return
         fi
 
