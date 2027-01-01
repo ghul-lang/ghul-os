@@ -225,14 +225,42 @@ the_texts_fit() is
     assert image.mono_text_width(22, "9999999") <= 116
 si
 
-// Lets the player do things until it has dropped this many pieces, or the game is over.
-play_pieces(game: Game, pieces: int) is
+// Lets the player play until this many pieces have landed or this much time has passed, or the game is over. Gives the time in milliseconds.
+//
+// - seen: gets the piece after each action and step, if it isn't null
+play_pieces(game: Game, pieces: int, most_time: int, seen: (Piece -> void)?) -> int is
     let player = Player()
+    let time mut = 0, acted mut = 0, stepped mut = 0
 
-    while !game.is_over /\ game.piece_number <= pieces do
-        if game.full.count > 0 then game.step() else player.act(game) fi
+    while !game.is_over /\ game.piece_number <= pieces /\ time < most_time do
+        let number = game.piece_number
+        let step_at = stepped + game.delay
+        let act_at = if game.full.count > 0 then int.max_value else acted + player.pause(game) fi
+
+        if act_at < step_at then
+            time = max(time, act_at)
+            player.act(game)
+            acted = time
+        else
+            time = max(time, step_at)
+            game.step()
+            stepped = time
+        fi
+
+        if game.piece_number != number \/ game.full.count > 0 then
+            acted = time
+            stepped = time
+        fi
+
+        if seen? then
+            seen(game.piece)
+        fi
     od
+
+    return time
 si
+
+play_pieces(game: Game, pieces: int) -> int => play_pieces(game, pieces, int.max_value, null)
 
 @test()
 the_player_fills_a_gap() is
@@ -271,7 +299,7 @@ waiting(count: int) -> Event{} => [Event.POINTER_MOVE(1, 1) for i in 0..count]
 
 @test()
 it_plays_by_itself_until_a_key_for_a_piece() is
-    let playing = play_with(1, 50L, "", [down('a')] ++ waiting(60)).play
+    let playing = play_with(1, 50L, "", [down('a')] ++ waiting(400)).play
     let stopped = play_with(1, 50L, "", [down('a'), key(IO.KeyCode.LEFT)] ++ waiting(10)).play
 
     assert playing.plays_itself /\ playing.game.piece_number > 3 else "{playing.game.piece_number}"
@@ -280,7 +308,7 @@ si
 
 @test()
 it_goes_on_when_it_is_minimized() is
-    let play = play_with(1, 50L, "", [down('a'), Event.MINIMIZED] ++ waiting(60)).play
+    let play = play_with(1, 50L, "", [down('a'), Event.MINIMIZED] ++ waiting(400)).play
 
     assert play.state == State.PLAYING /\ play.game.piece_number > 3
 si
@@ -322,8 +350,58 @@ si
 
 @test()
 it_removes_full_rows_when_it_plays_by_itself() is
-    // A step of the clock that is much shorter than the time that a full row stays.
-    let play = play_with(1, 10L, "", [down('a')] ++ waiting(400)).play
+    // The user leaves room for one piece. The player then fills two rows. The clock's step is much shorter than the time that a full row stays.
+    let first = [for_piece for steps in [-4, -2, 0, 2] for for_piece in _place(steps)]
+    let play = play_with(1, 10L, "", [key(IO.KeyCode.ENTER)] ++ first ++ [down('a')] ++ waiting(500)).play
 
-    assert play.game.lines > 0 else "{play.game.piece_number} pieces, {play.game.full.count} full rows"
+    assert play.game.lines == 2 else "{play.game.piece_number} pieces, {play.game.full.count} full rows"
+si
+
+// Moves a piece this far, and drops it.
+_place(steps: int) -> Event[] =>
+    [key(if steps < 0 then IO.KeyCode.LEFT else IO.KeyCode.RIGHT fi) for i in 0..abs(steps)] ++ [down(' '), up(' ')] |> ARRAY()
+
+// A game that is at this level from the start.
+at_level(level: int, next_kind: () -> int) -> Game is
+    let game = Game(next_kind)
+
+    game.set_lines_for_testing((level - 1) * 10)
+    return game
+si
+
+@test()
+a_person_can_follow_the_player_at_the_first_level() is
+    for seed in 1::3 do
+        let bag = Bag(Ghul.Random(seed))
+        let game = Game(() => bag.next())
+        let places = LIST[Piece]()
+        let time = play_pieces(game, 1, int.max_value, piece => (if game.piece_number == 1 then places.add(piece) fi))
+
+        // It falls by a row at a time, and turns or moves by one at a time.
+        for i in 1..places.count do
+            let (from, to) = (places[i - 1], places[i])
+
+            assert to.y - from.y <= 1 /\ abs(to.x - from.x) + (to.turn - from.turn + 4) % 4 <= 1 else "{seed}: {from} {to}"
+        od
+
+        assert time > 12_000 /\ (places |> map(p => p.y) |> distinct() |> count()) >= 17 else "{seed}: {time} ms, {places.count} places"
+    od
+si
+
+@test()
+the_player_is_faster_at_a_higher_level() is
+    let times = [play_pieces(at_level(level, kinds([1])), 1) for level in 1::DROP_LEVEL]
+
+    assert 1..times.count |> all(i => times[i] < times[i - 1]) else "{times}"
+si
+
+@test()
+the_player_plays_for_two_minutes_from_the_start() is
+    for seed in 1::20 do
+        let bag = Bag(Ghul.Random(seed))
+        let game = Game(() => bag.next())
+
+        play_pieces(game, int.max_value - 1, 120_000, null)
+        assert !game.is_over /\ game.piece_number >= 7 else "{seed}: {game.piece_number} pieces"
+    od
 si

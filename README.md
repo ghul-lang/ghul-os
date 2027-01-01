@@ -265,7 +265,7 @@ run("examples/sensors")
 - `calculator` is a pocket calculator with a memory.
 - `calendar` is a desk calendar. `calendar("2027-03-28")` opens it at that day.
 - `timer` is a kitchen timer and a stopwatch. `timer(3.5)` starts it with three and a half minutes. To move it, drag the panel below the dial.
-- `blocks` is a game of falling blocks. `blocks(true)` starts a game that plays by itself. To play it yourself, press a key that moves a piece.
+- `blocks` is a game of falling blocks. `blocks(true)` starts a game that plays by itself. It moves slowly at the first level, and faster at each level after that. To play it yourself, press a key that moves a piece.
 - `reader` shows a text or Markdown file. You can also call it by name, as in `reader("examples/clock/face.ghul")`.
 - `notes` puts sticky notes on the screen, in front of the console. Click a color in the window `Notes` to add one, and drag a note by its top edge
   to move it. If you close that window, the notes go away until you run `notes` again. The program saves them in
