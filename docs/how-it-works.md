@@ -167,12 +167,18 @@ memory. One makes a region with `Shared.make` (`program/shared.ghul`) and sends 
 
 ## devices
 
-The kernel enumerates the devices on the PCI bus, but doesn't have drivers for them. Drivers run in user mode. A process that starts a driver
-can assign a device to it. The driver can then use the device's memory-mapped registers and a buffer for direct memory access (DMA), and the
-kernel notifies it of the device's interrupts (`src/devices.ghul`).
+The kernel enumerates the devices on the PCI bus. It has drivers for the serial port, the PS/2 keyboard and mouse, and the screen's mode and
+framebuffers. All other drivers run in user mode. A process that starts a driver can assign a device to it. The driver can then use the
+device's memory-mapped registers and a buffer for direct memory access (DMA), and the kernel notifies it of the device's interrupts
+(`src/devices.ghul`).
 
 While a device or the serial port is assigned to a child process, its parent can't use it. The parent gets it back when the child exits or
-closes its handle. So the first process can start the service for each device, and restart a service if it fails (`src/assignments.ghul`).
+closes its handle (`src/assignments.ghul`).
+
+If a service ends, the first process saves the files if it can, ends the other services and the session, and starts all of them again
+(`services/first`). It restarts all of them because a handle can't be redirected to a new process, so the clients of a failed service can't
+carry on. Only the disk service for a disk in memory keeps running, because what was written to that disk would be lost. After three failures in a
+minute, the first process exits and the machine stops.
 
 DMA can write to any physical memory, so a driver could change any other process or the kernel. An IOMMU can prevent that, but the kernel
 doesn't use it yet.
