@@ -33,6 +33,7 @@
 #                     have to grab the mouse. This is the default with SCREEN, unless USB is set. TABLET=0 leaves it out.
 #                     The system needs the service `usb` for it, and uses the PS/2 mouse without that
 #   STICK=<file>      a file to use as a USB stick. USB can say where to plug it in: usb-storage,drive=stick,id=stick,port=1
+#   RESETS=1          start the system again when the machine restarts, with what was in its memory. Otherwise QEMU ends then
 #   TYPE=<file>       type what the file says. Each line is <text to wait for>=><what to do>. The first part can be
 #                     empty, or @<x>,<y>:<text> to wait for text in a terminal's window whose contents start there. It
 #                     looks for the text after what the last line waited for, or with any: before the text, in the whole
@@ -50,6 +51,10 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${OUT:-$here/out}"
 
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$out/vars.fd"
+
+# QEMU ends when the machine restarts, unless RESETS is set.
+on_reset=(-no-reboot)
+[[ "${RESETS:-}" == 1 ]] && on_reset=()
 
 accelerator=tcg
 [[ "${KVM:-}" == 1 ]] && accelerator=kvm
@@ -149,7 +154,7 @@ fi
 # programs use, so the kernel ignores it.
 machine() {
     timeout --foreground --kill-after=5 "$1" qemu-system-x86_64 \
-        -machine "$kind" -cpu "$processor" -smp "${PROCESSORS:-1}" -m "${MEMORY:-256}" "${display[@]}" -net none -no-reboot \
+        -machine "$kind" -cpu "$processor" -smp "${PROCESSORS:-1}" -m "${MEMORY:-256}" "${display[@]}" -net none "${on_reset[@]}" \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file="$out/vars.fd" \
         -drive if=none,id=boot,format=raw,file=fat:rw:"$out/esp" -device virtio-blk-pci,drive=boot,disable-legacy=off \

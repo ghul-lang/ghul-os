@@ -33,6 +33,13 @@ namespace KernelText is
     LOG: word => 0x2_0000_0000w
     LOG_LENGTH: word => 0x10_0000w
 
+    /// The physical address of a copy of the log of the previous start, if that was still in memory. It has the same layout and length. The
+    /// first word is 0 if there isn't one.
+    PREVIOUS: word => LOG + LOG_LENGTH
+
+    /// How much memory the two need, from LOG.
+    LOGS_LENGTH: word => LOG_LENGTH * 2w
+
     // "ghul-log" in ASCII.
     LOG_MARK: word => 0x676F_6C2D_6C75_6867w
     LOG_HEADER: int => 32
@@ -83,18 +90,20 @@ namespace KernelText is
         show()
     si
 
-    /// Starts the log, with the text so far, if the memory at LOG is free. Call this after `Firmware.leave`, and before
+    /// Copies the previous start's log, and starts a new one with the text so far, if the memory at LOG is free. Call this after `Firmware.leave`, and before
     /// `Memory.start`, which has to leave that memory alone.
     keep() is
         for i in 0..Firmware.range_count do
             let start = Firmware.range_start(i)
 
-            if Firmware.range_kind(i) == Firmware.FREE /\ start <= LOG /\ LOG + LOG_LENGTH <= start + Firmware.range_length(i) then
+            if Firmware.range_kind(i) == Firmware.FREE /\ start <= LOG /\ LOG + LOGS_LENGTH <= start + Firmware.range_length(i) then
                 is_kept = true
             fi
         od
 
         if is_kept then
+            _keep_previous()
+
             for at in 0.._written do
                 log(int(read[ubyte](Machine.kept_text(), at % MAX_KEPT)))
             od
@@ -102,6 +111,17 @@ namespace KernelText is
             write(LOG, 24, 0w)
             write(LOG, 0, LOG_MARK)
         fi
+    si
+
+    _keep_previous() is
+        write(PREVIOUS, 0, 0w)
+
+        if read[word](LOG, 0) == LOG_MARK then
+            Machine.copy(LOG, PREVIOUS, LOG_LENGTH)
+        fi
+
+        // The log doesn't have all of its header again until it has the text so far.
+        write(LOG, 0, 0w)
     si
 
     /// Puts the date when the kernel started in the log, as seconds since the start of 1970.

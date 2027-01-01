@@ -115,7 +115,8 @@ PCs are.
 
 A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `build.sh` to change that, and `TIME_LIMIT` to stop the
 kernel after that many seconds. If the PC has more than 8 GB of memory, the kernel also keeps a log there, of its own text and what programs
-print. You can read the log from Linux after the restart, as `kept-log.sh` explains.
+print. To read it, see [reading the system log](#reading-the-system-log). You can also read it from Linux after the restart, as `kept-log.sh`
+explains.
 
 On a real PC that has a screen, the system doesn't use the serial port. If you connect to that port from another computer, set `SERIAL_PORT=1`
 for `build.sh`.
@@ -403,6 +404,24 @@ The other fields are `number`, `state`, `cpu`, which is a percentage, and `secon
 `monitor()` opens the monitor in a window. Press Tab or click Processes to change from the graphs to the same list, which is updated every second.
 If the list doesn't fit, scroll it with the mouse wheel or the arrow keys, or make the window larger. The monitor that you open with
 `start("monitor")` can only show the graphs.
+
+### reading the system log
+
+`system_log()` shows the last 100 lines of the log since the system started. The log has the kernel's text and what was written to the console,
+but not text in windows. `previous_system_log()` shows the log of the previous start, for example to find out why the system stopped.
+
+In an expression, the log is a list of all its lines:
+
+```ghul
+for line in previous_system_log()! |> filter(l => l.contains("error")) do
+    write_line(line)
+od
+```
+
+The system only keeps a log on a computer with more than 8 GB of memory. The log is in memory, and holds the last 1 MB of text. You can read the
+previous log after a restart, but not after the computer was turned off.
+
+Programs can't read the log, because it can have text that other programs wrote.
 
 ### exploring the files
 

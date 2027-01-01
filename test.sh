@@ -69,6 +69,7 @@
 # - keys: a kernel shows the codes of the keys that are pressed, to try a real keyboard with
 # - pc-fault: on a machine like that, the kernel shows a report of a fault on the screen, keeps it in memory and restarts
 # - pc-restarts: on a machine without a serial port, the reason why the system stopped stays on the screen
+# - log: a program reads the log that the kernel keeps in memory, and after a reset the log of the previous start
 # - library: a program uses files through the runtime library, as it does on Linux. Its output must be the same as
 #   there
 # - calls: a program starts a service from the disk and calls it
@@ -248,7 +249,7 @@ check_dev_box() {
 export -f check_dev_box
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= first_size= modules= port= port_is_used=0 peer= connected= network_card=
+    local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= first_size= modules= port= port_is_used=0 peer= connected= network_card= resets=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == screen-stream || "$name" == file-server || "$name" == mount ]]; then
@@ -431,6 +432,9 @@ check() {
                  mapfile -t expected < "$here/tests/restarts/expected" ;;
         pc-restarts) file="$here/src"; rtti=1; services="first display console disk files"; in_kernel="$out/disk.img"; pc=1; type="$here/tests/restarts/typed-pc"
                  mapfile -t expected < "$here/tests/restarts/expected-pc" ;;
+        log)     file="$here/src"; rtti=1; services="first display console disk files"; disk="$out/disk.img"; memory=9216; resets=1
+                 run="$here/tests/log"; type="$here/tests/log/typed"
+                 mapfile -t expected < "$here/tests/log/expected" ;;
         failures) file="$here/tests/kernels/failures"; rtti=1; services="first display console disk files"; disk="$out/disk.img"
                  run="$here/tests/failures"
                  mapfile -t expected < "$here/tests/failures/expected" ;;
@@ -515,6 +519,8 @@ check() {
             put_crashes "$out" "$disk" "$name" > "$out/tools.log" 2>&1 || { echo "failed: $name:"; tail -5 "$out/tools.log"; return 1; }
         elif [[ "$name" == failures ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/failures/start" || return 1
+        elif [[ "$name" == log ]]; then
+            "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/log/start" || return 1
         elif [[ "$name" == restarts ]]; then
             "$here/files/image.sh" "$disk" put program "$out/program/program.elf" && "$here/files/image.sh" "$disk" put start "$here/tests/restarts/start" || return 1
         elif [[ "$name" == assigns ]]; then
@@ -588,7 +594,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" SIZE="$first_size" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" RESETS="$resets" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" SIZE="$first_size" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
 
     [[ -n "$pc" ]] || serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
@@ -677,7 +683,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

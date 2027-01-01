@@ -46,8 +46,7 @@ The compiler runs as several processes, and the session manager and the shell na
 | `compiler: a line` | compiles a line and exits, if the build server can't |
 
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
-that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
-it from Linux. The lines say for how long 0, 1, 2 or more processes could run at once, how
+that start with `scheduler:` to the [log](#the-log) (`src/scheduler_times.ghul`). The lines say for how long 0, 1, 2 or more processes could run at once, how
 long processes waited after they became ready, and how long the kernel itself ran. The kernel's time is divided into messages, switches
 between processes, clearing and copying memory, and the rest. If several processors run processes, there is another line for each processor.
 It includes how long the processor waited for the kernel lock.
@@ -328,8 +327,8 @@ This code doesn't use the kernel either. `requests/tests` runs both sides on Lin
 ## booting
 
 The kernel starts one process, `services/first` (`src/system/system.ghul`), which is the system's init process. The kernel gives it the
-serial port, the framebuffer, the keyboard, the mouse, every device that it found, and a view of the executables in the kernel's image. The
-init process:
+serial port, the framebuffer, the keyboard, the mouse, every device that it found, a view of the executables in the kernel's image, and the rights to list all processes
+and to read the log. The init process:
 
 1. starts the display, the console, the disk driver and the file system from the image, and assigns them their devices. It doesn't start the
    display if there isn't a framebuffer
@@ -987,6 +986,20 @@ kernel panic: an exception wasn't caught
 
 `run.sh` adds the names. To unwind the stack and find exception handlers, the kernel uses the unwind tables that the compiler writes for each
 function (`common/unwinder.ghul`). It reports CPU faults in the same way.
+
+## the log
+
+If the computer has free memory at address 8 GB, the kernel keeps a log there, in a ring buffer of 1 MB (`src/kernel_text.ghul`). The log has the
+kernel's own text, and what processes write to the serial port, which includes the text on the console. A PC usually keeps what is in its memory when
+it restarts. So when the kernel starts, it checks whether that memory has the log of the previous start, and copies that to the next 1 MB before it
+starts a new one.
+
+To read a log, a process needs the handle `log` (`program/kernel_log.ghul`). The init process gives it to the session manager only, which reads the
+log for the shell's functions `system_log()` and `previous_system_log()`. Other programs, including those that the coding agent runs, don't get it,
+because the log can have text that other programs wrote. A log has a checksum, so that the reader can tell whether the memory changed after the kernel
+wrote it.
+
+`kept-log.sh` explains how to read the log from Linux.
 
 ## building
 
