@@ -1,7 +1,7 @@
 # recording the screen
 
 ghul-os can record its screen and send the recording over the network to a Linux computer, where the receiver saves it. The recording has exactly the
-pixels that ghul-os drew. Only the parts of the screen that change are encoded and sent.
+pixels that ghul-os drew. ghul-os encodes and sends only the parts of the screen that change.
 
 **The stream isn't encrypted.** Anyone who can read packets on your network can see what is on the screen while you record. Use a network that you trust.
 
