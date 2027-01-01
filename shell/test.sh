@@ -71,7 +71,7 @@ list_processes() {
 check_lines() {
     LC_ALL=C awk -f "$here/shown.awk" "$1" | sed -e '1,/^BdsDxe: starting/d' -e '/ program+0x/d' -e '/^starting: /d' -e '/^compiling again, /d' |
         list_processes |
-        sed -z -e "s/\n\?\n\(process terminated: out of memory\n  [0-9]* bytes were asked for, and there isn't that much left\)\nthe line exited with status 3, and/\n\1\nthe line went wrong, and/g" \
+        sed -z -e "s/\n\?\n\(process terminated: out of memory\n  [0-9]* bytes were asked for, and there isn't that much left\)\nthe line exited with status 3, and/\n\1\nthe line went wrong: there isn't enough memory to keep what it changes, and/g" \
             -e "s/\n\?\nprocess terminated: out of memory\n  [0-9]* bytes were asked for, and there isn't that much left//g" \
             -e "s/\n\?\nprocess rolled back: there isn't enough memory to keep what it changes\n  writing 0x[0-9a-f]*//g" \
             -e 's/\(the stack is full\n  writing 0x[0-9a-f]*\)[0-9a-f]\{3\}\n/\1###\n/g' > "$1.shown"
