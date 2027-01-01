@@ -9,24 +9,30 @@ namespace Windows is
 
     /// Makes `Gui.open_window` open windows on the system's display. The process needs the service `display`, and you
     /// have to define `without_x11` when you build it.
-    use_display() is Gui.open_windows_with((title: string, width: int, height: int, features: WindowFeature[]) => open(title, width, height, features)) si
+    use_display() is
+        Gui.open_windows_with(
+            (title: string, width: int, height: int, features: WindowFeature[], min_size: (width: int, height: int)) => open(title, width, height, features, min_size))
+    si
 
     /// Opens a window. The size is that of its contents, without the frame.
-    open(title: string, width: int, height: int, features: WindowFeature[]) -> Result[Gui.Window, IO.Error] is
+    ///
+    /// - min_size: the minimum size that the user can choose, if the window is `RESIZABLE`. It isn't larger than the size
+    open(title: string, width: int, height: int, features: WindowFeature[], min_size: (width: int, height: int)) -> Result[Gui.Window, IO.Error] is
         let service = Program.service("display")
 
         if service.handle.value == 0w then
             return Result.ERROR(IO.Error.UNSUPPORTED("the program wasn't given a display"))
         fi
 
-        return open(service, title, width, height, features, null)
+        return open(service, title, width, height, features, min_size, null)
     si
 
     /// Opens a window through a handle for the display, which can be that of a group.
     ///
     /// - place: where the top left corner of its contents goes on the screen, in their pixels, or null for the usual place
     open(
-        service: Messages.SERVICE, title: string, width: int, height: int, features: WindowFeature[], place: (x: int, y: int)?
+        service: Messages.SERVICE, title: string, width: int, height: int, features: WindowFeature[], min_size: (width: int, height: int),
+        place: (x: int, y: int)?
     ) -> Result[Gui.Window, IO.Error] is
         let is_sharp = features |> any(f => f == WindowFeature.SHARP)
         let screen_scale mut = 1
@@ -47,9 +53,10 @@ namespace Windows is
 
         // Larger sizes than the screen's are refused, so this only has to keep the numbers from overflowing.
         let size = Displays.Size(min(width, MAX_SIZE) * scale, min(height, MAX_SIZE) * scale)
+        let least = Displays.Size(min(min_size.width, MAX_SIZE) * scale, min(min_size.height, MAX_SIZE) * scale)
         let is_resizable = features |> any(f => f == WindowFeature.RESIZABLE)
 
-        let wanted = Displays.Wanted(title, size, false, is_sharp, is_resizable, size, 0w)
+        let wanted = Displays.Wanted(title, size, false, is_sharp, is_resizable, least, 0w)
         let is_frameless = features |> any(f => f == WindowFeature.FRAMELESS)
         let has_alpha = features |> any(f => f == WindowFeature.TRANSPARENT)
         let (x, y) = place ?? (x = 0, y = 0)
@@ -131,7 +138,7 @@ namespace Windows is
                 _group = group
             fi
 
-            return open(group!, title, width, height, features, place)
+            return open(group!, title, width, height, features, (width = width, height = height), place)
         si
 
         wait_for_any(windows: Collections.List[Gui.Window], wait_ms: int) is

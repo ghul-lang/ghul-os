@@ -1,0 +1,97 @@
+use default
+use AgentRequests.Request
+use Concurrency.Future
+use Ghul.Result
+
+/// What the user asks for: the lines that are typed in the agent's window, and the requests from the text editor.
+///
+/// - workspace: the agent's workspace, as the model writes it
+class INPUT(terminal: Terminals.Terminal, display: Agent.TERMINAL_DISPLAY, workspace: string) is
+    // How much of a selection the model gets. It can read the rest in the file.
+    MAX_SELECTED: int static => 4000
+
+    // The requests from the editor that haven't been returned yet.
+    _requests: LIST[Request]
+    _is_reading: bool
+
+    init(..) is _requests = LIST[Request]() si
+
+    /// Receives the editor's requests until the service ends. If the prompt is waiting for a line then, this gives that up, and the console
+    /// keeps what was typed.
+    receive(service: Messages.SERVICE) -> Future is
+        if let connected: Result.OK = await AgentRequests.connect_agent(service) then
+            while let request: Result.OK = await connected.value.call[int, Request](AgentRequests.NEXT, 0) do
+                _requests.add(request.value)
+
+                if _is_reading then
+                    let _ = await terminal.give_up_line()
+                fi
+            od
+        fi
+    si
+
+    /// Returns the next request, or null if there aren't any more.
+    read(prompt: string) -> Future[string?] is
+        // The console's prompt is one line.
+        let shown = prompt.trim_start(['\n'])
+
+        IO.Std.write(prompt.substring(0, prompt.length - shown.length))
+        IO.Std.out.flush()
+
+        do
+            if _requests.count > 0 then
+                let request = _requests[0]
+
+                _requests.remove_at(0)
+                display.write_line(Agent.TERMINAL_DISPLAY.GRAY, "from the editor, {request.path.trim_start(['/'])}:{request.line}: {request.text}")
+
+                return in_words(request, workspace)
+            fi
+
+            _is_reading = true
+
+            let line = await terminal.read_line(shown)
+
+            _is_reading = false
+
+            case line
+            when ok: Result.OK then return ok.value
+            when failed: Result.ERROR then
+                // Ctrl-C only clears the line.
+                if !(failed.error =~ Terminals.INTERRUPTED \/ failed.error =~ Terminals.GIVEN_UP) then
+                    return null
+                fi
+            esac
+        od
+
+        return null
+    si
+
+    /// Returns a request as the model gets it.
+    in_words(request: Request, workspace: string) -> string static is
+        // The agent handles these itself.
+        if request.text.starts_with('/') then
+            return request.text
+        fi
+
+        let result = Text.StringBuilder()
+        let lines = if request.line == request.last_line then "line {request.line}" else "lines {request.line} to {request.last_line}" fi
+
+        result.append("(I'm asking this from the text editor, where I'm at {lines} of {workspace}{request.path}.")
+
+        if request.problem !~ "" then
+            result.append(" The compiler reports this there: {request.problem}")
+        fi
+
+        if request.selected !~ "" then
+            let is_cut = request.selected.length > MAX_SELECTED
+
+            result.append(" I selected this text{if is_cut then ", which is only the start of it" else "" fi}:\n")
+            result.append("{if is_cut then request.selected.substring(0, MAX_SELECTED) else request.selected fi}\n")
+        fi
+
+        result.append(")\n\n{request.text}")
+
+        return result.to_string()
+    si
+si

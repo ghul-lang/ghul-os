@@ -179,8 +179,11 @@ long as it does if you build it with `ghul build`.
 
 ### editing a file
 
-`edit` opens a file in a window, and you can still type at the prompt. To save the file, press Ctrl-S. To close the editor, press Ctrl-Q or
-close its window. If the file doesn't exist, the editor creates it when you save.
+`edit` opens a file in a window, and you can still type at the prompt. The editor saves the file when you stop typing for a second,
+and when you close it. To close the editor, press Ctrl-Q or close its window. If the file doesn't exist, the editor creates it.
+
+To undo a change, press Ctrl-Z. You can also undo changes that are already saved, until you close the file. If another program has changed the file
+since you started typing, the editor doesn't save it until you press Ctrl-S.
 
 There is one editor for each project. If you call `edit` with another file of the same project, the file opens in the window that you already
 have. To switch between files, press Ctrl-O, or start with the list of files by naming a directory, as in `edit("examples/clock")`. The
@@ -209,6 +212,7 @@ for half a second, the editor shows its declaration and documentation. These key
 | Ctrl-W | close the file. If it's the only one, the editor quits |
 | F5 | save, compile and run the program |
 | F6 | type the program's input |
+| Ctrl-T | ask [the coding agent](#the-coding-agent) for something |
 | Ctrl-K | list the editor's actions, each with a letter that chooses it |
 
 [The editor's README](https://github.com/ghul-lang/ghul-edit#keys) lists the other keys.
@@ -269,7 +273,8 @@ run("examples/sensors")
   restart.
 - `sensors` shows the temperature, speed, power and voltage of the processor over the last minute. You need a real PC with an Intel processor,
   because a virtual machine doesn't have these sensors. The system only reads the power and the voltage on processors of the same model as the
-  Core i5-5250U. The program only shows the speed of a processor while it is busy.
+  Core i5-5250U. The speed of a
+  processor is its average while it is awake, so an idle processor has one too.
 
 The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
 `monitor()`, as described in [listing the processes](#listing-the-processes).
@@ -319,7 +324,8 @@ directory that `notes.txt` is in, but not its own directory. To let it change th
 
 You can drag a window by its title bar. You can also resize these windows, by dragging the right or the bottom border, or the corner between
 them. To maximize one, click the square button in the title bar or press Alt-F10. Do the same
-again to restore it. To minimize it, click the button with the line or press Alt-F9. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
+again to restore it. To put one in a half of the screen, drag it to the left or the right edge, or press Ctrl-Alt with an arrow key. For a quarter, drag
+it to a corner or press a second arrow key. To choose from a grid instead, hold the square button. To minimize a window, click the button with the line or press Alt-F9. To close a window, click the button at the right of the title bar or press Alt-F4. To see how one works, open its source in the
 editor, as in `edit("examples/clock/face.ghul")`. You can change it and run it again.
 
 `run` waits until the program ends. To keep a program open while you do something else, use `start` instead:
@@ -331,7 +337,7 @@ start("examples/pendulums")
 
 When a program opens a window, that window gets what you type. To type at the prompt again, click the console or press Ctrl-Alt-F1.
 
-The dock at the bottom of the screen lists the console and the windows, with a small picture of each. Click a name to go to that window, or to restore it if you minimized it. If you
+The dock at the bottom of the screen lists the console and the windows, with a small picture of each. If there isn't room for all the names, some entries or all of them only have the picture. Click a name to go to that window, or to restore it if you minimized it. If you
 can already type in the window, a click on its name minimizes it.
 
 To minimize all windows, click `Console` in the dock or press Ctrl-Alt-D. Do that again to bring the same windows back.
@@ -346,7 +352,7 @@ resized it yourself.
 `started()` lists the programs that are running, with their numbers, and `stop(1)` ends program 1. Each of them can use as much memory as there is. To
 set a limit, use `start_with_memory(200, "examples/clock")`, with the number of megabytes.
 
-The screen can have 7 windows, and all the notes together count as one. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
+The screen can have 15 windows, and all the notes together count as one. If you try to open another one, the shell shows a message, and you have to close a window or stop a program first. A
 program with a window of its own can need a second one for the text that it writes.
 
 You can also run them on Linux, if you have an X11 display. Run `ghul run` in the program's folder, such as `examples/clock`.
@@ -473,7 +479,12 @@ or a program that the agent runs, and `/quit` closes the window.
 - If the program's `ghul-project.json` has `"opens": "window"` in its section `shell`, the program can open one window, and the time limit ends when the window opens. You can
   keep typing to the agent, because the window doesn't get the keyboard focus until you click it. The agent can't see the window, so tell it what is wrong. The program
   runs until you close its window, the agent runs it again, or the agent ends.
-- If a file has unsaved changes in the editor, the agent can't change it. Otherwise the editor loads the changed file again.
+- If you have just typed in a file and the editor hasn't saved it yet, the agent can't change that file. When the agent changes a file, the editor loads it again.
+
+You can also ask the agent from the text editor. Press Ctrl-T, type what you want and press Enter. The editor saves the project's files, and the project's
+agent comes to the front with your request. If the project doesn't have an open agent, this opens one. The agent gets the name of the file and the line that the cursor is in, with the text that you
+selected and the compiler's message for that line. If the agent is busy, it starts on your request after the turn that it is working on. In the editor, Ctrl-Z
+undoes a change that the agent made to a file that you have open.
 
 ### using files on your Linux computer
 

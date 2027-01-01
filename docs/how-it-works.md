@@ -348,7 +348,7 @@ waits for input events: a key or button is pressed or released, the mouse moves,
 hasn't read yet.
 
 Each view is a window, with a title bar and a button that closes it. The console's view is the background: it fills the screen above the dock, behind the
-windows, and doesn't have a frame. There can be eight views, including the console's, if there is enough memory for their surfaces. The windows
+windows, and doesn't have a frame. There can be 16 views, including the console's, if there is enough memory for their surfaces. The windows
 of a [group](#groups-of-windows) count as one.
 
 One window at a time has the keyboard focus, and its title bar is green. A new window opens in front of the others and gets the focus, except
@@ -384,14 +384,34 @@ To open a window in a group, the process calls `group` for one of its views. Tha
 each view that the process opens through that handle is in the group. Another process can't add a window to the group, unless it is given the handle. A program that the coding
 agent runs can't have a group.
 
-### maximizing and the dock
+### maximizing
 
 To maximize a window, click the button with the square, double-click the title bar or press Alt-F10. Do the same again to restore it. The process gets the
 same event as when you drag a border, and the window changes when the process shows a surface of the new size. A maximized window doesn't
-have a border, and you can't move or resize it until you restore it.
+have a border, and you can't resize it until you restore it. If you drag its title bar, it gets its old size back and follows the mouse.
+
+### tiles
+
+You can also put a window in a half or a quarter of the screen, if you can resize it:
+
+- Drag it by its title bar to the left or the right edge of the screen for that half, or to an edge near a corner for that quarter. The top edge
+  maximizes it. An outline shows where the window will go, until you release the button
+- Hold the button with the square. A grid opens, with a cell for each half and quarter, and one in the middle that maximizes the window. Move the
+  pointer to a cell and release the button
+- Press Ctrl-Alt with an arrow key for the half on that side. A second arrow makes it a quarter: left and then up is the top left one. The
+  arrow back from a half restores the window
+
+To take a window out of its tile, drag it away by its title bar, and it gets its old size back. If you resize it by its border instead, it stays where it is. For the
+process, a tile is the same as any other size: it gets an event, and the window changes when it shows a surface of that size.
+
+A window in a tile is never smaller than the minimum size that its process chose. If that is larger than the tile, the window starts at the same corner of the screen
+and covers part of the tiles beside it. The tiles are in `services/display/tiles.ghul`. A process can't find out where the windows of other processes are.
+
+### the dock
 
 The dock is a strip along the bottom of the screen, which windows can't cover. It has an entry for the console and one for each window or group, in the
-order that they were opened. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
+order that they were opened. An entry is as wide as its thumbnail and its title, and shows up to 16 characters of the title. If the entries don't fit, those
+of programs that draw their own thumbnail lose their titles, because they are easier to recognize. If that isn't enough, all of them do. If you click an entry, its window comes to the front and gets the focus. If the window has the focus already, the display minimizes it.
 If you click the console's entry, the display minimizes all windows. If they are all minimized already, it restores the ones that it minimized the last time.
 You can also minimize a window with the button with the line in its title bar, or with Alt-F9. To restore it, click its entry.
 
@@ -400,9 +420,10 @@ a change, the display makes the picture again, but at most once a second for eac
 of the surface. The code is in `services/display/small_picture.ghul`.
 
 A program can draw the thumbnail itself, as the clock and the monitor do. It opens its window with `WindowFeature.THUMBNAIL`, and gets the event
-`THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size and calls `present_thumbnail`. The display copies the image
+`THUMBNAIL` with the size of the place in the dock, in pixels. It then draws an image of that size, or a smaller one, and calls `present_thumbnail`. The display copies the image
 to the dock without scaling it, whether or not the window is minimized. The program decides how often the thumbnail changes, up to 10 times a second. If
-it draws more than that, the display leaves some out, but always shows the last one.
+it draws more than that, the display leaves some out, but always shows the last one. If the
+image is narrower than the place, the entry becomes narrower too, as the clock's does.
 
 A minimized window keeps its surface and its size, and its process keeps running. If the program draws its own thumbnail, it gets the event `MINIMIZED`, and later
 `RESTORED`. It can stop drawing the window's contents in between. While it is minimized, `show` waits until a second has passed since the last call,
@@ -425,6 +446,7 @@ You can also use these keys:
 - Alt-F4 asks the program to close its window, as the button does
 - Alt-F9 minimizes the window
 - Alt-F10 maximizes the window, or restores it
+- Ctrl-Alt with an arrow key puts the window in [a half or a quarter of the screen](#tiles)
 
 `services/display/windows.ghul` decides which window an event is for, and which parts of the screen to draw again. It doesn't use the kernel, so
 `services/console/tests` can test it on Linux. The display draws the parts that changed, at most once every 16 milliseconds, and copies only the
@@ -519,7 +541,7 @@ would otherwise reach past the right or the bottom edge. If you have resized the
 Press Ctrl-C to stop the program, or close the window. When the program ends, the window shows its exit status if that isn't 0. The window
 stays until you press a key, so that you can read what the program wrote. If the window is blank, it closes at once.
 
-The display allows 7 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`), and counts [a group](#groups-of-windows) as one. If there are that many, `edit`, `monitor`,
+The display allows 15 windows besides the console (`MAX_WINDOWS` in `services/display/display.ghul`), and counts [a group](#groups-of-windows) as one. If there are that many, `edit`, `monitor`,
 `explore` and `shell` don't start anything, and show the reason. The same is true for a program whose manifest says that it opens a window or
 needs a terminal. The session manager starts any other program, because that program might not write anything. If a terminal window can't open when it is
 needed, the session manager stops its program. The shell on the console then shows the program's number and the reason above its prompt.
@@ -607,7 +629,7 @@ the memory that is left, because it would lose your unsaved changes if it ran ou
 editor uses the whole console, and the shell waits for it.
 
 If an editor is already open on that project, `edit` shows the file there. The editor waits for the session manager's requests with the service `requests`
-(`session-manager/editor_requests.ghul`, `tools/edit/requests.ghul`). The session manager then asks the terminal to bring its window to the front. A program can't ask
+(`session-manager/requests.ghul`, `tools/edit/requests.ghul`). The session manager then asks the terminal to bring its window to the front. A program can't ask
 its terminal to do that. If you name a directory, the editor lists the project's files.
 
 The editor runs programs with the service `runs` (`session-manager/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The session manager compiles and
@@ -851,6 +873,7 @@ reserves 64 MB of memory for it. It only has these handles:
 | `guides` | reading `system/guides`, which has examples of ghūl for the model and the language reference |
 | `reference` | reading `system/reference`, which has the source, the README and the examples of ghul-gui and ghul-raster |
 | `programs` | reading `examples` |
+| `requests` | getting what the user asks for in an editor |
 
 The model can read the directories of `reference` and `programs` in the folder `/reference` (`tools/agent/readable.ghul`). The system compiles every
 program with the libraries in `system/reference`, so the source that the model reads is always the version that its program uses. The agent leaves out the font
@@ -877,6 +900,11 @@ gets the output until then and continues. The runner terminates the program befo
 
 Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
 unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.
+
+What the user asks for in an editor goes through the session manager, because the editor and the agent are separate processes that don't have handles for each other. The
+editor sends it to the service `agent` (`session-manager/agent_requests.ghul`, `tools/agent/requests.ghul`). Each editor has a handle of its own there, so the
+session manager knows the editor's project. It finds the newest agent with that workspace, or opens one. The agent waits for these requests with the service `requests`, as an editor
+does for files to show. If the agent is waiting for a line from the terminal at the time, it gives that up with the terminal's operation `give_up_line`, and the terminal keeps what was typed for the next line (`tools/agent/input.ghul`).
 
 ### the session manager
 
