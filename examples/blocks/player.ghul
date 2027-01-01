@@ -1,75 +1,98 @@
 use default
 
-/// Something that a player can do with a piece.
-enum Action is
-    TURN,
-    LEFT,
-    RIGHT,
-    DROP,
-si
+/// From this level on, the player drops a piece that is above its place. Before that, it lowers the piece row by row.
+DROP_LEVEL: int => 8
 
-/// Plays the game by itself. For each piece, it tries every place where it can drop it, and chooses the one that leaves the best board.
-class Player is
-    // How many times the piece should be turned, and where it should be before it drops, or null if that isn't decided yet.
+/// How many milliseconds the player takes between two actions at the first level, and the least that it takes in any other.
+SLOWEST_ACTION: int => 450
+FASTEST_ACTION: int => 30
+
+/// How much longer or shorter than usual the time between two actions can be, as a part of that time. A person isn't as regular as a clock.
+VARIATION: double => 0.3
+
+/// Plays the game by itself, slowly enough at the first levels that a person can follow it. For each piece, it tries every place where the
+/// piece can land, and chooses the one that leaves the best board. Then it does one thing at a time, as a person does with one key. It only looks at the game: what it
+/// chooses goes to the game in the same way as what a person types.
+///
+/// - random: varies the time between two actions
+class Player(random: Ghul.Random) is
+    _random
+
+    // How many times the piece should be turned, and which column it should be in, or null if that isn't decided yet.
     _goal: Piece?
 
     // Which piece that is for.
     _piece_number: int
 
-    // The piece before the last action, to notice when something is in the way.
+    // The piece before it was last turned or moved, to notice when something is in the way.
     _before: Piece?
 
-    init() is si
+    // How long the next action takes, as a part of the usual time.
+    _pace: double
 
-    /// Does one thing with the piece, as a person does with one key.
-    act(game: Game) is
-        if game.is_over \/ game.full.count > 0 then
-            return
-        fi
+    init(..) is _vary() si
 
+    /// Chooses the next control to use.
+    next(game: Game) -> Control is
+        let goal = _plan(game)
         let piece = game.piece
 
-        case next(game)
-        when Action.TURN then game.turn(1)
-        when Action.LEFT then game.move(-1)
-        when Action.RIGHT then game.move(1)
-        when Action.DROP then
-            game.drop()
-        esac
+        // The last control didn't do anything, so the piece can't get there. It stays in this column.
+        let is_stuck = if let before = _before then before.turn == piece.turn /\ before.x == piece.x else false fi
 
-        _before = piece
+        if is_stuck then
+            _goal = piece
+        fi
+
+        let control =
+            if is_stuck then _let_down(game)
+            elif piece.turn != goal.turn then Control.TURN
+            elif piece.x > goal.x then Control.LEFT
+            elif piece.x < goal.x then Control.RIGHT
+            else _let_down(game)
+            fi
+
+        _before = if control == Control.LOWER \/ control == Control.DROP then null else piece fi
+        _vary()
+        return control
     si
 
-    /// What to do next.
-    next(game: Game) -> Action is
+    /// How many milliseconds to wait before the next control. It is less at a higher level, and when the piece would land too soon.
+    pause(game: Game) -> int is
+        let goal = _plan(game)
+        let piece = game.piece
+        let actions = (goal.turn - piece.turn + 4) % 4 + abs(goal.x - piece.x)
+
+        if actions == 0 /\ _let_down(game) == Control.LOWER then
+            return int(_pace * game.fall_time / 4.0)
+        fi
+
+        let usual = int(_pace * SLOWEST_ACTION * pow(0.87, double(game.level - 1)))
+        let left = (game.landing.y - piece.y) * game.fall_time
+
+        return max(FASTEST_ACTION, min(usual, left / (actions + 1)))
+    si
+
+    _let_down(game: Game) -> Control => if game.level >= DROP_LEVEL then Control.DROP else Control.LOWER fi
+
+    // The sum of two random numbers is more often near the middle, so most actions take about the usual time.
+    _vary() is _pace = 1.0 + VARIATION * (_random.next_double() + _random.next_double() - 1.0) si
+
+    _plan(game: Game) -> Piece is
         if _piece_number != game.piece_number then
             _piece_number = game.piece_number
             _goal = null
             _before = null
         fi
 
-        let piece = game.piece
         let goal = _goal ?? best_place(game)
 
         _goal = goal
-
-        if let before = _before then
-            // The last action didn't do anything, so the piece can't get there.
-            if before.turn == piece.turn /\ before.x == piece.x then
-                return Action.DROP
-            fi
-        fi
-
-        return
-            if piece.turn != goal.turn then Action.TURN
-            elif piece.x > goal.x then Action.LEFT
-            elif piece.x < goal.x then Action.RIGHT
-            else Action.DROP
-            fi
+        return goal
     si
 si
 
-/// Where the piece of a game should drop from.
+/// Where the piece of a game should go.
 best_place(game: Game) -> Piece is
     let board = [game.at(x, y) != 0 for y in 0..DOWN for x in 0..ACROSS]
     let from = game.piece
@@ -101,7 +124,7 @@ si
 fits(board: bool[], piece: Piece) -> bool =>
     piece.blocks |> all(b => b.x >= 0 /\ b.x < ACROSS /\ b.y >= 0 /\ b.y < DOWN /\ !board[b.y * ACROSS + b.x])
 
-/// How good the board is after a piece dropped from a place. More is better.
+/// How good the board is after a piece fell from a place. More is better.
 //
 // Rows that become full are good. High columns are bad, and so are empty places with a block above them, and columns that are much higher
 // than the ones beside them. The four weights are from El-Tetris.

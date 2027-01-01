@@ -17,7 +17,6 @@
 # - smp-: a test with 2, 3, 4 or 8 processors that all run processes, or with 4 of which one in each core does (smp-cores-)
 # - several: several programs run at once, each with its own registers and memory
 # - fairness: the scheduler gives processes equal shares of the processors, and runs those that waited soon after they are ready
-#   This only runs if you name it, because one of its checks often fails on CI. The same is true of smp-4-fairness
 # - messages: programs call each other, and some of them do it wrongly
 # - console: programs write and read through the console service. One of them was built with different versions of its
 #   types
@@ -621,7 +620,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices} damaged several messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
@@ -641,7 +640,6 @@ if printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-4}" -I{} bash -c 'check "$1"'
     if [[ $# == 0 ]]; then
         echo "not run: compiler/test.sh and shell/test.sh, which need the compiler as a program for the system. shell/test.sh"
         echo "compares screenshots of the examples and the console, so run it too if you change what is on the screen"
-        echo "also not run: fairness and smp-4-fairness, which often fail on CI"
     fi
 else
     echo "some tests failed" >&2
