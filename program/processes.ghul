@@ -20,6 +20,17 @@ namespace Processes is
     /// - why: the reason, as text
     struct Refusal(why: string public): Ghul.Error;
 
+    /// Which processes a new process shares the processors with. The scheduler gives each group one share, however many processes it has,
+    /// and divides it between them. A group that could use more gets what the others leave.
+    enum Group is
+        /// It is in the same group as this process.
+        SAME,
+        /// It has a group of its own, with what it starts. Only the first process and the session manager can do this.
+        NEW,
+        /// The same, and it can start others in groups of their own.
+        NEW_WITH_RIGHT,
+    si
+
     /// The limits on what a process can use, and how much memory is reserved for it. Until it exits, the memory that it
     /// uses counts as part of this process's.
     struct LIMITS(
@@ -37,6 +48,9 @@ namespace Processes is
         /// How large its heap should get before the first garbage collection, in bytes. If this is 0, the program chooses. This isn't a
         /// limit: the heap grows if a collection doesn't free enough.
         collects_at: word public
+
+        /// Which processes it shares the processors with.
+        group: Group public
 
         /// Reserves all of the memory that the process can have.
         init(memory: word, time: word) is
@@ -190,12 +204,20 @@ namespace Processes is
         si
     si
 
-    // The layout of the page that `start` uses. It has the fourteen words that describe the process to the kernel, then
+    // The layout of the page that `start` uses. It has the fifteen words that describe the process to the kernel, then
     // the handles, their names, the process's name, and a buffer for the reason that the process couldn't be started.
-    HANDLES: word => 112w
+    HANDLES: word => 120w
     NAMES: word => 256w
     NAME: word => 0x700w
     WHY: word => 0x800w
+
+    // The number that the kernel uses for a group.
+    _number_of(group: Group) -> word =>
+        case group
+        when Group.SAME then 0w
+        when Group.NEW then 1w
+        when Group.NEW_WITH_RIGHT then 2w
+        esac
 
     /// Starts a process, without assigning it anything. The arguments are the same as for the other `start`.
     start(
@@ -293,12 +315,12 @@ namespace Processes is
 
         for (i, value) in [
             file.address, word(file.length), held, word(texts.count), limits.memory, limits.time,
-            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved, page + NAME, word(name.count), limits.collects_at
+            page + NAMES, word(names.count), page + HANDLES, word(count), limits.reserved, page + NAME, word(name.count), limits.collects_at, _number_of(limits.group)
         ] |> Ghul.Pipes.index() do
             write(page, i * 8, value)
         od
 
-        let handle = SystemCalls.start_collecting(page, page + WHY, Memory.PAGE - WHY)
+        let handle = SystemCalls.start_grouped(page, page + WHY, Memory.PAGE - WHY)
 
         if held != 0w then
             SystemCalls.unmap_memory(held, word(texts.count))

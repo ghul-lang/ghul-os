@@ -9,7 +9,7 @@ namespace Kernel is
     run() is
         let held = Memory.free_bytes + Memory.used
 
-        for test in [shared_equally, started_one_after_another, waited_for_long, runs_when_ready, many_ready] do
+        for test in [shared_equally, started_one_after_another, waited_for_long, runs_when_ready, many_ready, many_children, children_share_equally, used_idle_time] do
             test()
             assert Memory.free_bytes + Memory.used == held else "memory is lost"
         od
@@ -169,6 +169,85 @@ namespace Kernel is
         report("a process that sleeps runs soon after it wakes", average < 2500w, "waited for {average} us on average, without the lost interrupts")
         stop(others)
         Processes.terminate(sleeps)
+    si
+
+    /// Starts a process that sleeps, and `count` that compute below it. They are all in one group.
+    start_family(count: int) -> (parent: PROCESS, children: PROCESS[]) is
+        let parent = Processes.start(Processes.file("program"), ["sleeps"], LIMITS(word(count + 1) * 4w * MB, 0w), [("serial", serial())])
+
+        (parent, [child_of(parent, "computes") for i in 0..count])
+    si
+
+    stop_family(family: (parent: PROCESS, children: PROCESS[])) is
+        stop(family.children)
+        Processes.terminate(family.parent)
+    si
+
+    /// A program that draws gets the time that it needs while another one has 50 children that compute. If each process had the same share,
+    /// this one would get about 2% of a processor.
+    many_children() is
+        let draws = start_one("draws")
+
+        Processes.run_for(200w)
+
+        let alone = times([draws], 1000w)[0]
+        let family = start_family(50)
+
+        // Let them all start.
+        while family.children |> any(p => p.slices < 2w) do Processes.run_next() od
+
+        let waited = draws.waited
+        let slices = draws.slices
+        let had = times([draws], 2000w)[0] / 2w
+        let wait = (draws.waited - waited) / (draws.slices - slices + 1w)
+
+        report("a process that draws isn't slowed by 50 children of another", had * 10w > alone * 7w /\ wait < 4000w, "{had} ms in a second, {alone} alone, waited for {wait} us on average")
+        stop([draws])
+        stop_family(family)
+    si
+
+    /// A process and its children get one share between them, and each child gets as much as the others.
+    children_share_equally() is
+        let others = [start_one("computes") for i in 0..processors]
+        let family = start_family(10)
+
+        Processes.run_for(300w)
+
+        let had = times(others ++ family.children |> ARRAY(), 3000w)
+        let theirs = had |> skip(processors) |> ARRAY()
+        let together = theirs |> sum()
+        let others_least = had |> take(processors) |> reduce(had[0], (a, b) => if a < b then a else b fi)
+        let least = theirs |> reduce(theirs[0], (a, b) => if a < b then a else b fi)
+
+        report(
+            "10 children together don't get more than one process", together * 4w < others_least * 5w /\ together * 5w > others_least * 4w /\ least * 20w > together,
+            "the children {theirs}, the others {had |> take(processors)}"
+        )
+        stop(others)
+        stop_family(family)
+    si
+
+    /// A program can use the time that nobody else wants, and doesn't have to wait for that later.
+    used_idle_time() is
+        let busy = start_one("computes")
+        let family = start_family(10)
+
+        // With several processors, the family gets all but one of them here.
+        Processes.run_for(1500w)
+
+        let others = [start_one("computes") for i in 0..processors]
+
+        Processes.run_for(50w)
+
+        let all = [busy] ++ family.children ++ others |> ARRAY()
+        let had = times(all, 1000w)
+        let together = had |> skip(1) |> take(10) |> sum()
+        let fair = word(processors) * 1000w / word(processors + 2)
+
+        report("time that nobody else wanted isn't held against a process", together * 10w > fair * 7w, "{had}, the children {together}, a share is {fair}")
+        stop(others)
+        stop_family(family)
+        stop([busy])
     si
 
     /// With 100 processes, each one gets only two time slices.

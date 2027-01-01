@@ -16,7 +16,8 @@
 # - multiprocessor: processes run on all the processors, and some are stopped while they run on another one
 # - smp-: a test with 2, 3, 4 or 8 processors that all run processes, or with 4 of which one in each core does (smp-cores-)
 # - several: several programs run at once, each with its own registers and memory
-# - fairness: the scheduler gives processes equal shares of the processors, and runs those that waited soon after they are ready
+# - fairness: the scheduler gives processes equal shares of the processors, and those that have children one share with them. It runs those
+#   that waited soon after they are ready
 # - messages: programs call each other, and some of them do it wrongly
 # - console: programs write and read through the console service. One of them was built with different versions of its
 #   types
@@ -331,7 +332,9 @@ check() {
         fairness) file="$here/tests/kernels/fairness"; run="$here/tests/fairness"; memory=768
                  expected=('kernel: 1 process more than processors, and equal shares: true' "kernel: short processes, one after another, don't get more: true"
                      "kernel: a process that waited for long doesn't get more: true" 'kernel: a process that sleeps runs soon after it wakes: true'
-                     'kernel: 100 processes, and equal shares: true' 'kernel: works') ;;
+                     'kernel: 100 processes, and equal shares: true' "kernel: a process that draws isn't slowed by 50 children of another: true"
+                     "kernel: 10 children together don't get more than one process: true" "kernel: time that nobody else wanted isn't held against a process: true"
+                     'kernel: works') ;;
         messages) file="$here/tests/kernels/messages"; run="$here/tests/messages"
                  mapfile -t expected < "$here/tests/messages/expected" ;;
         console) file="$here/tests/kernels/console"; rtti=1; services=console; type="$here/tests/console/typed"
