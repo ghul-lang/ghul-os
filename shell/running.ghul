@@ -38,14 +38,73 @@ namespace Runners is
     /// The maximum number of bytes of that picture. The agent sends its pictures again with every request, and a request can have up to 4 MB.
     MAX_PICTURE_BYTES: int => 250_000
 
+    /// The limits for the copy of the project that evaluated code works on. If the project is larger, the code can only read it.
+    MAX_COPIED_FILES: int => 500
+    MAX_COPIED_BYTES: int => 8_000_000
+
+    /// The maximum number of files that the code can change, and of bytes in each.
+    MAX_CHANGES: int => 50
+    MAX_CHANGED_BYTES: int => 1_000_000
+
+    /// Code to evaluate.
+    ///
+    /// - source: the text of the source file
+    /// - runs_program: whether the code can run the project's program, which then has to be compiled too
+    @reflected()
+    struct Code(source: string public, runs_program: bool public);
+
+    /// A change that evaluated code made in its copy of the project.
+    ///
+    /// - path: the path from the project's directory
+    /// - before, after: how many bytes the file had and has now, or -1 if it is new or was deleted. `change` returns the bytes
+    /// - problem: why the change can't be made in the project, or ""
+    @reflected()
+    struct Change(path: string public, before: int public, after: int public, problem: string public);
+
     /// What evaluated code did.
     ///
+    /// - changes: what it changed in its copy of the project, which isn't changed in the project yet
     /// - report: what the compiler reports if it doesn't compile, and then nothing ran. Otherwise ""
     /// - picture_bytes: the size of the picture that it wrote, or 0. `picture` returns the bytes, unless there are more than MAX_PICTURE_BYTES
     @reflected()
-    struct Evaluated(report: string public, ran: Ran public, picture_bytes: long public);
+    struct Evaluated(report: string public, ran: Ran public, picture_bytes: long public, changes: LIST[Change] public);
 
-    /// Some bytes of a picture.
+    /// The name of the file in /tmp with the steps for a program's window.
+    STEPS: string => "window-steps"
+
+    /// The maximum number of pictures of a window.
+    MAX_PICTURES: int => 4
+
+    /// A program to run with a window that isn't on the screen.
+    ///
+    /// - steps: what to do in the window, as `Gui.use_window_steps` describes it
+    /// - pictures: the names of the pictures in the steps
+    @reflected()
+    struct WindowRun(run: Run public, steps: string public, pictures: LIST[Argument] public);
+
+    /// What a program with such a window did.
+    ///
+    /// - report: what the window wrote, or "" if the program didn't open it
+    /// - sizes: the number of bytes of each picture, or 0 if there isn't one. `picture` returns the bytes, unless there are more than MAX_PICTURE_BYTES
+    @reflected()
+    struct WindowRan(ran: Ran public, report: string public, sizes: LIST[long] public);
+
+    /// A place in a picture.
+    ///
+    /// - picture: which one, from 0
+    /// - start: the offset of the first byte
+    @reflected()
+    struct PicturePart(picture: int public, start: int public);
+
+    /// A place in a file that evaluated code changed.
+    ///
+    /// - change: which one, from 0
+    /// - is_after: whether it is in what the code left in the file, and not in what was there before
+    /// - start: the offset of the first byte
+    @reflected()
+    struct ChangePart(change: int public, is_after: bool public, start: int public);
+
+    /// Some bytes of a picture or a changed file.
     @reflected()
     struct PictureBytes(bytes: LIST[ubyte] public);
 
@@ -53,16 +112,20 @@ namespace Runners is
     ///
     /// - build: compiles the program, and returns what the compiler reports if that fails, or ""
     /// - run: runs the program. If its manifest says that it opens a window, this returns when the window is open. It compiles it first if `build` didn't just do that
-    /// - evaluate: compiles the program with one more source file, whose text this gets, and runs it. A function in that file has the pragma `@entry`
-    /// - picture: returns bytes of the picture from the last `evaluate`, from an offset. At the end, there aren't any
+    /// - evaluate: compiles the program with one more source file, and runs it in a copy of the project. A function in that file has the pragma `@entry`
+    /// - run-in-window: does the same as `run`, but the program doesn't have the screen. Its window takes the steps instead
+    /// - picture: returns bytes of a picture from the last `evaluate` or `run-in-window`. At the end, there aren't any
+    /// - change: returns bytes of a file that the last `evaluate` changed. At the end, there aren't any
     /// - stop: stops the other operations that this process has called. Each of them then fails
     operations() -> Connections.OPERATIONS is
         let result = Connections.OPERATIONS()
 
         result.operation[int, string]("build")
         result.operation[Run, Ran]("run")
-        result.operation[string, Evaluated]("evaluate")
-        result.operation[int, PictureBytes]("picture")
+        result.operation[Code, Evaluated]("evaluate")
+        result.operation[WindowRun, WindowRan]("run-in-window")
+        result.operation[PicturePart, PictureBytes]("picture")
+        result.operation[ChangePart, PictureBytes]("change")
         result.operation[int, unit]("stop")
         result
     si

@@ -1,0 +1,192 @@
+// The copy of a project that code from a coding agent works on.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// Something that code changed in the copy.
+    ///
+    /// - path: the path from the project's directory
+    /// - before: what was in the file when it was copied, or null if it is new
+    /// - after: what is in it now, or null if it was deleted
+    /// - problem: why the change can't be used, or "". Then there aren't any bytes
+    class COPY_CHANGE(path: string public, before: LIST[ubyte]? public, after: LIST[ubyte]? public, problem: string public);
+
+    // A file that was copied, and the numbers of the last change to the original and to the copy.
+    struct Copied(original: long public, copy: long public);
+
+    /// A copy of a project's files, without the hidden ones and without directories with the name `out`, which have what a compiler made.
+    ///
+    /// - project: the path of the project's directory
+    /// - directory: the path for the copy. This removes what is there
+    class PROJECT_COPY(files: FileSystems.Directory, project: string, directory: string public) is
+        OUTPUT: string static => "out"
+
+        _copied: MAP[string, Copied]
+        _length: long
+
+        init(..) is
+            _copied = MAP[string, Copied]()
+        si
+
+        /// Makes the copy. The result is false if the project is too large, and then the copy can't be used.
+        make() -> Future[bool] is
+            await remove_all(files, directory)
+            let _ = await files.make_directory(directory)
+
+            return await _copy("")
+        si
+
+        // Copies the files in one directory of the project. Its path is from the project's directory, and ends with a /.
+        _copy(path: string) -> Future[bool] is
+            for entry in await _list("{project}/{path}".trim_end(['/'])) do
+                let name = "{path}{entry.name}"
+
+                if entry.is_directory then
+                    let _ = await files.make_directory("{directory}/{name}")
+
+                    if !(await _copy("{name}/")) then
+                        return false
+                    fi
+                else
+                    _length = _length + entry.length
+
+                    if _copied.count == Runners.MAX_COPIED_FILES \/ _length > long(Runners.MAX_COPIED_BYTES) then
+                        return false
+                    fi
+
+                    let original = await files.last_change("{project}/{name}")
+                    let bytes = await FileSystems.read_all(files, "{project}/{name}", int(entry.length))
+
+                    // The code can't use a file that can't be read.
+                    if original? /\ bytes? /\ (await write_all(files, "{directory}/{name}", bytes!))? then
+                        _copied[name] = Copied(original!, await files.last_change("{directory}/{name}") ?? 0L)
+                    fi
+                fi
+            od
+
+            return true
+        si
+
+        // Returns what is in a directory, without what isn't copied.
+        _list(path: string) -> Future[LIST[FileSystems.Entry]] is
+            let result = LIST[FileSystems.Entry]()
+            let after mut = ""
+
+            do
+                let some = await files.list(path, after)
+
+                if !some? \/ some!.count == 0 then
+                    return result
+                fi
+
+                for entry in some! do
+                    if !entry.name.starts_with(".") /\ !(entry.is_directory /\ entry.name =~ OUTPUT) then
+                        result.add(entry)
+                    fi
+                od
+
+                after = some![some!.count - 1].name
+            od
+
+            return result
+        si
+
+        /// Returns what the code changed. It has to have ended.
+        changes() -> Future[LIST[COPY_CHANGE]] is
+            let result = LIST[COPY_CHANGE]()
+            let now = LIST[string]()
+
+            await _find("", now)
+
+            let removed = _copied |> Ghul.Pipes.map(f => f.key) |> Ghul.Pipes.filter(name => !now.contains(name)) |> Ghul.Pipes.sort() |> LIST()
+            let changed = LIST[string]()
+
+            for name in now do
+                if !_copied.contains_key(name) \/ (await files.last_change("{directory}/{name}") ?? -1L) != _copied[name].copy then
+                    changed.add(name)
+                fi
+            od
+
+            let count = changed.count + removed.count
+
+            if count > Runners.MAX_CHANGES then
+                result.add(COPY_CHANGE("", null, null, "there are {count} changed files, and the maximum is {Runners.MAX_CHANGES}"))
+                return result
+            fi
+
+            for name in changed do
+                result.add(await _change(name, true))
+            od
+
+            for name in removed do
+                result.add(await _change(name, false))
+            od
+
+            return result
+        si
+
+        // Finds the files in a directory of the copy.
+        _find(path: string, found: LIST[string]) -> Future is
+            for entry in await _list("{directory}/{path}".trim_end(['/'])) do
+                if entry.is_directory then
+                    await _find("{path}{entry.name}/", found)
+                else
+                    found.add("{path}{entry.name}")
+                fi
+            od
+        si
+
+        _change(name: string, exists: bool) -> Future[COPY_CHANGE] is
+            let problem = (why: string) => COPY_CHANGE(name, null, null, "{name} {why}")
+            let before: LIST[ubyte]? mut = null
+            let after: LIST[ubyte]? mut = null
+
+            if _copied.contains_key(name) then
+                let original = "{project}/{name}"
+
+                if (await files.last_change(original) ?? -1L) != _copied[name].original then
+                    return problem("was changed while the code ran")
+                fi
+
+                let read = await _read(original)
+
+                if !read? then
+                    return problem("can't be changed: {read.error}")
+                fi
+
+                before = read!
+            fi
+
+            if exists then
+                let read = await _read("{directory}/{name}")
+
+                if !read? then
+                    return problem("can't be changed: {read.error}")
+                fi
+
+                after = read!
+            fi
+
+            return COPY_CHANGE(name, before, after, "")
+        si
+
+        _read(path: string) -> Future[Result[LIST[ubyte], string]] is
+            let about = await files.about(path)
+
+            if let failed: Result.ERROR = about then
+                return Result.ERROR(Connections.why(failed.error))
+            fi
+
+            let length = about!.length
+
+            if length > long(Runners.MAX_CHANGED_BYTES) then
+                return Result.ERROR("it has {length} bytes, and the maximum is {Runners.MAX_CHANGED_BYTES}")
+            fi
+
+            return await FileSystems.read_all(files, path, int(length)) ||> (error => Connections.why(error))()
+        si
+    si
+si

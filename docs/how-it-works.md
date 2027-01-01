@@ -885,7 +885,7 @@ service doesn't change anything through these. For the agent's process, the work
 directory is inside another, the agent uses the handle of the inner one, so the model can change a workspace inside a directory that it can only read.
 
 The agent can't start a process. It asks the service `runner` in the session manager for that (`session-manager/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
-That program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
+The program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
 
 For the agent's tool `evaluate`, the runner compiles the program's files with one more file, which has the code in a function with the pragma `@entry`. That function runs
@@ -893,10 +893,24 @@ instead of the program's own entry function or top-level statements. The compile
 program, and the runner doesn't keep anything between calls. If the code's value is a picture, the code writes a PNG file in its `/tmp`, and the agent reads the file from the runner in parts,
 because it doesn't fit in one message. The agent only sends the picture to the model if the proxy's settings say that the model accepts images.
 
+Evaluated code works on a copy of the workspace (`session-manager/project_copy.ghul`), and its file handle is only for that copy. The runner makes the copy before the code starts, without hidden
+files, and records the number of each file's last change. If the code ends, the runner finds the files whose number isn't the same any more, and the new and deleted ones. The agent reads those from the runner,
+and makes the changes in the workspace in the same way as an edit. It checks all of them first, and doesn't make any of them if one can't be made, for example because an editor has unsaved changes to
+that file. If the workspace has more than 500 files or 8 MB, the runner doesn't make a copy, and the code gets a handle that can only read the workspace.
+
+If the code calls `run(input, arguments)`, the runner first compiles the workspace's program, and keeps it in a directory of its own. The code gets a handle for the service `project-program`, which
+runs that program as the agent's tool `run` does, but never in a window, and the program reads the files in the copy. `run` is in the library `shell/libraries/agent`. You can't use it in a line in the shell. When the code ends, the runner
+terminates a program that is still running.
+
 A program whose manifest has `"opens": "window"` also gets a handle for the display (`session-manager/window_programs.ghul`), and has a copy of the compiled program in a directory of
 its own. The runner asks the display for that handle with the operation `one_window`. A process can only have one window open with it, and the window doesn't get the
 keyboard focus when it opens. The display tells the runner when the window opens, and the program then doesn't have a time limit. If the program is still running a second later, the agent
 gets the output until then and continues. The runner terminates the program before the same agent runs its program again, and when the agent's process ends.
+
+With the operation `run-in-window`, the program doesn't get a handle for the display. The runner writes the agent's clicks and keys to a file in the program's `/tmp`, and
+`Windows.use_display` (`windows/windows.ghul`) gives that file to ghul-gui, which opens a window that isn't on the screen. ghul-gui writes each picture as a PNG file in the same
+directory, and a report of what happened. The runner keeps the pictures until the same agent's next call, and the agent reads them in parts, as it does for `evaluate`. The time
+limit is the same as for a program without a window.
 
 Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
 unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.

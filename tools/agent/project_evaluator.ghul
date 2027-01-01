@@ -5,18 +5,29 @@ use Concurrency.Future
 ///
 /// - workspace: the project's directory, as the model writes it
 class PROJECT_EVALUATOR(workspace: string, connection: Connections.CONNECTION): Agent.Evaluator is
+    // The shell's functions that only read files, which the code can use as a line in the shell can.
+    FUNCTIONS: string[] static => 
+        ((["files", "find_text", "cat", "table"] |> map(n => "ToolsLibrary.{n}")) ++ ["AgentFunctions.{Agent.PROGRAM_FUNCTION.NAME}"]) |> list()
+
     restrictions: string =>
-        "The code doesn't have a network or a screen. {PROJECT_RUNNER.files("The code", workspace)} It can only write files in /tmp. It is terminated after "
-        "{Runners.MILLISECONDS / 1000} seconds."
+        "The code can also use these functions of the shell: `files(path, pattern)` finds the files in a folder and in the folders below it, such as "
+        "`files(\".\", \"*.ghul\")`, and gives the `name`, `path` and `size` of each; `find_text(path, text)` gives the `path`, `line` and `text` of each "
+        "line that has the text; `cat(path)` writes a text file; and `table(rows)` writes records as a table. {Agent.PROGRAM_FUNCTION.description("table()")} "
+        "The code works on a copy of the project's files, and can't read any others. Its paths have to be relative to the project's folder, such as "
+        "`sample.md`. It can change files and make new ones with `IO.File`. If it ends without an error, its "
+        "changes are made in the project, and you get a list of them and what the compiler reports. Otherwise the project stays as it was. It can't "
+        "delete or rename the user's files. It can also write files in /tmp, which are gone afterwards. If the project has more than "
+        "{Runners.MAX_COPIED_FILES} files or {Runners.MAX_COPIED_BYTES / 1_000_000} MB, the code can only read it. "
+        "The code doesn't have a network or a screen. It is terminated after {Runners.MILLISECONDS / 1000} seconds."
 
     evaluate(code: string) -> Future[Agent.Evaluation] is
-        let source = Agent.EVALUATION_SOURCE(code, "\"/tmp/{Runners.PICTURE}\"")
+        let source = Agent.EVALUATION_SOURCE(code, "\"/tmp/{Runners.PICTURE}\"", FUNCTIONS)
 
         if Text.Encoding.utf8.get_bytes(source.text).count > Runners.MAX_BYTES then
             throw Agent.ToolException("the code is too long")
         fi
 
-        let (called, is_stopped) = await PROJECT_RUNNER.stoppable[string, Runners.Evaluated](connection, "evaluate", source.text)
+        let (called, is_stopped) = await PROJECT_RUNNER.stoppable[Runners.Code, Runners.Evaluated](connection, "evaluate", Runners.Code(source.text, Agent.PROGRAM_FUNCTION.is_used(code)))
         let evaluated = PROJECT_RUNNER.result_of(called)
 
         if evaluated.report !~ "" then
@@ -24,29 +35,60 @@ class PROJECT_EVALUATOR(workspace: string, connection: Connections.CONNECTION): 
         fi
 
         let result = PROJECT_RUNNER.as_result(evaluated.ran, is_stopped)
+        let changes = await _changes(evaluated.changes)
 
         if evaluated.picture_bytes == 0L then
-            return Agent.Evaluation.RAN(result, null)
+            return Agent.Evaluation.RAN(result, null, changes)
         fi
 
         if evaluated.picture_bytes > long(Runners.MAX_PICTURE_BYTES) then
             let why = "The value is a picture, but you can't get it. Its PNG file has {evaluated.picture_bytes} bytes, and the maximum is {Runners.MAX_PICTURE_BYTES}. Make a smaller one."
 
-            return Agent.Evaluation.RAN(Agent.RUN_RESULT("{result.standard_output}{why}", result.standard_error, result.exit_code, result.is_timed_out), null)
+            return Agent.Evaluation.RAN(Agent.RUN_RESULT("{result.standard_output}{why}", result.standard_error, result.exit_code, result.is_timed_out), null, changes)
         fi
 
-        let png = LIST[ubyte]()
+        return Agent.Evaluation.RAN(result, await PROJECT_RUNNER.picture(connection, 0, evaluated.picture_bytes), changes)
+    si
 
-        while png.count < int(evaluated.picture_bytes) do
-            let part = PROJECT_RUNNER.result_of(await connection.call[int, Runners.PictureBytes]("picture", png.count)).bytes
+    // Gets what the code changed in its copy of the project.
+    _changes(changes: LIST[Runners.Change]) -> Future[Agent.CHANGED_FILE[]] is
+        let result = LIST[Agent.CHANGED_FILE]()
 
-            if part.count == 0 then
-                throw Agent.ToolException("the picture can't be read")
+        for i in 0..changes.count do
+            let change = changes[i]
+            let changed = Agent.CHANGED_FILE(change.path, await _bytes(i, false, change.before), await _bytes(i, true, change.after))
+
+            if change.problem !~ "" then
+                changed.problem = change.problem
             fi
 
-            png.add_range(part)
+            result.add(changed)
         od
 
-        return Agent.Evaluation.RAN(result, png |> ARRAY())
+        return result
+    si
+
+    // Gets what was in a changed file, or what is in it now.
+    //
+    // - size: how many bytes that has, or -1 if the file didn't exist then
+    _bytes(change: int, is_after: bool, size: int) -> Future[ubyte[]?] is
+        if size < 0 then
+            return null
+        fi
+
+        let result = LIST[ubyte]()
+
+        while result.count < size do
+            let part = PROJECT_RUNNER.result_of(
+                await connection.call[Runners.ChangePart, Runners.PictureBytes]("change", Runners.ChangePart(change, is_after, result.count))).bytes
+
+            if part.count == 0 then
+                throw Agent.ToolException("the code's changes can't be read")
+            fi
+
+            result.add_range(part)
+        od
+
+        return result |> ARRAY()
     si
 si

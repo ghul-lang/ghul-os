@@ -5,11 +5,26 @@ use Ghul.Result
 /// Compiles and runs the project's program with the shell's service "runner".
 ///
 /// - workspace: the project's directory, as the model writes it
-class PROJECT_RUNNER(workspace: string, connection: Connections.CONNECTION): Agent.Runner is
+/// - accepts_images: whether the model can get pictures
+class PROJECT_RUNNER(workspace: string, connection: Connections.CONNECTION, accepts_images: bool): Agent.Runner is
     restrictions: string =>
         "The program doesn't have a network. {files("It", workspace)} It can only write files in /tmp. It is terminated after "
-        "{Runners.MILLISECONDS / 1000} seconds. If its ghul-project.json has \"shell\": {{\"opens\": \"window\"}}, it can open one window on the "
-        "user's screen instead, and keeps running until the user closes the window or you run it again. You can't see the window."
+        "{Runners.MILLISECONDS / 1000} seconds, unless it has a window on the user's screen. {_windows}"
+
+    _windows: string =>
+        (
+            let setting = "A program can open one window, but only if its ghul-project.json has \"shell\": {{\"opens\": \"window\"}}."
+            let stays = "the program keeps running until the user closes the window or you run the program again. You can't see that window."
+
+            if accepts_images then
+                "{setting} If you don't use `window`, its window is on the user's screen, and {stays} If you use `window`, its window isn't on the "
+                "screen. You then get pictures of the window, and the user doesn't see it."
+            else
+                "{setting} Its window is on the user's screen, and {stays}"
+            fi
+        )
+
+    has_windows: bool => true
 
     /// Which files a program can read, for the model.
     ///
@@ -35,6 +50,51 @@ class PROJECT_RUNNER(workspace: string, connection: Connections.CONNECTION): Age
         let (called, is_stopped) = await stoppable[Runners.Run, Runners.Ran](connection, "run", run)
 
         return as_result(result_of(called), is_stopped)
+    si
+
+    run_in_window(arguments: string[], input: string, steps: Agent.WINDOW_STEPS) -> Future[Agent.WINDOW_RUN] is
+        if Text.Encoding.utf8.get_bytes("{input}{arguments |> join("")}{steps.steps}").count > Runners.MAX_BYTES then
+            throw Agent.ToolException("the input and the steps are too long")
+        fi
+
+        let run = Runners.WindowRun(
+            Runners.Run(arguments |> map(a => Runners.Argument(a)) |> LIST(), input), steps.steps, steps.pictures |> map(p => Runners.Argument(p)) |> LIST())
+
+        let (called, is_stopped) = await stoppable[Runners.WindowRun, Runners.WindowRan](connection, "run-in-window", run)
+        let ran = result_of(called)
+        let pictures = LIST[ubyte[]?]()
+
+        for i in 0..ran.sizes.count do
+            if ran.sizes[i] > long(Runners.MAX_PICTURE_BYTES) then
+                throw Agent.ToolException(
+                    "the program ran, but picture {i + 1} of its window is too large to get. Its PNG file has {ran.sizes[i]} bytes, and the maximum is "
+                    "{Runners.MAX_PICTURE_BYTES}")
+            fi
+
+            pictures.add(if ran.sizes[i] == 0L then null else await picture(connection, i, ran.sizes[i]) fi)
+        od
+
+        return Agent.WINDOW_RUN(as_result(ran.ran, is_stopped), if ran.report =~ "" then null else ran.report fi, pictures)
+    si
+
+    /// Gets a picture from the last call.
+    ///
+    /// - number: which one, from 0
+    /// - size: how many bytes its PNG file has
+    picture(connection: Connections.CONNECTION, number: int, size: long) -> Future[ubyte[]] static is
+        let png = LIST[ubyte]()
+
+        while png.count < int(size) do
+            let part = result_of(await connection.call[Runners.PicturePart, Runners.PictureBytes]("picture", Runners.PicturePart(number, png.count))).bytes
+
+            if part.count == 0 then
+                throw Agent.ToolException("the picture can't be read")
+            fi
+
+            png.add_range(part)
+        od
+
+        return png |> ARRAY()
     si
 
     /// A program's result as the agent's library has it.
