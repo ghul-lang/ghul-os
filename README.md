@@ -269,7 +269,8 @@ run("examples/sensors")
   restart.
 - `sensors` shows the temperature, speed, power and voltage of the processor over the last minute. You need a real PC with an Intel processor,
   because a virtual machine doesn't have these sensors. The system only reads the power and the voltage on processors of the same model as the
-  Core i5-5250U. The program only shows the speed of a processor while it is busy.
+  Core i5-5250U. The speed of a
+  processor is its average while it is awake, so an idle processor has one too.
 
 The monitor shows how busy each processor is, the total for all of them, and how much memory is in use. To see the processes too, open it with
 `monitor()`, as described in [listing the processes](#listing-the-processes).
