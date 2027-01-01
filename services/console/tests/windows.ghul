@@ -23,6 +23,7 @@ namespace WindowTests is
             log = LIST[string]()
             changes = LIST[Area]()
             _surfaces = LIST[(address: word, length: word)]()
+            _asked = MAP[string, Size]()
             dock = Displays.DOCK(size, if has_dock then scale else 0 fi)
             windows = WINDOWS(size, dock, area is
                 if !area.is_empty() then changes.add(area) fi
@@ -43,11 +44,40 @@ namespace WindowTests is
         add(
             name: string, width: int, height: int, is_background: bool, min_size: Size?, now: word, behind_since: word, takes_keyboard: bool
         ) -> WINDOW is
-            let window = WINDOW(name, Size(width, height), is_background, false, min_size, 0w, scale, input => log.add("{name} {describe(input)}"))
+            let window = WINDOW(name, Size(width, height), is_background, false, min_size, 0w, scale, input => _hear(name, input))
 
             windows.add(window, now, behind_since, takes_keyboard)
             return window
         si
+
+        // The size on the screen that each window's process was asked for last, until `asked` returns it.
+        _asked: MAP[string, Size]
+
+        _hear(name: string, input: Input) is
+            log.add("{name} {describe(input)}")
+
+            if let resized: Input.RESIZED = input then _asked[name] = Size(resized.width * scale, resized.height * scale) fi
+        si
+
+        // Returns the size that a window's process was asked for since the last time, or null.
+        asked(window: WINDOW) -> Size? is
+            if !_asked.contains_key(window.title) then return null fi
+
+            let size = _asked[window.title]
+
+            _asked.remove(window.title)
+            return size
+        si
+
+        // Does what a process does when it was asked for a size.
+        answer(window: WINDOW) -> string is
+            let size = asked(window)
+
+            return if size? then follow(window, size.width, size.height) else "not asked" fi
+        si
+
+        // Presses an arrow key with Control and Alt.
+        arrow(code: KeyCode) is keys(Key(code, ' ', false, true, true)) si
 
         // Adds a window without a frame, whose process is told about it.
         add_frameless(name: string, width: int, height: int, x: int, y: int, beside: WINDOW?) -> WINDOW =>
@@ -294,6 +324,10 @@ namespace WindowTests is
 
         resized(check)
         maximized(check)
+        tiled(check)
+        dragged_to_edges(check)
+        dragged_away(check)
+        picked(check)
         minimized(check)
         background_shown(check)
         docked(check)
@@ -390,7 +424,7 @@ namespace WindowTests is
         check("maximize: nothing changes before the process shows it", desk.area(one.outside), "96 76 208 128")
         check("maximize: a surface from an earlier drag comes first", desk.follow(one, 210, 100), "96 76 218 128")
         check("maximize: the process shows it", desk.follow(one, 400, 276), "0 0 400 300")
-        check("maximize: dragging its title bar doesn't move it", (desk.drag(100, 10, 150, 60); "{desk.take()}; {desk.area(one.outside)}"), "; 0 0 400 300")
+        check("maximize: a small movement in its title bar doesn't do anything", (desk.drag(100, 10, 104, 14); "{desk.take()}; {desk.area(one.outside)}"), "; 0 0 400 300")
         check("maximize: it can't be resized at its edge", (desk.drag(399, 299, 300, 200); desk.take()), "one move 399 275, one down 399 275, one move 300 176, one up 300 176")
         check("maximize: a surface of the same size", desk.follow(one, 400, 276), "0 0 400 300")
         check("restore: the button", (desk.click(360, 10); desk.take()), "one resized 210 100")
@@ -411,7 +445,7 @@ namespace WindowTests is
         // It can't have the memory, so it keeps its size. A surface of that size later is the process's own choice.
         desk.keys(alt(KeyCode.F10))
         desk.windows.say(one, "no")
-        check("maximize: there isn't enough memory", "{one.label} {one.is_maximizing} {one.is_maximized}", "no false false")
+        check("maximize: there isn't enough memory", "{one.label} {one.is_changing} {one.is_maximized}", "no false false")
 
         // It closes while it is maximized.
         desk.keys(alt(KeyCode.F10))
@@ -437,6 +471,319 @@ namespace WindowTests is
         large.keys(alt(KeyCode.F10))
         check("maximize: a large one", large.take(), "two resized 400 276")
         check("maximize: a large one is shown", large.follow(two, 800, 552), "0 0 800 600")
+    si
+
+    // The user puts windows in halves and quarters of the screen with keys.
+    tiled(check: (string, string, string) -> void) is
+        let desk = DESK(Size(400, 356), 1, true)
+
+        desk.add("back", 400, 300, true)
+
+        let one = desk.add("one", 200, 100, false, Size(50, 40))
+        let press = (codes: KeyCode[]) is
+            for code in codes do desk.arrow(code) od
+
+            return desk.answer(one)
+        si
+
+        check("tiles: it opens in the middle", desk.area(one.outside), "96 76 208 128")
+        desk.take()
+        desk.arrow(KeyCode.LEFT)
+        check("tiles: the left half is asked for", "{desk.take()}; {desk.area(one.outside)}", "one resized 192 272; 96 76 208 128")
+        check("tiles: the left half", desk.answer(one), "0 0 200 300")
+        check("tiles: left again", (desk.arrow(KeyCode.LEFT); desk.take()), "")
+        check("tiles: then up is a quarter", press([KeyCode.UP]), "0 0 200 150")
+        desk.take()
+        desk.arrow(KeyCode.RIGHT)
+        check("tiles: then right is the top half", "{desk.take()}; {desk.answer(one)}", "one resized 392 122; 0 0 400 150")
+        check("tiles: the top right quarter", press([KeyCode.RIGHT]), "200 0 200 150")
+        desk.take()
+        desk.arrow(KeyCode.DOWN)
+        desk.arrow(KeyCode.DOWN)
+        check("tiles: two keys before the process answers", "{desk.take()}; {desk.answer(one)}", "one resized 192 272, one resized 192 122; 200 150 200 150")
+        check("tiles: the right half", press([KeyCode.UP]), "200 0 200 300")
+        check("tiles: the arrow back restores it", press([KeyCode.LEFT]), "96 76 208 128")
+        check("tiles: the bottom half", press([KeyCode.DOWN]), "0 150 400 150")
+
+        // Maximizing and tiles use the same old place.
+        let maximize = () => (desk.keys(Key(KeyCode.F10, ' ', false, false, true)); desk.answer(one))
+
+        check("tiles: it can be maximized", "{maximize()}; {one.is_maximized}", "0 0 400 300; true")
+        check("tiles: from that to a half", "{press([KeyCode.RIGHT])}; {one.is_maximized}", "200 0 200 300; false")
+        maximize()
+        check("tiles: it gets its first place back", maximize(), "96 76 208 128")
+
+        // Tiles of the same size.
+        press([KeyCode.LEFT, KeyCode.UP])
+        desk.take()
+        desk.arrow(KeyCode.RIGHT)
+        desk.arrow(KeyCode.RIGHT)
+        check("tiles: a tile of the same size, after another request", "{desk.take()}; {desk.area(one.outside)}", "one resized 392 122, one resized 192 122; 200 0 200 150")
+        check("tiles: an answer to the other request comes later", desk.follow(one, 392, 122), "0 0 400 150")
+        check("tiles: and then the right one", desk.follow(one, 192, 122), "200 0 200 150")
+        press([KeyCode.LEFT, KeyCode.LEFT, KeyCode.DOWN])
+        check("tiles: back to the half", desk.area(one.outside), "0 0 200 300")
+
+        // Late answers don't change the place that it goes back to.
+        desk.arrow(KeyCode.UP)
+        desk.arrow(KeyCode.DOWN)
+        desk.arrow(KeyCode.RIGHT)
+        desk.follow(one, 192, 122)
+        desk.follow(one, 192, 272)
+        check("tiles: it is restored after late answers", desk.follow(one, 200, 100), "96 76 208 128")
+        desk.asked(one)
+
+        // Its process chooses a size, and the user resizes it.
+        press([KeyCode.LEFT])
+        check("tiles: its process chooses a size", "{desk.follow(one, 150, 90)}; {one.tile?}", "96 76 158 118; false")
+        press([KeyCode.RIGHT])
+        desk.drag(300, 298, 300, 250)
+        check("tiles: the user resizes it, and it stays where it is", "{desk.answer(one)}; {one.tile?}", "200 0 200 252; false")
+        press([KeyCode.UP])
+        check("tiles: that is its place now", press([KeyCode.DOWN]), "200 0 200 252")
+
+        // There isn't enough memory.
+        desk.arrow(KeyCode.LEFT)
+        desk.windows.say(one, "no")
+        check("tiles: no memory", "{one.label} {one.is_changing} {one.tile?} {one.wanted_tile?}; {desk.area(one.outside)}", "no false false false; 200 0 200 252")
+        desk.asked(one)
+
+        // One that can't get small enough covers part of the tile beside it.
+        let wide = desk.add("wide", 250, 200, false, Size(250, 200))
+
+        desk.arrow(KeyCode.RIGHT)
+        desk.arrow(KeyCode.DOWN)
+        desk.take()
+        check("tiles: one that doesn't fit", desk.answer(wide), "142 72 258 228")
+        desk.arrow(KeyCode.LEFT)
+        desk.arrow(KeyCode.LEFT)
+        check("tiles: in the other corner", desk.answer(wide), "0 72 258 228")
+
+        // These stay as they are.
+        let fixed = desk.add("fixed", 200, 100, false)
+
+        desk.take()
+        desk.arrow(KeyCode.LEFT)
+        desk.click(5, 290)
+        desk.take()
+        desk.windows.bring(desk.windows.entries[0])
+        desk.arrow(KeyCode.LEFT)
+        check("tiles: a window that can't be resized, and the background", "{desk.take()}; {fixed.tile?}", "; false")
+
+        // On a large screen, a pixel of the surface is two pixels of the screen.
+        let large = DESK(Size(802, 600), 2, false)
+        let two = large.add("two", 400, 200, false, Size(100, 100))
+
+        large.arrow(KeyCode.RIGHT)
+        check("tiles: a large one", "{large.take()}; {large.answer(two)}", "two resized 192 272; 402 0 400 600")
+
+        // One that isn't shown in the right place would be told where it is.
+        two.is_watching = true
+        large.arrow(KeyCode.LEFT)
+        large.answer(two)
+        large.arrow(KeyCode.LEFT)
+        large.answer(two)
+        large.take()
+        large.arrow(KeyCode.UP)
+        large.answer(two)
+        large.arrow(KeyCode.RIGHT)
+        large.answer(two)
+        large.arrow(KeyCode.RIGHT)
+        large.answer(two)
+        check("tiles: its process is told where it is", large.take(), "two resized 192 122, two resized 393 122, two resized 192 122, two moved 205 24")
+    si
+
+    // The user drags windows to the edges of the screen.
+    dragged_to_edges(check: (string, string, string) -> void) is
+        // Returns the outline while the pointer is at a place, and where the window is after the button is released.
+        dragged(x: int, y: int) -> string is
+            let desk = DESK(Size(400, 356), 1, true)
+            let one = desk.add("one", 200, 100, false, Size(50, 40))
+
+            desk.to(150, 90)
+            desk.press(1, true)
+            desk.to(x, y)
+
+            let outline = desk.windows.outline
+
+            desk.press(1, false)
+
+            return "{if outline? then desk.area(outline) else "none" fi}; {desk.answer(one)}"
+        si
+
+        for (x, y, wanted) in [
+            (7, 150, "0 0 200 300; 0 0 200 300"), (8, 150, "none; not asked"), (399, 150, "200 0 200 300; 200 0 200 300"),
+            (0, 49, "0 0 200 150; 0 0 200 150"), (0, 50, "0 0 200 300; 0 0 200 300"), (0, 250, "0 150 200 150; 0 150 200 150"),
+            (399, 355, "200 150 200 150; 200 150 200 150"), (200, 7, "0 0 400 300; 0 0 400 300"), (200, 8, "none; not asked"),
+            (49, 0, "0 0 200 150; 0 0 200 150"), (350, 0, "200 0 200 150; 200 0 200 150"), (200, 355, "none; not asked")
+        ] do
+            check("edges: {x} {y}", dragged(x, y), wanted)
+        od
+
+        let desk = DESK(Size(400, 356), 1, true)
+        let one = desk.add("one", 200, 100, false, Size(50, 40))
+
+        desk.to(150, 90)
+        desk.press(1, true)
+        desk.to(0, 150)
+        desk.to(100, 150)
+        check("edges: the outline goes away from the edge", "{desk.windows.outline?}", "false")
+        desk.press(1, false)
+        check("edges: and nothing happens", "{desk.take()}; {desk.area(one.outside)}", "; 46 136 208 128")
+
+        desk.drag(100, 150, 0, 150)
+        desk.answer(one)
+        check("edges: it goes back to where the drag started", (desk.keys(Key(KeyCode.F10, ' ', false, false, true)); desk.keys(Key(KeyCode.F10, ' ', false, false, true)); desk.answer(one)), "46 136 208 128")
+
+        // A click at the top of a title bar that is at the top of the screen, which moves a little to the side.
+        desk.drag(100, 150, 100, 14)
+        desk.take()
+        check("edges: a drag along the top", "{(desk.drag(100, 3, 150, 3); desk.take())}; {desk.area(one.outside)}", "; 96 0 208 128")
+        check("edges: a drag away from it and back", "{(desk.to(150, 3); desk.press(1, true); desk.to(150, 30); desk.to(150, 0); desk.press(1, false); desk.take())}", "one resized 400 276")
+
+        desk.add("fixed", 200, 100, false)
+        desk.take()
+        desk.drag(200, 120, 0, 150)
+        check("edges: a window that can't be resized", desk.take(), "")
+
+        // It closes, or is minimized.
+        let two = desk.add("two", 200, 100, false, Size(50, 40))
+
+        desk.to(two.x + 20, two.y - 5)
+        desk.press(1, true)
+        desk.to(0, 150)
+        desk.keys(Key(KeyCode.F9, ' ', false, false, true))
+        check("edges: it is minimized during the drag", "{desk.windows.outline?}", "false")
+        desk.press(1, false)
+        check("edges: and isn't put in the tile", "{desk.asked(two)?}", "false")
+    si
+
+    // The user drags a window out of its tile.
+    dragged_away(check: (string, string, string) -> void) is
+        let desk = DESK(Size(400, 356), 1, true)
+        let one = desk.add("one", 200, 100, false, Size(50, 40))
+        let maximize = () => (desk.keys(Key(KeyCode.F10, ' ', false, false, true)); desk.answer(one))
+
+        maximize()
+        desk.take()
+        desk.to(200, 10)
+        desk.press(1, true)
+        desk.to(204, 14)
+        check("drag away: not before the pointer has moved far enough", "{desk.take()}; {desk.area(one.outside)}", "; 0 0 400 300")
+        desk.to(220, 60)
+        check("drag away: it follows the pointer, and is asked for its old size", "{desk.take()}; {desk.area(one.outside)}", "one resized 200 100; 16 50 408 304")
+        check("drag away: the pointer is still in the middle of its title bar", desk.answer(one), "116 50 208 128")
+        desk.to(230, 70)
+        check("drag away: it follows the pointer after that", desk.area(one.outside), "126 60 208 128")
+        desk.press(1, false)
+        check("drag away: it stays there", "{desk.take()}; {desk.area(one.outside)}; {one.normal?}", "; 126 60 208 128; false")
+
+        // The process answers when the button is released already.
+        maximize()
+        desk.drag(100, 10, 150, 110)
+        check("drag away: the process answers late", desk.answer(one), "96 100 208 128")
+        desk.drag(100, 110, 110, 110)
+        check("drag away: it can be dragged again", desk.area(one.outside), "106 100 208 128")
+
+        // From one tile to another.
+        desk.arrow(KeyCode.LEFT)
+        desk.answer(one)
+        desk.take()
+        desk.to(50, 10)
+        desk.press(1, true)
+        desk.to(200, 100)
+        desk.answer(one)
+        desk.to(399, 150)
+        desk.press(1, false)
+        check("drag away: to another tile", desk.answer(one), "200 0 200 300")
+        desk.arrow(KeyCode.LEFT)
+        check("drag away: it still has its first place", desk.answer(one), "106 100 208 128")
+
+        // An answer to an earlier request comes first.
+        desk.arrow(KeyCode.LEFT)
+        desk.answer(one)
+        desk.arrow(KeyCode.UP)
+        desk.to(100, 10)
+        desk.press(1, true)
+        desk.to(100, 60)
+        desk.follow(one, 192, 122)
+        desk.to(100, 70)
+        check("drag away: after an answer to an earlier request", desk.answer(one), "-4 60 208 128")
+        desk.press(1, false)
+
+        // A key during the drag.
+        desk.to(100, 70)
+        desk.press(1, true)
+        desk.to(110, 80)
+        desk.arrow(KeyCode.RIGHT)
+        desk.answer(one)
+        desk.to(120, 90)
+        check("drag away: a key ends the drag", desk.area(one.outside), "200 0 200 300")
+        desk.press(1, false)
+    si
+
+    // The user chooses a tile in the picker.
+    picked(check: (string, string, string) -> void) is
+        let desk = DESK(Size(400, 356), 1, true)
+        let one = desk.add("one", 200, 100, false, Size(50, 40))
+        let picker = () => if desk.windows.picker? then "{desk.area(desk.windows.picker.area)} {desk.windows.picker.chosen}" else "none" fi
+        let outline = () => if desk.windows.outline? then desk.area(desk.windows.outline) else "none" fi
+
+        // The button is at 256 76.
+        desk.to(260, 85)
+        desk.press(1, true)
+
+        let press = desk.windows.held_press
+
+        check("picker: it isn't there at first", picker(), "none")
+        desk.windows.open_picker(press!)
+        check("picker: it opens below the button", "{picker()}; {outline()}", "120 100 160 112 null; none")
+        check("picker: only once", "{desk.windows.held_press?}", "false")
+        desk.to(130, 110)
+        check("picker: the first cell", "{outline()}; {desk.take()}", "0 0 200 150; ")
+        desk.to(200, 150)
+        check("picker: the cell in the middle", outline(), "0 0 400 300")
+        desk.to(250, 150)
+        check("picker: the cell on the right", outline(), "200 0 200 300")
+        desk.press(1, false)
+        check("picker: the window goes there", "{picker()} {outline()}; {desk.take()}; {desk.answer(one)}", "none none; one resized 192 272; 200 0 200 300")
+        desk.arrow(KeyCode.LEFT)
+        desk.answer(one)
+        desk.take()
+
+        // Outside the cells.
+        desk.to(260, 85)
+        desk.press(1, true)
+        desk.to(20, 250)
+        check("picker: it opens when the pointer leaves the button", picker(), "120 100 160 112 null")
+        desk.press(1, false)
+        check("picker: the button is released outside it", "{picker()}; {desk.take()}", "none; ")
+
+        // On the button itself.
+        desk.to(260, 85)
+        desk.press(1, true)
+        desk.windows.open_picker(desk.windows.held_press!)
+        desk.press(1, false)
+        check("picker: the button is released where it was pressed", desk.take(), "one resized 400 276")
+        desk.windows.open_picker(press!)
+        check("picker: it doesn't open after that", picker(), "none")
+        desk.press(1, true)
+        desk.windows.open_picker(press!)
+        check("picker: it doesn't open for an earlier press", picker(), "none")
+        desk.windows.remove(one)
+        check("picker: the window closes", "{desk.windows.held_press?}", "false")
+        desk.press(1, false)
+
+        // Where there isn't room below.
+        let two = desk.add("two", 200, 100, false, Size(50, 40))
+
+        desk.drag(150, 90, 50, 250)
+        desk.to(two.x + 160, two.y - 10)
+        desk.press(1, true)
+        desk.to(two.x + 160, two.y - 60)
+        check("picker: it opens above the button", "{if desk.windows.picker? then desk.area(desk.windows.picker.area) else "none" fi}", "20 124 160 112")
+        desk.windows.remove(two)
+        check("picker: it goes when the window closes", picker(), "none")
     si
 
     // The user minimizes windows, and restores them.
@@ -978,6 +1325,12 @@ namespace WindowTests is
         let desk = DESK(size, scale, has_dock)
         let open = LIST[WINDOW]()
         let is_dragging mut = false
+
+        // Shows a surface of the size that a window's process was asked for last, if it was.
+        answer(window: WINDOW) is
+            if let size = desk.asked(window) then desk.windows.resize(window, size, 0w) fi
+        si
+
         let shown = repeat("", size.width * size.height) |> LIST()
 
         entry(window: WINDOW?) -> string =>
@@ -989,6 +1342,8 @@ namespace WindowTests is
 
             if part == Part.DOCK then
                 return entry(window)
+            elif let picker = desk.windows.picker /\ picker.area.contains(x, y) then
+                return "picker {picker.chosen}"
             elif let outline = desk.windows.outline /\ desk.windows.outline_sides |> any(s => s.contains(x, y)) then
                 return "outline"
             fi
@@ -1008,7 +1363,7 @@ namespace WindowTests is
                 is_dragging = false
             fi
 
-            case random.next(17)
+            case random.next(21)
             when 0, 1 then
                 if open.count < 5 then
                     open.add(desk.add("{step}", 1 + random.next(80), 1 + random.next(60), !desk.windows.has_background /\ random.next(2) == 0, if random.next(2) == 0 then Size(1, 1) else null fi))
@@ -1078,13 +1433,38 @@ namespace WindowTests is
                     desk.windows.bring(window)
                     desk.keys(Key(KeyCode.F10, ' ', false, false, true))
 
-                    if window.min_size? /\ random.next(4) > 0 then
-                        if window.is_maximized then
-                            desk.windows.resize(window, Size(window.normal.width, window.normal.height), 0w)
-                        else
-                            desk.windows.resize(window, Size(size.width / window.zoom * window.zoom, (desk.windows.workspace.height - window.title_height) / window.zoom * window.zoom), 0w)
-                        fi
-                    fi
+                    if random.next(4) > 0 then answer(window) fi
+                fi
+            when 17, 18 then
+                // Put a window in a tile, and sometimes show it.
+                if window? /\ !window.is_background then
+                    desk.windows.bring(window)
+                    desk.keys(Key([KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN][random.next(4)], ' ', false, true, true))
+
+                    if random.next(4) > 0 then answer(window) fi
+                fi
+            when 19 then
+                // Start to drag a window by its title bar, and sometimes show it before the button is released.
+                if window? /\ window.has_frame /\ !window.is_minimized then
+                    desk.windows.bring(window)
+                    desk.to(window.x, window.y - 1)
+                    desk.press(1, true)
+                    desk.to(random.next(size.width), random.next(size.height))
+                    if random.next(2) == 0 then answer(window) fi
+                    desk.to(random.next(size.width), random.next(3) * 40)
+                    is_dragging = true
+                fi
+            when 20 then
+                // Open the picker.
+                if window? /\ !window.is_minimized then
+                    let button = window.button_area(Part.MAXIMIZE_BUTTON)
+
+                    desk.windows.bring(window)
+                    desk.to(button.x, button.y)
+                    desk.press(1, true)
+                    desk.to(random.next(size.width), random.next(size.height))
+                    desk.to(random.next(size.width), random.next(size.height))
+                    is_dragging = true
                 fi
             when 4 then
                 desk.click(random.next(size.width), random.next(size.height))
@@ -1129,6 +1509,14 @@ namespace WindowTests is
                         for y in part.y..part.y + part.height do
                             for x in part.x..part.x + part.width do shown[y * size.width + x] = "outline" od
                         od
+                    od
+                fi
+
+                if let picker = desk.windows.picker then
+                    let part = Displays.overlap(Displays.overlap(area, picker.area), desk.windows.workspace)
+
+                    for y in part.y..part.y + part.height do
+                        for x in part.x..part.x + part.width do shown[y * size.width + x] = "picker {picker.chosen}" od
                     od
                 fi
             od

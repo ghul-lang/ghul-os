@@ -36,11 +36,21 @@ namespace Displays is
         /// When its program started, if it opens behind that program's other windows. Otherwise this is 0. `WINDOWS` sets this.
         behind_since: word public
 
-        /// Whether it fills the screen, with a title bar but without a border. The user can't move or resize it then.
-        is_maximized: bool public
+        /// The tile that it is in, or null if the user or its process chose its place and size.
+        tile: Tile? public
 
-        /// Whether the user asked to maximize it. That is done when the process shows a surface of the right size.
-        is_maximizing: bool public
+        /// The tile that the user last asked for, or null if they asked for the place and size that it had before. It is in that tile
+        /// when the process shows a surface of the right size.
+        wanted_tile: Tile? public
+
+        /// Whether its process hasn't shown a surface of the size that `wanted_tile` needs yet.
+        is_changing: bool public
+
+        /// Where its surface was before it was in a tile, and how large it was on the screen. This is null if the window has that place and size.
+        normal: Area? public
+
+        /// Whether it fills the workspace, with a title bar but without a border.
+        is_maximized: bool => tile? /\ tile.is_whole
 
         /// Whether it is only an entry in the dock. It keeps its place, its size and its surface.
         is_minimized: bool public
@@ -57,9 +67,6 @@ namespace Displays is
 
         /// Whether its process gets `Input.FOCUSED`, `Input.UNFOCUSED` and `Input.MOVED`.
         is_watching: bool public
-
-        /// Where its surface was before it was maximized, and how large it was on the screen.
-        normal: Area public
 
         /// Its small picture in the dock.
         picture: SMALL_PICTURE
@@ -226,6 +233,9 @@ namespace Displays is
         DOUBLE_CLICK: word static => 400w
         DOUBLE_CLICK_DISTANCE: int static => 4
 
+        /// How long the user has to hold the button that maximizes a window before the picker opens, in milliseconds.
+        PICKER_DELAY: int static => 300
+
         // How much of a window's width always stays on the screen when the user moves it.
         MIN_VISIBLE: int static => 32
 
@@ -264,11 +274,31 @@ namespace Displays is
         _clicked_x: int
         _clicked_y: int
 
+        // Where the pointer was when the button was pressed, and how many times a button was pressed while none was held.
+        _pressed_x: int
+        _pressed_y: int
+        _presses: int
+
+        // For a window that the user drags by its title bar: where it was before it was in a tile, or else before the drag.
+        _held_normal: Area
+
+        // Where in the window the pointer will be when the process shows it in the size that it had before it was in a tile.
+        _normal_x: int
+        _normal_y: int
+
+        // The tile that the window goes in if the user releases the button now, and whether the pointer has been away from the edges, when
+        // the button was pressed or since. Without that, a click at the top of a title bar could maximize the window.
+        _edge_tile: Tile?
+        _can_snap: bool
+
+        /// The grid that the user chooses a tile in, or null if it isn't on the screen.
+        picker: PICKER?
+
         // Whether the drag that resizes a window changes its width, and whether it changes its height.
         _is_widening: bool
         _is_heightening: bool
 
-        /// Where the window that is being resized will be, with its frame, or null if there isn't one.
+        /// Where the window that the user resizes or puts in a tile will be, with its frame, or null if there isn't one.
         outline: Area?
 
         /// The areas that the outline consists of.
@@ -432,9 +462,8 @@ namespace Displays is
             fi
 
             if _held_in == window then
-                _held = Part.BORDER
+                _stop_drag()
                 _held_in = null
-                _outline(null, 0)
             fi
 
             if _order.count == 0 \/ _order[0].is_background then
@@ -529,8 +558,7 @@ namespace Displays is
             // surface.
             if _held_in? /\ _held_in.group == window.group /\ _held != Part.CONTENT then
                 if _held == Part.TITLE_BAR then _end_drag(_held_in) fi
-                _held = Part.BORDER
-                _outline(null, 0)
+                _stop_drag()
             fi
 
             if let old = focused /\ old.group == window.group then
@@ -569,45 +597,122 @@ namespace Displays is
             fi
         si
 
-        // Returns how large the surface of a window is on the screen when it is maximized. It has a whole number of the surface's pixels.
-        _maximized_size(window: WINDOW) -> Size =>
-            Size(workspace.width / window.zoom * window.zoom, (workspace.height - window.title_height) / window.zoom * window.zoom)
+        // Returns how large the surface of a window is on the screen in a tile. It has a whole number of the surface's pixels. It isn't smaller than
+        // the user can make the window, so the window can cover part of the tiles beside it.
+        _tile_size(window: WINDOW, tile: Tile) -> Size is
+            let area = tile.of(workspace)
+            let border = if tile.is_whole \/ window.is_frameless then 0 else Style.BORDER * window.scale fi
+            let min_size = if tile.is_whole \/ !window.min_size? then Size(1, 1) else window.min_size fi
 
-        // Asks for the size of a maximized window, or for the size that it had before.
-        _maximize_or_restore(window: WINDOW) is
+            Size(
+                max(min_size.width, (area.width - border * 2) / window.zoom * window.zoom),
+                max(min_size.height, (area.height - window.title_height - border) / window.zoom * window.zoom))
+        si
+
+        // Puts a window in the corner of the screen, or at the edge, where its tile is.
+        _to_tile(window: WINDOW, tile: Tile) is
+            let outside = window.outside
+
+            window.x = window.border + (if tile.column > 0 then max(0, workspace.width - outside.width) else 0 fi)
+            window.y = window.title_height + (if tile.row > 0 then max(0, workspace.height - outside.height) else 0 fi)
+        si
+
+        // Asks a window's process for the size that it has in a tile.
+        //
+        // - tile: the tile, or null for the place and the size that the window had before
+        _ask(window: WINDOW, tile: Tile?) is
             if !window.min_size? then
                 return
             fi
 
-            let size = if window.is_maximized then Size(window.normal.width, window.normal.height) else _maximized_size(window) fi
+            let was_changing = window.is_changing
 
-            window.is_maximizing = !window.is_maximized
+            window.wanted_tile = tile
+            window.is_changing = true
+
+            if !tile? then
+                let normal = window.normal ?? window.inside
+
+                window.normal = normal
+                window.put(Input.RESIZED(normal.width / window.zoom, normal.height / window.zoom))
+                return
+            fi
+
+            let size = _tile_size(window, tile)
+
+            // For a tile of the same size, the process doesn't have to do anything, unless it still has to answer an earlier request.
+            if size.width == window.size.width /\ size.height == window.size.height then
+                let old_x = window.x, old_y = window.y
+
+                _window_changed(window)
+                window.normal = window.normal ?? window.inside
+                window.tile = tile
+                _to_tile(window, tile)
+                _window_changed(window)
+
+                if window.x != old_x \/ window.y != old_y then window.tell_place() fi
+
+                if !was_changing then
+                    window.is_changing = false
+                    return
+                fi
+            fi
+
             window.put(Input.RESIZED(size.width / window.zoom, size.height / window.zoom))
         si
 
+        // Maximizes a window, or asks for the place and the size that it had before.
+        _maximize_or_restore(window: WINDOW) is
+            _ask(window, if is_same_tile(window.wanted_tile, Tile.WHOLE) then null else Tile.WHOLE fi)
+        si
+
+        // Does what an arrow key does: puts a window in the half of the screen on that side. If it is in a tile already, this changes the tile by one
+        // step, so that two arrows are a quarter. The arrow back from a half restores the window.
+        _step_tile(window: WINDOW, right: int, down: int) is
+            if _held_in == window /\ _held == Part.TITLE_BAR then _stop_drag() fi
+
+            let old = window.wanted_tile ?? Tile.WHOLE
+            let new = Tile(max(-1, min(old.column + right, 1)), max(-1, min(old.row + down, 1)))
+
+            if !is_same_tile(old, new) then _ask(window, if new.is_whole then null else new fi) fi
+        si
+
         /// Gives a window a surface of another size. Its top left corner stays where it is, unless the window grows past the
-        /// right or the bottom of the screen. If the user asked to maximize the window and this is the size for that, it is
-        /// maximized. If it is maximized already and this is another size, it goes back to where it was.
+        /// right or the bottom of the screen. If the user asked for a tile and this is the size for that, the window goes there. If
+        /// it is in a tile already and its process chose another size, it goes back to where it was before.
         ///
         /// - pixels: the address of the surface
         resize(window: WINDOW, size: Size, pixels: word) is
             _window_changed(window)
 
             let old_x = window.x, old_y = window.y
-            let max_size = _maximized_size(window)
-            let is_max_size = size.width == max_size.width /\ size.height == max_size.height
+            let is_dragged = _held_in == window /\ _held == Part.TITLE_BAR /\ !window.wanted_tile? /\ window.normal?
 
-            if window.is_maximizing /\ is_max_size then
-                window.is_maximizing = false
-                window.is_maximized = true
-                window.normal = window.inside
-                window.x = workspace.x
-                window.y = workspace.y + window.title_height
-            elif window.is_maximized /\ !is_max_size then
-                window.is_maximized = false
-                window.x = window.normal.x
-                window.y = window.normal.y
-                window.size = Size(window.normal.width, window.normal.height)
+            if let wanted = window.wanted_tile then
+                let wanted_size = _tile_size(window, wanted)
+
+                if size.width == wanted_size.width /\ size.height == wanted_size.height then
+                    window.normal = window.normal ?? window.inside
+                    window.tile = wanted
+                    window.is_changing = false
+                elif !window.is_changing then
+                    window.wanted_tile = null
+                fi
+            fi
+
+            if !window.wanted_tile? /\ window.normal? then
+                let normal = window.normal
+
+                window.tile = null
+                window.x = normal.x
+                window.y = normal.y
+                window.size = Size(normal.width, normal.height)
+
+                // If this is an answer to an earlier request, another surface follows, and the place still matters for that.
+                if !window.is_changing \/ (size.width == normal.width /\ size.height == normal.height) then
+                    window.normal = null
+                    window.is_changing = false
+                fi
             fi
 
             if size.width > window.size.width then
@@ -621,6 +726,14 @@ namespace Displays is
             window.note = null
             window.size = size
             window.pixels = pixels
+
+            if let tile = window.tile then _to_tile(window, tile) fi
+
+            if is_dragged then
+                _held_x = if window.normal? then pointer_x - window.x else _normal_x fi
+                _held_y = if window.normal? then pointer_y - window.y else _normal_y fi
+            fi
+
             _window_changed(window)
 
             if window.x != old_x \/ window.y != old_y then window.tell_place() fi
@@ -637,7 +750,12 @@ namespace Displays is
         ///
         /// - note: the message, or null for the title
         say(window: WINDOW, note: string?) is
-            window.is_maximizing = window.is_maximizing /\ !note?
+            if note? then
+                // It stays where it is.
+                window.wanted_tile = window.tile
+                window.is_changing = false
+                if !window.tile? then window.normal = null fi
+            fi
 
             if window.note? \/ note? then
                 window.note = note
@@ -754,6 +872,21 @@ namespace Displays is
             if !key.alt then
                 return false
             elif key.control then
+                let (right, down) =
+                    case key.code
+                    when KeyCode.LEFT then (-1, 0)
+                    when KeyCode.RIGHT then (1, 0)
+                    when KeyCode.UP then (0, -1)
+                    when KeyCode.DOWN then (0, 1)
+                    else (0, 0)
+                    esac
+
+                if right != 0 \/ down != 0 then
+                    if let window = focused then _step_tile(window, right, down) fi
+
+                    return true
+                fi
+
                 if key.code == KeyCode.CHARACTER /\ (key.character == 'd' \/ key.character == 'D') then
                     _show_background()
 
@@ -789,6 +922,7 @@ namespace Displays is
                 return true
             elif key.code == KeyCode.F10 then
                 if let window = focused then
+                    if _held_in == window /\ _held == Part.TITLE_BAR then _stop_drag() fi
                     _maximize_or_restore(window)
                 fi
 
@@ -815,8 +949,12 @@ namespace Displays is
             elif let window = _held_in then
                 if _held == Part.CONTENT then
                     window.put(Input.POINTER_MOVE(window.pixel_x(pointer_x), window.pixel_y(pointer_y)))
-                elif _held == Part.TITLE_BAR /\ !window.is_maximized then
-                    _move(window, pointer_x - _held_x, pointer_y - _held_y)
+                elif _held == Part.TITLE_BAR then
+                    _drag_title_bar(window)
+                elif _held == Part.MAXIMIZE_BUTTON then
+                    if !picker? /\ !window.button_area(_held).contains(pointer_x, pointer_y) then _open_picker(window) fi
+
+                    if let open = picker then _choose(window, open, open.tile_at(pointer_x, pointer_y)) fi
                 elif _held == Part.RESIZE then
                     let size = _dragged_size(window)
 
@@ -830,13 +968,16 @@ namespace Displays is
 
         // Returns the nearest place to another for a window where some of its title bar is on the screen, or some of its surface if it
         // doesn't have one.
-        _visible_place(window: WINDOW, x: int, y: int) -> (x: int, y: int) is
+        _visible_place(window: WINDOW, x: int, y: int) -> (x: int, y: int) => _visible_place(window, window.size, x, y)
+
+        // Does this for a window that will have another size.
+        _visible_place(window: WINDOW, size: Size, x: int, y: int) -> (x: int, y: int) is
             // A window that isn't a rectangle can be empty near its corners, so half of it stays on the screen.
-            let min_width = if window.has_alpha then window.size.width / 2 else MIN_VISIBLE * window.scale fi
-            let min_height = if window.has_alpha then window.size.height / 2 elif window.is_frameless then MIN_VISIBLE * window.scale else 0 fi
+            let min_width = if window.has_alpha then size.width / 2 else MIN_VISIBLE * window.scale fi
+            let min_height = if window.has_alpha then size.height / 2 elif window.is_frameless then MIN_VISIBLE * window.scale else 0 fi
 
             return (
-                x = max(min_width - window.size.width, min(x, screen.width - min_width)),
+                x = max(min_width - size.width, min(x, screen.width - min_width)),
                 y = max(window.title_height, min(y, workspace.height - min_height))
             )
         si
@@ -845,7 +986,10 @@ namespace Displays is
         ///
         /// - x, y: where the top left corner of its surface goes on the screen
         place(window: WINDOW, x: int, y: int) is
-            if !window.is_maximized then _move(window, x, y) fi
+            if !window.tile? then
+                _move(window, x, y)
+                if !window.wanted_tile? then window.normal = null fi
+            fi
 
             if window.x != x \/ window.y != y then window.tell_place() fi
         si
@@ -856,7 +1000,136 @@ namespace Displays is
         drag(window: WINDOW) is
             if _held_in == window /\ _held == Part.CONTENT /\ _buttons == 1 /\ !window.is_background then
                 _held = Part.TITLE_BAR
+                _hold_normal(window)
                 move(0, 0)
+            fi
+        si
+
+        // Ends what the user does with the frame of the window that they hold, without doing it.
+        _stop_drag() is
+            _held = Part.BORDER
+            _edge_tile = null
+            if outline? then _outline(null, 0) fi
+
+            if let open = picker then
+                picker = null
+                changed(open.area)
+            fi
+        si
+
+        // Keeps what a drag of a window by its title bar needs, when the user presses the button.
+        _hold_normal(window: WINDOW) is
+            let normal = window.normal ?? window.inside
+
+            _held_normal = normal
+            _can_snap = !_tile_at_edge(window.scale)?
+
+            // The pointer stays as far along the title bar as it is now.
+            _normal_x = int(long(_held_x) * long(normal.width) / long(max(1, window.size.width)))
+            _normal_y = if _held_y < 0 then _held_y else int(long(_held_y) * long(normal.height) / long(max(1, window.size.height))) fi
+        si
+
+        // Moves the window that the user drags by its title bar. If it is in a tile, it leaves that when the pointer has moved far enough.
+        _drag_title_bar(window: WINDOW) is
+            if window.wanted_tile? \/ window.tile? then
+                let distance = DOUBLE_CLICK_DISTANCE * window.scale
+
+                if abs(pointer_x - _pressed_x) <= distance /\ abs(pointer_y - _pressed_y) <= distance then
+                    return
+                fi
+
+                // It has the size of the tile until the process shows another one.
+                changed(window.outside)
+                window.tile = null
+                changed(window.outside)
+                _ask(window, null)
+            fi
+
+            _move(window, pointer_x - _held_x, pointer_y - _held_y)
+
+            if let normal = window.normal then
+                let (x, y) = _visible_place(window, Size(normal.width, normal.height), pointer_x - _normal_x, pointer_y - _normal_y)
+
+                window.normal = Area(x, y, normal.width, normal.height)
+            fi
+
+            let tile = if window.min_size? then _tile_at_edge(window.scale) else null fi
+
+            if !tile? then _can_snap = true fi
+
+            if _can_snap /\ !is_same_tile(tile, _edge_tile) then
+                _edge_tile = tile
+                _outline_tile(window, tile)
+            fi
+        si
+
+        // Returns the tile for a window that the user drags to where the pointer is, or null if that isn't an edge of the screen. The left and the
+        // right edge are for halves, and the top is for the whole workspace. Near the corners, both are for quarters.
+        _tile_at_edge(scale: int) -> Tile? is
+            let edge = Style.SNAP * scale, near = workspace.height / 6
+
+            // Which end of a length the pointer is at, or 0.
+            end_of(at: int, length: int, distance: int) -> int => if at < distance then -1 elif at >= length - distance then 1 else 0 fi
+
+            let column = end_of(pointer_x, workspace.width, edge)
+
+            if column != 0 then
+                return Tile(column, end_of(pointer_y, workspace.height, near))
+            elif pointer_y < edge then
+                let corner = end_of(pointer_x, workspace.width, near)
+
+                return Tile(corner, if corner == 0 then 0 else -1 fi)
+            fi
+
+            null
+        si
+
+        // Shows where a window goes in a tile, or removes the outline if that is null.
+        _outline_tile(window: WINDOW, tile: Tile?) is
+            if !tile? then
+                _outline(null, 0)
+                return
+            fi
+
+            let size = _tile_size(window, tile)
+            let border = if tile.is_whole \/ window.is_frameless then 0 else Style.BORDER * window.scale fi
+            let width = size.width + border * 2, height = size.height + window.title_height + border
+
+            _outline(Area(
+                if tile.column > 0 then max(0, workspace.width - width) else 0 fi,
+                if tile.row > 0 then max(0, workspace.height - height) else 0 fi, width, height
+            ), Style.BORDER * window.scale)
+        si
+
+        /// The number of the press if the user holds the button that maximizes a window, and the picker isn't on the screen. Otherwise this is null. Call
+        /// `open_picker` with it after `PICKER_DELAY` milliseconds.
+        held_press: int? => if _held == Part.MAXIMIZE_BUTTON /\ _held_in? /\ !picker? then _presses else null fi
+
+        /// Opens the picker, if the user still holds the button since that press.
+        open_picker(press: int) is
+            if held_press? /\ held_press == press /\ _held_in? then _open_picker(_held_in) fi
+        si
+
+        // Opens the picker below the button, or above it if there isn't room.
+        _open_picker(window: WINDOW) is
+            let button = window.button_area(Part.MAXIMIZE_BUTTON), size = PICKER.size(window.scale)
+            let below = button.y + button.height
+
+            let open = PICKER(Area(
+                max(0, min(button.x + button.width, workspace.width) - size.width),
+                if below + size.height <= workspace.height then below else max(0, button.y - size.height) fi, size.width, size.height
+            ), window.scale)
+
+            picker = open
+            changed(open.area)
+        si
+
+        // Shows which tile the user is choosing, or that they aren't choosing one.
+        _choose(window: WINDOW, open: PICKER, tile: Tile?) is
+            if !is_same_tile(open.chosen, tile) then
+                open.chosen = tile
+                changed(open.area)
+                _outline_tile(window, tile)
             fi
         si
 
@@ -943,7 +1216,22 @@ namespace Displays is
                         _use_entry(window)
                     fi
                 elif _held == Part.TITLE_BAR then
-                    if _buttons == 0 then _end_drag(window) fi
+                    if _buttons == 0 then
+                        let tile = _edge_tile
+
+                        _end_drag(window)
+                        _stop_drag()
+
+                        if tile? then
+                            window.normal = _held_normal
+                            _ask(window, tile)
+                        fi
+                    fi
+                elif _buttons == 0 /\ picker? /\ picker.chosen? then
+                    let tile = picker.chosen
+
+                    _stop_drag()
+                    _ask(window, tile)
                 elif _buttons == 0 /\ window.button_area(_held).contains(pointer_x, pointer_y) then
                     if _held == Part.CLOSE_BUTTON then
                         window.put(Input.CLOSE)
@@ -958,13 +1246,17 @@ namespace Displays is
                     _outline(null, 0)
 
                     if size.width != window.size.width \/ size.height != window.size.height then
-                        window.is_maximizing = false
+                        window.tile = null
+                        window.wanted_tile = null
+                        window.is_changing = false
+                        window.normal = null
                         window.put(Input.RESIZED(size.width / window.zoom, size.height / window.zoom))
                     fi
                 fi
             fi
 
             if _buttons == 0 then
+                _stop_drag()
                 _held = Part.NONE
                 _held_in = null
             fi
@@ -998,12 +1290,16 @@ namespace Displays is
 
             _held = if part == Part.CONTENT \/ button == 1 then part else Part.BORDER fi
             _held_in = window
+            _presses = _presses + 1
+            _pressed_x = pointer_x
+            _pressed_y = pointer_y
 
             if window? /\ part != Part.DOCK then
                 say(window, null)
                 _held_x = pointer_x - window.x
                 _held_y = pointer_y - window.y
                 _held_from = window.inside
+                _hold_normal(window)
 
                 if _held == Part.RESIZE then
                     _held_x = _held_x - window.size.width
