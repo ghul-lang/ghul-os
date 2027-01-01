@@ -1,0 +1,87 @@
+// The service "requests", through which an open editor is asked to show another file, and an agent to do what the user asked for in an editor.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    // What a program hasn't received yet, and its call that is waiting for that, or null.
+    class WAITING_REQUESTS[T] is
+        requests: LIST[T]
+        waiting: Future[Result[T, Error]]? public
+
+        init() is requests = LIST[T]() si
+
+        give() is
+            if let call = waiting /\ requests.count > 0 then
+                let request = requests[0]
+
+                waiting = null
+                requests.remove_at(0)
+                call.set_result(Result.OK[T, Error](request))
+            fi
+        si
+    si
+
+    /// Gives requests to programs that are running, such as the files that an editor should show. Each program has a service handle of its
+    /// own.
+    ///
+    /// - T: what a program receives
+    /// - operation: the name of the operation that waits for the next request
+    class REQUESTS[T](operation: string) is
+        _port: Messages.PORT
+        _programs: MAP[word, WAITING_REQUESTS[T]]
+
+        // The number of the newest handle.
+        _last: word
+
+        init(..) is
+            let operations = Connections.OPERATIONS()
+
+            _port = Messages.PORT.open()
+            _programs = MAP[word, WAITING_REQUESTS[T]]()
+            operations.operation[int, T](operation, (client, _) => _next(client.opener))
+
+            let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = (number: word) is _programs.remove(number) si
+            Concurrency.detach(server.serve())
+        si
+
+        /// Makes the service for a program. `number` is what `give` takes.
+        add() -> (number: word, service: Messages.SERVICE) is
+            _last = _last + 1w
+            _programs[_last] = WAITING_REQUESTS[T]()
+
+            (number = _last, service = _port.service(_last))
+        si
+
+        /// Gives a program a request. Returns false if the program has ended.
+        give(number: word, request: T) -> bool is
+            if !_programs.contains_key(number) then
+                return false
+            fi
+
+            let program = _programs[number]
+
+            program.requests.add(request)
+            program.give()
+
+            return true
+        si
+
+        _next(number: word) -> Future[Result[T, Error]] is
+            if !_programs.contains_key(number) \/ _programs[number].waiting? then
+                return Result.ERROR[T, Error](Error.FAILED("the program waits for a request already"))
+            fi
+
+            let program = _programs[number], call = Future[Result[T, Error]]()
+
+            program.waiting = call
+            program.give()
+
+            return await call
+        si
+    si
+si

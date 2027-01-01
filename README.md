@@ -179,8 +179,11 @@ long as it does if you build it with `ghul build`.
 
 ### editing a file
 
-`edit` opens a file in a window, and you can still type at the prompt. To save the file, press Ctrl-S. To close the editor, press Ctrl-Q or
-close its window. If the file doesn't exist, the editor creates it when you save.
+`edit` opens a file in a window, and you can still type at the prompt. The editor saves the file when you stop typing for a second,
+and when you close it. To close the editor, press Ctrl-Q or close its window. If the file doesn't exist, the editor creates it.
+
+To undo a change, press Ctrl-Z. You can also undo changes that are already saved, until you close the file. If another program has changed the file
+since you started typing, the editor doesn't save it until you press Ctrl-S.
 
 There is one editor for each project. If you call `edit` with another file of the same project, the file opens in the window that you already
 have. To switch between files, press Ctrl-O, or start with the list of files by naming a directory, as in `edit("examples/clock")`. The
@@ -209,6 +212,7 @@ for half a second, the editor shows its declaration and documentation. These key
 | Ctrl-W | close the file. If it's the only one, the editor quits |
 | F5 | save, compile and run the program |
 | F6 | type the program's input |
+| Ctrl-T | ask [the coding agent](#the-coding-agent) for something |
 | Ctrl-K | list the editor's actions, each with a letter that chooses it |
 
 [The editor's README](https://github.com/ghul-lang/ghul-edit#keys) lists the other keys.
@@ -475,7 +479,12 @@ or a program that the agent runs, and `/quit` closes the window.
 - If the program's `ghul-project.json` has `"opens": "window"` in its section `shell`, the program can open one window, and the time limit ends when the window opens. You can
   keep typing to the agent, because the window doesn't get the keyboard focus until you click it. The agent can't see the window, so tell it what is wrong. The program
   runs until you close its window, the agent runs it again, or the agent ends.
-- If a file has unsaved changes in the editor, the agent can't change it. Otherwise the editor loads the changed file again.
+- If you have just typed in a file and the editor hasn't saved it yet, the agent can't change that file. When the agent changes a file, the editor loads it again.
+
+You can also ask the agent from the text editor. Press Ctrl-T, type what you want and press Enter. The editor saves the project's files, and the project's
+agent comes to the front with your request. If the project doesn't have an open agent, this opens one. The agent gets the name of the file and the line that the cursor is in, with the text that you
+selected and the compiler's message for that line. If the agent is busy, it starts on your request after the turn that it is working on. In the editor, Ctrl-Z
+undoes a change that the agent made to a file that you have open.
 
 ### using files on your Linux computer
 

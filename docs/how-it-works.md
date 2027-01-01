@@ -627,7 +627,7 @@ the memory that is left, because it would lose your unsaved changes if it ran ou
 editor uses the whole console, and the shell waits for it.
 
 If an editor is already open on that project, `edit` shows the file there. The editor waits for the session manager's requests with the service `requests`
-(`session-manager/editor_requests.ghul`, `tools/edit/requests.ghul`). The session manager then asks the terminal to bring its window to the front. A program can't ask
+(`session-manager/requests.ghul`, `tools/edit/requests.ghul`). The session manager then asks the terminal to bring its window to the front. A program can't ask
 its terminal to do that. If you name a directory, the editor lists the project's files.
 
 The editor runs programs with the service `runs` (`session-manager/editor_runs.ghul`, `tools/edit/run_operations.ghul`). The session manager compiles and
@@ -871,6 +871,7 @@ reserves 64 MB of memory for it. It only has these handles:
 | `guides` | reading `system/guides`, which has examples of ghūl for the model and the language reference |
 | `reference` | reading `system/reference`, which has the source, the README and the examples of ghul-gui and ghul-raster |
 | `programs` | reading `examples` |
+| `requests` | getting what the user asks for in an editor |
 
 The model can read the directories of `reference` and `programs` in the folder `/reference` (`tools/agent/readable.ghul`). The system compiles every
 program with the libraries in `system/reference`, so the source that the model reads is always the version that its program uses. The agent leaves out the font
@@ -897,6 +898,11 @@ gets the output until then and continues. The runner terminates the program befo
 
 Before the agent changes a file, it asks the pool whether an editor has unsaved changes to it, and doesn't write the file if there are any. An editor without
 unsaved changes loads the file again. After a change, the agent sends `changed` to the pool, so an editor with another file of the project gets the new errors.
+
+What the user asks for in an editor goes through the session manager, because the editor and the agent are separate processes that don't have handles for each other. The
+editor sends it to the service `agent` (`session-manager/agent_requests.ghul`, `tools/agent/requests.ghul`). Each editor has a handle of its own there, so the
+session manager knows the editor's project. It finds the newest agent with that workspace, or opens one. The agent waits for these requests with the service `requests`, as an editor
+does for files to show. If the agent is waiting for a line from the terminal at the time, it gives that up with the terminal's operation `give_up_line`, and the terminal keeps what was typed for the next line (`tools/agent/input.ghul`).
 
 ### the session manager
 

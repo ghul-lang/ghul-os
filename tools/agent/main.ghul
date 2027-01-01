@@ -7,6 +7,7 @@
 // - proxy: sends requests to the model, and has the settings for it
 // - analyser: checks the source
 // - runner: compiles and runs the project's program, and code that the model evaluates
+// - requests: gives it what the user asks for in the text editor
 // - guides: the directory with what it tells the model about the language
 // - read-0, read-1 and so on: those directories
 // - reference: the directory with the libraries' source, which the model can read
@@ -63,28 +64,6 @@ stop_on_interrupt(terminal: Terminals.Terminal, agent: Agent.AGENT) -> Future is
     while (await terminal.interrupted())? do
         agent.stop()
     od
-si
-
-/// Reads the line that the user types, or returns null if there aren't any more.
-read_line(terminal: Terminals.Terminal, prompt: string) -> Future[string?] is
-    // The console's prompt is one line.
-    let shown = prompt.trim_start(['\n'])
-
-    IO.Std.write(prompt.substring(0, prompt.length - shown.length))
-    IO.Std.out.flush()
-
-    do
-        case await terminal.read_line(shown)
-        when ok: Result.OK then return ok.value
-        when failed: Result.ERROR then
-            // Ctrl-C only clears the line.
-            if !(failed.error =~ Terminals.INTERRUPTED) then
-                return null
-            fi
-        esac
-    od
-
-    return null
 si
 
 /// The guides for the model, and the language's reference, which is null if it isn't there.
@@ -186,7 +165,14 @@ entry(args: string[]) -> Future[int] is
     Concurrency.detach(stop_on_interrupt(console, agent))
     terminal.write_line(Agent.TERMINAL_DISPLAY.GRAY, 
         "The model can change {workspace}.{if shown =~ "" then "" else " It can only read {shown}." fi} What it reads goes to the proxy's service {settings.service}.")
-    await Agent.CHAT(agent, sources, terminal).run(prompt => read_line(console, prompt))
+
+    let input = INPUT(console, terminal, workspace)
+
+    if Program.handle("requests") != 0w then
+        Concurrency.detach(input.receive(Program.service("requests")))
+    fi
+
+    await Agent.CHAT(agent, sources, terminal).run(prompt => input.read(prompt))
 
     return 0
 si

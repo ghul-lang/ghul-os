@@ -1,0 +1,40 @@
+use default
+use Ghul.Result
+
+/// Gives what the user asks for to the coding agent of the project, with the service "agent".
+class SHELL_ASSISTANT(service: Messages.SERVICE): Editing.Assistant is
+    _connection: Connections.CONNECTION?
+
+    init(..) is si
+
+    ask(request: Editing.ASSISTANT_REQUEST, answer: (string?) -> void) is
+        Concurrency.detach(_ask(
+            AgentRequests.Request(
+                request.text, request.path, request.line, request.last_line, _shortened(request.selected ?? ""), request.problem ?? ""),
+            answer))
+    si
+
+    // The model doesn't get more than this of a selection, and a message has a maximum length.
+    _shortened(text: string) -> string static => if text.length > MAX_SELECTED then text.substring(0, MAX_SELECTED) else text fi
+
+    // One more than the agent gives the model, so that the agent knows that there is more.
+    MAX_SELECTED: int static => 4001
+
+    _ask(request: AgentRequests.Request, answer: (string?) -> void) -> Concurrency.Future is
+        if !_connection? then
+            case await AgentRequests.connect_editor(service)
+            when ok: Result.OK then _connection = ok.value
+            when failed: Result.ERROR then
+                answer("can't ask the coding agent: {Connections.why(failed.error)}")
+                return
+            esac
+        fi
+
+        answer(
+            if let failed: Result.ERROR = await _connection!.call[AgentRequests.Request, unit](AgentRequests.ASK, request) then
+                "can't ask the coding agent: {Connections.why(failed.error)}"
+            else
+                null
+            fi)
+    si
+si

@@ -18,6 +18,19 @@ namespace Shell is
     ) is
         AGENT: string static => SessionManager.AGENT
 
+        // The agents that were opened, with their numbers in `_requests`.
+        _open: LIST[(directory: string, number: word, program: STARTED)]
+        _requests: REQUESTS[AgentRequests.Request]
+
+        // Held while a request looks for an agent, so that a second one finds the agent that the first one opens.
+        _turn: Concurrency.Mutex
+
+        init(..) is
+            _open = LIST[(directory: string, number: word, program: STARTED)]()
+            _requests = REQUESTS[AgentRequests.Request](AgentRequests.NEXT)
+            _turn = Concurrency.Mutex()
+        si
+
         // The directory with what the agent tells the model about the language.
         GUIDES: string static => "system/guides"
 
@@ -36,6 +49,41 @@ namespace Shell is
 
         /// Whether this handles a call.
         has(call: CALL) -> bool => call.name =~ AGENT
+
+        /// Gives a request from the editor of a project to the agent that has that project as its workspace, and brings the agent's window
+        /// to the front. If several do, this uses the newest. If none does, this opens one. Returns the reason if it can't.
+        ///
+        /// - directory: the directory of the project
+        /// - say: writes a line for the user
+        ask(directory: string, request: AgentRequests.Request, say: (string) -> void) -> Future[Result[unit, string]] is
+            await _turn.acquire()
+
+            try
+                if await _give(directory, request) then
+                    return Result.OK(unit())
+                fi
+
+                await open(CALL(AGENT, LIST[string](["/{directory}"])), CALLER(say, "", LIST[string]()))!
+
+                return if await _give(directory, request) then Result.OK(unit()) else Result.ERROR("has ended") fi
+            finally
+                _turn.release()
+            yrt
+        si
+
+        // Returns false if there isn't an agent that can have it.
+        _give(directory: string, request: AgentRequests.Request) -> Future[bool] is
+            for i in 1::_open.count do
+                let agent = _open[_open.count - i]
+
+                if agent.directory =~ directory /\ !agent.program.exit_status? /\ _requests.give(agent.number, request) then
+                    await agent.program.window!.bring_to_front()
+                    return true
+                fi
+            od
+
+            return false
+        si
 
         /// Opens an agent. Returns the reason if it can't.
         open(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
@@ -95,6 +143,10 @@ namespace Shell is
             own.add((name = "analyser", service = answers.agent(path)))
             own.add((name = "runner", service = runners.service(path)))
 
+            let (number, for_requests) = _requests.add()
+
+            own.add((name = "requests", service = for_requests))
+
             let shared = LIST[(name: string, directory: string)]([("guides", GUIDES), ("reference", REFERENCE), ("programs", PROGRAMS)])
 
             for i in 0..reads.count do
@@ -120,7 +172,10 @@ namespace Shell is
                 return Result.ERROR(failed.error.why)
             fi
 
-            started.add(await started.make_run_directory(), "{AGENT} /{path}", process!, window, StartedKind.AGENT, caller.say)
+            let program = started.add(await started.make_run_directory(), "{AGENT} /{path}", process!, window, StartedKind.AGENT, caller.say)
+
+            _open = _open |> Ghul.Pipes.filter(a => !a.program.exit_status?) |> LIST()
+            _open.add((directory = path, number = number, program = program))
 
             return Result.OK(unit())
         si

@@ -1,0 +1,58 @@
+// The service "agent", through which the user asks the coding agent for something in a text editor.
+namespace Shell is
+    use Collections.LIST
+    use Collections.MAP
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// Gives the requests from editors to the agents. Each editor has a service handle of its own, for the agent of its project.
+    ///
+    /// - background_output: shows the number of an agent that this opens above the prompt of the shell on the console
+    class AGENT_REQUESTS(agents: AGENTS, background_output: BACKGROUND_OUTPUT) is
+        _port: Messages.PORT
+
+        // The directory of each editor's project, by the number of its handle.
+        _directories: MAP[word, string]
+
+        // The number of the newest handle.
+        _last: word
+
+        init(..) is
+            let operations = Connections.OPERATIONS()
+
+            _port = Messages.PORT.open()
+            _directories = MAP[word, string]()
+            operations.operation[AgentRequests.Request, unit](AgentRequests.ASK, (client, request) => _ask(client.opener, request))
+
+            let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
+
+            server.on_forgotten = (number: word) is _directories.remove(number) si
+            Concurrency.detach(server.serve())
+        si
+
+        /// Makes the service for an editor.
+        ///
+        /// - directory: the directory of its project
+        add(directory: string) -> SERVICE is
+            _last = _last + 1w
+            _directories[_last] = directory
+
+            _port.service(_last)
+        si
+
+        _ask(number: word, request: AgentRequests.Request) -> Future[Result[unit, Error]] is
+            if !_directories.contains_key(number) then
+                return Result.ERROR(Error.FAILED("the editor has gone"))
+            fi
+
+            return
+                if let failed: Result.ERROR = await agents.ask(_directories[number], request, line => background_output.write_line(line)) then
+                    Result.ERROR(Error.FAILED("it {failed.error}"))
+                else
+                    Result.OK(unit())
+                fi
+        si
+    si
+si
