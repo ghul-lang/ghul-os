@@ -476,9 +476,12 @@ or a program that the agent runs, and `/quit` closes the window.
   the shell terminates it after 10 seconds.
 - Code that the agent runs to try a function has the same limits, and each time it starts afresh. If its last line is a picture, such as a `Raster.IMAGE`, and the model accepts
   images, the agent sends the picture to the model. In this way it can check what a drawing function draws.
+- That code can also run your program, and change files in the workspace. It works on a copy, and the agent makes the changes in your files only if the code ends without
+  an error. You see each change, and `/undo` puts the files back.
 - If the program's `ghul-project.json` has `"opens": "window"` in its section `shell`, the program can open one window, and the time limit ends when the window opens. You can
-  keep typing to the agent, because the window doesn't get the keyboard focus until you click it. The agent can't see the window, so tell it what is wrong. The program
+  keep typing to the agent, because the window doesn't get the keyboard focus until you click it. The agent can't see that window, so tell it what is wrong. The program
   runs until you close its window, the agent runs it again, or the agent ends.
+- If the model accepts images, the agent can also click and type in a program's window itself, and get pictures of it. You don't see that window, because it isn't on the screen.
 - If you have just typed in a file and the editor hasn't saved it yet, the agent can't change that file. When the agent changes a file, the editor loads it again.
 
 You can also ask the agent from the text editor. Press Ctrl-T, type what you want and press Enter. The editor saves the project's files, and the project's

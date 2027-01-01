@@ -6,6 +6,41 @@ namespace Shell is
     use Connections.Error
     use Ghul.Result
     use Messages.SERVICE
+    use Text.Encoding
+
+    // Where a program runs.
+    //
+    // - temporary: the path of its directory /tmp
+    // - loaded_in: the path of the directory with the program, if the first cell loads it
+    // - made: the path of the program otherwise
+    class PLACE_TO_RUN(temporary: string public, loaded_in: string public, made: string public) is
+        // The console of the program, and what it can read.
+        output: OUTPUT
+        input: INPUT
+
+        init(..) is
+            output = OUTPUT()
+            input = INPUT()
+        si
+    si
+
+    // The project's program, which evaluated code can run.
+    //
+    // - ready: the program, or null if it can't run
+    // - why_not: why it can't run
+    class PROJECT_PROGRAM(ready: READY? public, why_not: string public) is
+        // The process while it runs.
+        running: Running? public
+
+        // Whether the code has ended.
+        is_over: bool public
+
+        // Terminates it, because the code that ran it has ended.
+        end() is
+            is_over = true
+            running?.terminate()
+        si
+    si
 
     /// Gives each coding agent a service that can only run the program in the agent's own directory. That program can read the files in
     /// the directory, but not change them. It doesn't have the network. It only has the screen if its manifest says that it opens a window.
@@ -14,9 +49,12 @@ namespace Shell is
     /// - programs: compiles the programs. Nothing else uses it
     /// - windows: runs the programs that open a window
     class RUNNERS(files: FileSystems.Directory, tools: TOOLS, programs: PROGRAMS, windows: WINDOW_PROGRAMS) is
-        // The console of the programs, and what they can read.
-        _output: OUTPUT
-        _input: INPUT
+        // The maximum number of bytes that a window can report.
+        MAX_WINDOW_REPORT: int static => 1000
+
+        // Where programs and evaluated code run, and where a program runs that evaluated code runs.
+        _main: PLACE_TO_RUN
+        _inner: PLACE_TO_RUN
 
         _port: Messages.PORT
 
@@ -34,23 +72,29 @@ namespace Shell is
         _built: word
         _ready: READY?
 
-        // The picture from each agent's last `evaluate`, if there is one.
-        _pictures: MAP[word, LIST[ubyte]]
+        // The pictures from each agent's last `evaluate` or `run-in-window`. One that can't be read is empty.
+        _pictures: MAP[word, LIST[LIST[ubyte]]]
+
+        // What each agent's last `evaluate` changed.
+        _changes: MAP[word, LIST[COPY_CHANGE]]
 
         init(..) is
             let operations = Connections.OPERATIONS()
 
-            _output = OUTPUT()
-            _input = INPUT()
+            _main = PLACE_TO_RUN(programs.temporary, programs.loaded_in, programs.made)
+            _inner = PLACE_TO_RUN(programs.own_path("inner-temporary"), programs.own_path("inner"), programs.own_path("inner/made"))
+            _changes = MAP[word, LIST[COPY_CHANGE]]()
             _directories = MAP[word, string]()
-            _pictures = MAP[word, LIST[ubyte]]()
+            _pictures = MAP[word, LIST[LIST[ubyte]]]()
             _scopes = MAP[word, Concurrency.Scope]()
             _turn = Concurrency.Mutex()
             _port = Messages.PORT.open()
             operations.operation[int, string]("build", (client, _) => _stoppable(client.opener, () => _build(client.opener)))
             operations.operation[Runners.Run, Runners.Ran]("run", (client, run) => _stoppable(client.opener, () => _run(client.opener, run)))
-            operations.operation[string, Runners.Evaluated]("evaluate", (client, source) => _stoppable(client.opener, () => _evaluate(client.opener, source)))
-            operations.operation[int, Runners.PictureBytes]("picture", (client, start) => Future.from_result(_picture(client.opener, start)))
+            operations.operation[Runners.Code, Runners.Evaluated]("evaluate", (client, code) => _stoppable(client.opener, () => _evaluate(client.opener, code)))
+            operations.operation[Runners.ChangePart, Runners.PictureBytes]("change", (client, part) => Future.from_result(_change(client.opener, part)))
+            operations.operation[Runners.WindowRun, Runners.WindowRan]("run-in-window", (client, run) => _stoppable(client.opener, () => _run_with_steps(client.opener, run)))
+            operations.operation[Runners.PicturePart, Runners.PictureBytes]("picture", (client, part) => Future.from_result(_picture(client.opener, part)))
             operations.operation[int, unit]("stop", (client, _) => (_stop(client.opener); Future.from_result[Result[unit, Error]](Result.OK(unit()))))
 
             let server = Connections.SERVER(_port, operations, (text: ubyte[]) is si)
@@ -73,6 +117,7 @@ namespace Shell is
         _remove(number: word) is
             _directories.remove(number)
             _pictures.remove(number)
+            _changes.remove(number)
             Concurrency.detach(windows.stop(number))
 
             _stop(number)
@@ -155,10 +200,69 @@ namespace Shell is
                 // The agent can have changed the manifest.
                 await windows.stop(number)
 
-                return await _start(ready, run)
+                return await _start(_main, ready, run, null)
             finally
                 _turn.release()
             yrt
+        si
+
+        // Runs an agent's program with a window that isn't on the screen. A window that it has on the screen stays open.
+        _run_with_steps(number: word, run: Runners.WindowRun) -> Future[Result[Runners.WindowRan, Error]] is
+            // The names become a part of a path.
+            if run.pictures.count > Runners.MAX_PICTURES \/ run.pictures |> Ghul.Pipes.any(p => p.text =~ "" \/ p.text.contains('/')) then
+                return Result.ERROR(Error.FAILED("the pictures of the window aren't right"))
+            fi
+
+            await _turn.acquire()
+
+            try
+                _pictures.remove(number)
+
+                if _built != number then
+                    if let report = await _compile(number) then
+                        return Result.ERROR(Error.FAILED(report))
+                    fi
+                fi
+
+                let started = await _start(_main, _ready!, run.run, run.steps)
+
+                if let failed: Result.ERROR = started then
+                    return Result.ERROR(failed.error)
+                fi
+
+                let pictures = LIST[LIST[ubyte]]()
+                let sizes = LIST[long]()
+
+                for name in run.pictures do
+                    let (size, bytes) = await _made(name.text, Runners.MAX_PICTURE_BYTES)
+
+                    sizes.add(size)
+                    pictures.add(bytes)
+                od
+
+                _pictures[number] = pictures
+
+                let (_, report) = await _made("{Runners.STEPS}.report", MAX_WINDOW_REPORT)
+
+                return Result.OK(Runners.WindowRan(started!, Encoding.utf8.get_string(report |> ARRAY()), sizes))
+            finally
+                _turn.release()
+            yrt
+        si
+
+        // Reads a file that a program made in /tmp. Returns its size, or 0 if there isn't one, and its bytes, unless there are more than `limit`.
+        _made(name: string, limit: int) -> Future[(size: long, bytes: LIST[ubyte])] is
+            let path = "{programs.temporary}/{name}"
+            let about = await files.about(path)
+            let size = if about? /\ !about!.is_directory then about!.length else 0L fi
+
+            if size > 0L /\ size <= long(limit) then
+                if let ok: Result.OK = await FileSystems.read_all(files, path, limit) then
+                    return (size = size, bytes = ok.value)
+                fi
+            fi
+
+            return (size = size, bytes = LIST[ubyte]())
         si
 
         // If this is stopped, the program ends, also if its window has just opened.
@@ -184,84 +288,210 @@ namespace Shell is
         si
 
         // Runs code with the definitions of an agent's program.
-        _evaluate(number: word, source: string) -> Future[Result[Runners.Evaluated, Error]] is
+        _evaluate(number: word, code: Runners.Code) -> Future[Result[Runners.Evaluated, Error]] is
             await _turn.acquire()
 
             try
                 // This uses the same files as the agent's program.
                 _built = 0w
                 _pictures.remove(number)
+                _changes.remove(number)
 
                 if !_directories.contains_key(number) then
                     return Result.ERROR(Error.FAILED("the agent has gone"))
                 fi
 
+                let directory = _directories[number]
+                let program = if code.runs_program then await _project_program(directory) else null fi
                 let lines = LIST[string]()
-                let prepared = await programs.prepare_with(source, "the project", _directories[number], line => lines.add(line))
+                let prepared = await programs.prepare_with(code.source, "the project", directory, line => lines.add(line))
 
                 if let failed: Result.ERROR = prepared then
                     lines.add(failed.error)
 
                     return Result.OK(
-                        Runners.Evaluated(shortened(lines |> Ghul.Pipes.join("\n")), Runners.Ran("", 0, false, false, false), 0L))
+                        Runners.Evaluated(shortened(lines |> Ghul.Pipes.join("\n")), Runners.Ran("", 0, false, false, false), 0L, LIST[Runners.Change]()))
                 fi
 
-                let ran = await _start(prepared!, Runners.Run(LIST[Runners.Argument](), ""))!
+                let copy = PROJECT_COPY(files, directory, programs.own_path("copy"))
+                let is_copied = await copy.make()
+                let uses = USES(if is_copied then copy.directory else directory fi, is_copied, Runners.MEMORY, 0w, _main.output.service)
+                let ran = await _run_code(prepared!, uses, program)!
 
                 if ran.was_terminated then
-                    return Result.OK(Runners.Evaluated("", ran, 0L))
+                    return Result.OK(Runners.Evaluated("", ran, 0L, LIST[Runners.Change]()))
                 fi
 
-                let path = "{programs.temporary}/{Runners.PICTURE}"
-                let written = await files.about(path)
-                let size = if written? /\ !written!.is_directory then written!.length else 0L fi
+                let changes = if is_copied then await copy.changes() else LIST[COPY_CHANGE]() fi
 
-                if size > 0L /\ size <= long(Runners.MAX_PICTURE_BYTES) then
-                    if let ok: Result.OK = await FileSystems.read_all(files, path, Runners.MAX_PICTURE_BYTES) then
-                        _pictures[number] = ok.value
-                    fi
-                fi
+                _changes[number] = changes
 
-                return Result.OK(Runners.Evaluated("", ran, size))
+                let (size, picture) = await _made(Runners.PICTURE, Runners.MAX_PICTURE_BYTES)
+
+                _pictures[number] = LIST[LIST[ubyte]]([picture])
+
+                let length_of = (bytes: LIST[ubyte]?) => if bytes? then bytes.count else -1 fi
+
+                return Result.OK(Runners.Evaluated(
+                    "", ran, size, changes |> Ghul.Pipes.map(c => Runners.Change(c.path, length_of(c.before), length_of(c.after), c.problem)) |> LIST()))
             finally
                 _turn.release()
             yrt
         si
 
-        _picture(number: word, start: int) -> Result[Runners.PictureBytes, Error] is
-            if start < 0 \/ !_pictures.contains_key(number) \/ start >= _pictures[number].count then
-                return Result.OK(Runners.PictureBytes(LIST[ubyte]()))
+        // Compiles the project's program for evaluated code, and puts it where it stays while the code is compiled.
+        _project_program(directory: string) -> Future[PROJECT_PROGRAM] is
+            let lines = LIST[string]()
+            let prepared = await programs.prepare("the project", directory, line => lines.add(line))
+
+            if let failed: Result.ERROR = prepared then
+                lines.add(failed.error)
+
+                return PROJECT_PROGRAM(null, shortened(lines |> Ghul.Pipes.join("\n")))
             fi
 
-            let picture = _pictures[number]
+            let ready = prepared!
 
-            return Result.OK(Runners.PictureBytes(picture.get_range(start, Ghul.Math.min(picture.count - start, FileSystems.MAX_BYTES))))
+            await remove_all(files, _inner.loaded_in)
+            let _ = await files.make_directory(_inner.loaded_in)
+            let kept = if ready.is_quick then await programs.copy_loaded(_inner.loaded_in) else await files.move(programs.made, _inner.made) fi
+
+            if let failed: Result.ERROR = kept then
+                return PROJECT_PROGRAM(null, "can't use the compiled program: {Connections.why(failed.error)}")
+            fi
+
+            return PROJECT_PROGRAM(ready, "")
         si
 
-        _start(ready: READY, run: Runners.Run) -> Future[Result[Runners.Ran, Error]] is
+        // Runs evaluated code. It can run the project's program with the service "project-program".
+        _run_code(ready: READY, uses: USES, program: PROJECT_PROGRAM?) -> Future[Result[Runners.Ran, Error]] is
             let more = LIST[(name: string, service: SERVICE)]()
+            let none = Runners.Run(LIST[Runners.Argument](), "")
 
-            await remove_all(files, programs.temporary)
-            await programs.add_temporary(programs.temporary, more)
-            _input.use_text(run.input)
-            more.add((name = "input", service = _input.service))
-
-            if ready.is_quick then
-                more.add((name = Sessions.PROGRAM, service = await files.share(programs.loaded_in, false)!))
+            if !program? then
+                return await _start(_main, ready, none, null, uses, more, (process: Running) is si)
             fi
 
-            _output.clear()
+            let port = Messages.PORT.open()
+            let operations = Connections.OPERATIONS()
+            let turn = Concurrency.Mutex()
+            let server = Connections.SERVER(port, operations, (text: ubyte[]) is si)
+
+            operations.operation[AgentPrograms.Run, AgentPrograms.Ran]("run", (client, run) => _run_inner(program, uses.directory, turn, run))
+            more.add((name = AgentPrograms.SERVICE, service = port.service(1w)))
+            Concurrency.detach(server.serve())
+
+            try
+                return await _start(_main, ready, none, null, uses, more, (process: Running) is si)
+            finally
+                program.end()
+                port.close()
+            yrt
+        si
+
+        // Runs the project's program for evaluated code. It can read the files in `directory`, which has the changes that the code made.
+        _run_inner(program: PROJECT_PROGRAM, directory: string, turn: Concurrency.Mutex, run: AgentPrograms.Run) -> Future[Result[AgentPrograms.Ran, Error]] is
+            if !program.ready? then
+                return Result.ERROR(Error.FAILED("the project's program can't run: {program.why_not}"))
+            fi
+
+            await turn.acquire()
+
+            try
+                let uses = USES(directory, false, Runners.MEMORY, 0w, _inner.output.service)
+                let arguments = run.arguments |> Ghul.Pipes.map(a => Runners.Argument(a.text)) |> LIST()
+
+                let started = (process: Running) is
+                    program.running = process
+
+                    if program.is_over then
+                        process.terminate()
+                    fi
+                si
+
+                let ran = await _start(
+                    _inner, program.ready!, Runners.Run(arguments, run.input), null, uses, LIST[(name: string, service: SERVICE)](), started)!
+
+                program.running = null
+
+                return Result.OK(AgentPrograms.Ran(ran.output, if ran.was_terminated then -1 else ran.status fi))
+            finally
+                turn.release()
+            yrt
+        si
+
+        _change(number: word, part: Runners.ChangePart) -> Result[Runners.PictureBytes, Error] is
+            let changes = if _changes.contains_key(number) then _changes[number] else LIST[COPY_CHANGE]() fi
+            let change = if part.change >= 0 /\ part.change < changes.count then changes[part.change] else null fi
+            let bytes = (if part.is_after then change?.after else change?.before fi) ?? LIST[ubyte]()
+
+            return Result.OK(_part(bytes, part.start))
+        si
+
+        // Returns as many bytes from `start` as fit in a message.
+        _part(bytes: LIST[ubyte], start: int) -> Runners.PictureBytes =>
+            if start < 0 \/ start >= bytes.count then
+                Runners.PictureBytes(LIST[ubyte]())
+            else
+                Runners.PictureBytes(bytes.get_range(start, Ghul.Math.min(bytes.count - start, FileSystems.MAX_BYTES)))
+            fi
+
+        _picture(number: word, part: Runners.PicturePart) -> Result[Runners.PictureBytes, Error] is
+            let pictures = if _pictures.contains_key(number) then _pictures[number] else LIST[LIST[ubyte]]() fi
+            let picture = if part.picture >= 0 /\ part.picture < pictures.count then pictures[part.picture] else LIST[ubyte]() fi
+
+            return Result.OK(_part(picture, part.start))
+        si
+
+        // Runs a program without the screen. It can read the files in its directory.
+        //
+        // - steps: what to do in its window, or null if it can't have one
+        _start(place: PLACE_TO_RUN, ready: READY, run: Runners.Run, steps: string?) -> Future[Result[Runners.Ran, Error]] =>
+            _start(
+                place, ready, run, steps, USES(ready.directory, false, Runners.MEMORY, 0w, place.output.service), LIST[(name: string, service: SERVICE)](),
+                (process: Running) is si)
+
+        // Does the same with other files.
+        //
+        // - uses: what the program can use
+        // - more: the services for it. This adds the others that every program gets
+        // - on_started: gets the process
+        _start(
+            place: PLACE_TO_RUN, ready: READY, run: Runners.Run, steps: string?, uses: USES, more: LIST[(name: string, service: SERVICE)],
+            on_started: (Running) -> void
+        ) -> Future[Result[Runners.Ran, Error]] is
+            await remove_all(files, place.temporary)
+            await programs.add_temporary(place.temporary, more)
+
+            if steps? then
+                let path = "{place.temporary}/{Runners.STEPS}"
+
+                if let failed: Result.ERROR = await write_all(files, path, Encoding.utf8.get_bytes(steps) |> LIST()) then
+                    return Result.ERROR(Error.FAILED("can't write the steps for the window: {failed.error}"))
+                fi
+            fi
+
+            place.input.use_text(run.input)
+            more.add((name = "input", service = place.input.service))
+
+            if ready.is_quick then
+                more.add((name = Sessions.PROGRAM, service = await files.share(place.loaded_in, false)!))
+            fi
+
+            place.output.clear()
             await tools.starter.make_room(Runners.MEMORY)
 
             let begun = await Waits.whole(() => tools.starter.begin(
-                if ready.is_quick then CELL_BUILDS.FIRST_CELL else programs.made fi, run.arguments |> Ghul.Pipes.map(a => a.text),
-                USES(ready.directory, false, Runners.MEMORY, 0w, _output.service), more))
+                if ready.is_quick then CELL_BUILDS.FIRST_CELL else place.made fi, run.arguments |> Ghul.Pipes.map(a => a.text), uses, more))
 
             if let failed: Result.ERROR = begun then
                 return Result.ERROR(Error.FAILED(failed.error.why))
             fi
 
             let process = begun!
+
+            on_started(process)
+
             let is_late mut = false
             let has_ended mut = false
 
@@ -282,7 +512,7 @@ namespace Shell is
             has_ended = true
 
             // If this is stopped, the agent still gets what the program wrote.
-            let output = shown(_output.take())
+            let output = shown(place.output.take())
 
             return Result.OK(
                 case status

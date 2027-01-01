@@ -65,6 +65,7 @@ for ((i = 0; i < ${#fetched[@]}; i++)); do
 done
 cp "$here"/cells/{steps,sessions}.ghul "$tree/os/shell"
 # These are the libraries whose functions a line can use without a `use`. Each one's file `namespaces` has the namespaces that those are in.
+# It is empty for the library `agent`, because only code from the coding agent uses that.
 reported=()
 for folder in "$here"/libraries/*/; do
     name="$(basename "$folder")"
@@ -92,6 +93,11 @@ cd "$tree"
     grep '\.ghul$' arguments
     find "${folders[@]}" os/{format,connection,library,services,windows} -name '*.ghul' | sort
 } > program-arguments
+# Code from the coding agent can also use the libraries `tools` and `agent`.
+{
+    for name in tools agent; do printf '%s\n' --library-source "shell-library-$name@0.0.0=os/libraries/$name"; done
+    find os/libraries/{tools,agent} os/libraries/shell/{attributes,file_entry}.ghul -name '*.ghul' | sort
+} > code-arguments
 cd - > /dev/null
 
 as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/session.o"
