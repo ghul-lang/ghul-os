@@ -537,8 +537,8 @@ Type `exit()` or `:quit` to shut the system down, or press Ctrl-A and then X to 
 
 If one of the system's own services fails, such as the display or the file system, the system restarts all its services and the shell. The console
 shows which service it was. You lose what wasn't in a file: all programs close, text in an editor that you haven't saved is gone, and
-so are the shell's variables and history. Saved files stay. If something fails three times in a minute, the system stops, and the reason stays on
-the screen.
+so are the shell's variables and history. Saved files stay. If something fails three times in a minute, the system stops and shows the reason on
+the screen. A PC restarts a minute later.
 
 ### keeping your files on a second disk
 
