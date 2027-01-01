@@ -418,7 +418,8 @@ for line in previous_system_log()! |> filter(l => l.contains("error")) do
 od
 ```
 
-The system only keeps a log on a computer with more than 8 GB of memory. The log is in memory, and holds the last 1 MB of text. You can read the
+The system only keeps a log on a computer with more than 8 GB of memory. On other computers, both functions say that there isn't a log and return
+`null`. To see the text there as the system writes it, use the console. The log is in memory, and holds the last 1 MB of text. You can read the
 previous log after a restart, but not after the computer was turned off.
 
 Programs can't read the log, because it can have text that other programs wrote.
