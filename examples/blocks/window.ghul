@@ -88,15 +88,8 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
 
             if state == State.PLAYING then
                 if plays_itself /\ game.full.count == 0 /\ _now() - _acted >= _player.pause(game) then
-                    let number = game.piece_number
-
-                    _player.act(game)
+                    _use_control(_player.next(game))
                     _acted = _now()
-
-                    // The next piece, or the full rows, start their own time.
-                    if game.piece_number != number \/ game.full.count > 0 then
-                        _stepped = _acted
-                    fi
                 fi
 
                 if _now() - _stepped >= game.delay then
@@ -205,13 +198,35 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
         _acted = _stepped
     si
 
-    // Whether a key is for a piece, so that the user plays from then on.
-    _is_for_piece(key: IO.Key, letter: char) -> bool =>
+    // The control that a key is for, or null. The user plays from then on.
+    _control_for(key: IO.Key, letter: char) -> Control? =>
         case key.code
-        when KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN then true
-        when KeyCode.CHARACTER then letter == 'x' \/ letter == 'z' \/ letter == ' ' \/ letter == 'c'
-        else false
+        when KeyCode.LEFT then Control.LEFT
+        when KeyCode.RIGHT then Control.RIGHT
+        when KeyCode.UP then Control.TURN
+        when KeyCode.DOWN then Control.LOWER
+        when KeyCode.CHARACTER then
+            case letter
+            when 'x' then Control.TURN
+            when 'z' then Control.TURN_BACK
+            when ' ' then Control.DROP
+            when 'c' then Control.KEEP
+            else null
+            esac
+        else null
         esac
+
+    // The user and the player both play with this.
+    _use_control(control: Control) is
+        let before = game.piece.y
+
+        game.use_control(control)
+
+        // A piece that was lowered stays there for the usual time, and so does the next piece.
+        if control == Control.DROP \/ control == Control.KEEP \/ (control == Control.LOWER /\ game.piece.y != before) then
+            _stepped = _now()
+        fi
+    si
 
     _key(key: IO.Key, is_repeated: bool) is
         let letter = key.character.to_lower()
@@ -219,8 +234,6 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
         if letter == 'a' /\ !is_repeated then
             if plays_itself then plays_itself = false else play_itself() fi
             return
-        elif state == State.PLAYING /\ _is_for_piece(key, letter) then
-            plays_itself = false
         fi
 
         if state != State.PLAYING then
@@ -231,37 +244,14 @@ class Play(window: Window, now: () -> long, next_kind: () -> int, best_path: str
             return
         fi
 
-        // Only moving goes on while a key is held.
-        case key.code
-        when KeyCode.LEFT then game.move(-1)
-        when KeyCode.RIGHT then game.move(1)
-        when KeyCode.DOWN then
-            let before = game.piece.y
+        if let control = _control_for(key, letter) then
+            plays_itself = false
 
-            game.lower()
-
-            if game.piece.y != before then
-                _stepped = _now()
+            // Only moving goes on while a key is held.
+            if !is_repeated \/ control == Control.LEFT \/ control == Control.RIGHT \/ control == Control.LOWER then
+                _use_control(control)
             fi
-        else
-            if !is_repeated then
-                _press(key.code, letter)
-            fi
-        esac
-    si
-
-    _press(code: KeyCode, letter: char) is
-        if code == KeyCode.UP \/ letter == 'x' then
-            game.turn(1)
-        elif letter == 'z' then
-            game.turn(-1)
-        elif letter == ' ' then
-            game.drop()
-            _stepped = _now()
-        elif letter == 'c' then
-            game.keep()
-            _stepped = _now()
-        elif letter == 'p' \/ code == KeyCode.ESCAPE then
+        elif !is_repeated /\ (letter == 'p' \/ key.code == KeyCode.ESCAPE) then
             state = State.PAUSED
         fi
     si

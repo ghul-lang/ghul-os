@@ -239,8 +239,12 @@ play_pieces(game: Game, pieces: int, most_time: int, seen: (Piece -> void)?) -> 
 
         if act_at < step_at then
             time = max(time, act_at)
-            player.act(game)
+
+            let y = game.piece.y
+
+            game.use_control(player.next(game))
             acted = time
+            if game.piece.y != y then stepped = time fi
         else
             time = max(time, step_at)
             game.step()
@@ -286,12 +290,12 @@ the_player_plans_again_after_a_piece_lands_by_itself() is
     let game = Game(kinds([1, 2]))
     let player = Player(Ghul.Random(1))
 
-    player.act(game)
+    game.use_control(player.next(game))
     while game.piece_number == 1 do game.step() od
 
-    let action = player.next(game)
+    let control = player.next(game)
 
-    assert action == Player(Ghul.Random(1)).next(game)
+    assert control == Player(Ghul.Random(1)).next(game)
 si
 
 // Lets time pass, with this many events that do nothing.
@@ -388,6 +392,47 @@ a_person_can_follow_the_player_at_the_first_level() is
     od
 si
 
+// The key for a control of the player.
+key_for(control: Control) -> Event =>
+    case control
+    when Control.LEFT then key(IO.KeyCode.LEFT)
+    when Control.RIGHT then key(IO.KeyCode.RIGHT)
+    when Control.TURN then key(IO.KeyCode.UP)
+    when Control.LOWER then key(IO.KeyCode.DOWN)
+    when Control.DROP then down(' ')
+    else throw Ghul.Exception("the player doesn't use {control}")
+    esac
+
+@test()
+a_person_can_do_all_that_the_player_does() is
+    let game = Game(kinds([2]))
+    let player = Player(Ghul.Random(1))
+    let keys = LIST[Event]()
+
+    while game.piece_number <= 4 do
+        let control = player.next(game)
+
+        game.use_control(control)
+        keys.add(key_for(control))
+
+        // A piece that the player lowered lands by itself. A person can only make it land at once with Space.
+        if game.landing.y == game.piece.y /\ control == Control.LOWER then
+            game.use_control(Control.DROP)
+            keys.add(down(' '))
+            keys.add(up(' '))
+        fi
+
+        for code in [IO.KeyCode.LEFT, IO.KeyCode.RIGHT, IO.KeyCode.UP, IO.KeyCode.DOWN] do
+            keys.add(Event.KEY_UP(IO.Key(code, '\u0000', false, false, false)))
+        od
+    od
+
+    let typed = play_with(1, 0L, "", [key(IO.KeyCode.ENTER)] ++ keys).play
+
+    check(shown(typed.game), shown(game))
+    assert typed.game.score == game.score
+si
+
 @test()
 the_player_is_not_as_regular_as_a_clock() is
     let game = Game(kinds([1]))
@@ -397,7 +442,7 @@ the_player_is_not_as_regular_as_a_clock() is
     for i in 0..10 do
         pauses.add(player.pause(game))
         assert player.pause(game) == pauses[i]
-        player.act(game)
+        game.use_control(player.next(game))
     od
 
     // The first ones move the piece, and the last ones lower it.

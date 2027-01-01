@@ -1,14 +1,5 @@
 use default
 
-/// Something that a player can do with a piece.
-enum Action is
-    TURN,
-    LEFT,
-    RIGHT,
-    LOWER,
-    DROP,
-si
-
 /// From this level on, the player drops a piece that is above its place. Before that, it lowers the piece row by row.
 DROP_LEVEL: int => 8
 
@@ -20,7 +11,8 @@ FASTEST_ACTION: int => 30
 VARIATION: double => 0.3
 
 /// Plays the game by itself, slowly enough at the first levels that a person can follow it. For each piece, it tries every place where the
-/// piece can land, and chooses the one that leaves the best board. Then it does one thing at a time, as a person does with one key.
+/// piece can land, and chooses the one that leaves the best board. Then it does one thing at a time, as a person does with one key. It only looks at the game: what it
+/// chooses goes to the game in the same way as what a person types.
 ///
 /// - random: varies the time between two actions
 class Player(random: Ghul.Random) is
@@ -40,56 +32,38 @@ class Player(random: Ghul.Random) is
 
     init(..) is _vary() si
 
-    /// Does one thing with the piece.
-    act(game: Game) is
-        if game.is_over \/ game.full.count > 0 then
-            return
-        fi
-
-        let piece = game.piece
-        let action = next(game)
-
-        case action
-        when Action.TURN then game.turn(1)
-        when Action.LEFT then game.move(-1)
-        when Action.RIGHT then game.move(1)
-        when Action.LOWER then game.lower()
-        when Action.DROP then game.drop()
-        esac
-
-        _vary()
-
-        _before = if action == Action.TURN \/ action == Action.LEFT \/ action == Action.RIGHT then piece else null fi
-    si
-
-    /// What to do next.
-    next(game: Game) -> Action is
+    /// Chooses the next control to use.
+    next(game: Game) -> Control is
         let goal = _plan(game)
         let piece = game.piece
 
-        if let before = _before then
-            // The last action didn't do anything, so the piece can't get there. It stays in this column.
-            if before.turn == piece.turn /\ before.x == piece.x then
-                _goal = piece
-                return _let_down(game)
-            fi
+        // The last control didn't do anything, so the piece can't get there. It stays in this column.
+        let is_stuck = if let before = _before then before.turn == piece.turn /\ before.x == piece.x else false fi
+
+        if is_stuck then
+            _goal = piece
         fi
 
-        return
-            if piece.turn != goal.turn then Action.TURN
-            elif piece.x > goal.x then Action.LEFT
-            elif piece.x < goal.x then Action.RIGHT
+        let control =
+            if is_stuck then _let_down(game)
+            elif piece.turn != goal.turn then Control.TURN
+            elif piece.x > goal.x then Control.LEFT
+            elif piece.x < goal.x then Control.RIGHT
             else _let_down(game)
             fi
+
+        _before = if control == Control.LOWER \/ control == Control.DROP then null else piece fi
+        _vary()
+        return control
     si
 
-    /// How many milliseconds to wait before the next action. It is less at a higher level, and when the piece would land too soon.
+    /// How many milliseconds to wait before the next control. It is less at a higher level, and when the piece would land too soon.
     pause(game: Game) -> int is
         let goal = _plan(game)
         let piece = game.piece
         let actions = (goal.turn - piece.turn + 4) % 4 + abs(goal.x - piece.x)
 
-        if actions == 0 /\ _let_down(game) == Action.LOWER then
+        if actions == 0 /\ _let_down(game) == Control.LOWER then
             return int(_pace * game.fall_time / 4.0)
         fi
 
@@ -99,7 +73,7 @@ class Player(random: Ghul.Random) is
         return max(FASTEST_ACTION, min(usual, left / (actions + 1)))
     si
 
-    _let_down(game: Game) -> Action => if game.level >= DROP_LEVEL then Action.DROP else Action.LOWER fi
+    _let_down(game: Game) -> Control => if game.level >= DROP_LEVEL then Control.DROP else Control.LOWER fi
 
     // The sum of two random numbers is more often near the middle, so most actions take about the usual time.
     _vary() is _pace = 1.0 + VARIATION * (_random.next_double() + _random.next_double() - 1.0) si
