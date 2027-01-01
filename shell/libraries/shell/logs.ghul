@@ -42,6 +42,46 @@ namespace ShellLibrary is
     /// computer is turned off.
     previous_system_log() -> SystemLog? => _log("previous_system_log", "there isn't a log of the previous start")
 
+    // Returns what a line of the log showed in the end. The console writes a line again each time that someone types a character in it, after
+    // a carriage return.
+    _shown(line: string) -> string =>
+        line.split(['\r']) |> Ghul.Pipes.map(part => _without_escapes(part)) |> Ghul.Pipes.filter(part => part.length > 0) |> Ghul.Pipes.reduce("", (_, part) => part)
+
+    // Leaves out the escape sequences, such as those for colours.
+    _without_escapes(text: string) -> string is
+        if !text.contains("\u001b") then
+            return text
+        fi
+
+        let result = Text.StringBuilder()
+        let i mut = 0
+
+        while i < text.length do
+            if text[i] != '\u001b' then
+                result.append(text[i])
+                i = i + 1
+            elif i + 1 < text.length /\ text[i + 1] == '[' then
+                i = i + 2
+
+                // The last character of the sequence is the first that isn't a parameter.
+                while i < text.length /\ (text[i] < '@' \/ text[i] > '~') do i = i + 1 od
+
+                i = i + 1
+            elif i + 1 < text.length /\ (text[i + 1] == ']' \/ text[i + 1] == 'P' \/ text[i + 1] == '_') then
+                i = i + 2
+
+                // A string, such as a window's title, ends with BEL or with another escape sequence, which is left out next.
+                while i < text.length /\ text[i] != '\u0007' /\ text[i] != '\u001b' do i = i + 1 od
+
+                i = if i < text.length /\ text[i] == '\u0007' then i + 1 else i fi
+            else
+                i = i + 2
+            fi
+        od
+
+        result.to_string()
+    si
+
     _log(name: string, missing: string) -> SystemLog? is
         let text = Text.StringBuilder()
         let next mut = "0"
@@ -65,7 +105,7 @@ namespace ShellLibrary is
                 let seconds = long.parse(values[2])
 
                 return SystemLog(
-                    text.to_string().trim_end(['\n']).split(['\n']) |> ARRAY(),
+                    text.to_string().trim_end(['\n']).split(['\n']) |> Ghul.Pipes.map(line => _shown(line)) |> ARRAY(),
                     if seconds > 0L then Time.DateTime.unix_epoch.add_seconds(double(seconds)) else null fi, values[3] =~ "1")
             fi
         od
