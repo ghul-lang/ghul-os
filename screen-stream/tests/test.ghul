@@ -104,6 +104,65 @@ headers() is
     check("an empty packet", !ScreenStreams.read_header(LIST[ubyte]())?)
 si
 
+/// Sends the packets of some frames, and loses some of them each time. In the end, each has to be there.
+losses() is
+    let random = Ghul.Random(4)
+    let sent = ScreenStreams.SENT(1_000_000)
+    let losses = ScreenStreams.LOSSES()
+    let arrived = SET[(frame: uint, packet: int)]()
+    let all mut = 0
+
+    let send = (packets: LIST[LIST[ubyte]], now: long) is
+        for packet in packets do
+            if random.next(100) < 70 then
+                let header = ScreenStreams.read_header(packet)!
+
+                losses.arrived(header, now)
+                arrived.add((header.frame, header.packet))
+            fi
+        od
+    si
+
+    for i in 1..200 do
+        let packets = [[0ub] |> LIST() for j in 0..random.next(1, 20)] |> LIST()
+
+        for (j, packet) in packets |> index() do
+            packet.clear()
+            packet.add_range(ScreenStreams.PACKETS().finish(ScreenStreams.Header(7, uint(i), 0, 0, uint(i), -1, -1, 32, 14))[0])
+            packet[9] = ubyte(j)
+            packet[11] = ubyte(packets.count)
+        od
+
+        all = all + packets.count
+        sent.add(packets)
+        send(packets, long(i) * 10L)
+
+        // This also writes and reads the requests.
+        let missing = losses.due(long(i) * 10L)
+
+        if missing.count > 0 then
+            send(sent.find(ScreenStreams.read_request(ScreenStreams.write_request(7, missing), 7)!), long(i) * 10L)
+        fi
+    od
+
+    for i in 200..400 do
+        send(sent.find(losses.due(long(i) * 10L)), long(i) * 10L)
+    od
+
+    // If nothing of the last frames arrived, nothing says that they exist.
+    check("{arrived.count} of {all} packets arrived", arrived.count > all - 20 /\ losses.due(10_000L).count == 0)
+    check("a request for another recording", !ScreenStreams.read_request(ScreenStreams.write_request(7, LIST[ScreenStreams.Missing]()), 8)?)
+
+    let few = ScreenStreams.SENT(10)
+    let packet = repeat(0ub, 8) |> LIST()
+
+    for i in 0..3 do few.add([packet] |> LIST()) od
+
+    let whole = (frame: uint) => few.find([ScreenStreams.Missing(frame, ScreenStreams.WHOLE_FRAME)] |> LIST()).count
+
+    check("only what fits is kept", whole(2u) == 0 /\ whole(3u) == 1 /\ whole(4u) == 0)
+si
+
 /// Changes bytes of packets, and cuts some off. Decoding can fail, but not with an exception.
 damaged() is
     let random = Ghul.Random(3)
@@ -130,6 +189,7 @@ si
 
 pictures()
 headers()
+losses()
 damaged()
 
 if failed > 0 then

@@ -175,7 +175,7 @@ export -f start_peer
 start_receiver() {
     OUT="$1" "$here/screen-stream/receiver/build.sh" > "$1/receiver.log" 2>&1 || return 1
     rm -f "$1/port"
-    "$1/ghul-os-screen-receiver" receive 127.0.0.1:0 "$1/stream" > "$1/port" 2>> "$1/receiver.log" &
+    "$1/ghul-os-screen-receiver" receive 127.0.0.1:0 "$1/stream" 5 > "$1/port" 2>> "$1/receiver.log" &
     peer=$!
     until [[ -s "$1/port" ]]; do
         kill -0 "$peer" 2> /dev/null || return 1
@@ -193,7 +193,10 @@ check_recording() {
     for picture in first-2 without-2; do
         "$1/ghul-os-screen-receiver" find "$1/stream" "$1/$picture.ppm" || { echo "$picture isn't in the recording"; return 1; }
     done
-    grep -q ' 0 missing, 0 not complete' "$1/about"
+    grep -q ' 0 missing, 0 not complete' "$1/about" || return 1
+    grep -q 'resent = [1-9]' "$1/serial" || { echo "no packets were sent again"; return 1; }
+    # Two pictures for each second, each of which has 4 bytes for each pixel.
+    (( $("$1/ghul-os-screen-receiver" video "$1/stream" 2 | wc -c) % (1280 * 800 * 4) == 0 )) || { echo "the video isn't whole pictures"; return 1; }
 }
 export -f check_recording
 

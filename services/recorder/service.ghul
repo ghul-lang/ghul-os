@@ -11,14 +11,20 @@ namespace Recorders is
     ///
     /// - number: the number of the recording, which its packets have
     /// - copy: the display service's copy of the screen
-    /// - send: sends a packet. Returns false if that isn't possible now
-    class RECORDING(number: int, copy: Displays.SCREEN_COPY, send: (LIST[ubyte]) -> Future[bool]) is
+    /// - socket: where to send the packets from, to `port` of `address`
+    class RECORDING(number: int, copy: Displays.SCREEN_COPY, socket: Sockets.UDP_SOCKET, address: uint, port: int) is
         // How many packets to give the network service before it has answered for the first.
         _TOGETHER: int static => 8
 
         // How long to wait after a frame that only has another place for the pointer, in milliseconds. The mouse can move a thousand times in a
         // second.
         _BETWEEN: int static => 16
+
+        // How many bytes of packets to keep, in case the receiver asks for them again.
+        _KEPT: int static => 0x80_0000
+
+        // How long the receiver can ask for packets after the last frame, in milliseconds.
+        _AFTER: int static => 300
 
         /// Set this to stop after the next frame.
         is_stopping: bool public
@@ -29,6 +35,7 @@ namespace Recorders is
         compared: int
         packets: int
         bytes: long
+        resent: int
         refused: int
         encode_time: long
         send_time: long
@@ -39,6 +46,7 @@ namespace Recorders is
 
         _encoder: ScreenStreams.ENCODER
         _packets: ScreenStreams.PACKETS
+        _sent: ScreenStreams.SENT
         _seen: VECTOR[bool]
         _clock: Time.Stopwatch
 
@@ -52,14 +60,17 @@ namespace Recorders is
 
             _encoder = ScreenStreams.ENCODER(copy.screen.has_red_first)
             _packets = ScreenStreams.PACKETS()
+            _sent = ScreenStreams.SENT(_KEPT)
             _seen = repeat(false) |> VECTOR(ScreenStreams.columns(copy.screen.width) * ScreenStreams.rows(copy.screen.height))
             _clock = Time.Stopwatch.start_new()
         si
 
-        totals: Totals => Totals(frames, pointer_frames, tiles, compared, packets, bytes, refused, encode_time, send_time)
+        totals: Totals => Totals(frames, pointer_frames, tiles, compared, packets, bytes, resent, refused, encode_time, send_time)
 
         /// Sends frames until `is_stopping`. Returns an error if the display service doesn't give any more.
         run() -> Future[Result[unit, Error]] is
+            Concurrency.detach(_answer_requests())
+
             try
                 let next mut = copy.next()
 
@@ -80,6 +91,8 @@ namespace Recorders is
                         await _send(encoded)
                     fi
                 od
+
+                await Concurrency.sleep(_AFTER)
 
                 return Result.OK(unit())
             finally
@@ -111,8 +124,24 @@ namespace Recorders is
             frames = frames + 1
             if frame.areas.count == 0 then pointer_frames = pointer_frames + 1 fi
 
-            _packets.finish(ScreenStreams.Header(
+            let result = _packets.finish(ScreenStreams.Header(
                 number, uint(frames), 0, 0, uint(frame.time & 0xFFFF_FFFFw), frame.pointer_x, frame.pointer_y, screen.width, screen.height))
+
+            _sent.add(result)
+
+            result
+        si
+
+        // Sends packets again when the receiver asks for them, until the socket is closed.
+        _answer_requests() -> Future is
+            while let answer: Result.OK = await socket.receive(Sockets.MAX_TIMEOUT) do
+                if let datagram = answer.value, missing = ScreenStreams.read_request(datagram.bytes, number) /\ datagram.from == address then
+                    let again = _sent.find(missing)
+
+                    resent = resent + again.count
+                    await _send(again)
+                fi
+            od
         si
 
         _send(all: LIST[LIST[ubyte]]) -> Future is
@@ -132,7 +161,7 @@ namespace Recorders is
         si
 
         _send_one(packet: LIST[ubyte]) -> Future is
-            while !(await send(packet)) do
+            while !(await socket.send(address, port, packet))? do
                 refused = refused + 1
                 await Concurrency.sleep(1)
                 if is_stopping then return fi
@@ -166,9 +195,7 @@ namespace Recorders is
             let socket = await network.open_udp(0)!
             let copy = await Displays.record(Program.service("display"))!
 
-            let recording = RECORDING(int(SystemCalls.milliseconds() & 0xFFFFw), copy, (packet: LIST[ubyte]) -> Future[bool] is
-                return (await socket.send(address, to, packet))?
-            si)
+            let recording = RECORDING(int(SystemCalls.milliseconds() & 0xFFFFw), copy, socket, address, to)
 
             _recording = recording
             _ended = _run(recording, network)

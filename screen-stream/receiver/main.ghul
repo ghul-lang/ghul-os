@@ -1,31 +1,60 @@
 // Saves what ghul-os sends when it records its screen, on another computer.
 //
-//   ghul-os-screen-receiver receive <address>:<port> <file>   saves the packets in a file until it is stopped. The first line has the port
+//   ghul-os-screen-receiver receive <address>:<port> <file> [<percent>]
+//                                                             saves the packets in a file until it is stopped. The first line has the port. For
+//                                                             tests, it can ignore a percentage of the packets, as if they were lost
 //   ghul-os-screen-receiver about <file>                      says how many frames a file has, and which packets are missing
 //   ghul-os-screen-receiver picture <file> <frame> <picture>  writes one frame as a PPM file. Frame 0 is the last one
+//   ghul-os-screen-receiver video <file> <rate>               writes the pixels of the same number of pictures for each second, as `bgr0` for
+//                                                             ffmpeg. video.sh makes a video with this
 //   ghul-os-screen-receiver find <file> <picture>             says which frame is the same as a PPM file
 //
 // In the file, each packet has its length before it, as two bytes with the highest first.
 use default
 use ScreenStreams.PICTURE
 
-// The pictures don't have the pointer if the graphics card showed it.
+// `picture` and `video` draw the pointer if the graphics card showed it. `find` doesn't, because screenshots of QEMU don't have it.
 
 write_error(text: string) is IO.Std.error.write_line(text) si
 
-receive(endpoint: string, path: string) is
+@extern("c", "write")
+c_write(file: int, from: word, length: word) -> long
+
+receive(endpoint: string, path: string, lost: int) is
     let socket = SOCKET(parse_endpoint(endpoint))
     let file = use IO.File.create(path)
+    let clock = Time.Stopwatch.start_new()
+    let random = Ghul.Random()
+    let losses mut = ScreenStreams.LOSSES()
+    let recording mut = -1
+    let sender mut = ENDPOINT(0u, 0)
 
     write_line("port {socket.port}")
     IO.Std.out.flush()
 
+    socket.set_timeout(10)
+
     do
-        if let packet = socket.receive().bytes /\ ScreenStreams.read_header(packet)? then
+        let (from, bytes) = socket.receive()
+
+        if let packet = bytes, header = ScreenStreams.read_header(packet) /\ random.next(100) >= lost then
+            if header.recording != recording then
+                recording = header.recording
+                losses = ScreenStreams.LOSSES()
+            fi
+
+            sender = from
+            losses.arrived(header, clock.elapsed_milliseconds)
             file.write_byte(ubyte(packet.count >> 8))
             file.write_byte(ubyte(packet.count & 0xFF))
             file.write(packet |> ARRAY(), 0, packet.count)
             file.flush()
+        fi
+
+        let missing = losses.due(clock.elapsed_milliseconds)
+
+        if missing.count > 0 then
+            socket.send(sender, ScreenStreams.write_request(recording, missing))
         fi
     od
 si
@@ -98,12 +127,96 @@ play(frames: LIST[FRAME], use_it: (FRAME, PICTURE) -> bool) is
     od
 si
 
+/// Returns where the pointer is in a frame, or -1 for both if the picture has it already or it is hidden.
+pointer(frame: FRAME) -> (x: int, y: int) is
+    let any_packet = frame.packets |> first()
+    let header = ScreenStreams.read_header(any_packet!.value)!
+
+    (header.pointer_x, header.pointer_y)
+si
+
+/// Draws the pointer of a frame.
+///
+/// - put: sets the pixel at a place in the picture
+draw_pointer(frame: FRAME, picture: PICTURE, put: (int, uint) -> void) is
+    let (x, y) = pointer(frame)
+    let shape = Displays.POINTER_SHAPE(Displays.scale_for(picture.width))
+
+    if x < 0 then
+        return
+    fi
+
+    for row in 0..min(shape.height, picture.height - y) do
+        for column in 0..min(shape.width, picture.width - x) do
+            let mark = shape.mark(column, row)
+
+            if mark != ' ' then
+                put((y + row) * picture.width + x + column, if mark == '#' then 0u else 0xFF_FFFFu fi)
+            fi
+        od
+    od
+si
+
+/// Writes pictures at a constant rate: the last frame that was drawn by then.
+video(frames: LIST[FRAME], rate: int) is
+    let pixels mut = 0w
+    let length mut = 0w
+    let written mut = 0L
+    let start = if frames.count == 0 then 0u else frames[0].time fi
+
+    // Writes what is in `pixels` for the times before `time`, which is in milliseconds from the start.
+    let write_until = (time: long) is
+        while written * 1000L < time * long(rate) do
+            let at mut = 0w
+
+            while at < length do
+                let count = c_write(1, pixels + at, length - at)
+
+                if count <= 0L then
+                    throw Ghul.Exception("the pictures can't be written")
+                fi
+
+                at = at + word(count)
+            od
+
+            written = written + 1L
+        od
+    si
+
+    play(frames, (frame, picture) is
+        if pixels == 0w then
+            length = word(picture.pixels.count) * 4w
+            pixels = c_calloc(1w, length)
+        fi
+
+        write_until(long(frame.time - start))
+
+        for i in 0..picture.pixels.count do
+            Ghul.Interop.write(pixels + word(i) * 4w, 0, picture.pixels[i])
+        od
+
+        draw_pointer(frame, picture, (i, pixel) => Ghul.Interop.write(pixels + word(i) * 4w, 0, pixel))
+
+        true
+    si)
+
+    // The last frame is there for one picture.
+    write_until(long(frames[frames.count - 1].time - start) + 1000L / long(rate))
+si
+
 about(frames: LIST[FRAME]) is
     let missing = frames |> filter(f => !f.is_complete) |> map(f => f.number) |> LIST()
     let last = if frames.count == 0 then 0u else frames[frames.count - 1].number fi
     let bytes = frames |> map(f => f.packets |> map(p => p.value.count) |> sum()) |> sum()
 
     write_line("{frames.count} frames, {last - uint(frames.count)} missing, {missing.count} not complete")
+    if frames.count > 0 then
+        let any_packet = frames[0].packets |> first()
+        let header = ScreenStreams.read_header(any_packet!.value)!
+
+        write_line("{header.width}x{header.height}")
+    fi
+
     write_line("{bytes} bytes in {if frames.count == 0 then 0u else frames[frames.count - 1].time - frames[0].time fi} ms")
 si
 
@@ -141,8 +254,8 @@ si
 
 entry(args: string[]) -> int is
     try
-        if args.count == 3 /\ args[0] =~ "receive" then
-            receive(args[1], args[2])
+        if (args.count == 3 \/ args.count == 4) /\ args[0] =~ "receive" then
+            receive(args[1], args[2], if args.count == 4 then int.parse(args[3]) else 0 fi)
         elif args.count == 2 /\ args[0] =~ "about" then
             about(read_frames(args[1]))
         elif args.count == 4 /\ args[0] =~ "picture" then
@@ -150,16 +263,22 @@ entry(args: string[]) -> int is
             let number = if args[2] =~ "0" /\ frames.count > 0 then frames[frames.count - 1].number else uint.parse(args[2]) fi
 
             play(frames, (frame, picture) is
-                if frame.number == number then IO.File.write_all_bytes(args[3], ppm(picture)) fi
+                if frame.number == number then
+                    draw_pointer(frame, picture, (i, pixel) is picture.pixels[i] = pixel si)
+                    IO.File.write_all_bytes(args[3], ppm(picture))
+                fi
+
                 frame.number != number
             si)
+        elif args.count == 3 /\ args[0] =~ "video" then
+            video(read_frames(args[1]), int.parse(args[2]))
         elif args.count == 3 /\ args[0] =~ "find" then
             if !find(read_frames(args[1]), args[2]) then
                 write_line("no frame is the same")
                 return 1
             fi
         else
-            write_error("usage: ghul-os-screen-receiver receive <address>:<port> <file>, about <file>, picture <file> <frame> <picture> or find <file> <picture>")
+            write_error("usage: ghul-os-screen-receiver receive <address>:<port> <file> [<percent>], about <file>, picture <file> <frame> <picture>, video <file> <rate> or find <file> <picture>")
             return 2
         fi
 
