@@ -267,7 +267,7 @@ run("examples/sensors")
 - `timer` is a kitchen timer and a stopwatch. `timer(3.5)` starts it with three and a half minutes. To move it, drag the panel below the dial.
 - `blocks` is a game of falling blocks. `blocks(true)` starts a game that plays by itself. It moves slowly at the first level, and faster at each level after that. To play it yourself, press a key that moves a piece.
 - `reader` shows a text or Markdown file. You can also call it by name, as in `reader("examples/clock/face.ghul")`.
-- `notes` puts sticky notes on the screen, in front of the console. Click a color in the window `Notes` to add one, and drag a note by its top edge
+- `notes` puts sticky notes on the screen, in front of the console. Click a color in the window `notes` to add one, and drag a note by its top edge
   to move it. If you close that window, the notes go away until you run `notes` again. The program saves them in
   `examples/notes/saved/notes.txt`. On a PC that you start from a USB stick, the system keeps only the files in `/saved`, so your notes are gone after a
   restart.
@@ -340,7 +340,7 @@ When a program opens a window, that window gets what you type. To type at the pr
 The dock at the bottom of the screen lists the console and the windows, with a small picture of each. If there isn't room for all the names, some entries or all of them only have the picture. Click a name to go to that window, or to restore it if you minimized it. If you
 can already type in the window, a click on its name minimizes it.
 
-To minimize all windows, click `Console` in the dock or press Ctrl-Alt-D. Do that again to bring the same windows back.
+To minimize all windows, click `console` in the dock or press Ctrl-Alt-D. Do that again to bring the same windows back.
 
 If a program that you start writes text or reads a line, it gets a terminal window for that. Press Ctrl-C in that window to stop the program.
 You can resize the window and change the size of its text, with the same keys as in the console. When the program ends, press a key to close the
