@@ -1,0 +1,212 @@
+// The processes that tests/kernels/arguments runs. The argument says which one this is.
+use default
+use Concurrency.Future
+use Ghul.Interop.read
+use Ghul.Interop.write
+use Checkpoints.Return
+use Messages.MESSAGE
+
+// The layout of the memory that they share. The changer writes FIRST and SECOND to the address in PLACE in turn, until PLACE is 0
+// or STOP.
+PLACE: int => 0
+FIRST: int => 8
+SECOND: int => 16
+// The five words of a CALL or REPLY, and the list of handles.
+WORDS: int => 256
+HANDLES: int => 512
+STOP: word => -1w
+
+// An address that only the kernel can use.
+KERNEL: word => 0x10_0000w
+TIMES: int => 400
+LENGTH: int => 64
+
+// The layout of an event. See src/messages.ghul.
+BUFFER: word => 0x1_1000w
+CALLED: word => 1w
+ANSWERED: word => 2w
+BYTES: int => 256
+HANDLES_AT: int => 64
+
+changer(others: Messages.SERVICE) -> Future is
+    let region = Shared.open((await others.call([]))!.handles[0])!.address
+
+    do
+        let place = read[word](region, PLACE)
+
+        if place == STOP then
+            return
+        elif place != 0w then
+            let first = read[word](region, FIRST)
+            let second = read[word](region, SECOND)
+
+            for i in 0..1000 do
+                write(region + place, 0, first)
+                write(region + place, 0, second)
+            od
+        fi
+    od
+si
+
+class CALLER(region: word) is
+    _port: word
+    _service: word
+    _bytes: word
+    _buffer: word
+
+    init(..) is
+        _port = SystemCalls.open_port()
+        _service = SystemCalls.make_service(_port, 2w)
+        _bytes = SystemCalls.map_memory(0x1_0000w)
+        _buffer = SystemCalls.map_memory(BUFFER)
+
+        for i in 0..0x1_0000 do
+            write(_bytes, i, 65ub)
+        od
+    si
+
+    _words(tag: word, address: word, length: int, count: int) is
+        write(region, WORDS, tag)
+        write(region, WORDS + 8, address)
+        write(region, WORDS + 16, word(length))
+        write(region, WORDS + 24, region + word(HANDLES))
+        write(region, WORDS + 32, word(count))
+    si
+
+    _change(place: int, first: word, second: word) is
+        write(region, FIRST, first)
+        write(region, SECOND, second)
+        write(region, PLACE, word(place))
+    si
+
+    // The changer can still write up to 2000 times after this.
+    _leave() is
+        write(region, PLACE, 0w)
+        SystemCalls.sleep(2w)
+    si
+
+    _is_right(length: int) -> bool => 0..length |> all(i => read[ubyte](_buffer, BYTES + i) == 65ub)
+
+    _receive(kind: word) is
+        do
+            assert SystemCalls.wait(_buffer, 1000w) else "there isn't an event"
+
+            if read[word](_buffer, 0) == kind then
+                return
+            fi
+        od
+    si
+
+    /// Sends bytes from an address that changes to one that only the kernel can use.
+    call_with_address() is
+        let sent mut = 0
+        let wrong mut = 0
+
+        _words(0w, _bytes, LENGTH, 0)
+        _change(WORDS + 8, _bytes, KERNEL)
+
+        for i in 0..TIMES do
+            if Checkpoints.create(0w) =~ Return.CREATED then
+                let why = SystemCalls.call(_service, region + word(WORDS))
+
+                Checkpoints.commit()
+                assert why == 0w else "a call wasn't made: {why}"
+                _receive(CALLED)
+                sent = sent + 1
+                wrong = wrong + (if _is_right(LENGTH) then 0 else 1 fi)
+            fi
+        od
+
+        _leave()
+        write_line("calls: {wrong} wrong, and {if sent > 0 /\ sent < TIMES then "some were refused" else "{sent} were made" fi}")
+    si
+
+    /// Does the same with replies.
+    reply_with_address() is
+        let sent mut = 0
+        let wrong mut = 0
+
+        for i in 0..TIMES do
+            _words(1w, _bytes, LENGTH, 0)
+            assert SystemCalls.call(_service, region + word(WORDS)) == 0w else "a call wasn't made"
+            _receive(CALLED)
+
+            let call = read[word](_buffer, 16)
+
+            _change(WORDS + 8, _bytes, KERNEL)
+
+            if Checkpoints.create(0w) =~ Return.CREATED then
+                let why = SystemCalls.reply(call, region + word(WORDS))
+
+                Checkpoints.commit()
+                assert why == 0w else "a call wasn't answered: {why}"
+                _leave()
+                _receive(ANSWERED)
+                sent = sent + 1
+                wrong = wrong + (if _is_right(LENGTH) then 0 else 1 fi)
+            else
+                _leave()
+                SystemCalls.close(call)
+            fi
+        od
+
+        write_line("replies: {wrong} wrong, and {if sent > 0 /\ sent < TIMES then "some were refused" else "{sent} were made" fi}")
+    si
+
+    /// Passes a handle that changes between one for answering a call, which the message takes away, and one for a service, which it
+    /// doesn't.
+    pass_handle() is
+        let wrong mut = 0
+        let services mut = 0
+
+        for i in 0..TIMES do
+            _words(1w, _bytes, LENGTH, 0)
+            assert SystemCalls.call(_service, region + word(WORDS)) == 0w else "a call wasn't made"
+            _receive(CALLED)
+
+            let call = read[word](_buffer, 16)
+            let service = SystemCalls.make_service(_port, 3w)
+
+            write(region, HANDLES, service)
+            _words(0w, _bytes, 0x1_0000, 1)
+            _change(HANDLES, call, service)
+
+            let why = SystemCalls.call(_service, region + word(WORDS))
+
+            _leave()
+            assert why == 0w else "a call wasn't made: {why}"
+            _receive(CALLED)
+
+            let has_call = SystemCalls.close(call)
+            let has_service = SystemCalls.close(service)
+
+            SystemCalls.close(read[word](_buffer, HANDLES_AT))
+            services = services + (if has_call then 1 else 0 fi)
+            wrong = wrong + (if has_service then 0 else 1 fi)
+        od
+
+        write_line("handles: {wrong} wrong, and {if services > 0 /\ services < TIMES then "both were passed" else "{services} services were passed" fi}")
+    si
+si
+
+caller() -> Future is
+    let region = Shared.make(Memory.PAGE)!
+
+    (await Program.port("port").receive())!.reply(MESSAGE([], [region.handle]))
+
+    let caller = CALLER(region.address)
+
+    caller.call_with_address()
+    Console.flush()
+    caller.reply_with_address()
+    Console.flush()
+    caller.pass_handle()
+    write(region.address, PLACE, STOP)
+si
+
+entry() -> Future is
+    case Program.arguments[0]
+    when "caller" then await caller()
+    else await changer(Program.service("caller"))
+    esac
+si

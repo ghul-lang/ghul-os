@@ -372,6 +372,8 @@ check() {
                  mapfile -t expected < <(sed '1s/1280x800/2256x1504/' "$here/tests/screen/expected") ;;
         shares)  file="$here/tests/kernels/shares"; run="$here/tests/shares"
                  mapfile -t expected < "$here/tests/shares/expected" ;;
+        arguments) file="$here/tests/kernels/arguments"; run="$here/tests/arguments"
+                 mapfile -t expected < "$here/tests/arguments/expected" ;;
         processes) file="$here/tests/kernels/processes"; run="$here/tests/processes"
                  mapfile -t expected < "$here/tests/processes/expected" ;;
         pieces)  file="$here/tests/kernels/pieces"; run="$here/tests/pieces"; memory=256
@@ -663,7 +665,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments} damaged several fairness messages console files starts reserves shares pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

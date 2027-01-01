@@ -463,18 +463,32 @@ namespace Messages is
         si
     si
 
+    /// What a process gives the kernel to send in a CALL or REPLY. The process may have it in memory that another process can change at
+    /// any time, so this is a copy, which the kernel checks and then uses.
+    ///
+    /// - tag: a number that comes back with the answer to a call, or 0 if the process doesn't want an answer
+    /// - address: the address of the bytes to send
+    /// - length: how many there are
+    /// - handles: the handles to pass
+    struct ARGUMENTS(tag: word, address: word, length: word, handles: word[])
+
+    /// Reads a list of handles from the running process's memory. The caller has checked that the process can read it.
+    ///
+    /// - address: the address of the list
+    /// - count: how many there are
+    read_handles(address: word, count: int) -> word[] => [read[word](address, i * 8) for i in 0..count]
+
     /// Returns what a list of handles refers to, or null if the process can't pass all of them on. The list can't
     /// have the same handle twice if passing it takes it away.
     ///
     /// - process: the process that passes them
-    /// - handles: the address of the list in the process's memory
-    /// - count: how many there are
+    /// - handles: the handles
     /// - is_start: whether they are for a process that it starts, which it can also give things like devices
-    named(process: PROCESS, handles: word, count: int, is_start: bool) -> Collections.LIST[Thing]? is
+    named(process: PROCESS, handles: word[], is_start: bool) -> Collections.LIST[Thing]? is
         let things = Collections.LIST[Thing]()
 
-        for i in 0..count do
-            let handle = read[word](handles, i * 8)
+        for i in 0..handles.count do
+            let handle = handles[i]
             let thing = process.handles.find(handle)
 
             if !thing? \/ !(thing.can_pass \/ (is_start /\ thing.can_give)) then
@@ -484,7 +498,7 @@ namespace Messages is
             // One that is moved can't be there twice.
             if thing.is_moved \/ !thing.can_pass then
                 for j in 0..i do
-                    if read[word](handles, j * 8) == handle then
+                    if handles[j] == handle then
                         return null
                     fi
                 od
@@ -497,10 +511,10 @@ namespace Messages is
     si
 
     // Takes the handles that a message moves away from the process, and counts one more use of the others.
-    _pass(process: PROCESS, handles: word, things: Collections.LIST[Thing]) is
+    _pass(process: PROCESS, handles: word[], things: Collections.LIST[Thing]) is
         for i in 0..things.count do
             if things[i].is_moved then
-                process.handles.remove(read[word](handles, i * 8))
+                process.handles.remove(handles[i])
             else
                 things[i].share()
             fi
@@ -508,17 +522,14 @@ namespace Messages is
     si
 
     /// Makes a call from the running process to another. Returns NONE, or the reason that the call couldn't be made.
-    /// The caller has checked that the process can read the bytes and the list of handles.
+    /// The caller has checked that the process can read the bytes. A call without an answer doesn't count towards MAX_CALLS.
     ///
     /// - process: the running process
     /// - handle: its handle for the service
-    /// - tag: a number that comes back with the answer, or 0 if the process doesn't want one. A call without an
-    ///   answer doesn't count towards MAX_CALLS
-    /// - address: the address of the bytes to send
-    /// - length: how many there are
-    /// - handles: the address of the list of handles to pass
-    /// - count: how many handles there are
-    send(process: PROCESS, handle: word, tag: word, address: word, length: word, handles: word, count: int) -> word is
+    /// - what: what to send
+    send(process: PROCESS, handle: word, what: ARGUMENTS) -> word is
+        let tag = what.tag
+        let length = what.length
         let service = cast SERVICE?(process.handles.find(handle))
 
         if !service? then
@@ -529,7 +540,7 @@ namespace Messages is
             return TOO_LONG
         fi
 
-        let things = named(process, handles, count, false)
+        let things = named(process, what.handles, false)
 
         if !things? then
             return BAD_HANDLE
@@ -551,7 +562,7 @@ namespace Messages is
             return TOO_MANY
         fi
 
-        let body = copy_in(address, length)
+        let body = copy_in(what.address, length)
 
         if !body? then
             return NO_MEMORY
@@ -562,7 +573,7 @@ namespace Messages is
         fi
 
         process.held = process.held + cost
-        _pass(process, handles, things)
+        _pass(process, what.handles, things)
         owner.notify(EVENT(CALLED, CALL(process, tag), service.port, service.number, body, things))
 
         NONE
@@ -570,26 +581,23 @@ namespace Messages is
 
     /// Answers a call that the running process received. Returns NONE, or the reason that it couldn't. After an
     /// answer is sent, the process doesn't have the handle any more. The caller has checked that the process can read
-    /// the bytes and the list of handles.
+    /// the bytes.
     ///
     /// - process: the running process
     /// - handle: its handle for answering the call
-    /// - address: the address of the bytes of the answer
-    /// - length: how many there are
-    /// - handles: the address of the list of handles to pass
-    /// - count: how many handles there are
-    reply(process: PROCESS, handle: word, address: word, length: word, handles: word, count: int) -> word is
+    /// - what: what to send. The tag isn't used
+    reply(process: PROCESS, handle: word, what: ARGUMENTS) -> word is
         let found = cast REPLY?(process.handles.find(handle))
 
         if !found? then
             return BAD_HANDLE
         fi
 
-        if length > MAX_LENGTH then
+        if what.length > MAX_LENGTH then
             return TOO_LONG
         fi
 
-        let things = named(process, handles, count, false)
+        let things = named(process, what.handles, false)
 
         // The handle for answering the call can't be passed in the answer.
         if !things? \/ things |> Ghul.Pipes.any(t => t == found) then
@@ -598,8 +606,8 @@ namespace Messages is
 
         process.handles.remove(handle)
 
-        if let body = copy_in(address, length) then
-            _pass(process, handles, things)
+        if let body = copy_in(what.address, what.length) then
+            _pass(process, what.handles, things)
             found.call.answer(body, things)
         else
             found.call.fail(NO_MEMORY)

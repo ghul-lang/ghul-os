@@ -233,19 +233,11 @@ namespace SystemCalls is
             // Calls the service that `a` is a handle for. The five words at `b` are the tag, the address and length
             // of the bytes, and the address and number of the handles. Returns 0, or the reason that the call
             // couldn't be made.
-            return if _allows_message(b, place) then
-                Messages.send(process, a, read[word](b, 0), read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
-            else
-                0w
-            fi
+            return if let what = _message(b, place) then Messages.send(process, a, what) else 0w fi
         elif number == REPLY then
             // Answers the call that `a` is a handle for. `b` is the same as for CALL, but the tag isn't used. Returns
             // 0, or the reason that the call couldn't be answered.
-            return if _allows_message(b, place) then
-                Messages.reply(process, a, read[word](b, 8), read[word](b, 16), read[word](b, 24), int(read[word](b, 32)))
-            else
-                0w
-            fi
+            return if let what = _message(b, place) then Messages.reply(process, a, what) else 0w fi
         elif number == OPEN_PORT then
             // Makes a port. Returns a handle for it, or 0 if the process has too many handles.
             let port = Messages.PORT()
@@ -363,32 +355,47 @@ namespace SystemCalls is
             // address and length of the process's name, for people to read. For START_COLLECTING, one more word is how large its heap
             // should get before the first collection, or 0 if it chooses that. Returns a handle for the new process. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
             // bytes, and returns the length of the text as a negative number.
+            if !_allows(a, if number == START then 80w elif number == START_RESERVING then 88w elif number == START_NAMED then 104w else 112w fi, false, place) then
+                return 0w
+            fi
+
+            // Another process may be able to change these words, so this reads each of them once.
+            let executable = Processes.FILE(read[word](a, 0), read[word](a, 8))
+            let arguments = read[word](a, 16)
+            let arguments_length = read[word](a, 24)
+            let memory = read[word](a, 32)
+            let time = read[word](a, 40)
+            let names = read[word](a, 48)
+            let names_length = read[word](a, 56)
+            let handles_at = read[word](a, 64)
+            let count = read[word](a, 72)
+            let reserved = if number == START then memory else read[word](a, 80) fi
+            let has_name = number == START_NAMED \/ number == START_COLLECTING
+            let name_at = if has_name then read[word](a, 88) else 0w fi
+            let name_length = if has_name then read[word](a, 96) else 0w fi
+            let collects_at = if number == START_COLLECTING then read[word](a, 104) else 0w fi
+
             if
-                !_allows(a, if number == START then 80w elif number == START_RESERVING then 88w elif number == START_NAMED then 104w else 112w fi, false, place) \/ !_allows(b, c, true, place) \/ !_allows(read[word](a, 0), read[word](a, 8), false, place) \/
-                !_allows(read[word](a, 16), read[word](a, 24), false, place) \/ !_allows(read[word](a, 48), read[word](a, 56), false, place)
+                !_allows(b, c, true, place) \/ !_allows(executable.address, executable.length, false, place) \/ !_allows(arguments, arguments_length, false, place) \/
+                !_allows(names, names_length, false, place) \/ !_allows(name_at, name_length, false, place)
             then
                 return 0w
             fi
 
-            let has_name = number == START_NAMED \/ number == START_COLLECTING
-
-            if has_name /\ !_allows(read[word](a, 88), read[word](a, 96), false, place) then
-                return 0w
-            fi
-
-            let name = if has_name then ProcessList.name(read[word](a, 88), read[word](a, 96)) else "" fi
-            let count = read[word](a, 72)
-
-            if count < 0w \/ count > word(Messages.MAX_PASSED) \/ read[word](a, 56) > Children.MAX_NAMES_LENGTH then
+            if names_length > Children.MAX_NAMES_LENGTH then
                 Processes.terminate_for("a system call was given too many handles", place)
                 return 0w
             fi
 
-            if !_allows(read[word](a, 64), count * 8w, false, place) then
+            let handles = _handles(handles_at, count, place)
+
+            if !handles? then
                 return 0w
             fi
 
-            let (handle, why) = Children.start(process, a, read[word](a, if number == START then 32 else 80 fi), name, if number == START_COLLECTING then read[word](a, 104) else 0w fi)
+            let name = if has_name then ProcessList.name(name_at, name_length) else "" fi
+            let what = Children.ARGUMENTS(executable, arguments, arguments_length, memory, time, names, names_length, handles)
+            let (handle, why) = Children.start(process, what, reserved, name, collects_at)
 
             return if handle != 0w then handle else -Children.explain(why, b, c) fi
         elif number == EXIT_STATUS then
@@ -575,24 +582,45 @@ namespace SystemCalls is
         return null
     si
 
-    // Checks a CALL or REPLY's five words, and the bytes and handles that they give the addresses of. Returns whether
-    // the running process can use all of them. If it can't, this terminates the process.
+    // Reads a CALL or REPLY's five words and its handles, and checks them and the bytes that they give the address of. If the
+    // running process can't use all of them, this terminates it and returns null.
     //
     // - what: the address of the five words
     // - place: the address in the process that the call returns to
-    _allows_message(what: word, place: word) -> bool is
-        if !_allows(what, 40w, false, place) \/ !_allows(read[word](what, 8), read[word](what, 16), false, place) then
-            return false
+    _message(what: word, place: word) -> Messages.ARGUMENTS? is
+        if !_allows(what, 40w, false, place) then
+            return null
         fi
 
-        let count = read[word](what, 32)
+        let tag = read[word](what, 0)
+        let address = read[word](what, 8)
+        let length = read[word](what, 16)
+        let handles = _handles(read[word](what, 24), read[word](what, 32), place)
 
+        if !handles? \/ !_allows(address, length, false, place) then
+            return null
+        fi
+
+        Messages.ARGUMENTS(tag, address, length, handles)
+    si
+
+    // Reads a list of handles to pass. If there are too many, or the running process can't read the list, this terminates it and
+    // returns null.
+    //
+    // - address: the address of the list
+    // - count: how many there are
+    // - place: the address in the process that the call returns to
+    _handles(address: word, count: word, place: word) -> word[]? is
         if count < 0w \/ count > word(Messages.MAX_PASSED) then
             Processes.terminate_for("a system call was given too many handles", place)
-            return false
+            return null
         fi
 
-        _allows(read[word](what, 24), count * 8w, false, place)
+        if !_allows(address, count * 8w, false, place) then
+            return null
+        fi
+
+        Messages.read_handles(address, int(count))
     si
 
     // Returns whether the running process can use a range of memory that it passed to a system call. If it can't, this

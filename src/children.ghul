@@ -66,29 +66,42 @@ namespace Children is
         si
     si
 
+    /// What a process gives the kernel to start another one with. The kernel has read these once and checked them, because another
+    /// process may be able to change the memory that they came from.
+    ///
+    /// - executable: where the executable is
+    /// - arguments: the address of the bytes for the new process's arguments
+    /// - arguments_length: how many there are
+    /// - memory: the maximum memory it can use, in bytes, or 0 for no limit
+    /// - time: the maximum time it can use, in milliseconds, or 0 for no limit
+    /// - names: the address of the names of its handles, with a zero byte after each name
+    /// - names_length: how many bytes the names take
+    /// - handles: the handles to give it
+    class ARGUMENTS(
+        executable: Processes.FILE, arguments: word, arguments_length: word, memory: word, time: word, names: word, names_length: word, handles: word[]
+    )
+
     /// Starts a process for the running process. Returns a handle for it, or 0 and the reason that it couldn't be
     /// started.
     ///
     /// - owner: the running process
-    /// - what: the address of ten words in its memory:
+    /// - what: what to start it with. The START system call reads this from ten words in the owner's memory:
     ///   - words 0 and 1: the address and length of the executable
     ///   - words 2 and 3: the address and length of the bytes for the new process's arguments
-    ///   - words 4 and 5: the maximum memory it can use, in bytes, and the maximum time, in milliseconds. Each can be 0 for no limit
-    ///   - words 6 and 7: the address and length of the names of its handles, with a zero byte after each name
+    ///   - words 4 and 5: the maximum memory and the maximum time
+    ///   - words 6 and 7: the address and length of the names of its handles
     ///   - words 8 and 9: the address of the handles, and how many there are
     /// - reserved: how much of the owner's memory to keep for the new process, in bytes. The owner is charged for this
     ///   from the start, and for what the new process uses above it
     /// - name: what to call it
     /// - collects_at: how large its heap should get before the first collection, in bytes, or 0 if it chooses that
-    start(owner: PROCESS, what: word, reserved: word, name: string, collects_at: word) -> (handle: word, why: string) is
-        let memory = read[word](what, 32)
-        let limits = Processes.LIMITS(if memory == 0w then Processes.NO_LIMIT else memory fi, read[word](what, 40))
-        let names = _names(read[word](what, 48), read[word](what, 56))
-        let handles = read[word](what, 64)
-        let count = int(read[word](what, 72))
-        let things = Messages.named(owner, handles, count, true)
+    start(owner: PROCESS, what: ARGUMENTS, reserved: word, name: string, collects_at: word) -> (handle: word, why: string) is
+        let limits = Processes.LIMITS(if what.memory == 0w then Processes.NO_LIMIT else what.memory fi, what.time)
+        let names = _names(what.names, what.names_length)
+        let handles = what.handles
+        let things = Messages.named(owner, handles, true)
 
-        if names.count != count then
+        if names.count != handles.count then
             return (0w, "its handles don't each have a name")
         fi
 
@@ -113,14 +126,14 @@ namespace Children is
         fi
 
         try
-            let process = Processes.load(Processes.FILE(read[word](what, 0), read[word](what, 8)), read[word](what, 16), read[word](what, 24), limits, owner, reserved)
+            let process = Processes.load(what.executable, what.arguments, what.arguments_length, limits, owner, reserved)
             let child = CHILD(process, owner)
 
-            for i in 0..count do
+            for i in 0..handles.count do
                 let thing = things[i].for_child()
 
                 if thing == things[i] /\ (thing.is_moved \/ !thing.can_pass) then
-                    owner.handles.remove(read[word](handles, i * 8))
+                    owner.handles.remove(handles[i])
                 fi
 
                 process.give(names[i], thing)
