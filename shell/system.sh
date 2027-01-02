@@ -73,7 +73,7 @@ for folder in "$here"/libraries/*/; do
     cp -r "$folder"/. "$tree/os/libraries/$name"
     while read -r namespace; do reported+=(--report-namespace "$namespace"); done < "$folder/namespaces"
 done
-cp "$here/cells/start.ghul" "$tree/cells"
+cp "$here/cells/base_program.ghul" "$tree/cells"
 find "$tree/os" "${folders[@]/#/$tree/}" -type f ! -name '*.ghul' -delete
 # Leave out the example that draws with OpenGL, because this system doesn't have that.
 rm -rf "$tree/reference/ghul-gui/examples/triangle" "$tree"/reference/*/examples/*/out
@@ -118,14 +118,14 @@ cd "$tree"
 } > library-arguments
 # Every session runs in the same base program. The compiler that stays running reads what that defines only once, so each
 # line has to have the same option.
-{ printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE" --first-cell-symbols cells/start.symbols; cat library-arguments; } > server-arguments
+{ printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE" --first-cell-symbols cells/base_program.symbols; cat library-arguments; } > server-arguments
 
 # Compile the base program, which is the program that loads the lines. Optimize it, because the lines and the programs
 # use its code of the libraries. The compiler also reports what the shell's libraries have, for the shell to read.
 objects=()
 for file in parts/*.o; do objects+=(--native-input "$file"); done
-"$GHUL_COMPILER" @<(sed '/^--optimise$/{n;s/.*/1/}' server-arguments) "${objects[@]}" "${reported[@]}" -o cells/start cells/start.ghul > "$work/start.log" 2>&1 || { cat "$work/start.log" >&2; exit 1; }
-mv cells/start.cells.json libraries.cells.json
+"$GHUL_COMPILER" @<(sed '/^--optimise$/{n;s/.*/1/}' server-arguments) "${objects[@]}" "${reported[@]}" -o cells/base_program cells/base_program.ghul > "$work/start.log" 2>&1 || { cat "$work/start.log" >&2; exit 1; }
+mv cells/base_program.cells.json libraries.cells.json
 cd - > /dev/null
 
 put() { "$root/files/image.sh" "$image" put "$@"; }
