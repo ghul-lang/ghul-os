@@ -95,6 +95,31 @@ why[T](result: Ghul.Result[T, Connections.Error]) -> string =>
     when failed: Ghul.Result.ERROR then Connections.why(failed.error)
     esac
 
+/// Lets the answers to 5 messages arrive before it receives any, and receives them together.
+receive_together(network: Sockets.REMOTE, name: string, port: int) -> Future is
+    let socket = (await network.open_udp(0))!
+    let other = (await network.open_udp(0))!
+
+    for i in 0..5 do
+        (await socket.send(PEER, port, [ubyte(i)] |> LIST()))!
+    od
+
+    await catch_up(other, port, 5)
+
+    let first = (await socket.receive_all(2_000))!
+    let numbers = first |> map(d => int(d.bytes[0])) |> LIST()
+
+    // Each answer can arrive twice, and a few can be lost.
+    write_line("{name}: together: {first.count > 1}, in order: {1..numbers.count |> all(i => numbers[i] >= numbers[i - 1])}")
+
+    while (await socket.receive_all(100))!.count > 0 do
+    od
+
+    write_line("{name}: none together in time: {(await socket.receive_all(50))!.count == 0}")
+    (await socket.close())!
+    (await other.close())!
+si
+
 /// Lets so many answers arrive, on 48 ports that don't receive them, that the service can't keep them all. Another port
 /// has to work all the same.
 fill(network: Sockets.REMOTE, name: string, port: int) -> Future is
@@ -202,6 +227,8 @@ entry() -> Future is
     write_line("{name}: another connection: {why(await elsewhere.open_udp(7))}")
     write_line("{name}: too long: {why(await socket.send(PEER, port, repeat(0ub, 1473) |> LIST()))}")
 
+
+    await receive_together(network, name, port)
 
     let quiet = (await network.open_udp(0))!
     let late = (await quiet.receive(50))!
