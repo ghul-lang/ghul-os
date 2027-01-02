@@ -6,6 +6,9 @@ use Checkpoints.Return
 
 PAGE: word => 4096w
 
+// See KernelText.LOG_LENGTH in src/kernel_text.ghul.
+LOG_LENGTH: word => 0x10_0000w
+
 // The layout of an event. See src/messages.ghul.
 CALLED: word => 1w
 HANDLES_AT: int => 64
@@ -40,6 +43,9 @@ class FUZZER(state: word, shared: word, length: word, image: word) is
     _program: word
     _program_length: word
 
+    // Memory for a whole log.
+    _log: word
+
     // Whether the arguments of this call can be addresses that the process can't use. Most of those end the process, or roll it back, so
     // there are few.
     _is_wild: bool
@@ -49,14 +55,15 @@ class FUZZER(state: word, shared: word, length: word, image: word) is
         _handles = repeat(0w, (OTHER + 1) * PLACES) |> LIST()
         _blocks = repeat((0w, 0w), 16) |> map(((a, b): (word, word)) => (address = a, length = b)) |> LIST()
 
-        let given = [("port", PORT), ("service", SERVICE), ("shared", REGION), ("disk", DEVICE), ("keyboard", DEVICE), ("screen", DEVICE), ("image", OTHER), ("view", OTHER)]
+        let given = [("port", PORT), ("service", SERVICE), ("shared", REGION), ("disk", DEVICE), ("keyboard", DEVICE), ("screen", DEVICE), ("image", OTHER), ("view", OTHER), ("log", OTHER)]
 
         for (i, (name, kind)) in given |> index() do
-            _handles[kind * PLACES + i] = Program.handle(name)
+            _handles[kind * PLACES + i % PLACES] = Program.handle(name)
         od
 
         let file = Processes.image(image)!.file("program")!
 
+        _log = SystemCalls.map_memory(LOG_LENGTH)
         _program = file.address
         _program_length = word(file.length)
     si
@@ -323,6 +330,7 @@ class FUZZER(state: word, shared: word, length: word, image: word) is
             let count = if _is_one_in(10) then _edge() else word(_next(16)) fi
 
             _make(n, _address(0x8000w), count, _handle(OTHER))
+        when 0x234 then _make(n, _handle(OTHER), word(_next(3)), if _is_wild then _address(PAGE) else _log fi)
         when 0x205 then _make(n, _address(1w), 0w, 0w)
         when 0x22F, 0x230 then _make(n, _number(), 0w, 0w)
         when 0x207, 0x222, 0x232, 0x21B then _make(n, _number(), _number(), _number())
@@ -348,7 +356,7 @@ class FUZZER(state: word, shared: word, length: word, image: word) is
         when 31 then 0x21C
         when 32 then [0x218, 0x224, 0x22B, 0x22E][_next(4)]
         when 33 then [0x216, 0x217, 0x21D, 0x22D][_next(4)]
-        else (let number = 0x202 + _next(0x32); if number == 0x215 then 0x203 else number fi)
+        else (let number = 0x202 + _next(0x33); if number == 0x215 then 0x203 else number fi)
         esac
 si
 
