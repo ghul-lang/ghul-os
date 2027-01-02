@@ -91,6 +91,7 @@ namespace Shell is
             _port = Messages.PORT.open()
             operations.operation[int, string]("build", (client, _) => _stoppable(client.opener, () => _build(client.opener)))
             operations.operation[Runners.Run, Runners.Ran]("run", (client, run) => _stoppable(client.opener, () => _run(client.opener, run)))
+            operations.operation[int, Runners.Ran]("test", (client, _) => _stoppable(client.opener, () => _test(client.opener)))
             operations.operation[Runners.Code, Runners.Evaluated]("evaluate", (client, code) => _stoppable(client.opener, () => _evaluate(client.opener, code)))
             operations.operation[Runners.ChangePart, Runners.PictureBytes]("change", (client, part) => Future.from_result(_change(client.opener, part)))
             operations.operation[Runners.WindowRun, Runners.WindowRan]("run-in-window", (client, run) => _stoppable(client.opener, () => _run_with_steps(client.opener, run)))
@@ -201,6 +202,38 @@ namespace Shell is
                 await windows.stop(number)
 
                 return await _start(_main, ready, run, null)
+            finally
+                _turn.release()
+            yrt
+        si
+
+        // Compiles and runs the tests of an agent's project.
+        _test(number: word) -> Future[Result[Runners.Ran, Error]] is
+            await _turn.acquire()
+
+            try
+                // This uses the same files as the agent's program.
+                _built = 0w
+
+                if !_directories.contains_key(number) then
+                    return Result.ERROR(Error.FAILED("the agent has gone"))
+                fi
+
+                let lines = LIST[string]()
+                let prepared = await programs.prepare_tests("the project", _directories[number], line => lines.add(line))
+
+                if let failed: Result.ERROR = prepared then
+                    lines.add(failed.error)
+
+                    return Result.ERROR(Error.FAILED(shortened(lines |> Ghul.Pipes.join("\n"))))
+                fi
+
+                let arguments = Runners.test_arguments([]) |> Ghul.Pipes.map(a => Runners.Argument(a)) |> LIST()
+                let uses = USES(prepared!.directory, false, Runners.MEMORY, 0w, _main.output.service)
+
+                return await _start(
+                    _main, prepared!, Runners.Run(arguments, ""), null, uses, LIST[(name: string, service: SERVICE)](), (process: Running) is si,
+                    Runners.TEST_MILLISECONDS)
             finally
                 _turn.release()
             yrt
@@ -459,6 +492,12 @@ namespace Shell is
         _start(
             place: PLACE_TO_RUN, ready: READY, run: Runners.Run, steps: string?, uses: USES, more: LIST[(name: string, service: SERVICE)],
             on_started: (Running) -> void
+        ) -> Future[Result[Runners.Ran, Error]] => _start(place, ready, run, steps, uses, more, on_started, Runners.MILLISECONDS)
+
+        // - milliseconds: how long the program can take
+        _start(
+            place: PLACE_TO_RUN, ready: READY, run: Runners.Run, steps: string?, uses: USES, more: LIST[(name: string, service: SERVICE)],
+            on_started: (Running) -> void, milliseconds: int
         ) -> Future[Result[Runners.Ran, Error]] is
             await remove_all(files, place.temporary)
             await programs.add_temporary(place.temporary, more)
@@ -497,7 +536,7 @@ namespace Shell is
 
             // The time that the program waits counts too, so the limit of the process itself isn't enough.
             let limit = () -> Future is
-                await Concurrency.sleep(Runners.MILLISECONDS)
+                await Concurrency.sleep(milliseconds)
 
                 if !has_ended then
                     is_late = true

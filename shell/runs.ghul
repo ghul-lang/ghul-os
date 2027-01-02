@@ -19,6 +19,12 @@ namespace Shell is
         /// Does the same as `RUN`, but the first argument is a file that the program reads as its input.
         RUN_WITH_INPUT: string static => "run_with_input"
 
+        /// Runs a project's tests. The first argument is the project's directory, and each of the others is a pattern for the names of tests.
+        TEST: string static => "test"
+
+        // How long the tests can run.
+        TEST_MILLISECONDS: word static => word(Runners.TEST_MILLISECONDS)
+
         /// How much memory to make room for before a program starts. Most programs use less. Its memory and time aren't limited, because
         /// you can stop it with control-C.
         EXPECTED_MEMORY: word static => 0x400_0000w
@@ -63,9 +69,14 @@ namespace Shell is
                 return Result.ERROR("needs the program's file or directory")
             fi
 
-            let ready = await programs.prepare(given[0], await search_path.find(given[0]), line => write_line(line))!
+            let is_test = call.name =~ TEST
+            let path = await search_path.find(given[0])
+            let say = (line: string) => write_line(line)
+            let ready = await if is_test then programs.prepare_tests(given[0], path, say) else programs.prepare(given[0], path, say) fi!
 
             given.remove_at(0)
+
+            let arguments = if is_test then Runners.test_arguments(given) else given fi
 
             let temporary = programs.temporary
 
@@ -75,12 +86,12 @@ namespace Shell is
             await programs.add_temporary(temporary, more)
             await tools.starter.make_room(EXPECTED_MEMORY)
 
-            let uses = USES(call.gives?.path ?? ready.directory, call.gives?.can_write ?? true, 0w, 0w, tools.console)
+            let uses = USES(call.gives?.path ?? ready.directory, call.gives?.can_write ?? true, 0w, if is_test then TEST_MILLISECONDS else 0w fi, tools.console)
 
             uses.name = ready.path
 
             if !ready.is_quick then
-                return await tools.run_program(programs.made, given, uses, more) ||> words()
+                return await tools.run_program(programs.made, arguments, uses, more) ||> words()
             fi
 
             let made = await files.share(programs.loaded_in, false)
@@ -91,7 +102,7 @@ namespace Shell is
 
             more.add((name = Sessions.PROGRAM, service = made!))
 
-            return await tools.run_program(MODULE_BUILDS.BASE_PROGRAM, given, uses, more) ||> words()
+            return await tools.run_program(MODULE_BUILDS.BASE_PROGRAM, arguments, uses, more) ||> words()
         si
     si
 si

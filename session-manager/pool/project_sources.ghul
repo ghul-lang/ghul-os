@@ -26,6 +26,9 @@ namespace Analysers is
     /// - directory: the project's directory, from the top one
     /// - max_directories: how many directories to look in before giving up
     class PROJECT_SOURCES(sources: Sources, directory: string, max_directories: int) is
+        /// The directory in a project's directory that can have its tests, as a project of their own.
+        TESTS: string static => "tests"
+
         // How the names of source files end.
         END: string static => ".ghul"
 
@@ -34,6 +37,9 @@ namespace Analysers is
         _paths: SET[string]
 
         _directories: int
+
+        /// Whether to find the project's tests too, with the libraries that they use.
+        has_tests: bool public
 
         init(..) is
             _names = LIST[string]()
@@ -44,14 +50,42 @@ namespace Analysers is
         /// file isn't in that directory.
         find() -> Future[Result[LIST[string], string]] is
             if let patterns = await _patterns()! then
-                for pattern in patterns do
-                    await _match([], pattern.split(['/']) |> Ghul.Pipes.filter(p => p.length > 0 /\ p !~ ".") |> Ghul.Pipes.list())
-                od
-
-                return _found()
+                await _match_all(patterns)
+            else
+                await _add_all([])
             fi
 
-            return await find_all()
+            let manifest = if has_tests then await _manifest(directory)! else null fi
+
+            if manifest? then
+                case manifest.test_sources
+                when wrong: Result.ERROR then return Result.ERROR("/{_manifest_in(directory)}: the section test: {wrong.error}")
+                when listed: Result.OK then await _match_all(listed.value ?? [])
+                esac
+            fi
+
+            return _found()
+        si
+
+        // Adds the files that the patterns match.
+        _match_all(patterns: Collections.Iterable[string]) -> Future is
+            for pattern in patterns do
+                await _match([], pattern.split(['/']) |> Ghul.Pipes.filter(p => p.length > 0 /\ p !~ ".") |> Ghul.Pipes.list())
+            od
+        si
+
+        /// Returns the path of the directory with the project's tests, or null if it doesn't have any. That is the project's own directory if
+        /// its manifest has the section `test`, or else the directory `tests` in there, if that has such a manifest.
+        find_tests() -> Future[Result[string?, string]] is
+            for path in [directory, path_of(directory, TESTS)] do
+                let manifest = await _manifest(path)!
+
+                if manifest? /\ manifest.has_tests then
+                    return Result.OK(path)
+                fi
+            od
+
+            return Result.OK(null)
         si
 
         /// Does the same as `find` for a project whose manifest doesn't list source files, whatever is in the manifest.
@@ -68,6 +102,12 @@ namespace Analysers is
 
             if let own: Result.OK[PROJECT_MANIFEST?, string] = read, manifest = own.value then
                 let declared = manifest.dependencies
+
+                if has_tests then
+                    for given in manifest.test_dependencies do
+                        declared[given.key] = given.value
+                    od
+                fi
 
                 if manifest.inherits then
                     let collection = await _collection()

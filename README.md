@@ -178,6 +178,20 @@ wheel, or press Shift-Page Up.
 `run` compiles quickly because it doesn't optimize your program's code. A program that calculates for a long time often takes about twice as
 long as it does if you build it with `ghul build`.
 
+### running a project's tests
+
+`test("examples/timer")` compiles the tests of a project and runs them. It shows each test that fails, and then how many passed. To run only some of the tests, add a pattern
+for their names:
+
+```ghul
+test("examples/timer", "*pause*")
+```
+
+A test is a function with the attribute `@test()`. The project's `ghul-project.json` lists the files with tests in
+[its section `test`](https://github.com/ghul-lang/ghul-cli/blob/main/docs/projects.md#testing), as it does for `ghul test` on Linux. If the project
+doesn't have that section, the shell uses `tests/ghul-project.json` in the project's directory. The tests can use the files in the project's directory, with paths that start from there.
+If they take longer than 60 seconds, the shell terminates them.
+
 ### editing a file
 
 `edit` opens a file in a window, and you can still type at the prompt. The editor saves the file when you stop typing for a second,
@@ -459,7 +473,7 @@ with `run` or `start` can't.
 ### the coding agent
 
 `agent("examples/clock")` opens a coding agent in a window. It is [ghul-agent](https://github.com/ghul-lang/ghul-agent) with an LLM that runs on another
-computer. It can read and change the files in that directory, look up names, check the source with the compiler, run the program, and run a few lines of code that
+computer. It can read and change the files in that directory, look up names, check the source with the compiler, run the program and its tests, and run a few lines of code that
 use the program's functions.
 
 1. Start a model on your Linux computer, with a server that has the Anthropic Messages API, such as llama.cpp's `llama-server`. The agent has only been
@@ -493,7 +507,7 @@ or a program that the agent runs, and `/quit` closes the window.
   windows and images. For the agent, those are in `/reference`. It sends what it reads to the model, so it shows these directories when it starts.
 - In what you type to the agent, a path that starts with `/` is the same as in the shell. Other paths start from the workspace.
 - A program that the agent runs can only read the files in the workspace, with paths that start from there, and can write in `/tmp`. It can't use the network. It can use 64 MB of memory, and
-  the shell terminates it after 10 seconds.
+  the shell terminates it after 10 seconds. The same is true for the project's tests, but they can take 60 seconds.
 - Code that the agent runs to try a function has the same limits, and each time it starts afresh. If its last line is a picture, such as a `Raster.IMAGE`, and the model accepts
   images, the agent sends the picture to the model. In this way it can check what a drawing function draws.
 - That code can also run your program, and change files in the workspace. It works on a copy, and the agent makes the changes in your files only if the code ends without
