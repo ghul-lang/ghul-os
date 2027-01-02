@@ -746,7 +746,7 @@ for file in ls("programs") do write_line("{file.name}: {file.size}") od
 - `:ls programs` calls `ls("programs")`. ghul-cli's REPL makes that call from the words after the name, with the types of the function's parameters, and
   the shell runs it like any other line. For this, the shell gives the REPL the functions of its libraries, of the programs and of the lines that you typed.
 - The shell writes the type of a value before the value, unless the declaration of that type has the attribute `@ShowWithoutType()`, which you can use
-  on your own types too. The value's static type decides this, which is the type that `:type` shows. The compiler reports its attributes with the type.
+  on your own types too. The value's static type decides this. `:type` shows that type. The compiler reports its attributes with the type.
 - If a parameter takes the path of a directory or of a program, it has the attribute `@DirectoryPath()` or `@ProgramPath()`. Tab then completes
   only those.
 
