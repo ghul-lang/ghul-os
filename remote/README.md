@@ -62,8 +62,8 @@ A program that is already running keeps its scale.
 
 The viewer (`viewer/`) is a process for each window. It runs the session with the server, and decodes the picture into the window's surface.
 
-- **Only the viewer can use the network.** The session manager passes it handles for the network service and for the servers' addresses and keys, which the
-  first process reads from the settings. The programs that you run don't get either.
+- **Only the viewer can use the network.** The session manager passes it handles for the network service and for the servers' addresses and keys. The
+  first process reads those from the settings. The programs that you run don't get either handle.
 - **The handshake is `Noise_NNpsk0_25519_ChaChaPoly_SHA256`,** from the Noise Protocol Framework. Each session has new keys, so somebody who gets the
   shared key later can't decrypt what they recorded. The packets are encrypted with ChaCha20-Poly1305.
 - **The picture is exact.** It is divided into tiles of 32 by 16 pixels, and the server sends the ones that change. If part of the picture has moved, as
@@ -71,4 +71,4 @@ The viewer (`viewer/`) is a process for each window. It runs the session with th
 - **The frame rate adapts.** The viewer acknowledges what it has decoded, and the server sends the next frame after that. If the network or the
   processor is slow, the server sends fewer frames, with a maximum of 30 a second.
 - **Keys, buttons and the clipboard arrive once and in order,** with sequence numbers and retransmission. For the pointer's position, only the newest counts.
-- **The viewer checks the server's data.** A message that would draw outside the picture ends the session.
+- **The viewer checks the server's data.** It ends the session if a message would draw outside the picture.
