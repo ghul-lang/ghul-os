@@ -48,6 +48,7 @@
 #   the settings and with wrong ones
 # - recorder: a process records the screen, and a program on this computer saves it. Screenshots have to be the same as a frame of it
 # - screen-stream: the encoding of those recordings, on Linux
+# - remote: the protocol for showing programs that run on a Linux computer, over a simulated network that loses packets, on Linux
 # - proxy-services: the proxy forwards requests to a simulated HTTP service, on Linux
 # - shell: the system starts the shell, which runs a tool, and reports what went wrong with others
 # - shell-source: how the shell reads what you type and finds it again in a window of another size, which analyser each project gets, and
@@ -257,7 +258,7 @@ check() {
     local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= first_size= modules= port= port_is_used=0 peer= connected= network_card= resets= processor=
 
     # These tests run on Linux.
-    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == screen-stream || "$name" == file-server || "$name" == mount ]]; then
+    if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == screen-stream || "$name" == remote || "$name" == file-server || "$name" == mount ]]; then
         mkdir -p "$out"
         if ! OUT="$out" "$here/$(sed 's/^volume$/files/; s/^memory$/src/; s/^fat$/services\/usb/; s/^intel-screen$/machine\/x86-64/; s/^network-protocols$/network/; s/^proxy-services$/proxy/; s/^mount$/services\/mount/' <<< "$name")/test.sh" > "$out/log" 2>&1; then
             echo "failed: $name:"; tail -20 "$out/log"
@@ -697,7 +698,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello older-processor processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments,fuzz} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello older-processor processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments,fuzz} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream remote image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

@@ -1,0 +1,280 @@
+// ChaCha20-Poly1305, as in RFC 8439. This doesn't use the kernel.
+namespace Remote is
+    use default
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Ghul.Interop.elements
+
+    /// How many bytes encryption adds.
+    TAG_LENGTH: int => 16
+
+    /// How many bytes a key has.
+    KEY_LENGTH: int => 32
+
+    _rotate(v: uint, n: int) -> uint => (v << n) | (v >> (32 - n))
+
+    /// Encrypts and decrypts with one key. Nothing that it does takes a time that depends on the key or on the bytes.
+    ///
+    /// - key: the key, with KEY_LENGTH bytes
+    class CIPHER(key: Collections.List[ubyte]) is
+        _words: ARRAY[uint]
+
+        // The key stream's current block, and the block that Poly1305's key comes from.
+        _block: VECTOR[uint]
+        _first: ARRAY[ubyte]
+        _lengths: ARRAY[ubyte]
+
+        init(..) is
+            if key.count != KEY_LENGTH then
+                throw Ghul.Exception("a key has {KEY_LENGTH} bytes")
+            fi
+
+            _words = 0..8 |> map(i => _word(key, i * 4)) |> ARRAY()
+            _block = repeat(0u) |> VECTOR(16)
+            _first = repeat(0ub, 64) |> ARRAY()
+            _lengths = repeat(0ub, 16) |> ARRAY()
+        si
+
+        _word(from: Collections.List[ubyte], at: int) -> uint static =>
+            uint(from[at]) | (uint(from[at + 1]) << 8) | (uint(from[at + 2]) << 16) | (uint(from[at + 3]) << 24)
+
+        /// Encrypts bytes, and returns them with the tag after them.
+        ///
+        /// - nonce: 12 bytes. Using one twice with the same key breaks the encryption
+        /// - header: bytes that aren't encrypted, but that the tag covers
+        seal(nonce: Collections.List[ubyte], header: Collections.List[ubyte], bytes: Collections.List[ubyte]) -> LIST[ubyte] is
+            let count = bytes.count
+            let all = _copy(bytes, TAG_LENGTH)
+            let at = elements(all)
+
+            _start(nonce)
+            _apply(nonce, 1u, at, count)
+
+            let tag = _tag(header, at, count)
+
+            write(at, count, tag.low)
+            write(at, count + 8, tag.high)
+
+            return all |> LIST()
+        si
+
+        /// Decrypts what `seal` returned. Returns null if anything in it, the nonce or the header was changed.
+        open(nonce: Collections.List[ubyte], header: Collections.List[ubyte], bytes: Collections.List[ubyte]) -> LIST[ubyte]? is
+            let count = bytes.count - TAG_LENGTH
+
+            if count < 0 then
+                return null
+            fi
+
+            let all = _copy(bytes, 0)
+            let at = elements(all)
+
+            _start(nonce)
+
+            let tag = _tag(header, at, count)
+
+            if ((tag.low ^ read[ulong](at, count)) | (tag.high ^ read[ulong](at, count + 8))) != 0ul then
+                return null
+            fi
+
+            _apply(nonce, 1u, at, count)
+
+            let result = all |> LIST()
+
+            result.remove_range(count, TAG_LENGTH)
+
+            return result
+        si
+
+        // Returns a copy that can be changed in place, with more bytes after it.
+        _copy(bytes: Collections.List[ubyte], more: int) -> ARRAY[ubyte] static is
+            let all = LIST[ubyte](bytes.count + more)
+
+            all.add_range(bytes)
+            all.add_range(repeat(0ub, more))
+
+            return all |> ARRAY()
+        si
+
+        // Makes the key of Poly1305, which is the start of the key stream's first block.
+        _start(nonce: Collections.List[ubyte]) is
+            for i in 0..8 do write(elements(_first), i * 8, 0ul) od
+
+            _apply(nonce, 0u, elements(_first), 64)
+        si
+
+        _tag(header: Collections.List[ubyte], at: word, count: int) -> (low: ulong, high: ulong) is
+            let first = elements(_first)
+            let sum = _SUM(read[ulong](first, 0), read[ulong](first, 8))
+            let own_header = _copy(header, 0)
+
+            sum.add(elements(own_header), header.count)
+            sum.add(at, count)
+            write(elements(_lengths), 0, ulong(header.count))
+            write(elements(_lengths), 8, ulong(count))
+            sum.add(elements(_lengths), 16)
+
+            return sum.finish(read[ulong](first, 16), read[ulong](first, 24))
+        si
+
+        // Combines bytes in memory with the key stream, from one of its blocks on.
+        _apply(nonce: Collections.List[ubyte], first: uint, at: word, length: int) is
+            let key = _words, out = _block
+            let n0 = _word(nonce, 0), n1 = _word(nonce, 4), n2 = _word(nonce, 8)
+            let block mut = first
+            let done mut = 0
+
+            while done < length do
+                let a0 mut = 0x61707865u, a1 mut = 0x3320646Eu, a2 mut = 0x79622D32u, a3 mut = 0x6B206574u
+                let b0 mut = key[0], b1 mut = key[1], b2 mut = key[2], b3 mut = key[3]
+                let c0 mut = key[4], c1 mut = key[5], c2 mut = key[6], c3 mut = key[7]
+                let d0 mut = block, d1 mut = n0, d2 mut = n1, d3 mut = n2
+
+                // Each round does four quarter rounds on the columns, and then four on the diagonals.
+                for i in 0..10 do
+                    a0 = a0 + b0; d0 = _rotate(d0 ^ a0, 16); c0 = c0 + d0; b0 = _rotate(b0 ^ c0, 12)
+                    a0 = a0 + b0; d0 = _rotate(d0 ^ a0, 8); c0 = c0 + d0; b0 = _rotate(b0 ^ c0, 7)
+                    a1 = a1 + b1; d1 = _rotate(d1 ^ a1, 16); c1 = c1 + d1; b1 = _rotate(b1 ^ c1, 12)
+                    a1 = a1 + b1; d1 = _rotate(d1 ^ a1, 8); c1 = c1 + d1; b1 = _rotate(b1 ^ c1, 7)
+                    a2 = a2 + b2; d2 = _rotate(d2 ^ a2, 16); c2 = c2 + d2; b2 = _rotate(b2 ^ c2, 12)
+                    a2 = a2 + b2; d2 = _rotate(d2 ^ a2, 8); c2 = c2 + d2; b2 = _rotate(b2 ^ c2, 7)
+                    a3 = a3 + b3; d3 = _rotate(d3 ^ a3, 16); c3 = c3 + d3; b3 = _rotate(b3 ^ c3, 12)
+                    a3 = a3 + b3; d3 = _rotate(d3 ^ a3, 8); c3 = c3 + d3; b3 = _rotate(b3 ^ c3, 7)
+
+                    a0 = a0 + b1; d3 = _rotate(d3 ^ a0, 16); c2 = c2 + d3; b1 = _rotate(b1 ^ c2, 12)
+                    a0 = a0 + b1; d3 = _rotate(d3 ^ a0, 8); c2 = c2 + d3; b1 = _rotate(b1 ^ c2, 7)
+                    a1 = a1 + b2; d0 = _rotate(d0 ^ a1, 16); c3 = c3 + d0; b2 = _rotate(b2 ^ c3, 12)
+                    a1 = a1 + b2; d0 = _rotate(d0 ^ a1, 8); c3 = c3 + d0; b2 = _rotate(b2 ^ c3, 7)
+                    a2 = a2 + b3; d1 = _rotate(d1 ^ a2, 16); c0 = c0 + d1; b3 = _rotate(b3 ^ c0, 12)
+                    a2 = a2 + b3; d1 = _rotate(d1 ^ a2, 8); c0 = c0 + d1; b3 = _rotate(b3 ^ c0, 7)
+                    a3 = a3 + b0; d2 = _rotate(d2 ^ a3, 16); c1 = c1 + d2; b0 = _rotate(b0 ^ c1, 12)
+                    a3 = a3 + b0; d2 = _rotate(d2 ^ a3, 8); c1 = c1 + d2; b0 = _rotate(b0 ^ c1, 7)
+                od
+
+                out[0] = a0 + 0x61707865u; out[1] = a1 + 0x3320646Eu; out[2] = a2 + 0x79622D32u; out[3] = a3 + 0x6B206574u
+                out[4] = b0 + key[0]; out[5] = b1 + key[1]; out[6] = b2 + key[2]; out[7] = b3 + key[3]
+                out[8] = c0 + key[4]; out[9] = c1 + key[5]; out[10] = c2 + key[6]; out[11] = c3 + key[7]
+                out[12] = d0 + block; out[13] = d1 + n0; out[14] = d2 + n1; out[15] = d3 + n2
+
+                if length - done >= 64 then
+                    for i in 0..16 do
+                        write(at, done + i * 4, read[uint](at, done + i * 4) ^ out[i])
+                    od
+                else
+                    for i in 0..length - done do
+                        write(at, done + i, read[ubyte](at, done + i) ^ ubyte((out[i / 4] >> (i % 4 * 8)) & 0xFFu))
+                    od
+                fi
+
+                done = done + 64
+                block = block + 1u
+            od
+        si
+    si
+
+    // Poly1305. The number has five parts of 26 bits.
+    class _SUM is
+        _h0: ulong field
+        _h1: ulong field
+        _h2: ulong field
+        _h3: ulong field
+        _h4: ulong field
+        _r0: ulong
+        _r1: ulong
+        _r2: ulong
+        _r3: ulong
+        _r4: ulong
+
+        _PART: ulong static => 0x3FF_FFFFul
+
+        init(key_low: ulong, key_high: ulong) is
+            let low = key_low & 0x0FFF_FFFC_0FFF_FFFFul, high = key_high & 0x0FFF_FFFC_0FFF_FFFCul
+
+            _r0 = low & _PART
+            _r1 = (low >> 26) & _PART
+            _r2 = ((low >> 52) | (high << 12)) & _PART
+            _r3 = (high >> 14) & _PART
+            _r4 = high >> 40
+        si
+
+        // Adds bytes. If their length isn't a multiple of 16, this fills them up with zeros, as RFC 8439 does for the header and for the text.
+        add(at: word, length: int) is
+            let r0 = _r0, r1 = _r1, r2 = _r2, r3 = _r3, r4 = _r4
+            let s1 = r1 * 5ul, s2 = r2 * 5ul, s3 = r3 * 5ul, s4 = r4 * 5ul
+            let h0 mut = _h0, h1 mut = _h1, h2 mut = _h2, h3 mut = _h3, h4 mut = _h4
+            let i mut = 0
+
+            while i < length do
+                let low mut = 0ul, high mut = 0ul
+
+                if length - i >= 16 then
+                    low = read[ulong](at, i)
+                    high = read[ulong](at, i + 8)
+                else
+                    for j in 0..length - i do
+                        let b = ulong(read[ubyte](at, i + j))
+
+                        if j < 8 then
+                            low = low | (b << (j * 8))
+                        else
+                            high = high | (b << (j * 8 - 64))
+                        fi
+                    od
+                fi
+
+                h0 = h0 + (low & _PART)
+                h1 = h1 + ((low >> 26) & _PART)
+                h2 = h2 + (((low >> 52) | (high << 12)) & _PART)
+                h3 = h3 + ((high >> 14) & _PART)
+                h4 = h4 + ((high >> 40) | 0x100_0000ul)
+
+                let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+                let d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2 + (d0 >> 26)
+                let d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3 + (d1 >> 26)
+                let d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4 + (d2 >> 26)
+                let d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0 + (d3 >> 26)
+
+                h0 = (d0 & _PART) + (d4 >> 26) * 5ul
+                h1 = (d1 & _PART) + (h0 >> 26)
+                h0 = h0 & _PART
+                h2 = d2 & _PART
+                h3 = d3 & _PART
+                h4 = d4 & _PART
+                i = i + 16
+            od
+
+            _h0 = h0
+            _h1 = h1
+            _h2 = h2
+            _h3 = h3
+            _h4 = h4
+        si
+
+        // Returns the tag, from the other half of the key.
+        finish(add_low: ulong, add_high: ulong) -> (low: ulong, high: ulong) is
+            let h0 mut = _h0, h1 mut = _h1, h2 mut = _h2, h3 mut = _h3, h4 mut = _h4
+
+            for i in 0..2 do
+                h1 = h1 + (h0 >> 26); h0 = h0 & _PART
+                h2 = h2 + (h1 >> 26); h1 = h1 & _PART
+                h3 = h3 + (h2 >> 26); h2 = h2 & _PART
+                h4 = h4 + (h3 >> 26); h3 = h3 & _PART
+                h0 = h0 + (h4 >> 26) * 5ul; h4 = h4 & _PART
+            od
+
+            h1 = h1 + (h0 >> 26)
+            h0 = h0 & _PART
+
+            // Subtracts the prime if the number isn't smaller than that, without a branch.
+            let g0 = h0 + 5ul, g1 = h1 + (g0 >> 26), g2 = h2 + (g1 >> 26), g3 = h3 + (g2 >> 26), g4 = h4 + (g3 >> 26)
+            let mask = 0ul - (g4 >> 26)
+            let choose = (g: ulong, h: ulong) => ((g & _PART) & mask) | (h & \mask)
+            let y2 = choose(g2, h2), y3 = choose(g3, h3)
+            let low = choose(g0, h0) | (choose(g1, h1) << 26) | (y2 << 52)
+            let high = (y2 >> 12) | (y3 << 14) | (choose(g4, h4) << 40)
+            let sum = low + add_low
+
+            return (low = sum, high = high + add_high + if sum < low then 1ul else 0ul fi)
+        si
+    si
+si

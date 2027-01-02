@@ -1,0 +1,108 @@
+// The messages that have to arrive, each once and in their order. This doesn't use the kernel.
+namespace Remote is
+    use default
+
+    /// Keeps the ordered messages of one side until the other side has them.
+    class SENDER is
+        /// How many messages can wait for the other side. More are kept until there is room.
+        MAX_WAITING: int static => 32
+
+        // How long to wait before a message is sent again, in milliseconds. It doubles each time, up to the second number.
+        _FIRST_WAIT: long static => 50L
+        _LAST_WAIT: long static => 800L
+
+        _messages: Collections.QUEUE[Message]
+        _first: uint
+        _sent: int
+        _due: long
+        _wait: long
+
+        init() is
+            _messages = Collections.QUEUE()
+            _first = 1u
+            _wait = _FIRST_WAIT
+        si
+
+        /// How many messages the other side doesn't have, as far as this knows.
+        count: int => _messages.count
+
+        /// Adds a message. `take` returns it at once.
+        add(message: Message) is
+            assert is_ordered(message) else "only ordered messages have a number"
+
+            _messages.enqueue(message)
+        si
+
+        /// The other side has all the messages up to this number.
+        received(number: uint) is
+            if number < _first \/ number >= _first + uint(_sent) then
+                return
+            fi
+
+            let count = int(number - _first) + 1
+
+            for i in 0..count do
+                let _ = _messages.dequeue()
+            od
+
+            _first = number + 1u
+            _sent = _sent - count
+            _wait = _FIRST_WAIT
+            _due = 0L
+        si
+
+        /// Returns the messages to send now: the new ones, or all of those that wait if the other side should have answered by now.
+        ///
+        /// - now: the time in milliseconds
+        take(now: long) -> LIST[Numbered] is
+            let most = min(_messages.count, MAX_WAITING)
+            let is_late = _sent > 0 /\ _due != 0L /\ now >= _due
+            let from = if is_late then 0 else _sent fi
+            let result = _messages |> take(most) |> index() |> skip(from) |> map(m => Numbered(_first + uint(m.index), m.value)) |> LIST()
+
+            if is_late then
+                _wait = min(_wait * 2L, _LAST_WAIT)
+            fi
+
+            if result.count > 0 \/ _due == 0L then
+                _due = now + _wait
+            fi
+
+            _sent = most
+
+            return result
+        si
+
+        /// When `take` has something to send again, in milliseconds, or null if the other side has everything.
+        due: long? => if _sent > 0 then _due else null fi
+    si
+
+    /// Puts the ordered messages of the other side back in their order.
+    class RECEIVER is
+        _early: MAP[uint, Message]
+
+        /// Everything up to this number has arrived. The other side learns it from `Message.RECEIVED`.
+        number: uint
+
+        init() is _early = MAP() si
+
+        /// Takes a message that arrived, and returns those that are next in the order.
+        arrived(number: uint, message: Message) -> LIST[Message] is
+            let result = LIST[Message]()
+
+            if number <= self.number \/ number - self.number > uint(SENDER.MAX_WAITING) then
+                return result
+            fi
+
+            _early[number] = message
+
+            while _early.contains_key(self.number + 1u) do
+                self.number = self.number + 1u
+                result.add(_early[self.number])
+                _early.remove(self.number)
+            od
+
+            return result
+        si
+    si
+si

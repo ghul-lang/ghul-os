@@ -630,7 +630,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
 RACE_DELAY=100 ./test.sh       # wait for up to 100 microseconds at places where processors could race
 FUZZ_SECONDS=600 TIMEOUT=700 ./test.sh smp-4-fuzz  # make random system calls for 10 minutes
-files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, requests/, proxy/, src/ and services/console/ have one too
+files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, requests/, proxy/, remote/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
 ```
@@ -663,6 +663,7 @@ it. Set `KVM=1` to make any of them faster.
 | `proxy/` | [the proxy](proxy/README.md), a Linux program that forwards requests to HTTP services |
 | `file-server/` | [the file server](file-server/README.md), a Linux program that lets ghul-os use the files in one directory |
 | `screen-stream/` | [recording the screen](screen-stream/README.md): the encoding, and a Linux program that saves recordings |
+| `remote/` | the protocol between ghul-os and a Linux computer that runs programs for it: encryption, packets and messages. Nothing uses it yet |
 | `fonts/` | Fira Code at five sizes for a screen, described in [fonts/FORMAT.md](fonts/FORMAT.md), and the tool that makes them |
 | `windows/` | windows on the screen for programs that use [ghul-gui](https://github.com/ghul-lang/ghul-gui) |
 | `examples/` | small programs with windows, which are on the disk too: a clock, pendulums, an order form, a monitor for the processor and memory, the ghūl logo, a calculator, a calendar, a timer, a game, a reader for text and Markdown, sticky notes, and graphs of the processor's sensors |

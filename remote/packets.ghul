@@ -1,0 +1,218 @@
+// The packets of a session. Numbers have their highest byte first. This doesn't use the kernel.
+//
+// The first byte of a packet is its kind, and the second is the version:
+//
+//   HELLO     the first message of the handshake
+//   WELCOME   the second, which has the session's number (4)
+//   DATA      the session's number (4), the packet's number (8), and encrypted messages
+namespace Remote is
+    use default
+
+    enum PacketKind is
+        HELLO = 1,
+        WELCOME = 2,
+        DATA = 3,
+    si
+
+    _VERSION: int => 1
+
+    /// What both sides have to agree on, so that the handshake only succeeds with the same version of the protocol.
+    PROLOGUE: string => "ghul-os remote {_VERSION}"
+
+    /// The maximum length of a packet, so that it is one Ethernet frame.
+    MAX_PACKET: int => 1472
+
+    _DATA_HEADER: int => 14
+
+    /// How many bytes of messages a packet can have.
+    MAX_MESSAGES: int => MAX_PACKET - _DATA_HEADER - TAG_LENGTH
+
+    put(to: LIST[ubyte], value: ulong, length: int) is
+        for i in 0..length do
+            to.add(ubyte((value >> ((length - 1 - i) * 8)) & 0xFFul))
+        od
+    si
+
+    get(from: LIST[ubyte], at: int, length: int) -> ulong is
+        let result mut = 0ul
+
+        for i in 0..length do
+            result = (result << 8) | ulong(from[at + i])
+        od
+
+        return result
+    si
+
+    _start(kind: PacketKind) -> LIST[ubyte] is
+        let result = LIST[ubyte](MAX_PACKET)
+
+        result.add(ubyte(cast int(kind)))
+        result.add(ubyte(_VERSION))
+
+        return result
+    si
+
+    /// Returns what kind of packet this is, or null if this version doesn't know it.
+    kind_of(packet: LIST[ubyte]) -> PacketKind? =>
+        if packet.count < 2 \/ packet.count > MAX_PACKET \/ int(packet[1]) != _VERSION then null
+        else
+            case int(packet[0])
+            when 1 then PacketKind.HELLO
+            when 2 then PacketKind.WELCOME
+            when 3 then PacketKind.DATA
+            else null
+            esac
+        fi
+
+    /// Returns the session that a DATA packet says it is for, or null if it isn't one. Only `SESSION.open` knows whether that is true.
+    session_of(packet: LIST[ubyte]) -> uint? =>
+        if kind_of(packet) =~ PacketKind.DATA /\ packet.count >= _DATA_HEADER then uint(get(packet, 2, 4)) else null fi
+
+    /// The side that starts a session.
+    ///
+    /// - shared_key: see `HANDSHAKE`
+    /// - private_key: 32 random bytes, for this session only
+    class CALLER(shared_key: LIST[ubyte], private_key: LIST[ubyte]) is
+        /// The packet to send until the answer arrives.
+        hello: LIST[ubyte]
+
+        _message: LIST[ubyte]
+
+        init(..) is
+            _message = HANDSHAKE(shared_key, private_key, PROLOGUE).write(LIST())!
+            hello = _start(PacketKind.HELLO)
+            hello.add_range(_message)
+        si
+
+        /// Returns the session that a WELCOME packet starts. Returns null if it isn't from a side with the shared key that answers `hello`.
+        /// Then the right one can still arrive.
+        answered(packet: LIST[ubyte]) -> SESSION? is
+            if !(kind_of(packet) =~ PacketKind.WELCOME) then
+                return null
+            fi
+
+            // A wrong packet changes the handshake, so each one gets its own.
+            let handshake = HANDSHAKE(shared_key, private_key, PROLOGUE)
+            let _ = handshake.write(LIST())
+
+            if let payload = handshake.read(packet |> skip(2) |> LIST()) /\ payload.count == 4 then
+                let keys = handshake.keys
+
+                return SESSION(uint(get(payload, 0, 4)), keys.to_answerer, keys.to_caller)
+            fi
+
+            return null
+        si
+    si
+
+    /// What answers a HELLO.
+    ///
+    /// - welcome: the packet to send
+    /// - session: the session. The caller only has it after `session.open` has accepted a packet: until then the HELLO can be a replay
+    struct Answer(welcome: LIST[ubyte] public, session: SESSION public);
+
+    /// Answers a HELLO packet. Returns null if the caller doesn't have the shared key.
+    ///
+    /// - number: a number for the session that no other session has
+    answer(shared_key: LIST[ubyte], private_key: LIST[ubyte], number: uint, packet: LIST[ubyte]) -> Answer? is
+        if !(kind_of(packet) =~ PacketKind.HELLO) then
+            return null
+        fi
+
+        let handshake = HANDSHAKE(shared_key, private_key, PROLOGUE)
+
+        if !handshake.read(packet |> skip(2) |> LIST())? then
+            return null
+        fi
+
+        let payload = LIST[ubyte]()
+
+        put(payload, ulong(number), 4)
+
+        if let message = handshake.write(payload) then
+            let welcome = _start(PacketKind.WELCOME)
+            let keys = handshake.keys
+
+            welcome.add_range(message)
+
+            return Answer(welcome, SESSION(number, keys.to_caller, keys.to_answerer))
+        fi
+
+        return null
+    si
+
+    /// A packet that arrived, and that the other side sent.
+    ///
+    /// - number: the packet's number
+    /// - messages: see `read_messages`
+    struct Opened(number: ulong public, messages: LIST[ubyte] public);
+
+    /// One side of a session, after the handshake.
+    ///
+    /// - number: the session's number
+    /// - send_key, receive_key: what each direction is encrypted with
+    class SESSION(number: uint public, send_key: LIST[ubyte], receive_key: LIST[ubyte]) is
+        // How far behind the newest packet another one can arrive.
+        _WINDOW: int static => 1024
+
+        _send: CIPHER
+        _receive: CIPHER
+        _next: ulong
+        _newest: ulong
+
+        // For each place in the window, the number of the last packet that had it. Numbers start at 1.
+        _arrived: VECTOR[ulong]
+
+        init(..) is
+            _send = CIPHER(send_key)
+            _receive = CIPHER(receive_key)
+            _next = 1ul
+            _arrived = repeat(0ul) |> VECTOR(_WINDOW)
+        si
+
+        /// The number that the next packet gets.
+        next: ulong => _next
+
+        /// Encrypts messages, and returns the packet with them. Each packet has another number, so a packet that is lost is never sent
+        /// again: what was in it goes into a new one.
+        seal(messages: LIST[ubyte]) -> LIST[ubyte] is
+            if messages.count > MAX_MESSAGES then
+                throw Ghul.Exception("a packet can have {MAX_MESSAGES} bytes of messages")
+            fi
+
+            let result = _start(PacketKind.DATA)
+
+            put(result, ulong(number), 4)
+            put(result, _next, 8)
+            result.add_range(_send.seal(nonce(_next), LIST[ubyte](), messages))
+            _next = _next + 1ul
+
+            return result
+        si
+
+        /// Decrypts a packet. Returns null if the other side didn't send it in this session, if it has arrived before, or if it is too old
+        /// to know that.
+        open(packet: LIST[ubyte]) -> Opened? is
+            if !(session_of(packet) =~ number) then
+                return null
+            fi
+
+            let arrived = get(packet, 6, 8)
+            let place = int(arrived % ulong(_WINDOW))
+
+            if arrived == 0ul \/ arrived + ulong(_WINDOW) <= _newest \/ _arrived[place] >= arrived then
+                return null
+            fi
+
+            if let messages = _receive.open(nonce(arrived), LIST[ubyte](), packet |> skip(_DATA_HEADER) |> LIST()) then
+                // Only now: a wrong packet mustn't make the right one look like a replay.
+                _arrived[place] = arrived
+                _newest = max(_newest, arrived)
+
+                return Opened(arrived, messages)
+            fi
+
+            return null
+        si
+    si
+si
