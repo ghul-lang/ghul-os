@@ -7,10 +7,8 @@ it writes a report to the first serial port and to the screen, and halts.
 
 ## processes
 
-Each program runs as a process, in user mode, with its own address space, heap and garbage collector. The scheduler is preemptive and
-fair: it runs the process that has had the least processor time, for a time slice of up to 10 ms. A process can't save up time by waiting: when it is
-ready again, it is at most one time slice behind the others. A new process starts level with them. When a process becomes ready and is at least 2 ms
-behind a running one, that one's time slice ends early, but not before it has run for 2 ms.
+Each program runs as a process, in user mode, with its own address space, heap and garbage collector. The scheduler is preemptive. It shares the
+processors [fairly between programs](#scheduling), however many processes each one starts.
 
 The kernel starts every processor that the firmware lists in its ACPI tables. In the releases, they all run processes.
 `build.sh` has the setting `SMP` for that. Its default is that only the first one runs processes, and the others halt. The kernel has one lock, the big kernel lock: a processor takes it when it
@@ -19,6 +17,10 @@ a process becomes ready, the scheduler wakes an idle processor. If possible, it 
 
 If a process causes a fault, makes an invalid system call or uses more CPU time than its limit, the kernel terminates it, reports why, and
 carries on. The executables of the first processes are in the kernel's image. Processes can start others from files.
+
+If the processor has SMEP and UMIP, the kernel turns them on. With SMEP, the kernel can't execute code in a process's memory. With UMIP, a process can't read
+the addresses of the kernel's descriptor tables. If the processor doesn't have one of them, the kernel runs without it and says so when it starts. The
+page tables also protect the kernel from its own mistakes: its code and its constants are read-only, and it can't execute anything except its code.
 
 The kernel also counts the time for which each processor is idle. `Totals.read` (`program/totals.ghul`) returns those times, their average and
 the time since the kernel started, and how much memory the machine has and how much of it is free. Any process can call it.
@@ -51,6 +53,27 @@ long processes waited after they became ready, and how long the kernel itself ra
 between processes, clearing and copying memory, and the rest. If several processors run processes, there is another line for each processor.
 It includes how long the processor waited for the kernel lock.
 
+### scheduling
+
+The scheduler uses fair group scheduling. Each group of processes gets an equal share of the processors, and the processes in the group divide that share
+equally. A process is in the same group as its parent, so a program that starts 50 processes gets as much time as a program that only has one.
+Each service has a group of its own, and so has each program that the session manager starts.
+
+There isn't a limit on how much a group can use. If the other groups don't need all of their shares, the rest goes to any group that can use it. A group doesn't
+have to make up for that time later.
+
+The scheduler keeps a virtual time for each group and each process. A virtual time is the processor time that the group or process has used. The scheduler picks
+the group with the least virtual time, then the process with the least virtual time in that group, and runs it for a time slice of up to 10 ms:
+
+- a group or a process can't save up time by waiting: when it is ready again, it is at most one time slice behind the others
+- a new group starts level with the other groups. A new process starts level with the others in its group, or with its parent if that has used more
+- when a process becomes ready and its group is at least 2 ms behind the group of a running process, that process's time slice ends early, but not before it has run
+  for 2 ms. If the two processes are in the same group, the scheduler compares the processes instead of their groups
+
+A parent can only start a process in a new group if it has the right to do that. Otherwise, a program could get more time by starting many groups. The kernel
+gives the right to the first process, which gives it to the session manager. An ordinary program can't ask the session manager to start others. Code that the coding
+agent evaluates has a group of its own, and so does the program that the code runs with `run`, but the session manager only runs one of each at a time.
+
 ### starting a process
 
 A process starts a child process with `Processes.start` (`program/processes.ghul`). `FileSystems.load` reads the executable from a file. The
@@ -60,6 +83,7 @@ parent decides:
 - which services it can call, and which ports it receives calls at
 - which devices are assigned to it
 - its limits for memory and CPU time
+- whether it is in a [group](#scheduling) of its own, if the parent has the right to decide that
 
 This is capability-based access control: a process can use only the resources that it has a handle for. The child's CPU time is taken from
 the parent's quota until the child exits, and the memory that the child uses counts towards the parent's limit too. So a process can't get
