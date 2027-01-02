@@ -30,6 +30,9 @@
 # - reserves: the memory of programs is charged to the ones that started them, and can be reserved
 # - intel-screen: how the kernel changes the size of the screen, with a simulated graphics card. This runs on Linux
 # - shares: programs share memory, and what happens to it when each one ends
+# - fuzz: processes make system calls with random arguments, which others change meanwhile. The kernel has to keep running, and a process that
+#   only checks its own memory mustn't find an error. FUZZ_SEED and FUZZ_SECONDS set the seed of the random numbers and how long it runs, and
+#   TIMEOUT has to be longer than that: FUZZ_SEED=7 FUZZ_SECONDS=600 TIMEOUT=700 ./test.sh smp-4-fuzz
 # - pieces: a program gets a block of memory in several pieces, if no free run is long enough
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
