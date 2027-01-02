@@ -1,0 +1,50 @@
+// How a viewer finds out which servers there are. The first process answers, because only that knows the network's settings.
+namespace Remote is
+    use Collections.LIST
+    use Concurrency.Future
+    use Connections.Error
+    use Ghul.Result
+
+    /// A server that runs programs.
+    ///
+    /// - address, port: its IPv4 address and its UDP port
+    /// - key: the key that the server has too
+    @reflected()
+    struct Server(address: uint public, port: int public, key: LIST[ubyte] public);
+
+    /// The servers, in the order to ask them for a program.
+    @reflected()
+    struct Servers(in_order: LIST[Server] public);
+
+    /// The name of the handle for this. Only the session manager and the viewers that it starts have it, because the answer has the keys.
+    SERVICE: string => "remote"
+
+    /// Answers each process that has the handle which this returns.
+    offer(servers: LIST[Server]) -> Messages.SERVICE is
+        let port = Messages.PORT.open()
+        let answer: Result[Servers, Error] = Result.OK(Servers(servers))
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, Servers]("servers", (client, _) => Future.from_result(answer))
+
+        let service = port.service(1w)
+
+        Concurrency.detach(Connections.SERVER(port, operations, (text: ubyte[]) is si).serve())
+
+        return service
+    si
+
+    /// Returns the servers, in the order to ask them for a program.
+    servers(service: Messages.SERVICE) -> Future[Result[Servers, Error]] is
+        let operations = Connections.OPERATIONS()
+
+        operations.operation[int, Servers]("servers")
+
+        let connection = await Connections.connect(service, operations)!
+        let answer = await connection.call[int, Servers]("servers", 0)
+
+        connection.close()
+
+        return answer
+    si
+si

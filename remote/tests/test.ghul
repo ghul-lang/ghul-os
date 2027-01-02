@@ -1,0 +1,423 @@
+// Tests the protocol for remote programs on Linux. The ciphers are tested with the examples in their specifications.
+use default
+use Remote.Message
+
+let failed mut = 0
+
+check(what: string, is_right: bool) is
+    if !is_right then
+        failed = failed + 1
+        write_line("failed: {what}")
+    fi
+si
+
+bytes(digits: string) -> LIST[ubyte] is
+    let value = (c: char) => "0123456789abcdef".index_of(c)
+    let clean = digits |> filter(c => c != ' ') |> LIST()
+
+    return 0..clean.count / 2 |> map(i => ubyte(value(clean[i * 2]) * 16 + value(clean[i * 2 + 1]))) |> LIST()
+si
+
+hex(of: ubyte{}) -> string => of |> map(b => "{b:x2}") |> string()
+
+is_same(a: ubyte{}, b: ubyte{}) -> bool => hex(a) =~ hex(b)
+
+/// RFC 8439, sections 2.8.2 and A.5.
+cipher() is
+    let text = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let plain = Text.Encoding.utf8.get_bytes(text) |> LIST()
+    let key = Remote.CIPHER(0x80::0x9F |> map(i => ubyte(i)) |> LIST())
+    let nonce = bytes("070000004041424344454647"), header = bytes("50515253c0c1c2c3c4c5c6c7")
+    let sealed = key.seal(nonce, header, plain)
+
+    check(
+        "the example of RFC 8439, section 2.8.2",
+        is_same(
+            sealed,
+            bytes(
+                "{"d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36"}{"92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"}{"1ae10b594f09e26a7e902ecbd0600691"}")))
+    check("it can be decrypted", is_same(key.open(nonce, header, sealed)!, plain))
+
+    let other = Remote.CIPHER(bytes("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0"))
+    let long_text =
+        [
+            "64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb24c6cfc18755d43eea09ee94e382d26b0bdb7b73c321b0100d4f03b7f355894cf",
+            "332f830e710b97ce98c8a84abd0b948114ad176e008d33bd60f982b1ff37c8559797a06ef4f0ef61c186324e2b3506383606907b6a7c02b0f9f6157b53c867e4",
+            "b9166c767b804d46a59b5216cde7a4e99040c5a40433225ee282a1b0a06c523eaf4534d7f83fa1155b0047718cbc546a0d072b04b3564eea1b422273f548271a",
+            "0bb2316053fa76991955ebd63159434ecebb4e466dae5a1073a6727627097a1049e617d91d361094fa68f0ff77987130305beaba2eda04df997b714d6c6f2c29",
+            "a6ad5cb4022b02709beead9d67890cbb22392336fea1851f38"
+        ] |> string()
+    let read = other.open(bytes("000000000102030405060708"), bytes("f33388860000000000004e91"), bytes(long_text))
+
+    check("the example of RFC 8439, section A.5", read? /\ Remote._text(read).starts_with("Internet-Drafts are draft documents valid for a maximum of six months"))
+
+    for i in 0..sealed.count do
+        let changed = sealed |> LIST()
+
+        changed[i] = changed[i] ^ 1ub
+        check("a change of byte {i} is noticed", !key.open(nonce, header, changed)?)
+    od
+
+    check("another header is noticed", !key.open(nonce, bytes("50515253c0c1c2c3c4c5c6c8"), sealed)?)
+    check("another nonce is noticed", !key.open(bytes("070000004041424344454648"), header, sealed)?)
+    check("too few bytes are noticed", !key.open(nonce, header, sealed |> take(15) |> LIST())?)
+
+    for length in 0..200 do
+        let some = 0..length |> map(i => ubyte(i * 7 & 0xFF)) |> LIST()
+
+        check("{length} bytes", is_same(key.open(nonce, header, key.seal(nonce, header, some))!, some))
+    od
+si
+
+/// RFC 8439, section A.3: the examples from 5 to 11, which are about carries and the last subtraction.
+sums() is
+    let zeros = "00000000000000000000000000000000"
+
+    for (number, r, s, data, tag) in [
+        (5, "02000000000000000000000000000000", zeros, "ffffffffffffffffffffffffffffffff", 3ul),
+        (6, "02000000000000000000000000000000", "ffffffffffffffffffffffffffffffff", "02000000000000000000000000000000", 3ul),
+        (
+            7, "01000000000000000000000000000000", zeros,
+            "ffffffffffffffffffffffffffffffff f0ffffffffffffffffffffffffffffff 11000000000000000000000000000000", 5ul),
+        (
+            8, "01000000000000000000000000000000", zeros,
+            "ffffffffffffffffffffffffffffffff fbfefefefefefefefefefefefefefefe 01010101010101010101010101010101", 0ul),
+        (11, "01000000000000000400000000000000", zeros,
+            "e33594d7505e43b90000000000000000 3394d7505e4379cd0100000000000000 00000000000000000000000000000000", 0x13ul),
+    ] do
+        check("example {number} of RFC 8439, section A.3", Remote.poly1305(bytes("{r}{s}"), bytes(data)) =~ (low = tag, high = 0ul))
+    od
+
+    check(
+        "example 9",
+        Remote.poly1305(bytes("02000000000000000000000000000000{zeros}"), bytes("fdffffffffffffffffffffffffffffff")) =~
+            (low = 0xFFFF_FFFF_FFFF_FFFAul, high = 0xFFFF_FFFF_FFFF_FFFFul))
+    check(
+        "example 10",
+        Remote.poly1305(
+            bytes("01000000000000000400000000000000{zeros}"),
+            bytes("e33594d7505e43b90000000000000000 3394d7505e4379cd0100000000000000 {zeros} 01000000000000000000000000000000")) =~
+            (low = 0x14ul, high = 0x55ul))
+si
+
+/// RFC 7748, sections 5.2 and 6.1.
+key_exchange() is
+    check(
+        "the first example of RFC 7748, section 5.2",
+        is_same(
+            Remote.exchange(
+                bytes("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"),
+                bytes("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")),
+            bytes("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")))
+    check(
+        "the second example of RFC 7748, section 5.2",
+        is_same(
+            Remote.exchange(
+                bytes("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d"),
+                bytes("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")),
+            bytes("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957")))
+
+    let k mut = bytes("0900000000000000000000000000000000000000000000000000000000000000"), u mut = k
+
+    for i in 1::1000 do
+        let next = Remote.exchange(k, u)
+
+        u = k
+        k = next
+
+        if i == 1 then
+            check("once, as in RFC 7748", is_same(k, bytes("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079")))
+        fi
+    od
+
+    check("1,000 times, as in RFC 7748", is_same(k, bytes("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51")))
+
+    let alice = bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let bob = bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+
+    check("Alice's public key", is_same(Remote.public_key(alice), bytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")))
+    check("Bob's public key", is_same(Remote.public_key(bob), bytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")))
+    check(
+        "their secret",
+        is_same(Remote.exchange(alice, Remote.public_key(bob)), bytes("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")))
+    check("a public key of 0", Remote.exchange(alice, repeat(0ub, 32) |> LIST()) |> all(b => b == 0ub))
+si
+
+/// RFC 4231, section 4.2, with its key filled up to 32 bytes: HMAC gives the same for that.
+codes() is
+    check(
+        "the first example of RFC 4231",
+        is_same(
+            Remote.hmac(repeat(0x0B`ub, 20) |> cat(repeat(0ub, 12)) |> LIST(), Text.Encoding.utf8.get_bytes("Hi There")),
+            bytes("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")))
+si
+
+/// The vector for Noise_NNpsk0_25519_ChaChaPoly_SHA256 that the Noise implementation Cacophony publishes, in vectors/cacophony.txt.
+handshake() is
+    let shared = bytes("54686973206973206d7920417573747269616e20706572737065637469766521")
+    let caller = Remote.HANDSHAKE(shared, bytes("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a"), "John Galt")
+    let other = Remote.HANDSHAKE(shared, bytes("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b"), "John Galt")
+    let first = caller.write(bytes("4c756477696720766f6e204d69736573"))!
+
+    check(
+        "the handshake's first message",
+        is_same(
+            first,
+            bytes("ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c794479b962b8aff8485742ac32f905ba45369e2465fb59e138a93d67a0d1266b6a54")))
+    check("its payload", is_same(other.read(first)!, bytes("4c756477696720766f6e204d69736573")))
+
+    let second = other.write(bytes("4d757272617920526f746862617264"))!
+
+    check(
+        "the handshake's second message",
+        is_same(
+            second,
+            bytes("95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f144808843d6062704d5a9c422a8e834423f8c1feada7e8d0d910a1a2cd030fb584221e3")))
+    check("its payload", is_same(caller.read(second)!, bytes("4d757272617920526f746862617264")))
+
+    let none = LIST[ubyte]()
+    let to_other = Remote.CIPHER(caller.keys.to_answerer), to_caller = Remote.CIPHER(other.keys.to_caller)
+
+    for (number, plain, sealed) in [
+        (0ul, "462e20412e20486179656b", "e632c3763d7669067383433197a3baddf146e9e70ad4b4e9e59e0f"),
+        (1ul, "4a65616e2d426170746973746520536179", "e2fa0bed0603b62d3ccac2ecabbf3fe33f3e86514909b323361626266cb2471cc8"),
+    ] do
+        check("the caller's message {number}", is_same(to_other.seal(Remote.nonce(number), none, bytes(plain)), bytes(sealed)))
+    od
+
+    for (number, plain, sealed) in [
+        (0ul, "4361726c204d656e676572", "64c6bee32ea91c8474bb4c21d7a700109ad45af77b29764ba5eb1e"),
+        (1ul, "457567656e2042f6686d20766f6e2042617765726b", "0c01dc9cec1fe4ddd692e8dd32188aa351088dc91183639a53b57aa4692b5ebdef8b8ca111"),
+    ] do
+        check("the other side's message {number}", is_same(to_caller.seal(Remote.nonce(number), none, bytes(plain)), bytes(sealed)))
+    od
+si
+
+random_key() -> LIST[ubyte] => Crypto.RandomNumberGenerator.get_bytes(32) |> LIST()
+
+/// A session between two sides that have the same key.
+sessions() is
+    let shared = random_key()
+    let caller = Remote.CALLER(shared, random_key())
+    let answer = Remote.answer(shared, random_key(), 77u, caller.hello)!
+    let replayed = Remote.answer(shared, random_key(), 78u, caller.hello)!
+
+    check("another key gets no answer", !Remote.answer(random_key(), random_key(), 1u, caller.hello)?)
+
+    for i in 0..answer.welcome.count do
+        let changed = answer.welcome |> LIST()
+
+        changed[i] = changed[i] ^ 0x80`ub
+        check("a change of byte {i} of WELCOME is noticed", !caller.answered(changed)?)
+    od
+
+    for i in 0..caller.hello.count do
+        let changed = caller.hello |> LIST()
+
+        // X25519 ignores the highest bit of a public key, but the handshake's hash doesn't.
+        changed[i] = changed[i] ^ 0x80`ub
+        check("a change of byte {i} of HELLO is noticed", !Remote.answer(shared, random_key(), 1u, changed)?)
+    od
+
+    let mine = caller.answered(answer.welcome)!, theirs = answer.session
+    let packets = [mine.seal(bytes("{n:x2}")) for n in 1::40]
+
+    check("the session's number", mine.number == 77u /\ Remote.session_of(packets[0]) =~ 77u)
+    check("another session refuses a packet", !replayed.session.open(packets[0])?)
+    check("the side that sent a packet refuses it", !mine.open(packets[0])?)
+
+    // In another order, and each twice.
+    for n in [3, 1, 2, 40, 39, 8] do
+        let opened = theirs.open(packets[n - 1])
+
+        check("packet {n}", opened? /\ opened.number == ulong(n) /\ is_same(opened.messages, bytes("{n:x2}")))
+        check("packet {n} again", !theirs.open(packets[n - 1])?)
+    od
+
+    for i in 0..packets[4].count do
+        let changed = packets[4] |> LIST()
+
+        changed[i] = changed[i] ^ 1ub
+        check("a change of byte {i} is noticed", !theirs.open(changed)?)
+    od
+
+    check("then the right packet still arrives", theirs.open(packets[4])?)
+
+    let answered = mine.open(theirs.seal(bytes("aabb")))
+
+    check("the other direction", answered? /\ is_same(answered.messages, bytes("aabb")))
+
+    let old = mine.seal(bytes("01"))
+    let in_window = mine.seal(bytes("02"))
+    let last mut = in_window
+
+    for i in 0..1023 do last = mine.seal(LIST()) od
+
+    check("an empty packet", theirs.open(last)!.messages.count == 0)
+    check("a packet that is as old as it can be", theirs.open(in_window)?)
+    check("an older one is refused", !theirs.open(old)?)
+    check("a full packet has the maximum length", mine.seal(repeat(0ub, Remote.MAX_MESSAGES) |> LIST()).count == Remote.MAX_PACKET)
+si
+
+/// Each message is the same after it was written and read.
+messages() is
+    let all: LIST[Message] = [
+        Message.RECEIVED(0xFFFF_FFFEu), Message.APPLIED(0x1_0000_0001ul, 0..16 |> map(i => ubyte(i)) |> LIST()), Message.POINTER(5u, -3, 4000),
+        Message.OPEN(1900, 1000, 150, 30, "chromé"), Message.SIZE(8192, 1), Message.KEY(true, 5, Remote.OTHER_KEYS + 1),
+        Message.BUTTON(false, 3, 5, -32768, 32767), Message.SCROLL(-120, 240, 1, 2, 2), Message.CLOSE, Message.CLIPBOARD(true, bytes("c3a9")),
+        Message.OPENED(10, 20, true), Message.RESIZED(30, 40), Message.TITLE("a title"), Message.ENDED(Remote.Ending.NO_PROGRAM, "why"),
+        Message.MOVES(9u, [Remote.Move(1, 2, 3, 4, -5, 600), Remote.Move(0, 0, 0xFFFF, 1, 0, -32768)] |> LIST()),
+        Message.TILES(bytes("00112233"), 1, 2), Message.SHOW(12u),
+    ] |> LIST()
+    let packet = LIST[ubyte]()
+
+    for (i, m) in all |> index() do
+        Remote.write_message(packet, m, if Remote.is_ordered(m) then uint(i) else 0u fi)
+    od
+
+    let read = Remote.read_messages(packet)!
+
+    check("as many messages", read.count == all.count)
+
+    for (i, r) in read |> index() do
+        let again = LIST[ubyte](), before = LIST[ubyte]()
+
+        Remote.write_message(before, all[i], r.number)
+        Remote.write_message(again, r.message, r.number)
+        check("message {i}: {r.message}", is_same(before, again) /\ r.number == if Remote.is_ordered(all[i]) then uint(i) else 0u fi)
+    od
+
+    if let m: Message.MOVES = read[14].message then
+        check("a move", m.moves.count == 2 /\ m.moves[0].across == -5 /\ m.moves[0].down == 600 /\ m.moves[1].down == -32768)
+    else
+        check("moves", false)
+    fi
+
+    // Each length that isn't the end of a message is wrong.
+    let ends = SET[int]([0]), at mut = 0
+
+    while at < packet.count do
+        at = at + 3 + int(Remote.get(packet, at + 1, 2))
+        ends.add(at)
+    od
+
+    for length in 0..packet.count do
+        check("{length} bytes", Remote.read_messages(packet |> take(length) |> LIST())? == ends.contains(length))
+    od
+
+    check("an unknown message", Remote.read_messages(bytes("c80001ff"))![0].message =~ Message.UNKNOWN(200))
+    check("an unknown ordered message has a number", Remote.read_messages(bytes("2f0005 00000007 ff"))![0].number == 7u)
+    check("a size of 0", !Remote.read_messages(bytes("11000a 00000001 0000 00000001"))?)
+    check("a size", Remote.read_messages(bytes("11000a 00000001 0000 00020001"))![0].message =~ Message.SIZE(2, 1))
+    check("another window", !Remote.read_messages(bytes("11000a 00000001 0001 00020001"))?)
+    check("the picture of another window", !Remote.read_messages(bytes("320006 0100 00000001"))?)
+    check("a message without its window", !Remote.read_messages(bytes("150004 00000001"))?)
+    check("a message that is too long", !Remote.read_messages(bytes("150007 00000001 0000 ff"))?)
+
+    // Random bytes never throw an exception.
+    let random = Ghul.Random(1)
+
+    for i in 0..50_000 do
+        let some = packet |> LIST()
+
+        for n in 0..1 + random.next(4) do
+            some[random.next(some.count)] = ubyte(random.next(256))
+        od
+
+        let _ = Remote.read_messages(some)
+    od
+si
+
+/// Two sides with a network between them that loses, repeats and reorders packets.
+ordered() is
+    let random = Ghul.Random(3)
+
+    for loss in [0, 10, 50, 80] do
+        let sender = Remote.SENDER(), receiver = Remote.RECEIVER()
+        let network = LIST[(time: long, sent: LIST[Remote.Numbered], received: uint)]()
+        let arrived = LIST[int]()
+        let now mut = 0L, added mut = 0
+
+        while arrived.count < 500 /\ now < 2_000_000L do
+            now = now + 5L
+
+            if added < 500 then
+                sender.add(Message.KEY(true, 0, added))
+                added = added + 1
+            fi
+
+            let sent = sender.take(now)
+
+            check("no more than can wait", sent.count <= Remote.SENDER.MAX_WAITING)
+
+            for copy in 0..1 + random.next(2) do
+                if sent.count > 0 /\ random.next(100) >= loss then
+                    network.add((time = now + long(random.next(40)), sent = sent, received = 0u))
+                fi
+            od
+
+            for p in network |> filter(p => p.time <= now) |> LIST() do
+                network.remove(p)
+
+                if p.sent.count == 0 then
+                    sender.received(p.received)
+                else
+                    for m in p.sent do
+                        for message in receiver.arrived(m.number, m.message) do
+                            if let key: Message.KEY = message then arrived.add(key.key) fi
+                        od
+                    od
+
+                    if random.next(100) >= loss then
+                        network.add((time = now + long(random.next(40)), sent = LIST[Remote.Numbered](), received = receiver.number))
+                    fi
+                fi
+            od
+        od
+
+        check("with {loss}% lost, each arrives once and in order", arrived.count == 500 /\ arrived |> index() |> all(a => a.index == a.value))
+    od
+
+    let sender = Remote.SENDER()
+
+    sender.add(Message.CLOSE)
+    check("a new message goes out at once", sender.take(1000L).count == 1 /\ sender.take(1001L).count == 0)
+    check("it goes out again after 50 ms", sender.due =~ 1050L /\ sender.take(1050L).count == 1)
+    sender.received(2u)
+    check("a number that wasn't sent is ignored", sender.count == 1)
+    sender.received(1u)
+    check("then it is done", sender.count == 0 /\ !sender.due? /\ sender.take(5000L).count == 0)
+si
+
+speed() is
+    let session = Remote.SESSION(1u, random_key(), random_key())
+    let full = repeat(7ub, Remote.MAX_MESSAGES) |> LIST()
+    let start = Time.Stopwatch.start_new()
+
+    for i in 0..20_000 do let _ = session.seal(full) od
+
+    let sealed = start.elapsed.total_seconds
+    let again = Time.Stopwatch.start_new()
+
+    for i in 0..100 do let _ = Remote.public_key(full |> take(32) |> LIST()) od
+
+    write_line("{sealed * 50.0:F2} us a packet, {again.elapsed.total_seconds * 10.0:F2} ms a key exchange")
+si
+
+cipher()
+sums()
+key_exchange()
+codes()
+handshake()
+sessions()
+messages()
+ordered()
+decoder()
+viewing()
+speed()
+
+if failed > 0 then
+    throw Ghul.Exception("{failed} tests failed")
+fi
+
+write_line("all tests passed")

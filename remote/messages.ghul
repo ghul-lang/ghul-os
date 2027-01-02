@@ -1,0 +1,352 @@
+// The messages in the packets of a session. Numbers have their highest byte first. This doesn't use the kernel.
+//
+// A message is its type (1), its length (2) and that many bytes. The types from 16 to 47 are ordered: their bytes start with a number (4),
+// which goes up by 1 from 1 in each direction. See `SENDER` and `RECEIVER`.
+//
+// Messages about a window then have its number (2). A program only has one window for now, so that is always 0, and a message with another
+// number isn't right. The types 36 and 37 are kept for a window that opens or closes.
+namespace Remote is
+    use default
+
+    /// A part of the picture that moved.
+    ///
+    /// - left, top, width, height: where it is now, in tiles
+    /// - across, down: where it was, in pixels from there
+    struct Move(left: int public, top: int public, width: int public, height: int public, across: int public, down: int public);
+
+    /// Something that one side tells the other. Positions and sizes are in pixels. A position can be outside the picture while a button is held.
+    union Message is
+        /// Everything ordered up to this number has arrived.
+        RECEIVED(number: uint);
+        /// From the viewer: which packets with parts of the picture it has applied. Bit n of `before` is for the packet `newest - 1 - n`, and
+        /// the first byte has the lowest bits.
+        APPLIED(newest: ulong, before: LIST[ubyte]);
+        /// From the viewer: where the pointer is. A number that isn't higher than the last one is old.
+        POINTER(number: uint, x: int, y: int);
+
+        /// From the viewer: starts the program with this name, or connects to it if it is running.
+        ///
+        /// - scale: how large a pixel of the program should be, in percent
+        /// - rate: how many frames a second the display shows
+        OPEN(width: int, height: int, scale: int, rate: int, name: string);
+        /// From the viewer: the window has another size.
+        SIZE(width: int, height: int);
+        /// From the viewer: a key was pressed or released.
+        ///
+        /// - modifiers: 1 for shift, 2 for control and 4 for alt, added up
+        /// - key: a Unicode character, or `OTHER_KEYS` and the key's position in `IO.KeyCode`
+        KEY(is_down: bool, modifiers: int, key: int);
+        /// From the viewer: a button of the mouse was pressed or released. 1 is the left one, 2 the middle and 3 the right.
+        ///
+        /// - modifiers: as for `KEY`
+        BUTTON(is_down: bool, button: int, modifiers: int, x: int, y: int);
+        /// From the viewer: the wheel turned. 120 parts are a step, and below zero is to the left or up.
+        ///
+        /// - modifiers: as for `KEY`
+        SCROLL(across: int, down: int, x: int, y: int, modifiers: int);
+        /// From the viewer: asks the program to close.
+        CLOSE;
+        /// A part of what was copied, as UTF-8. A character can be in two parts.
+        CLIPBOARD(is_last: bool, part: LIST[ubyte]);
+
+        /// From the server: the program is there.
+        OPENED(width: int, height: int, was_running: bool);
+        /// From the server: the picture has another size from now on, and is black.
+        RESIZED(width: int, height: int);
+        /// From the server: the window's title.
+        TITLE(title: string);
+        /// From the server: the program isn't there any more, or didn't start.
+        ENDED(why: Ending, text: string);
+
+        /// From the server: parts of the picture that moved. All of them use the picture from before this message.
+        MOVES(number: uint, moves: LIST[Move]);
+        /// From the server: tiles, which are `length` bytes of `bytes` from `start` on. They aren't copied.
+        TILES(bytes: LIST[ubyte], start: int, length: int);
+        /// From the server: shows what has arrived.
+        SHOW(frame: uint);
+
+        /// A message that this version doesn't know.
+        UNKNOWN(kind: int);
+    si
+
+    enum Ending is
+        /// The program exited.
+        EXITED = 1,
+        /// It couldn't start.
+        NOT_STARTED = 2,
+        /// The server doesn't have a program with this name.
+        NO_PROGRAM = 3,
+    si
+
+    /// What `Message.KEY.key` starts at for keys that don't type a character. It is after the last Unicode character.
+    OTHER_KEYS: int => 0x11_0000
+
+    /// The maximum width and height of a picture.
+    MAX_SIZE: int => 8192
+
+    /// How many bytes a message has besides its own: its type and its length, and its number if it is ordered.
+    MESSAGE_HEADER: int => 3
+    ORDERED_HEADER: int => 7
+
+    _FIRST_ORDERED: int => 16
+    _LAST_ORDERED: int => 47
+
+    /// How many bytes the number of a window has. Each message that is about a window has one: POINTER, SIZE, KEY, BUTTON, SCROLL, CLOSE,
+    /// RESIZED, TITLE, MOVES, TILES and SHOW.
+    WINDOW_HEADER: int => 2
+
+    _has_window(kind: int) -> bool => kind == 3 \/ (kind >= 17 /\ kind <= 21) \/ kind == 33 \/ kind == 34 \/ (kind >= 48 /\ kind <= 50)
+
+    /// Whether messages of this type have a number.
+    _is_ordered(kind: int) -> bool => kind >= _FIRST_ORDERED /\ kind <= _LAST_ORDERED
+
+    _kind(message: Message) -> int =>
+        case message
+        when m: Message.RECEIVED then 1
+        when m: Message.APPLIED then 2
+        when m: Message.POINTER then 3
+        when m: Message.OPEN then 16
+        when m: Message.SIZE then 17
+        when m: Message.KEY then 18
+        when m: Message.BUTTON then 19
+        when m: Message.SCROLL then 20
+        when m: Message.CLOSE then 21
+        when m: Message.CLIPBOARD then 22
+        when m: Message.OPENED then 32
+        when m: Message.RESIZED then 33
+        when m: Message.TITLE then 34
+        when m: Message.ENDED then 35
+        when m: Message.MOVES then 48
+        when m: Message.TILES then 49
+        when m: Message.SHOW then 50
+        when m: Message.UNKNOWN then m.kind
+        esac
+
+    /// Whether a message has to go through a `SENDER`.
+    is_ordered(message: Message) -> bool => _is_ordered(_kind(message))
+
+    /// Adds a message to the bytes of a packet.
+    ///
+    /// - number: its number if it is ordered, and 0 if it isn't
+    write_message(to: LIST[ubyte], message: Message, number: uint) is
+        let kind = _kind(message)
+        let start = to.count
+
+        put(to, ulong(kind), 1)
+        put(to, 0ul, 2)
+
+        if _is_ordered(kind) then
+            put(to, ulong(number), 4)
+        fi
+
+        if _has_window(kind) then
+            put(to, 0ul, WINDOW_HEADER)
+        fi
+
+        _write(to, message)
+
+        let length = to.count - start - MESSAGE_HEADER
+
+        if length > 0xFFFF then
+            throw Ghul.Exception("a message can't have {length} bytes")
+        fi
+
+        to[start + 1] = ubyte(length >> 8)
+        to[start + 2] = ubyte(length & 0xFF)
+    si
+
+    _write(to: LIST[ubyte], message: Message) is
+        let add = (value: int, length: int) is put(to, ulong(long(value)), length) si
+        let add_bool = (value: bool) is to.add(if value then 1ub else 0ub fi) si
+
+        case message
+        when m: Message.RECEIVED then put(to, ulong(m.number), 4)
+        when m: Message.APPLIED then
+            put(to, m.newest, 8)
+            to.add_range(m.before)
+        when m: Message.POINTER then
+            put(to, ulong(m.number), 4)
+            add(m.x, 2)
+            add(m.y, 2)
+        when m: Message.OPEN then
+            add(m.width, 2)
+            add(m.height, 2)
+            add(m.scale, 2)
+            add(m.rate, 1)
+            to.add_range(_bytes(m.name))
+        when m: Message.SIZE then
+            add(m.width, 2)
+            add(m.height, 2)
+        when m: Message.KEY then
+            add_bool(m.is_down)
+            add(m.modifiers, 1)
+            add(m.key, 4)
+        when m: Message.BUTTON then
+            add_bool(m.is_down)
+            add(m.button, 1)
+            add(m.modifiers, 1)
+            add(m.x, 2)
+            add(m.y, 2)
+        when m: Message.SCROLL then
+            add(m.across, 2)
+            add(m.down, 2)
+            add(m.x, 2)
+            add(m.y, 2)
+            add(m.modifiers, 1)
+        when m: Message.CLOSE then
+        when m: Message.CLIPBOARD then
+            add_bool(m.is_last)
+            to.add_range(m.part)
+        when m: Message.OPENED then
+            add(m.width, 2)
+            add(m.height, 2)
+            add_bool(m.was_running)
+        when m: Message.RESIZED then
+            add(m.width, 2)
+            add(m.height, 2)
+        when m: Message.TITLE then to.add_range(_bytes(m.title))
+        when m: Message.ENDED then
+            add(cast int(m.why), 1)
+            to.add_range(_bytes(m.text))
+        when m: Message.MOVES then
+            put(to, ulong(m.number), 4)
+
+            for move in m.moves do
+                for value in [move.left, move.top, move.width, move.height, move.across, move.down] do
+                    add(value, 2)
+                od
+            od
+        when m: Message.TILES then
+            for i in 0..m.length do
+                to.add(m.bytes[m.start + i])
+            od
+        when m: Message.SHOW then put(to, ulong(m.frame), 4)
+        when m: Message.UNKNOWN then
+        esac
+    si
+
+    /// A message in a packet, with its number if it is ordered. Otherwise that is 0.
+    struct Numbered(number: uint public, message: Message public);
+
+    /// Returns the messages in a packet, or null if one of them isn't right. What a message says isn't checked: a move can be outside the
+    /// picture.
+    read_messages(from: LIST[ubyte]) -> LIST[Numbered]? is
+        let result = LIST[Numbered]()
+        let at mut = 0
+
+        while at < from.count do
+            if from.count - at < MESSAGE_HEADER then
+                return null
+            fi
+
+            let kind = int(from[at]), length = int(get(from, at + 1, 2))
+            let start = at + MESSAGE_HEADER
+            let header = if _is_ordered(kind) then 4 else 0 fi
+
+            let window = if _has_window(kind) then WINDOW_HEADER else 0 fi
+
+            if length < header + window \/ length > from.count - start then
+                return null
+            fi
+
+            let number = if header > 0 then uint(get(from, start, 4)) else 0u fi
+
+            if header > 0 /\ number == 0u then
+                return null
+            fi
+
+            if window > 0 /\ get(from, start + header, window) != 0ul then
+                return null
+            fi
+
+            if let message = _read(kind, from, start + header + window, length - header - window) then
+                result.add(Numbered(number, message))
+            else
+                return null
+            fi
+
+            at = start + length
+        od
+
+        return result
+    si
+
+    _read_moves(from: LIST[ubyte], start: int, length: int) -> Message is
+        let moves = LIST[Move]()
+
+        for at in 0..(length - 4) / 12 |> map(i => start + 4 + i * 12) do
+            moves.add(
+                Move(
+                    int(get(from, at, 2)), int(get(from, at + 2, 2)), int(get(from, at + 4, 2)), int(get(from, at + 6, 2)), _signed(from, at + 8),
+                    _signed(from, at + 10)))
+        od
+
+        return Message.MOVES(uint(get(from, start, 4)), moves)
+    si
+
+    _signed(from: LIST[ubyte], at: int) -> int is
+        let value = int(get(from, at, 2))
+
+        return if value >= 0x8000 then value - 0x1_0000 else value fi
+    si
+
+    _read(kind: int, from: LIST[ubyte], start: int, length: int) -> Message? is
+        let unsigned = (at: int, size: int) => int(get(from, start + at, size))
+        let signed = (at: int) => _signed(from, start + at)
+        let rest = (at: int) => at..length |> map(i => from[start + i]) |> LIST()
+        let is_size = (width: int, height: int) => width > 0 /\ width <= MAX_SIZE /\ height > 0 /\ height <= MAX_SIZE
+
+        // How long the message has to be, and whether it can be longer.
+        let needed =
+            case kind
+            when 1, 17, 33, 50 then (4, false)
+            when 2 then (24, false)
+            when 3 then (8, false)
+            when 20 then (9, false)
+            when 16 then (7, true)
+            when 18 then (6, false)
+            when 19 then (7, false)
+            when 21 then (0, false)
+            when 22, 35 then (1, true)
+            when 32 then (5, false)
+            when 48 then (4, true)
+            else (0, true)
+            esac
+
+        if length < needed.`0 \/ (length > needed.`0 /\ !needed.`1) then
+            return null
+        fi
+
+        return
+            case kind
+            when 1 then Message.RECEIVED(uint(get(from, start, 4)))
+            when 2 then Message.APPLIED(get(from, start, 8), rest(8))
+            when 3 then Message.POINTER(uint(get(from, start, 4)), signed(4), signed(6))
+            when 16 then
+                if is_size(unsigned(0, 2), unsigned(2, 2)) then
+                    Message.OPEN(unsigned(0, 2), unsigned(2, 2), unsigned(4, 2), unsigned(6, 1), _text(rest(7)))
+                else null fi
+            when 17 then if is_size(unsigned(0, 2), unsigned(2, 2)) then Message.SIZE(unsigned(0, 2), unsigned(2, 2)) else null fi
+            when 18 then Message.KEY(from[start] != 0ub, unsigned(1, 1), unsigned(2, 4))
+            when 19 then Message.BUTTON(from[start] != 0ub, unsigned(1, 1), unsigned(2, 1), signed(3), signed(5))
+            when 20 then Message.SCROLL(signed(0), signed(2), signed(4), signed(6), unsigned(8, 1))
+            when 21 then Message.CLOSE
+            when 22 then Message.CLIPBOARD(from[start] != 0ub, rest(1))
+            when 32 then
+                if is_size(unsigned(0, 2), unsigned(2, 2)) then Message.OPENED(unsigned(0, 2), unsigned(2, 2), from[start + 4] != 0ub) else null fi
+            when 33 then if is_size(unsigned(0, 2), unsigned(2, 2)) then Message.RESIZED(unsigned(0, 2), unsigned(2, 2)) else null fi
+            when 34 then Message.TITLE(_text(rest(0)))
+            when 35 then
+                case from[start]
+                when 1ub then Message.ENDED(Ending.EXITED, _text(rest(1)))
+                when 2ub then Message.ENDED(Ending.NOT_STARTED, _text(rest(1)))
+                when 3ub then Message.ENDED(Ending.NO_PROGRAM, _text(rest(1)))
+                else null
+                esac
+            when 48 then if (length - 4) % 12 == 0 then _read_moves(from, start, length) else null fi
+            when 49 then Message.TILES(from, start, length)
+            when 50 then Message.SHOW(uint(get(from, start, 4)))
+            else Message.UNKNOWN(kind)
+            esac
+    si
+si

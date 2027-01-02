@@ -1,0 +1,168 @@
+// How the two sides prove that they have the shared key, and agree on the keys of a session. This doesn't use the kernel.
+//
+// It is Noise_NNpsk0_25519_ChaChaPoly_SHA256, from revision 34 of the Noise Protocol Framework (https://noiseprotocol.org/noise.html).
+namespace Remote is
+    use default
+
+    _NAME: string => "Noise_NNpsk0_25519_ChaChaPoly_SHA256"
+
+    _bytes(text: string) -> LIST[ubyte] => Text.Encoding.utf8.get_bytes(text) |> LIST()
+    _text(bytes: Collections.List[ubyte]) -> string => Text.Encoding.utf8.get_string(bytes |> ARRAY())
+    _hash(bytes: ubyte{}) -> LIST[ubyte] => Crypto.SHA256.hash_data(bytes |> ARRAY()) |> LIST()
+
+    /// HMAC-SHA-256 with a key of 32 bytes, as in RFC 2104.
+    hmac(key: Collections.List[ubyte], bytes: ubyte{}) -> LIST[ubyte] is
+        let pad = (value: ubyte) => key |> cat(repeat(0ub, 32)) |> map(b => b ^ value) |> LIST()
+
+        return _hash(pad(0x5C`ub) |> cat(_hash(pad(0x36`ub) |> cat(bytes))))
+    si
+
+    /// Makes the nonce for a packet's number: 4 bytes of 0, and then the number with its lowest byte first.
+    nonce(number: ulong) -> LIST[ubyte] =>
+        repeat(0ub, 4) |> cat(0..8 |> map(i => ubyte((number >> (i * 8)) & 0xFFul))) |> LIST()
+
+    /// The keys of a session.
+    ///
+    /// - to_answerer: what the side that started the handshake encrypts with
+    /// - to_caller: what the other side encrypts with
+    struct Keys(to_answerer: LIST[ubyte] public, to_caller: LIST[ubyte] public);
+
+    /// One side of a handshake, which has one message in each direction. The caller calls `write` and then `read`, and the other side
+    /// `read` and then `write`. Then `keys` are the same on both sides.
+    ///
+    /// - shared_key: 32 bytes that only the two sides know
+    /// - private_key: 32 random bytes, for this handshake only. Because nobody keeps them, somebody who gets the shared key later can't
+    ///   decrypt what they have recorded
+    /// - prologue: what both sides have to agree on before, such as the version of what they use the keys for
+    class HANDSHAKE(shared_key: LIST[ubyte], private_key: LIST[ubyte], prologue: string) is
+        _chaining_key: LIST[ubyte]
+        _hash_so_far: LIST[ubyte]
+        _cipher_key: LIST[ubyte]
+        _number: ulong
+
+        // The other side's public key, after its message.
+        _other: LIST[ubyte]?
+        _is_first: bool
+
+        init(..) is
+            if shared_key.count != KEY_LENGTH then
+                throw Ghul.Exception("a key has {KEY_LENGTH} bytes")
+            fi
+
+            // The name has more than 32 bytes, so the handshake starts with its hash.
+            _hash_so_far = _hash(_bytes(_NAME))
+            _chaining_key = _hash_so_far
+            _cipher_key = LIST()
+            _is_first = true
+            _mix_hash(_bytes(prologue))
+        si
+
+        _mix_hash(bytes: ubyte{}) is _hash_so_far = _hash(_hash_so_far |> cat(bytes)) si
+
+        // HKDF, as the framework defines it. Returns the first parts of its output, with 32 bytes each.
+        _derive(input: ubyte{}, parts: int) -> LIST[LIST[ubyte]] is
+            let key = hmac(_chaining_key, input)
+            let result = LIST[LIST[ubyte]]()
+            let last mut = LIST[ubyte]()
+
+            for i in 1::parts do
+                last = hmac(key, last |> cat([ubyte(i)]))
+                result.add(last)
+            od
+
+            return result
+        si
+
+        _mix_key(input: ubyte{}) is
+            let parts = _derive(input, 2)
+
+            _chaining_key = parts[0]
+            _cipher_key = parts[1]
+            _number = 0ul
+        si
+
+        // Starts a message. The shared key goes into the first.
+        _start() is
+            if _is_first then
+                let parts = _derive(shared_key, 3)
+
+                _chaining_key = parts[0]
+                _mix_hash(parts[1])
+                _cipher_key = parts[2]
+                _number = 0ul
+            fi
+
+            _is_first = false
+        si
+
+        // Uses a public key that is in a message.
+        _mix_public_key(key: LIST[ubyte]) is
+            _mix_hash(key)
+            _mix_key(key)
+        si
+
+        // Uses the secret of both public keys, if the other side has sent its own. Returns false if that isn't a right one.
+        _mix_secret() -> bool is
+            if let other = _other then
+                let secret = exchange(private_key, other)
+
+                _mix_key(secret)
+
+                return secret |> any(b => b != 0ub)
+            fi
+
+            return true
+        si
+
+        /// Returns this side's message, or null if the other side's public key wasn't right.
+        ///
+        /// - payload: bytes to send with it, encrypted. In the first message of a handshake they can be a replay
+        write(payload: LIST[ubyte]) -> LIST[ubyte]? is
+            let own = public_key(private_key)
+
+            _start()
+            _mix_public_key(own)
+
+            if !_mix_secret() then
+                return null
+            fi
+
+            let sealed = CIPHER(_cipher_key).seal(nonce(_number), _hash_so_far, payload)
+
+            _mix_hash(sealed)
+            _number = _number + 1ul
+
+            return own |> cat(sealed) |> LIST()
+        si
+
+        /// Reads the other side's message, and returns its payload. Returns null if the other side doesn't have the shared key, or if
+        /// somebody changed the message. This handshake can't be used after that.
+        read(message: LIST[ubyte]) -> LIST[ubyte]? is
+            if message.count < 32 + TAG_LENGTH then
+                return null
+            fi
+
+            let other = message |> take(32) |> LIST()
+            let sealed = message |> skip(32) |> LIST()
+            let has_written = !_is_first
+
+            _start()
+            _mix_public_key(other)
+            _other = other
+
+            if has_written /\ !_mix_secret() then
+                return null
+            fi
+
+            let result = CIPHER(_cipher_key).open(nonce(_number), _hash_so_far, sealed)
+
+            _mix_hash(sealed)
+            _number = _number + 1ul
+
+            return result
+        si
+
+        /// The keys of the session, after both messages.
+        keys: Keys => (let parts = _derive(LIST[ubyte](), 2); Keys(parts[0], parts[1]))
+    si
+si

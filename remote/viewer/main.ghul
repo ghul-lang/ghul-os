@@ -1,0 +1,366 @@
+// The viewer of a remote program, a process of its own. It shows the program's window and sends it what the user does. The argument is the
+// program's name in the settings of a server. A second one can be how large the program should draw, in percent. See README.md.
+//
+// It needs the services "display", "network" and "remote".
+use default
+use Concurrency.Future
+use Displays.Input
+use Ghul.Result
+use IO.KeyCode
+use Remote.Change
+
+// The maximum number of frames that the server sends in a second. The server doesn't send more than 30 in any case.
+RATE: int => 30
+
+// How long to wait for an answer before the next HELLO, and before the user gets to know that there isn't one, in milliseconds.
+HELLO_WAIT: int => 250
+PATIENCE: long => 3000L
+
+// The minimum size of the window.
+MIN_WIDTH: int => 320
+MIN_HEIGHT: int => 200
+
+/// How large programs draw if the user doesn't say, in percent. On a large screen, the usual text of a web page, with a font size of 16 pixels,
+/// is then as large as the console's text. That has characters 16 pixels wide, which is a font size of 26.7.
+///
+/// - screen: how many times larger than usual things are on the screen, which is 1 or 2
+usual_scale(screen: int) -> int => if screen == 1 then 100 else 167 fi
+
+/// What `Remote.Message.KEY` has for a key.
+number_of(key: Displays.Key) -> int => if key.code == KeyCode.CHARACTER then int(key.character) else Remote.OTHER_KEYS + cast int(key.code) fi
+
+/// What a message has for the keys that are held.
+held_keys(shift: bool, control: bool, alt: bool) -> int => (if shift then 1 else 0 fi) + (if control then 2 else 0 fi) + (if alt then 4 else 0 fi)
+held_keys(held: Displays.Modifiers) -> int => held_keys(held.shift, held.control, held.alt)
+
+/// A text from the server, without characters that a terminal would act on.
+printable(text: string) -> string => text |> map(c => if c < ' ' \/ c == '\u007f' then ' ' else c fi) |> string()
+
+/// A program's window, and the session with the server.
+///
+/// - name: the program's name
+/// - servers: the servers, in the order to ask them for the program
+/// - scale: how large the program should draw, in percent
+class VIEWER(name: string, servers: LIST[Remote.Server], socket: Sockets.UDP_SOCKET, view: Displays.View, scale: int) is
+    _clock: Time.Stopwatch
+
+    // Which server this uses, whether that has started the program, and whether to ask the next one.
+    _at: int
+    _has_started: bool
+    _goes_on: bool
+
+    // The session, or null while there isn't one.
+    _viewing: Remote.VIEWING?
+
+    // When the next call of `_wake` is, or 0 if there isn't one.
+    _wakes: long
+
+    // What the clipboard has, as far as this knows, and what the program copied while the window didn't have the keyboard.
+    _copied: string?
+    _to_copy: string?
+    _has_keyboard: bool
+
+    // Which keys were held when the last button was pressed.
+    _held: int
+
+    _is_closing: bool
+
+    /// Completes with the exit status when the program has ended, or the user has closed the window.
+    done: Future[int]
+
+    init(..) is
+        _clock = Time.Stopwatch.start_new()
+        done = Future[int]()
+    si
+
+    _server: Remote.Server => servers[_at]
+
+    _now: long => _clock.elapsed_milliseconds + 1L
+
+    _end(status: int) is if !done.is_completed then done.set_result(status) fi si
+
+    /// Starts to work. `done` says when it has finished.
+    start() is
+        Concurrency.detach(_take_inputs())
+        Concurrency.detach(_run())
+    si
+
+    // Connects, and connects again when the session ends without the program. The server keeps the program running.
+    _run() -> Future is
+        while !done.is_completed do
+            let session = await _connect()
+
+            if !session? then
+                return
+            fi
+
+            let viewing = Remote.VIEWING(session, _now)
+
+            viewing.open(name, view.surface.width, view.surface.height, scale, RATE, _now)
+            _viewing = viewing
+            _copied = null
+            await _send()
+
+            if _has_keyboard then
+                await _give_clipboard()
+            fi
+
+            await _receive(viewing)
+            _viewing = null
+
+            if _goes_on then
+                _goes_on = false
+                _at = _at + 1
+            fi
+        od
+    si
+
+    // Returns a new session. This only returns null if the window is closed first.
+    _connect() -> Future[Remote.SESSION?] is
+        let server = _server
+        let caller = Remote.CALLER(server.key, Crypto.RandomNumberGenerator.get_bytes(32) |> LIST())
+        let started = _now
+        let has_said mut = false
+
+        while !done.is_completed do
+            let _ = await socket.send(server.address, server.port, caller.hello)
+
+            let wait_until = _now + long(HELLO_WAIT)
+
+            while _now < wait_until do
+                let received = await socket.receive_all(int(max(1L, wait_until - _now)))
+
+                if let failed: Result.ERROR = received then
+                    _fail("the network doesn't work: {Connections.why(failed.error)}")
+                    return null
+                fi
+
+                for datagram in received! do
+                    if _is_from_server(datagram) then
+                        if let session = caller.answered(datagram.bytes) then return session fi
+                    fi
+                od
+            od
+
+            if !has_said /\ _now - started > PATIENCE then
+                has_said = true
+                write_line("remote {name}: the server at {Network.address_text(server.address)}:{server.port} doesn't answer. The window waits for it")
+            fi
+        od
+
+        return null
+    si
+
+    _is_from_server(datagram: Sockets.IncomingDatagram) -> bool => datagram.from == _server.address /\ datagram.port == _server.port
+
+    _fail(why: string) is
+        write_line("remote {name}: {why}")
+        _end(1)
+    si
+
+    // Handles the packets until the session ends.
+    _receive(viewing: Remote.VIEWING) -> Future is
+        while !done.is_completed do
+            let received = await socket.receive_all(1000)
+
+            if let failed: Result.ERROR = received then
+                _fail("the network doesn't work: {Connections.why(failed.error)}")
+                return
+            fi
+
+            for datagram in received! do
+                if _is_from_server(datagram) then
+                    for change in viewing.arrived(datagram.bytes, _now) do await _change(viewing, change) od
+
+                    if viewing.has_report then await _send() fi
+                fi
+            od
+
+            if let problem = viewing.problem then
+                _fail("the server isn't right: {problem}")
+                return
+            elif viewing.is_lost(_now) then
+                write_line("remote {name}: the server doesn't answer any more. The window waits for it")
+                return
+            fi
+
+            if _goes_on then
+                // The server doesn't have to send its answer again.
+                await _send()
+                return
+            fi
+
+            // The server can prepare the next frame while the display shows this one.
+            let has_show = viewing.take_show()
+
+            await _send()
+
+            if has_show then
+                if let decoder = viewing.decoder then
+                    let _ = await view.show(decoder.take_changes() |> map(a => Displays.Area(a.left, a.top, a.width, a.height)) |> LIST())
+                fi
+            fi
+        od
+    si
+
+    _change(viewing: Remote.VIEWING, change: Change) -> Future is
+        case change
+        when sized: Change.SIZED then
+            _has_started = true
+
+            if sized.width != view.surface.width \/ sized.height != view.surface.height then
+                if let failed: Result.ERROR = await view.resize(Displays.Size(sized.width, sized.height)) then
+                    _fail("the window can't have {sized.width} by {sized.height} pixels: {Connections.why(failed.error)}")
+                    return
+                fi
+            fi
+
+            let to = view.surface
+            let decoder = Remote.DECODER(to.address, to.line, to.width, to.height, to.has_red_first, sized.first)
+
+            decoder.clear()
+            viewing.decoder = decoder
+        when copied: Change.COPIED then
+            _to_copy = copied.text
+            if _has_keyboard then await _take_copied() fi
+        when ended: Change.ENDED then
+            if ended.why == Remote.Ending.EXITED then
+                _end(0)
+            elif ended.why == Remote.Ending.NO_PROGRAM then
+                // Only this answer makes it ask the next server. If a server doesn't answer, the program could be one that shouldn't run on
+                // another.
+                if !_has_started /\ _at + 1 < servers.count then _goes_on = true
+                elif servers.count > 1 then _fail("none of the servers has a program with this name")
+                else _fail("the server doesn't have a program with this name") fi
+            else
+                _fail("the server can't start it: {printable(ended.text)}")
+            fi
+        when _: Change.TITLED then
+        esac
+    si
+
+    // Puts what the program copied on the clipboard. Only the window with the keyboard can do that.
+    _take_copied() -> Future is
+        if let text = _to_copy then
+            _to_copy = null
+            _copied = text
+            let _ = await view.set_clipboard(text)
+        fi
+    si
+
+    // Tells the program what is on the clipboard, if that has changed.
+    _give_clipboard() -> Future is
+        if let text: Result.OK = await view.clipboard(), viewing = _viewing /\ !(_copied? /\ _copied =~ text.value) then
+            _copied = text.value
+            viewing.copy(text.value)
+            await _send()
+        fi
+    si
+
+    // Handles what the user does. This doesn't wait for the picture.
+    _take_inputs() -> Future is
+        while !done.is_completed do
+            let inputs = await view.inputs()
+
+            if isa Result.ERROR[LIST[Input], Connections.Error](inputs) then
+                _end(1)
+                return
+            fi
+
+            for input in inputs! do await _take(input) od
+            await _send()
+        od
+    si
+
+    _take(input: Input) -> Future is
+        case input
+        when Input.CLOSE then
+            // The program can ask the user whether to save something. Closing the window again doesn't wait for that.
+            if _is_closing \/ !_viewing? then
+                _end(0)
+            else
+                _is_closing = true
+                _viewing.close()
+            fi
+            return
+        when Input.FOCUSED then
+            _has_keyboard = true
+            await _take_copied()
+            await _give_clipboard()
+            return
+        when Input.UNFOCUSED then _has_keyboard = false
+        else
+        esac
+
+        if let viewing = _viewing then
+            case input
+            when down: Input.KEY_DOWN then viewing.press(number_of(down.key), held_keys(down.key.shift, down.key.control, down.key.alt))
+            when up: Input.KEY_UP then viewing.release(number_of(up.key), held_keys(up.key.shift, up.key.control, up.key.alt))
+            when move: Input.POINTER_MOVE then viewing.point(move.x, move.y)
+            when down: Input.POINTER_DOWN then
+                _held = held_keys(down.held)
+                viewing.button(true, down.button, _held, down.x, down.y)
+            when up: Input.POINTER_UP then viewing.button(false, up.button, _held, up.x, up.y)
+            when turned: Input.SCROLL then viewing.scroll(0, turned.parts, held_keys(turned.held), turned.x, turned.y)
+            when resized: Input.RESIZED then viewing.resize(resized.width, resized.height)
+            when Input.UNFOCUSED then viewing.release_all()
+            else
+            esac
+        elif let resized: Input.RESIZED = input then
+            let _ = await view.resize(Displays.Size(resized.width, resized.height))
+            let _ = await view.show(Displays.Area(0, 0, resized.width, resized.height))
+        fi
+    si
+
+    // Sends what is due, and comes back when there is more.
+    _send() -> Future is
+        if let viewing = _viewing then
+            for packet in viewing.packets(_now) do
+                // A packet that isn't sent is like one that is lost. If the service is gone, receiving reports it.
+                let _ = await socket.send(_server.address, _server.port, packet)
+            od
+
+            let due = viewing.due
+
+            if _wakes == 0L \/ due < _wakes then
+                _wakes = due
+                Concurrency.detach(_wake(due))
+            fi
+        fi
+    si
+
+    _wake(at: long) -> Future is
+        await Concurrency.sleep(int(max(1L, at - _now)))
+
+        // Another call can have replaced this one.
+        if _wakes == at then
+            _wakes = 0L
+            await _send()
+        fi
+    si
+si
+
+entry() -> Future[int] is
+    let name = Program.arguments[0]
+    let servers = (await Remote.servers(Program.service(Remote.SERVICE)))!.in_order
+    let socket = (await (await Sockets.connect(Program.service("network")))!.open_udp(0))!
+    let display = Program.service("display")
+    let room = (await Displays.room(display))!
+
+    // Most of the screen, because the programs are made for a whole one.
+    let size = Displays.Size(max(MIN_WIDTH, room.max_size.width * 9 / 10), max(MIN_HEIGHT, room.max_size.height * 9 / 10))
+    let wanted = Displays.Wanted(name, size, false, true, true, Displays.Size(MIN_WIDTH, MIN_HEIGHT), 0w)
+    let view = (await Displays.open(display, Displays.Options(wanted, false, false, false, 0, 0)))!
+
+    (await view.take_scroll(true))!
+
+    let scale = if Program.arguments.count > 1 then int.parse(Program.arguments[1]) else usual_scale(room.scale) fi
+    let viewer = VIEWER(name, servers, socket, view, scale)
+
+    viewer.start()
+
+    let status = await viewer.done
+
+    view.close()
+    return status
+si

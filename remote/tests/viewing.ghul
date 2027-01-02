@@ -1,0 +1,254 @@
+// Tests the viewer's side of a session against a server that does what each test says.
+use default
+use Remote.Change
+use Remote.Message
+
+/// A session with the viewer on one side, and a test on the other.
+class TALK is
+    viewing: Remote.VIEWING
+    now: long public
+
+    _server: Remote.SESSION
+    _next: uint
+
+    init() is
+        let key = repeat(7ub, 32) |> LIST()
+        let caller = Remote.CALLER(key, repeat(1ub, 32) |> LIST())
+        let answer = Remote.answer(key, repeat(2ub, 32) |> LIST(), 5u, caller.hello)!
+
+        now = 1000L
+        viewing = Remote.VIEWING(caller.answered(answer.welcome)!, now)
+        _server = answer.session
+    si
+
+    /// Makes a packet from the server with some messages.
+    packet(messages: Message{}) -> LIST[ubyte] is
+        let bytes = LIST[ubyte]()
+
+        for m in messages do
+            if Remote.is_ordered(m) then
+                _next = _next + 1u
+                Remote.write_message(bytes, m, _next)
+            else
+                Remote.write_message(bytes, m, 0u)
+            fi
+        od
+
+        return _server.seal(bytes)
+    si
+
+    /// Sends the viewer some messages in one packet.
+    say(messages: Message{}) -> LIST[Change] => viewing.arrived(packet(messages), now)
+
+    /// Returns the messages that the viewer sends now, in all its packets.
+    heard() -> LIST[Message] is
+        let result = LIST[Message]()
+
+        for packet in viewing.packets(now) do
+            for m in Remote.read_messages(_server.open(packet)!.messages)! do result.add(m.message) od
+        od
+
+        return result
+    si
+
+    /// Gives the viewer a picture of this size, as the window does.
+    sized(width: int, height: int) -> SURFACE is
+        let changes = say([Message.RESIZED(width, height)])
+        let surface mut = SURFACE(width, height, false)
+
+        for change in changes do
+            if let sized: Change.SIZED = change then
+                surface = SURFACE(sized.width, sized.height, false, sized.first)
+                viewing.decoder = surface.decoder
+            fi
+        od
+
+        return surface
+    si
+si
+
+/// Returns the first message of one kind, or null.
+first[T](messages: LIST[Message], is_it: (Message) -> T?) -> T? => (for m in messages do if let found = is_it(m) then break found fi od)
+
+as_applied(m: Message) -> Message.APPLIED? => if let a: Message.APPLIED = m then a else null fi
+as_size(m: Message) -> Message.SIZE? => if let s: Message.SIZE = m then s else null fi
+as_pointer(m: Message) -> Message.POINTER? => if let p: Message.POINTER = m then p else null fi
+
+/// A tile of 32 by 16 pixels with one color.
+plain_tile(number: int) -> Message => tile(number, 1, bytes("c0808080 3f3f3f3f3f3f3f3e"))
+
+/// The same with another color.
+other_tile(number: int) -> Message => tile(number, 1, bytes("c0404040 3f3f3f3f3f3f3f3e"))
+
+shows_pictures() is
+    let t = TALK()
+
+    t.viewing.open("one", 64, 32, 100, 30, t.now)
+
+    let opened = t.heard()
+
+    check("it asks for the program", opened.count == 1 /\ isa Message.OPEN(opened[0]))
+    check("it waits for an answer", t.heard().count == 0)
+
+    // Without a decoder, a part of the picture is lost, and the server gets to know that.
+    let early = t.say([Message.OPENED(64, 32, false), Message.TITLE("a title")])
+
+    check("the size and the title", early.count == 2 /\ isa Change.SIZED(early[0]) /\ isa Change.TITLED(early[1]))
+    t.say([plain_tile(0), Message.SHOW(1u)])
+    check("nothing to show without a decoder", !t.viewing.take_show())
+    check("only the ordered messages arrived", !first(t.heard(), as_applied)?)
+
+    let s = t.sized(64, 32)
+
+    t.say([Message.RECEIVED(1u), plain_tile(0)])
+    check("nothing to show before SHOW", !t.viewing.take_show() /\ s.has(0, 0, 32, 16, 0u))
+    check("no report at once", !first(t.heard(), as_applied)?)
+    check("a report is due", t.viewing.due == t.now + 5L)
+    t.now = t.now + 5L
+
+    let late = first(t.heard(), as_applied)
+
+    // The numbers of the packets so far: 1 was opened, 2 was lost, 3 was the other size, and 4 was the tile.
+    check("the report", late? /\ late.newest == 4ul /\ late.before |> all(b => b == 0ub))
+    t.say([plain_tile(1), Message.SHOW(2u)])
+
+    let shown = first(t.heard(), as_applied)
+
+    check("a report after SHOW", shown? /\ shown.newest == 5ul /\ shown.before[0] == 1ub)
+    check("something to show", t.viewing.take_show() /\ !t.viewing.take_show())
+    check("the whole frame", s.has(0, 0, 32, 16, 0x80_8080u) /\ s.has(32, 0, 32, 16, 0x80_8080u))
+
+    for i in 0..8 do t.say([plain_tile(2)]) od
+
+    check("a report after many packets", t.viewing.has_report)
+
+    let many = first(t.heard(), as_applied)
+
+    check("many", many? /\ many.newest == 13ul /\ many.before[0] == 0xFFub /\ many.before[1] == 1ub)
+
+    // A tile that is older than what is shown.
+    let old = t.packet([plain_tile(3)])
+
+    t.say([Message.SHOW(3u)])
+    t.viewing.take_show()
+    t.viewing.arrived(old, t.now)
+    check("a late tile is shown at once", t.viewing.take_show() /\ s.has(32, 16, 32, 16, 0x80_8080u))
+
+    // The next frame can arrive together with a SHOW. Nothing of it is drawn.
+    t.say([Message.SHOW(4u), other_tile(0)])
+    check("only whole frames", t.viewing.take_show() /\ s.has(0, 0, 32, 16, 0x80_8080u))
+
+    // A late tile waits for the frame that has started.
+    t.viewing.arrived(t.packet([other_tile(1)]), t.now)
+    check("nothing more to show", !t.viewing.take_show() /\ s.has(32, 0, 32, 16, 0x80_8080u))
+    t.say([Message.SHOW(5u)])
+    check("the next frame", t.viewing.take_show() /\ s.has(0, 0, 64, 16, 0x40_4040u))
+
+    // A frame that is too large to wait is drawn in parts.
+    for i in 0..2000 do t.say([Message.TILES(repeat(0ub, 1200) |> LIST(), 0, 1200)]) od
+    check("the parts of a large frame are drawn", t.viewing.problem?)
+si
+
+sends_input() is
+    let t = TALK()
+
+    t.viewing.open("one", 64, 32, 100, 30, t.now)
+    t.heard()
+    t.say([Message.OPENED(64, 32, false), Message.RECEIVED(1u)])
+    t.heard()
+
+    t.viewing.point(1, 2)
+    t.viewing.point(3, 4)
+
+    let pointer = first(t.heard(), as_pointer)
+
+    check("only the last position", pointer? /\ pointer.x == 3 /\ pointer.y == 4)
+    t.viewing.point(5, 6)
+    check("the next position waits", t.heard().count == 0 /\ t.viewing.due == t.now + 8L)
+    t.now = t.now + 8L
+    check("and then goes", (let p = first(t.heard(), as_pointer); p? /\ p.x == 5))
+
+    t.viewing.point(7, 8)
+    t.viewing.button(true, 1, 2, 9, 10)
+
+    let pressed = t.heard()
+
+    check("a button has the position", pressed.count == 1 /\ isa Message.BUTTON(pressed[0]))
+    t.viewing.press(int('a'), 0)
+    t.viewing.release_all()
+
+    let released = t.heard()
+
+    check("everything is released", released.count == 3)
+    t.now = t.now + 50L
+    check("everything again without an answer", t.heard().count == 4)
+    t.say([Message.RECEIVED(5u)])
+    t.now = t.now + 200L
+    check("nothing after the answer", t.heard().count == 0)
+    t.now = t.now + 1000L
+    check("an empty packet each second", t.viewing.packets(t.now).count == 1)
+    check("not lost", !t.viewing.is_lost(t.now))
+    check("lost", t.viewing.is_lost(t.now + 10_001L))
+si
+
+asks_for_sizes() is
+    let t = TALK()
+
+    t.viewing.open("one", 64, 32, 100, 30, t.now)
+    t.viewing.resize(70, 32)
+    check("no size before the program is there", !first(t.heard(), as_size)?)
+    t.say([Message.OPENED(64, 32, false), Message.RECEIVED(1u)])
+    t.viewing.resize(80, 32)
+    check("the last size", (let s = first(t.heard(), as_size); s? /\ s.width == 80))
+    t.viewing.resize(90, 32)
+    t.viewing.resize(100, 32)
+    check("one at a time", !first(t.heard(), as_size)?)
+    t.say([Message.RESIZED(80, 32), Message.RECEIVED(2u)])
+    check("the next after the answer", (let s = first(t.heard(), as_size); s? /\ s.width == 100))
+    t.viewing.resize(110, 32)
+    t.now = t.now + 2000L
+    check("or without one after a while", (let s = t.heard() |> map(as_size) |> filter(s => s?) |> LIST(); s.count == 2 /\ s[1]!.width == 110))
+si
+
+copies_texts() is
+    let t = TALK()
+    let text = 0..700 |> map(i => "añ€") |> string()
+
+    t.viewing.copy(text)
+
+    let parts = t.heard() |> map(m => if let c: Message.CLIPBOARD = m then c else null fi!) |> LIST()
+    let changes = LIST[Change]()
+
+    check("the text goes in parts", parts.count == 5 /\ parts |> count(p => p.is_last) == 1 /\ parts[4].is_last)
+    for p in parts do changes.add_range(t.say([p])) od
+    check("and comes back", changes.count == 1 /\ if let copied: Change.COPIED = changes[0] then copied.text =~ text else false fi)
+
+    t.viewing.copy("")
+    check("an empty text", t.heard() |> count(m => if let c: Message.CLIPBOARD = m then c.is_last /\ c.part.count == 0 else false fi) == 1)
+
+    for i in 0..1100 do t.say([Message.CLIPBOARD(false, repeat(65ub, 1000) |> LIST())]) od
+    check("a text can be too long", t.viewing.problem?)
+si
+
+refuses_what_is_wrong() is
+    let t = TALK()
+
+    check("a packet from somebody else", t.viewing.arrived(repeat(3ub, 100) |> LIST(), t.now).count == 0 /\ !t.viewing.problem?)
+    t.sized(64, 32)
+    t.say([tile(9, 0, LIST[ubyte]()), Message.SHOW(1u)])
+    check("a tile outside the picture", t.viewing.problem?)
+
+    let other = TALK()
+
+    other.sized(64, 32)
+    other.say([Message.MOVES(1u, [Remote.Move(0, 0, 9, 9, 0, 0)] |> LIST()), Message.SHOW(1u)])
+    check("a move outside the picture", other.viewing.problem?)
+si
+
+viewing() -> void is
+    shows_pictures()
+    sends_input()
+    asks_for_sizes()
+    copies_texts()
+    refuses_what_is_wrong()
+si

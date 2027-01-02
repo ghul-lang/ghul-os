@@ -7,10 +7,12 @@ use Checkpoints.Return
 use Messages.MESSAGE
 
 // The layout of the memory that they share. The changer writes FIRST and SECOND to the address in PLACE in turn, until PLACE is 0
-// or STOP.
+// or STOP. The caller adds 1 to ASKED after it sets PLACE to 0, and the changer copies that to SEEN when it has stopped writing.
 PLACE: int => 0
 FIRST: int => 8
 SECOND: int => 16
+ASKED: int => 24
+SEEN: int => 32
 // The five words of a CALL or REPLY, and the list of handles.
 WORDS: int => 256
 HANDLES: int => 512
@@ -38,11 +40,15 @@ changer(others: Messages.SERVICE) -> Future is
     let region = Shared.open((await others.call([]))!.handles[0])!.address
 
     do
+        // Read this before PLACE. Otherwise PLACE could be from before the caller asked.
+        let asked = read[word](region, ASKED)
         let place = read[word](region, PLACE)
 
         if place == STOP then
             return
-        elif place != 0w then
+        elif place == 0w then
+            write(region, SEEN, asked)
+        else
             let first = read[word](region, FIRST)
             let second = read[word](region, SECOND)
 
@@ -85,10 +91,16 @@ class CALLER(region: word) is
         write(region, PLACE, word(place))
     si
 
-    // The changer can still write up to 2000 times after this.
+    // Stops the changes, and waits until the changer has made its last one.
     _leave() is
+        let asked = read[word](region, ASKED) + 1w
+
         write(region, PLACE, 0w)
-        SystemCalls.sleep(2w)
+        write(region, ASKED, asked)
+
+        while read[word](region, SEEN) != asked do
+            SystemCalls.sleep(1w)
+        od
     si
 
     _is_right(length: int) -> bool => 0..length |> all(i => read[ubyte](_buffer, BYTES + i) == 65ub)

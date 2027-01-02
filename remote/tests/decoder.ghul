@@ -1,0 +1,221 @@
+// Tests the decoder, with tiles and moves that are right, ones that aren't, and random ones.
+use default
+use Ghul.Interop.read
+use Ghul.Interop.write
+use Remote.Message
+
+@extern("c", "calloc")
+c_calloc(count: word, size: word) -> word
+
+/// A picture in memory with space around it. The space has to stay as it is.
+class SURFACE(width: int, height: int, has_red_first: bool, first: ulong) is
+    _SPACE: int static => 40
+    _UNUSED: uint static => 0xA5A5_A5A5u
+
+    decoder: Remote.DECODER
+
+    _line: int
+    _memory: word
+
+    init(width: int, height: int, has_red_first: bool) is init(width, height, has_red_first, 10ul) si
+
+    init(..) is
+        _line = width + _SPACE
+        _memory = c_calloc(word((height + 2 * _SPACE) * _line), 4w)
+
+        for y in 0..height + 2 * _SPACE do
+            for x in 0.._line do
+                if !_is_inside(x, y) then write(_memory, (y * _line + x) * 4, _UNUSED) fi
+            od
+        od
+
+        decoder = Remote.DECODER(_memory + word((_SPACE * _line) * 4), _line * 4, width, height, has_red_first, first)
+    si
+
+    _is_inside(x: int, y: int) -> bool => x < width /\ y >= _SPACE /\ y < _SPACE + height
+
+    get(x: int, y: int) -> uint => read[uint](_memory, ((y + _SPACE) * _line + x) * 4)
+    set(x: int, y: int, color: uint) is write(_memory, ((y + _SPACE) * _line + x) * 4, color) si
+
+    is_intact: bool => 0.._line * (height + 2 * _SPACE) |> all(i => _is_inside(i % _line, i / _line) \/ read[uint](_memory, i * 4) == _UNUSED)
+
+    /// Returns whether a rectangle has one color.
+    has(left: int, top: int, width: int, height: int, color: uint) -> bool =>
+        top..top + height |> all(y => left..left + width |> all(x => get(x, y) == color))
+si
+
+/// A TILES message with one tile.
+tile(number: int, encoding: int, content: LIST[ubyte]) -> Message.TILES is
+    let all = LIST[ubyte]()
+
+    Remote.put(all, ulong(number), 2)
+    Remote.put(all, ulong(encoding), 1)
+    Remote.put(all, ulong(content.count), 2)
+    all.add_range(content)
+
+    return Message.TILES(all, 0, all.count)
+si
+
+repeated(bytes: LIST[ubyte], count: int) -> LIST[ubyte] => 0..count |> flat_map(i => bytes) |> LIST()
+
+decodes_tiles() is
+    // Tiles 0 and 1 are whole, tile 2 is 6 pixels wide, and those of the second row are 4 lines high.
+    let s = SURFACE(70, 20, false)
+    let d = s.decoder
+    let red_run = bytes("c0102030 3e")
+
+    // The first pixel, the rest of two lines, and then the line above, 64 pixels at a time.
+    check("operations", d.tiles(11ul, tile(0, 1, repeated(red_run, 1) |> cat(repeated(bytes("7f"), 7)) |> LIST())))
+    check("the color of operations", s.has(0, 0, 32, 16, 0x10_2030u) /\ s.has(32, 0, 38, 16, 0u) /\ s.has(0, 16, 70, 4, 0u))
+    check("raw", d.tiles(12ul, tile(2, 0, repeated(bytes("405060"), 6 * 16))))
+    check("the color of raw", s.has(64, 0, 6, 16, 0x40_5060u) /\ s.has(32, 0, 32, 16, 0u))
+
+    let areas = d.take_changes()
+
+    check("one area", areas.count == 1 /\ areas[0].left == 0 /\ areas[0].top == 0 /\ areas[0].width == 70 /\ areas[0].height == 16)
+    check("no changes", d.take_changes().count == 0)
+
+    // A color, another one, and then both from the table.
+    let first = int((0x01_0203u * 2654435761u) >> 26), second = int((0x04_0506u * 2654435761u) >> 26)
+
+    check("a tile at the bottom", d.tiles(13ul, tile(5, 1, bytes("c0010203 c0040506") |> cat([ubyte(0x80 | first), ubyte(0x80 | second), 1ub, 0x51ub]) |> LIST())))
+    check("the table", s.get(64, 19) == 0x01_0203u /\ s.get(65, 19) == 0x04_0506u /\ s.get(66, 16) == 0x01_0203u /\ s.get(69, 17) == 0x04_0506u)
+    check("halves", d.tiles(14ul, tile(1, 0x20, repeated(bytes("111111"), 32 * 8))) /\ d.tiles(15ul, tile(1, 0x40, repeated(bytes("222222"), 32 * 8))))
+    check("the colors of halves", s.has(32, 0, 32, 8, 0x11_1111u) /\ s.has(32, 8, 32, 8, 0x22_2222u))
+
+    // Late packets.
+    check("older than the picture", d.tiles(10ul, tile(0, 0, LIST[ubyte]())) /\ s.has(0, 0, 32, 16, 0x10_2030u))
+    check("older than the tile", d.tiles(13ul, tile(1, 0x40, repeated(bytes("333333"), 32 * 8))) /\ s.has(32, 8, 32, 8, 0x22_2222u))
+
+    let red = SURFACE(32, 16, true)
+
+    check("red first", red.decoder.tiles(11ul, tile(0, 1, bytes("c0102030 3f3f3f3f3f3f3f3e"))) /\ red.has(0, 0, 32, 16, 0x30_2010u))
+    check("nothing outside", s.is_intact /\ red.is_intact)
+si
+
+refuses_tiles() is
+    let s = SURFACE(70, 20, false)
+
+    for (what, message) in [
+        ("a tile that isn't there", tile(6, 1, bytes("3f3f3f3f3f3f3f3f"))),
+        ("an unknown encoding", tile(0, 2, bytes("3f3f3f3f3f3f3f3f"))),
+        ("a rough tile", tile(0, 0x81, bytes("3f3f3f3f3f3f3f3f"))),
+        ("both halves", tile(0, 0x61, bytes("3f3f3f3f"))),
+        ("a lower half that isn't there", tile(3, 0x41, bytes("3f"))),
+        ("too few pixels", tile(0, 1, bytes("3f3f3f3f3f3f3f"))),
+        ("too many pixels", tile(0, 1, bytes("3f3f3f3f3f3f3f3f00"))),
+        ("no pixels", tile(0, 1, LIST[ubyte]())),
+        ("a run over the end", tile(2, 1, bytes("3f3f"))),
+        ("a line above the first", tile(0, 1, bytes("403f3f3f3f3f3f3f3e"))),
+        ("a part of a color", tile(0, 1, bytes("c0ffff"))),
+        ("raw with a byte too few", tile(0, 0, repeated([1ub] |> LIST(), 32 * 16 * 3 - 1)))
+    ] do
+        check("refuses {what}", !s.decoder.tiles(11ul, message))
+    od
+
+    let whole = tile(0, 1, bytes("3f3f3f3f3f3f3f3f"))
+
+    for length in 1..whole.length do
+        check("refuses a tile that ends after {length} bytes", !s.decoder.tiles(11ul, Message.TILES(whole.bytes, 0, length)))
+    od
+
+    check("nothing outside", s.is_intact)
+si
+
+moves_parts() is
+    let s = SURFACE(70, 52, false), d = s.decoder
+    let color = (x: int, y: int) => uint(y * 256 + x)
+    let fill = () is for y in 0..52 do for x in 0..70 do s.set(x, y, color(x, y)) od od si
+    let move = (number: int, moves: Remote.Move{}) => Message.MOVES(uint(number), moves |> LIST())
+    let is_from = (left: int, top: int, width: int, height: int, across: int, down: int) =>
+        top..top + height |> all(y => left..left + width |> all(x => s.get(x, y) == color(x + across, y + down)))
+
+    fill()
+    check("moves up", d.moves(11ul, move(1, [Remote.Move(0, 0, 3, 2, 0, 5)])) /\ is_from(0, 0, 70, 32, 0, 5) /\ is_from(0, 32, 70, 20, 0, 0))
+
+    let areas = d.take_changes()
+
+    check("where it moved", areas.count == 1 /\ areas[0].width == 70 /\ areas[0].height == 32)
+    check("once", d.moves(12ul, move(1, [Remote.Move(0, 0, 3, 2, 0, 5)])) /\ is_from(0, 0, 70, 32, 0, 5))
+    check("tiles from before a move are old", d.tiles(11ul, tile(0, 1, bytes("3f3f3f3f3f3f3f3f"))) /\ is_from(0, 0, 32, 16, 0, 5))
+
+    fill()
+    check("moves down and across", d.moves(13ul, move(2, [Remote.Move(1, 1, 2, 3, -3, -7)])) /\ is_from(32, 16, 38, 36, -3, -7))
+    fill()
+
+    // Two that trade places.
+    check("moves see the picture from before", d.moves(14ul, move(3, [Remote.Move(0, 0, 1, 1, 32, 0), Remote.Move(1, 0, 1, 1, -32, 0)])) /\ is_from(0, 0, 32, 16, 32, 0) /\ is_from(32, 0, 32, 16, -32, 0))
+
+    let number mut = 3
+
+    for (what, moves) in [
+        ("from above the picture", [Remote.Move(0, 0, 1, 1, 0, -1)]), ("from the left of it", [Remote.Move(0, 0, 1, 1, -1, 0)]),
+        ("from below it", [Remote.Move(0, 3, 1, 1, 0, 1)]), ("from the right of it", [Remote.Move(2, 0, 1, 1, 1, 0)]),
+        ("to the right of it", [Remote.Move(3, 0, 1, 1, -40, 0)]), ("to below it", [Remote.Move(0, 4, 1, 1, 0, -40)]),
+        ("far away", [Remote.Move(0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0, 0)]), ("nothing", [Remote.Move(0, 0, 0, 1, 0, 0)]),
+        ("more than the picture", [Remote.Move(0, 0, 3, 4, 0, 0), Remote.Move(0, 0, 1, 1, 0, 0)])
+    ] do
+        number = number + 1
+        check("refuses a move {what}", !d.moves(20ul + ulong(number), move(number, moves)))
+    od
+
+    check("nothing outside", s.is_intact)
+si
+
+/// Random messages can draw anything in the picture, and nothing outside it. Most start as a tile that is right.
+survives_random_messages() is
+    let random = Ghul.Random(7), s = SURFACE(70, 52, false)
+    let taken mut = 0
+
+    for i in 0..60_000 do
+        let number = ulong(20 + i)
+
+        if random.next(4) == 0 then
+            let some = () => random.next(200) - 100
+            let moves = 0..1 + random.next(3) |> map(j => Remote.Move(random.next(4), random.next(5), random.next(4), random.next(5), some(), some())) |> LIST()
+
+            if s.decoder.moves(number, Message.MOVES(uint(i + 1), moves)) then taken = taken + 1 fi
+        else
+            let content = LIST[ubyte]()
+
+            // Enough for a whole tile of the full size. A smaller one refuses it, and so does a tile if the first line copies the one above.
+            let left mut = 32 * 16
+
+            while left > 0 do
+                let count = min(left, 1 + random.next(64))
+
+                case random.next(4)
+                when 0 then
+                    content.add_range([0xC0`ub, ubyte(random.next(256)), 1ub, 2ub])
+                    left = left - 1
+                when 1 then
+                    content.add(ubyte(0x80 | random.next(64)))
+                    left = left - 1
+                else
+                    content.add(ubyte((if left < 480 /\ random.next(2) == 0 then 0x40 else 0 fi) | (count - 1)))
+                    left = left - count
+                esac
+            od
+
+            let message = tile(random.next(13), [0, 1, 1, 1, 0x21, 0x41, random.next(256)][random.next(7)], content)
+
+            if random.next(10) == 0 then message.bytes[random.next(message.bytes.count)] = ubyte(random.next(256)) fi
+            if s.decoder.tiles(number, message) then taken = taken + 1 fi
+        fi
+
+        if i % 500 == 0 then
+            s.decoder.take_changes()
+            check("nothing outside after {i} random messages", s.is_intact)
+        fi
+    od
+
+    check("nothing outside", s.is_intact)
+    check("some random messages are right, and not {taken}", taken > 1000 /\ taken < 59_000)
+si
+
+decoder() -> void is
+    decodes_tiles()
+    refuses_tiles()
+    moves_parts()
+    survives_random_messages()
+si
