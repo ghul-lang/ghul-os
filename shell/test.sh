@@ -129,7 +129,7 @@ check_lines "$out/log-dev-box" dev-box-expected
 diff "$root/tests/shell/dev-box-saved" "$out/served/greets/greets.ghul" || { echo "failed: shell/test.sh: the editor didn't save the file on this computer"; exit 1; }
 "$root/files/image.sh" "$out/disk.img" check
 
-# Record the screen, and save it on this computer.
+# Record the screen, and save it on this computer. The settings do not have a server for remote programs, so that call is refused.
 OUT="$out" "$root/screen-stream/receiver/build.sh" > "$out/receiver.log" 2>&1 || { tail -5 "$out/receiver.log"; exit 1; }
 rm -f "$out/receiver-port"
 "$out/ghul-os-screen-receiver" receive 127.0.0.1:0 "$out/recording" > "$out/receiver-port" 2>> "$out/receiver.log" &
