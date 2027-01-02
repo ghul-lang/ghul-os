@@ -5,6 +5,7 @@
 # To run only some tests, give their names as arguments:
 # - projects: every ghul-project.json compiles, and names the sources in its folder
 # - hello: the kernel writes a line and stops normally
+# - older-processor: the kernel runs on a processor without SMEP and UMIP, and says that it doesn't have them
 # - tests/works/: each tests a feature of ghūl in the kernel
 # - tests/stops/: each causes a fault that stops the kernel. The report must have each `// expect:` line. A * in those
 #   lines matches anything
@@ -16,7 +17,8 @@
 # - multiprocessor: processes run on all the processors, and some are stopped while they run on another one
 # - smp-: a test with 2, 3, 4 or 8 processors that all run processes, or with 4 of which one in each core does (smp-cores-)
 # - several: several programs run at once, each with its own registers and memory
-# - fairness: the scheduler gives processes equal shares of the processors, and runs those that waited soon after they are ready
+# - fairness: the scheduler gives processes equal shares of the processors, and those that have children one share with them. It runs those
+#   that waited soon after they are ready
 # - messages: programs call each other, and some of them do it wrongly
 # - console: programs write and read through the console service. One of them was built with different versions of its
 #   types
@@ -252,7 +254,7 @@ check_dev_box() {
 export -f check_dev_box
 
 check() {
-    local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= first_size= modules= port= port_is_used=0 peer= connected= network_card= resets=
+    local name="$1" out="$here/out/tests/$1" file settings=() expected=() serial status want=0 line run= rtti= services= type= disk= disk2= in_kernel= pc= usb= tablet= usb_options= stick= restart=60 limit=0 memory= processors= no_screen= size= first_size= modules= port= port_is_used=0 peer= connected= network_card= resets= processor=
 
     # These tests run on Linux.
     if [[ "$name" == format || "$name" == volume || "$name" == bigint || "$name" == fonts || "$name" == examples || "$name" == memory || "$name" == fat || "$name" == intel-screen || "$name" == network-protocols || "$name" == requests || "$name" == proxy-services || "$name" == screen-stream || "$name" == file-server || "$name" == mount ]]; then
@@ -301,6 +303,7 @@ check() {
     [[ "$name" == without-llvm-* ]] && { export WITHOUT_LLVM=1; name="${name#without-llvm-}"; }
 
     case "$name" in
+        older-processor) file="$here/tests/kernels/hello"; processor="qemu64,-svm,+rdrand"; expected=("starting: the processor doesn't have SMEP or UMIP" 'hello from ghūl') ;;
         hello)   file="$here/tests/kernels/hello"; expected=('hello from ghūl') ;;
         works/*) file="$here/tests/$name"; expected=('probe: works') ;;
         programs/*) file="$here/tests/kernels/program"; run="$here/tests/$name"
@@ -331,7 +334,9 @@ check() {
         fairness) file="$here/tests/kernels/fairness"; run="$here/tests/fairness"; memory=768
                  expected=('kernel: 1 process more than processors, and equal shares: true' "kernel: short processes, one after another, don't get more: true"
                      "kernel: a process that waited for long doesn't get more: true" 'kernel: a process that sleeps runs soon after it wakes: true'
-                     'kernel: 100 processes, and equal shares: true' 'kernel: works') ;;
+                     'kernel: 100 processes, and equal shares: true' "kernel: a process that draws isn't slowed by 50 children of another: true"
+                     "kernel: 10 children together don't get more than one process: true" "kernel: time that nobody else wanted isn't held against a process: true"
+                     'kernel: works') ;;
         messages) file="$here/tests/kernels/messages"; run="$here/tests/messages"
                  mapfile -t expected < "$here/tests/messages/expected" ;;
         console) file="$here/tests/kernels/console"; rtti=1; services=console; type="$here/tests/console/typed"
@@ -603,7 +608,7 @@ check() {
     fi
 
     # The firmware writes to the serial port too, before the kernel starts. The text up to there is removed below.
-    serial="$(OUT="$out" RESETS="$resets" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" SIZE="$first_size" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
+    serial="$(OUT="$out" RESETS="$resets" PROCESSOR="$processor" TYPE="$type" DISK="$disk" DISK2="$disk2" PC="$pc" PORT="$port" USB="$usb" TABLET="$tablet" USB_OPTIONS="$usb_options" STICK="$stick" NETWORK="$connected" NETWORK_CARD="$network_card" NO_LINK="${network_card:+1}" MEMORY="$memory" PROCESSORS="$processors" NO_SCREEN="$no_screen" SCREEN_MEMORY="${size:+64}" SIZE="$first_size" TIMEOUT="${TIMEOUT:-180}" "$here/run.sh" 2>&1)"; status=$?
     [[ -n "$peer" ]] && kill "$peer"
 
     [[ -n "$pc" ]] || serial="$(tr -d '\r' <<< "$serial" | sed '1,/^BdsDxe: starting/d')"
@@ -692,7 +697,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments,fuzz} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello older-processor processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments,fuzz} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

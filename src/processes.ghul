@@ -1,7 +1,8 @@
 // Runs processes. Each one has its own address space, and runs without the kernel's privileges. It gets everything
 // else that it needs through system calls.
 //
-// The scheduler is preemptive and round-robin. On the first processor, it runs while the kernel waits for a process to
+// The scheduler is preemptive and shares the processors fairly between groups of processes, then between the processes of each
+// group. On the first processor, it runs while the kernel waits for a process to
 // exit. Other processors only run the scheduler. The kernel only switches processes when it isn't doing anything for the
 // one that was running. So a function in the kernel is never interrupted half way through by another process, and the
 // kernel only needs one stack for each processor.
@@ -85,6 +86,44 @@ namespace Processes is
         throw Ghul.Exception("the kernel has no program {name}")
     si
 
+    /// Processes that the scheduler gives one share of the processors between them, however many there are. A process is in the same group
+    /// as the one that started it, unless it was started in a new group.
+    class GROUP is
+        /// The virtual time of the group, in microseconds, up to when each of its running processes last started or was counted. The
+        /// scheduler runs the group that has the least.
+        virtual_time: word public
+
+        /// The least virtual time of its processes that are running or were chosen last. It never goes backwards.
+        least: word public
+
+        // How many of its processes are running, and the sum of the times that they started, as `runs_since` of their processors.
+        _running: word
+        _since: word
+
+        init(virtual_time: word) is self.virtual_time = virtual_time si
+
+        /// Its virtual time at `now`, in microseconds since the kernel started. This includes the time slices so far.
+        virtual_time_at(now: word) -> word => virtual_time + _running * now - _since
+
+        /// Says that one of its processes runs from `now`.
+        run(now: word) is
+            _running = _running + 1w
+            _since = _since + now
+        si
+
+        /// Adds what one of its processes ran for since it last started or was counted.
+        count(ran: word) is
+            virtual_time = virtual_time + ran
+            _since = _since + ran
+        si
+
+        /// Says that one of its processes stopped. `since` is when it was last counted.
+        stop(since: word) is
+            _running = _running - 1w
+            _since = _since - since
+        si
+    si
+
     /// A process: its memory, its handles, and what it is doing.
     ///
     /// - tables: its page tables
@@ -148,8 +187,14 @@ namespace Processes is
         null_handler: word public
 
         /// Its virtual time, in microseconds: the processor time that it has used, and what it skipped because it waited. The
-        /// scheduler runs the process that has the least. While it runs, `virtual_time_at` includes its time slice so far.
+        /// scheduler runs the process of a group that has the least. While it runs, `virtual_time_at` includes its time slice so far.
         virtual_time: word public
+
+        /// The group that it shares the processors in.
+        group: GROUP public
+
+        /// Whether it can start processes in new groups. Otherwise, a program could get more than its share by starting many.
+        starts_groups: bool public
 
         /// Which process it is, for the log. The first one that starts is 1.
         number: int public
@@ -226,6 +271,7 @@ namespace Processes is
 
         init(..) is
             name = ""
+            group = GROUP(_virtual_time)
             mappings = Collections.LIST[MAPPING]()
             shared_mappings = Collections.LIST[Shared.MAPPING]()
             addresses = ADDRESSES(HEAP_START, STACK_START - 0x1_0000w)
@@ -319,9 +365,13 @@ namespace Processes is
         join(parent: PROCESS, reserved: word) is
             self.parent = parent
             self.reserved = reserved
+            group = parent.group
             parent._for_children = parent._for_children + reserved
             parent._change_used(reserved)
         si
+
+        /// Puts it in a new group, which starts level with the others. Call this before it first runs.
+        start_group() is group = GROUP(_virtual_time) si
 
         // Stops charging its parent for it.
         _leave() is
@@ -852,8 +902,8 @@ namespace Processes is
     // The processes that are to be terminated before any process next runs.
     _terminating: Collections.QUEUE[PROCESS]
 
-    // The least virtual time of the processes that are running or were chosen last. It never goes backwards. The processes that are ready
-    // have about the same.
+    // The least virtual time of the groups with a process that is running or was chosen last. It never goes backwards. The groups with
+    // a process that is ready have about the same.
     _virtual_time: word
 
     // When the first of the sleeping processes wakes, in milliseconds, or NEVER. `_find_first` sets this.
@@ -933,11 +983,11 @@ namespace Processes is
         _last_number = _last_number + 1
         process.number = _last_number
         process.ready_since = Clock.microseconds
-        process.virtual_time = _virtual_time
+        process.virtual_time = process.group.least
 
-        // Otherwise, a program could get more than its share by starting one process after another.
-        if let parent = process.parent then
-            process.virtual_time = _later(_virtual_time, parent.virtual_time_at(process.ready_since))
+        // Otherwise, a process could get more than its share of the group's time by starting one process after another.
+        if let parent = process.parent /\ parent.group == process.group then
+            process.virtual_time = _later(process.virtual_time, parent.virtual_time_at(process.ready_since))
         fi
 
         _started.add(process)
@@ -1177,34 +1227,48 @@ namespace Processes is
 
         let process = _started[index]
 
-        // This never goes backwards, also if a process that is behind starts to run.
-        _virtual_time = _later(_virtual_time, _least_with(process))
+        _advance(process)
         _started.remove_at(index)
         return process
     si
 
-    // Returns the least virtual time of a process and those that are running. Without the running ones, a process that runs while others
-    // get far ahead, for example because the host pauses a virtual processor, would lose time as if it had waited.
-    _least_with(process: PROCESS) -> word is
+    // Updates `_virtual_time` and the group's `least` when a process is chosen. They never go backwards, also if a process that is
+    // behind starts to run. Without the processes that are running, one that runs while others get far ahead, for example because the
+    // host pauses a virtual processor, would lose time as if it had waited.
+    _advance(process: PROCESS) is
         let now = Clock.microseconds
-        let result mut = process.virtual_time
+        let group = process.group
+        let least mut = group.virtual_time_at(now)
+        let least_in_group mut = process.virtual_time
 
         for processor in Processors.used do
-            if let other = processor.process /\ other.virtual_time_at(now) < result then
-                result = other.virtual_time_at(now)
+            if let other = processor.process then
+                least = _earlier(least, other.group.virtual_time_at(now))
+
+                if other.group == group then
+                    least_in_group = _earlier(least_in_group, other.virtual_time_at(now))
+                fi
             fi
         od
 
-        result
+        _virtual_time = _later(_virtual_time, least)
+        group.least = _later(group.least, least_in_group)
     si
 
-    // Finds the process with the least virtual time that can run, and also sets `_wakes_at`. Returns where it is in the list, or
-    // -1, and whether no other one can run.
+    // Finds the process to run next, and also sets `_wakes_at`. Of the groups with a process that can run, it is in the one with the least
+    // virtual time, and it has the least in that group. Returns where it is in the list, or -1, and whether no other one can run.
     //
     // - now: the time in milliseconds
     _find_first(now: word) -> (index: int, is_only: bool) is
-        // A process that waited can't be further behind than this, so it can't save up time.
-        let least = _virtual_time - TIME_SLICE * 1000w
+        let slice = TIME_SLICE * 1000w
+        let time = Clock.microseconds
+
+        // A group that waited can't be further behind than this, so it can't save up time.
+        let least = _virtual_time - slice
+
+        // It can't be further ahead than this, so it doesn't wait for time that it used while no other group wanted it. A time
+        // slice on each processor is as far as it can get while others do.
+        let most = _virtual_time + slice * word(Processors.used |> Ghul.Pipes.count() + 1)
         let result mut = -1
         let first mut = 0w
         let ready mut = 0
@@ -1217,13 +1281,16 @@ namespace Processes is
             if process.ready_at <= now then
                 ready = ready + 1
 
-                if process.virtual_time < least then
-                    process.virtual_time = least
-                fi
+                let group = process.group
 
-                if result < 0 \/ process.virtual_time < first then
+                group.virtual_time = _earlier(_later(group.virtual_time, least), most)
+                process.virtual_time = _later(process.virtual_time, group.least - slice)
+
+                let group_time = group.virtual_time_at(time)
+
+                if result < 0 \/ group_time < first \/ (group == _started[result].group /\ process.virtual_time < _started[result].virtual_time) then
                     result = i
-                    first = process.virtual_time
+                    first = group_time
                 fi
             elif process.ready_at < _wakes_at then
                 _wakes_at = process.ready_at
@@ -1282,9 +1349,9 @@ namespace Processes is
         fi
     si
 
-    // Ends a time slice early if a process that can run is behind the one that is running. It has to be at least LEAST_SLICE behind, and
-    // the time slice at least that long, so that switching doesn't cost much. With several processors, this chooses the process
-    // that is furthest ahead.
+    // Ends a time slice early if a process that can run is behind the one that is running: its group is, or it is if they are in the same
+    // group. It has to be at least LEAST_SLICE behind, and the time slice at least that long, so that switching doesn't cost much. With
+    // several processors, this chooses the process that is furthest ahead.
     //
     // - now: the time in microseconds
     _take_over(now: word) is
@@ -1295,13 +1362,18 @@ namespace Processes is
         fi
 
         let chosen: Processors.PROCESSOR? mut = null
-        let most mut = _started[index].virtual_time + LEAST_SLICE * 1000w
+        let first = _started[index]
+        let most mut = LEAST_SLICE * 1000w
 
         for processor in Processors.used do
             if let process = processor.process /\ now - processor.runs_since >= LEAST_SLICE * 1000w then
-                if process.virtual_time_at(now) >= most then
+                let ahead =
+                    if process.group == first.group then process.virtual_time_at(now) - first.virtual_time
+                    else process.group.virtual_time_at(now) - first.group.virtual_time_at(now) fi
+
+                if ahead >= most then
                     chosen = processor
-                    most = process.virtual_time_at(now)
+                    most = ahead
                 fi
             fi
         od
@@ -1315,11 +1387,12 @@ namespace Processes is
         fi
     si
 
-    // When a process ends, the one that started it takes over its virtual time, but by at most one time slice more than the others have.
+    // When a process ends, the one that started it takes over its virtual time if they are in the same group, but by at most one time slice
+    // more than the others have.
     _pass_on_time(process: PROCESS) is
-        if let parent = process.parent then
+        if let parent = process.parent /\ parent.group == process.group then
             let now = Clock.microseconds
-            let limit = _virtual_time + TIME_SLICE * 1000w
+            let limit = process.group.least + TIME_SLICE * 1000w
             let time = if process.virtual_time < limit then process.virtual_time else limit fi
             let behind = time - parent.virtual_time_at(now)
 
@@ -1330,6 +1403,7 @@ namespace Processes is
     si
 
     _later(a: word, b: word) -> word => if a > b then a else b fi
+    _earlier(a: word, b: word) -> word => if a < b then a else b fi
 
     // How long a process can run for from `now`, in microseconds. If a sleeping process wakes before the end of a full time slice, and no
     // other processor is idle, this is only until then.
@@ -1351,6 +1425,7 @@ namespace Processes is
         process.last_processor = processor
         processor.runs_since = from
         processor.process = process
+        process.group.run(from)
         processor.null_handler = process.null_handler
         processor.checkpoint = process.checkpoint
         process.tables.activate()
@@ -1413,15 +1488,17 @@ namespace Processes is
 
         processor.process = null
         process.processor = null
+        process.group.stop(processor.runs_since)
     si
 
-    // Adds the time since `runs_since` to what the process and the processor have run for.
+    // Adds the time since `runs_since` to what the process, its group and the processor have run for.
     _count(processor: Processors.PROCESSOR, process: PROCESS) is
         let now = Clock.microseconds
         let ran = now - processor.runs_since
 
         process.time = process.time + ran
         process.virtual_time = process.virtual_time + ran
+        process.group.count(ran)
         processor.ran = processor.ran + ran
         processor.runs_since = now
     si
@@ -1432,6 +1509,7 @@ namespace Processes is
         process.last_processor = processor
         processor.process = process
         processor.runs_since = Clock.microseconds
+        process.group.run(processor.runs_since)
         processor.slice_ends = processor.runs_since + TIME_SLICE * 1000w
         processor.slice_left = TIME_SLICE
         processor.interrupt_after(TIME_SLICE * 1000w)

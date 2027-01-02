@@ -14,6 +14,15 @@ page_tables_activate:
     mov     %rdi, %cr3
     ret
 
+# processor_protect(bits): sets bits of CR4, which turn on features of the processor. The other processors start with the
+# first one's CR4.
+.globl processor_protect
+processor_protect:
+    mov     %cr4, %rax
+    or      %rdi, %rax
+    mov     %rax, %cr4
+    ret
+
 # page_tables_forget(address): makes the processor read the entry for an address again.
 .globl page_tables_forget
 page_tables_forget:

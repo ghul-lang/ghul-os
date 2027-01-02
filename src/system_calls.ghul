@@ -58,6 +58,7 @@ namespace SystemCalls is
     LOCAL_OFFSET: word => 0x232w
     SET_LOCAL_OFFSET: word => 0x233w
     READ_LOG: word => 0x234w
+    START_GROUPED: word => 0x235w
 
     // The length in bytes of the buffer that LOAD writes an error message to.
     WHY: word => 0x100w
@@ -374,13 +375,14 @@ namespace SystemCalls is
                 process.kept = a
                 return 1w
             fi
-        elif number == START \/ number == START_RESERVING \/ number == START_NAMED \/ number == START_COLLECTING then
+        elif number == START \/ number == START_RESERVING \/ number == START_NAMED \/ number == START_COLLECTING \/ number == START_GROUPED then
             // Starts a process. `Children.start` describes the ten words at `a`. For START_RESERVING, the word after them
             // is how much memory to reserve for it. START reserves as much as its limit. For START_NAMED, two more words are the
             // address and length of the process's name, for people to read. For START_COLLECTING, one more word is how large its heap
-            // should get before the first collection, or 0 if it chooses that. Returns a handle for the new process. If it can't be started, this writes the reason as text to the buffer at `b`, which has `c`
-            // bytes, and returns the length of the text as a negative number.
-            if !_allows(a, if number == START then 80w elif number == START_RESERVING then 88w elif number == START_NAMED then 104w else 112w fi, false, place) then
+            // should get before the first collection, or 0 if it chooses that. For START_GROUPED, one more word is its group, as one of
+            // the constants in `Children`. Returns a handle for the new process. If it can't be started, this writes the reason as text
+            // to the buffer at `b`, which has `c` bytes, and returns the length of the text as a negative number.
+            if !_allows(a, if number == START then 80w elif number == START_RESERVING then 88w elif number == START_NAMED then 104w elif number == START_COLLECTING then 112w else 120w fi, false, place) then
                 return 0w
             fi
 
@@ -395,10 +397,11 @@ namespace SystemCalls is
             let handles_at = read[word](a, 64)
             let count = read[word](a, 72)
             let reserved = if number == START then memory else read[word](a, 80) fi
-            let has_name = number == START_NAMED \/ number == START_COLLECTING
+            let has_name = number == START_NAMED \/ number == START_COLLECTING \/ number == START_GROUPED
             let name_at = if has_name then read[word](a, 88) else 0w fi
             let name_length = if has_name then read[word](a, 96) else 0w fi
-            let collects_at = if number == START_COLLECTING then read[word](a, 104) else 0w fi
+            let collects_at = if number == START_COLLECTING \/ number == START_GROUPED then read[word](a, 104) else 0w fi
+            let group = if number == START_GROUPED then read[word](a, 112) else Children.SAME_GROUP fi
 
             if
                 !_allows(b, c, true, place) \/ !_allows(executable.address, executable.length, false, place) \/ !_allows(arguments, arguments_length, false, place) \/
@@ -420,7 +423,7 @@ namespace SystemCalls is
 
             let name = if has_name then ProcessList.name(name_at, name_length) else "" fi
             let what = Children.ARGUMENTS(executable, arguments, arguments_length, memory, time, names, names_length, handles)
-            let (handle, why) = Children.start(process, what, reserved, name, collects_at)
+            let (handle, why) = Children.start(process, what, reserved, name, collects_at, group)
 
             return if handle != 0w then handle else -Children.explain(why, b, c) fi
         elif number == EXIT_STATUS then

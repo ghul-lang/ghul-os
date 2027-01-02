@@ -81,6 +81,12 @@ namespace Children is
         executable: Processes.FILE, arguments: word, arguments_length: word, memory: word, time: word, names: word, names_length: word, handles: word[]
     )
 
+    /// Which group a new process is in: the one of the process that starts it, a new one, or a new one with the right to start
+    /// processes in new groups too. Only a process that has that right can use the last two.
+    SAME_GROUP: word => 0w
+    NEW_GROUP: word => 1w
+    NEW_GROUP_AND_RIGHT: word => 2w
+
     /// Starts a process for the running process. Returns a handle for it, or 0 and the reason that it couldn't be
     /// started.
     ///
@@ -95,7 +101,8 @@ namespace Children is
     ///   from the start, and for what the new process uses above it
     /// - name: what to call it
     /// - collects_at: how large its heap should get before the first collection, in bytes, or 0 if it chooses that
-    start(owner: PROCESS, what: ARGUMENTS, reserved: word, name: string, collects_at: word) -> (handle: word, why: string) is
+    /// - group: one of the constants above
+    start(owner: PROCESS, what: ARGUMENTS, reserved: word, name: string, collects_at: word, group: word) -> (handle: word, why: string) is
         let limits = Processes.LIMITS(if what.memory == 0w then Processes.NO_LIMIT else what.memory fi, what.time)
         let names = _names(what.names, what.names_length)
         let handles = what.handles
@@ -119,6 +126,10 @@ namespace Children is
 
         if owner.limits.time != 0w /\ (limits.time == 0w \/ limits.time * 1000w > owner.limits.time * 1000w - owner.time) then
             return (0w, "there isn't enough time")
+        fi
+
+        if group < SAME_GROUP \/ group > NEW_GROUP_AND_RIGHT \/ (group != SAME_GROUP /\ !owner.starts_groups) then
+            return (0w, "it can't have a share of the processors of its own")
         fi
 
         if !owner.handles.has_room then
@@ -146,6 +157,12 @@ namespace Children is
             process.name = name
             process.collects_at = collects_at
             process.child = child
+
+            if group != SAME_GROUP then
+                process.start_group()
+                process.starts_groups = group == NEW_GROUP_AND_RIGHT
+            fi
+
             child.handle = owner.handles.add(child)
             Processes.begin(process)
 

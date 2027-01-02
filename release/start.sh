@@ -103,7 +103,7 @@ timeout 10 qemu-system-x86_64 -machine none -display none -monitor stdio -serial
     -drive if=none,format=raw,read-only=on,aio=io_uring,file=vars.fd <<< quit > /dev/null 2>&1 && way=io_uring
 
 qemu-system-x86_64 \
-    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand -smp "${PROCESSORS:-1}" -m "$MEMORY" "${display[@]}" "${graphics[@]}" -net none -no-reboot \
+    -machine "q35,accel=$accelerator" -cpu qemu64,-svm,+rdrand,+smep,+umip -smp "${PROCESSORS:-1}" -m "$MEMORY" "${display[@]}" "${graphics[@]}" -net none -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=vars.fd \
     -drive if=none,id=boot,format=raw,file=fat:rw:esp -device virtio-blk-pci,drive=boot,disable-legacy=off \
