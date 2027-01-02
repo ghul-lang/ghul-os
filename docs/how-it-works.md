@@ -755,7 +755,7 @@ for file in ls("programs") do write_line("{file.name}: {file.size}") od
 `test("examples/timer")` runs a project's tests. `PROJECT_SOURCES.find_tests` (`session-manager/pool/project_sources.ghul`) finds the manifest with the section `test`.
 The shell compiles the source files that the manifest lists, as it does for `run`, with one more file. That file has a function with the pragma `@entry`, which runs instead of the program,
 and passes the tests that ghul-testing's `DISCOVERY` finds to its `RUNNER`. `DISCOVERY` uses reflection. The base program loads the tests as a module, so
-`get_types` has to list the types of modules too. Compilers before 98.9.0 don't add those.
+`get_types` has to list the types of modules too. Compilers before 98.8.1 don't add those.
 
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`session-manager/starts.ghul` and `session-manager/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
