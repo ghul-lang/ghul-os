@@ -252,8 +252,8 @@ yourself, list them in `sources`, for instance to leave out a draft that doesn't
 `*` stands for any characters in a name, and `**` for any directories. `run` uses the same files if you give it the directory. The errors are
 up to date while you type, also for the other files that you have open.
 
-If a program uses `ghul-raster` or `ghul-gui`, list it in `dependencies`. `run` also compiles a program that doesn't, but warns you, because the
-program doesn't compile with `ghul build` on another computer.
+If a program uses `ghul-raster` or `ghul-gui`, list it in `dependencies`. If you don't, `run` can't compile the program, and
+`ghul build` on another computer can't either.
 
 How many programs can be checked at the same time depends on the memory. If the editor shows `other projects are using the memory`, stop typing in
 the others for a moment.

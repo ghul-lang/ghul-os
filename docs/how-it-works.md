@@ -706,8 +706,11 @@ manifest of the collection that the directory is in can list them (`session-mana
 other directories, as in `../clock/face.ghul`. A coding agent can't run a program with files from other directories. If neither manifest
 lists sources, or there isn't one, the program is made of all the `.ghul` files in the directory and in those below it, except in hidden
 directories and in those with a `ghul-project.json` of their own. A program can read what you type, and can use the screen. It can change files, but can only use the directory that its source is in. Its memory and its
-CPU time aren't limited. If the program uses a library in `system/reference` that its manifest doesn't list in `dependencies`, the compiler warns
-about it. The shell gives the compiler the names of those libraries with `--undeclared-library`. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
+CPU time aren't limited. Press Ctrl-C to terminate it, or to stop compiling it. If the exit status isn't 0, the shell shows it.
+
+A program can only use the libraries that its manifest lists in `dependencies`. If it uses another one that the system has, the compiler reports an
+error. The shell gives the compiler the names of those libraries with `--undeclared-library`. A single file doesn't have a manifest, and can use
+`ghul-gui`, `ghul-raster` and `ghul-testing`.
 
 If the program isn't in the current directory, `run` and `start` look in the directories of the search path (`shell/search_path.ghul`). Those are
 `/saved` and then `/examples` at first, so `run("clock")` finds `/examples/clock` from anywhere. Tab uses them too. `search_path()` lists them, and
