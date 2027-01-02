@@ -1,0 +1,253 @@
+// Runs processes that make system calls with random arguments, two in each pair. Both processes of a pair write to the same memory,
+// which also has the arguments of their calls, so these change while the kernel reads them. Another process checks its own memory all
+// the time. This passes if the kernel keeps running, no process gets more than its limits, and the checker doesn't find an error.
+//
+// The seed decides which calls the processes make and with which arguments. The times at which they run also have an effect, so
+// running this again with the same seed makes the same calls, but not always with the same results.
+namespace Kernel is
+    use Collections.LIST
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+    use Messages.Thing
+    use Processes.PROCESS
+
+    PAIRS: int => 2
+    DISK: word => 0x1042_1AF4w
+    LIMIT: word => 0x400_0000w
+    CHECKER_LIMIT: word => 0x200_0000w
+    STATE_LENGTH: word => 0x1000w
+    SHARED_LENGTH: word => 0x4_0000w
+
+    // How long the kernel lets the processes run before it looks at them, and after how long without a new call it terminates one.
+    LOOK_EVERY: word => 20w
+    PATIENCE: word => 400w
+
+    // The layout of a process's state. See tests/fuzz/layout.ghul.
+    STARTED: int => 8
+    LAST: int => 16
+    RETURNED: int => 48
+    ROUNDS: int => 8
+    ERRORS: int => 16
+    COUNTS: int => 1024
+    WORKED: int => 2048
+
+    // The numbers of the system calls are from FIRST to LAST_CALL, and UNUSED isn't one.
+    FIRST: int => 0x202
+    LAST_CALL: int => 0x233
+    UNUSED: int => 0x215
+
+    // How many bytes `memory` has made.
+    _own: word
+
+    struct MEMORY(address: word, region: Shared.REGION)
+
+    // Makes memory for processes to share. The kernel keeps it until it calls `release`.
+    memory(length: word) -> MEMORY is
+        let address = Memory.allocate_pages(length)
+        let region = Shared.REGION(address, length)
+
+        region.retain()
+        _own = _own + length
+        MEMORY(address, region)
+    si
+
+    class FUZZER(number: int, shared: MEMORY) is
+        state: MEMORY
+        process: PROCESS?
+
+        // How many calls the process had started when the kernel last looked, and when that last changed.
+        _seen: word
+        _changed: word
+
+        /// How many processes this has started.
+        starts: int
+
+        /// How many of them had the disk.
+        disks: int
+
+        /// How many of them the kernel terminated because they didn't make a call for some time.
+        stuck: int
+
+        /// What was wrong with a process, or null.
+        problem: string?
+
+        init(..) is
+            state = memory(STATE_LENGTH)
+            write(state.address, 0, (Settings.SEED * 1_000_003w + word(number)) * 0x1E37_79B9_7F4A_7C15w)
+        si
+
+        start(peer: Messages.PORT, own: Messages.PORT) is
+            let things = LIST[(name: string, thing: Thing)]()
+            let port: Thing = own
+            let service: Thing = Messages.SERVICE(peer, word(number))
+            let image: Thing = Images.VIEW()
+            let view: Thing = ProcessList.VIEW()
+            let screen: Thing = Screen.DEVICE(null)
+            let keyboard: Thing = Keyboard.DEVICE()
+
+            // These two are always the same regions. The process can lose its other handles.
+            things.add(("state", state.region))
+            things.add(("shared", shared.region))
+            things.add(("port", port))
+            things.add(("service", service))
+            things.add(("image", image))
+            things.add(("view", view))
+            things.add(("screen", screen))
+            things.add(("keyboard", keyboard))
+
+            // Only one process can have the disk.
+            if let found = Devices.find(DISK) then
+                let disk: Thing = found
+
+                things.add(("disk", disk))
+                disks = disks + 1
+            fi
+
+            process = Processes.start(Processes.file("program"), ["fuzzer"], Processes.LIMITS(LIMIT, 0w), things)
+            starts = starts + 1
+            _changed = Clock.milliseconds
+        si
+
+        is_running: bool => process? /\ !process.exit_status?
+
+        /// Checks the process's limits, and terminates it if it doesn't make calls.
+        look() is
+            if let process = self.process /\ !process.exit_status? then
+                let used = process.used
+
+                if used > LIMIT \/ used < 0w then
+                    problem = "uses {used} bytes"
+                elif process.handles.count > Messages.MAX_HANDLES \/ process.handles.count < 0 then
+                    problem = "has {process.handles.count} handles"
+                fi
+
+                let started = read[word](state.address, STARTED)
+
+                if started != _seen then
+                    _seen = started
+                    _changed = Clock.milliseconds
+                elif Clock.milliseconds - _changed > PATIENCE then
+                    stuck = stuck + 1
+                    Processes.terminate(process)
+                fi
+            fi
+        si
+
+        /// The calls that it made, for finding out what happened.
+        last: string => "{number}: started {read[word](state.address, STARTED)}, the last is {read[word](state.address, LAST):x} {read[word](state.address, LAST + 8):x} {read[word](state.address, LAST + 16):x} {read[word](state.address, LAST + 24):x}"
+
+        returned: word => read[word](state.address, RETURNED)
+        count_of(call: int) -> word => read[word](state.address, COUNTS + (call - 0x200) * 8)
+        worked_of(call: int) -> word => read[word](state.address, WORKED + (call - 0x200) * 8)
+    si
+
+    run() is
+        Console.write_line("fuzz: seed {Settings.SEED}, for {Settings.SECONDS} seconds")
+
+        // The kernel keeps the disk's memory for the next process that has the disk, so get it now.
+        Devices.find(DISK)!.device.ensure_memory()
+
+        let held = Memory.free_bytes + Memory.used
+        let shared_before = Shared.in_use
+
+        together()
+        Console.write_line("kernel: {if Memory.free_bytes + Memory.used == held then "has all its memory" else "lost {held - Memory.free_bytes - Memory.used} bytes" fi}")
+        Console.write_line("kernel: shared memory left: {Shared.in_use - shared_before + _own}")
+        Console.write_line("kernel: works")
+    si
+
+    together() is
+        let fuzzers = LIST[FUZZER]()
+
+        for i in 0..PAIRS do
+            let shared = memory(SHARED_LENGTH)
+
+            fuzzers.add(FUZZER(i * 2, shared))
+            fuzzers.add(FUZZER(i * 2 + 1, shared))
+        od
+
+        let checks = memory(STATE_LENGTH)
+        let serial: Thing = Serial.DEVICE(false)
+        let checks_region: Thing = checks.region
+        let checker = Processes.start(Processes.file("program"), ["checker"], Processes.LIMITS(CHECKER_LIMIT, 0w), [("serial", serial), ("state", checks_region)])
+        let end = Clock.milliseconds + Settings.SECONDS * 1000w
+        let rounds mut = 0w
+        let checked mut = Clock.milliseconds
+        let is_slow mut = false
+
+        while Clock.milliseconds < end /\ !(fuzzers |> Ghul.Pipes.any(f => f.problem?)) do
+            for pair in 0..PAIRS do
+                let first = fuzzers[pair * 2], second = fuzzers[pair * 2 + 1]
+
+                if !first.is_running \/ !second.is_running then
+                    start(first, second)
+                fi
+            od
+
+            Processes.run_for(LOOK_EVERY)
+
+            for fuzzer in fuzzers do
+                fuzzer.look()
+            od
+
+            let now = read[word](checks.address, ROUNDS)
+
+            if now != rounds then
+                rounds = now
+                checked = Clock.milliseconds
+            elif Clock.milliseconds - checked > 3000w then
+                is_slow = true
+            fi
+        od
+
+        for fuzzer in fuzzers do
+            if let problem = fuzzer.problem then
+                Console.write_line("fuzz: a process {problem}")
+            fi
+
+            Console.write_line("fuzz: {fuzzer.last}. {fuzzer.returned} returned, {fuzzer.starts} starts, {fuzzer.stuck} waited, {fuzzer.disks} had the disk")
+
+            if let process = fuzzer.process then
+                Processes.terminate(process)
+            fi
+        od
+
+        let total = (count: (FUZZER) -> word) => fuzzers |> Ghul.Pipes.reduce(0w, (sum, f) => sum + count(f))
+        let counts = [call for call in FIRST::LAST_CALL] |> Ghul.Pipes.map(call => "{call:x} {total(f => f.count_of(call))}/{total(f => f.worked_of(call))}")
+
+        Console.write_line("fuzz: how often each call was made, and returned more than 0: {counts |> Ghul.Pipes.join(", ")}")
+
+        let never = FIRST::LAST_CALL |> Ghul.Pipes.filter(call => call != UNUSED /\ fuzzers |> Ghul.Pipes.all(f => f.count_of(call) == 0w)) |> LIST()
+
+        Console.write_line("kernel: no process had more than its limits: {!(fuzzers |> Ghul.Pipes.any(f => f.problem?))}")
+        Console.write_line("kernel: calls that weren't made: {never}")
+        Console.write_line("kernel: the checker ran: {rounds > 2w /\ !is_slow /\ !checker.exit_status?}, and found {read[word](checks.address, ERRORS)} errors")
+        Processes.terminate(checker)
+        Processes.run_for(200w)
+        Console.write_line("kernel: processes left: {Processes.count}")
+
+        for fuzzer in fuzzers do
+            fuzzer.state.region.release()
+
+            if fuzzer.number % 2 == 0 then
+                fuzzer.shared.region.release()
+            fi
+        od
+
+        checks.region.release()
+    si
+
+    // Starts both processes of a pair, each with a service of the other one.
+    start(first: FUZZER, second: FUZZER) is
+        for fuzzer in [first, second] do
+            if let process = fuzzer.process then
+                Processes.terminate(process)
+            fi
+        od
+
+        let a = Messages.PORT(), b = Messages.PORT()
+
+        first.start(b, a)
+        second.start(a, b)
+    si
+si

@@ -376,6 +376,12 @@ check() {
                  mapfile -t expected < "$here/tests/shares/expected" ;;
         arguments) file="$here/tests/kernels/arguments"; run="$here/tests/arguments"
                  mapfile -t expected < "$here/tests/arguments/expected" ;;
+        fuzz)    file="$out/kernels/fuzz"; run="$here/tests/fuzz"; disk="$out/disk.img"; memory=768
+                 # This is a copy, so that the seed can be different. It has the sources of the other kernels for tests.
+                 mkdir -p "$file"; cp "$here"/tests/kernels/fuzz/* "$file"
+                 sed 's|\.\./\.\./\.\./|../../../../../|g' "$here/tests/kernels/ghul-project.json" > "$out/kernels/ghul-project.json"
+                 sed -i "s/SEED: word => .*/SEED: word => ${FUZZ_SEED:-1}w/; s/SECONDS: word => .*/SECONDS: word => ${FUZZ_SECONDS:-10}w/" "$file/settings.ghul"
+                 mapfile -t expected < "$here/tests/fuzz/expected" ;;
         addresses)  file="$here/tests/kernels/addresses"; run="$here/tests/addresses"
                  mapfile -t expected < "$here/tests/addresses/expected" ;;
         undone)  file="$here/tests/kernels/undone"; run="$here/tests/undone"
@@ -683,7 +689,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments,fuzz} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")
