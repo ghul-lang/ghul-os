@@ -86,9 +86,13 @@ check_lines "$out/log" lines-expected
 "$root/files/image.sh" "$out/disk.img" check
 
 # The coding agent, with the simulated model. `results` has what each tool returned to the model.
+# The settings have a server for remote programs, so that the session manager has the handles that the agent's programs must not get.
+{ cat "$out/network.txt"; printf 'remote-server 10.0.2.2:9\nremote-server-key %064d\n' 0; } > "$out/network-with-remote.txt"
+"$root/files/image.sh" "$out/disk.img" put network "$out/network-with-remote.txt"
 OUT="$out" DISK="$out/disk.img" MEMORY=3072 NETWORK=user TYPE="$root/tests/shell/agent/typed" TIMEOUT="${TIMEOUT:-900}" "$root/run.sh" > "$out/log-agent" 2>&1 || true
 check_lines "$out/log-agent" agent/expected
 diff "$root/tests/shell/agent/results" "$out/results" || { echo "failed: shell/test.sh: what the agent's tools returned"; exit 1; }
+"$root/files/image.sh" "$out/disk.img" put network "$out/network.txt"
 "$root/files/image.sh" "$out/disk.img" check
 
 # Without a screen, a program that runs beside the shell writes above the line that is being typed.
