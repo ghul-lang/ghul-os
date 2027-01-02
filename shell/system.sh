@@ -145,7 +145,7 @@ for tool in agent edit show; do cp "$built/$tool/program.elf" "$work/tools/$tool
 
 # Add the examples, without what a build on Linux makes.
 cp -r "$root/examples" "$work/examples"
-rm -rf "$work"/examples/{tests,*/out,*/tests}
+rm -rf "$work"/examples/{tests,*/out,*/tests/out}
 # The shell reads the functions that call each example from its manifest.
 find "$work/examples" -type f ! -name '*.ghul' ! -name ghul-project.json -delete
 

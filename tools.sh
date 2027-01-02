@@ -79,7 +79,7 @@ export SYSTEM_VERSION="${SYSTEM_VERSION%%-*}"
 COMPILER_VERSION=98.8.2
 # The oldest ghul-llvm that can build the runtime library's collector, and that has libghul-scan.a.
 LLVM_VERSION=1.27.0
-RUNTIME_VERSION=65.1.0
+RUNTIME_VERSION=65.2.0
 
 # The address where every program starts. It has to be the same as in src/processes.ghul.
 PROGRAM_BASE=0x8000000000

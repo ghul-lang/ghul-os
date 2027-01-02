@@ -98,6 +98,20 @@ namespace Shell is
     /// - is_quick: whether the base program has to load it. Otherwise it is an executable of its own
     class READY(path: string public, directory: string public, is_quick: bool public);
 
+    /// A source file that is compiled with a program, and isn't on the disk. It has a function with the pragma `@entry`, which runs instead of
+    /// the program.
+    ///
+    /// - name: its name, in what the compiler reports
+    /// - is_from_agent: whether it can use the libraries that only code from a coding agent can use
+    class ADDED_FILE(name: string public, text: string public, is_from_agent: bool public) is
+        /// The file that runs a project's tests. The arguments are those of `Testing.RUNNER`.
+        TESTS: ADDED_FILE static =>
+            ADDED_FILE(
+                ".run-tests.ghul",
+                "@entry()\nrun_all_tests(arguments: string[]) -> int => Testing.RUNNER.run(Testing.DISCOVERY.tests(), arguments)\n",
+                false)
+    si
+
     /// Compiles programs from the source on the disk. That is a file, or all the source files in a directory and the
     /// directories below it.
     ///
@@ -190,19 +204,36 @@ namespace Shell is
         /// - say: writes a line for the user, such as one of the compiler's errors
         /// - given: what was typed
         /// - path: the path of the file or directory that it stands for, from the top directory
-        prepare(given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] => _prepare(given, path, null, say)
+        prepare(given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] => _prepare(given, path, path, null, say)
 
         /// Does the same with one more source file, which has a function with the pragma `@entry`. That runs instead of the program. In what
         /// the compiler reports, the file's name is `Runners.CODE`.
         ///
         /// - code: the text of the file
         prepare_with(code: string, given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] =>
-            _prepare(given, path, code, say)
+            _prepare(given, path, path, ADDED_FILE(Runners.CODE, code, true), say)
 
-        _prepare(given: string, path: string, code: string?, say: (string) -> void) -> Future[Result[READY, string]] =>
-            tools.stoppable(() => _prepare_whole(given, path, code, say), TERMINATED)
+        /// Compiles a program that runs the tests of a project. The program uses the project's directory.
+        prepare_tests(given: string, path: string, say: (string) -> void) -> Future[Result[READY, string]] is
+            let tests = await Analysers.PROJECT_SOURCES(SOURCES(files), path, MAX_DIRECTORIES).find_tests()!
 
-        _prepare_whole(given: string, path: string, code: string?, say: (string) -> void) -> Future[Result[READY, string]] is
+            if !tests? then
+                return Result.ERROR(
+                    "found no tests. A project with tests has the section test in its {Manifests.NAME}, or in "
+                    "{Analysers.PROJECT_SOURCES.TESTS}/{Manifests.NAME}")
+            fi
+
+            let ready = await _prepare(given, path, tests, ADDED_FILE.TESTS, say)!
+
+            return Result.OK(READY(ready.path, path, ready.is_quick))
+        si
+
+        _prepare(given: string, project: string, path: string, added: ADDED_FILE?, say: (string) -> void) -> Future[Result[READY, string]] =>
+            tools.stoppable(() => _prepare_whole(given, project, path, added, say), TERMINATED)
+
+        // - project: the path of the directory that an agent's sources have to be in
+        // - path: the path of the program's file or directory
+        _prepare_whole(given: string, project: string, path: string, added: ADDED_FILE?, say: (string) -> void) -> Future[Result[READY, string]] is
             let shown = given.trim_end(['/'])
             let entry = await files.about(path)
 
@@ -217,18 +248,22 @@ namespace Shell is
 
             if entry!.is_directory then
                 let sources = SOURCES(files)
-                let project = Analysers.PROJECT_SOURCES(sources, directory, MAX_DIRECTORIES)
+                let found = Analysers.PROJECT_SOURCES(sources, directory, MAX_DIRECTORIES)
 
-                case await project.find()
+                found.has_tests = if added? then !added.is_from_agent else false fi
+
+                case await found.find()
                 when ok: Result.OK then names.add_range(ok.value)
                 when failed: Result.ERROR then return Result.ERROR("can't use {shown}: {failed.error}")
                 esac
 
-                if let outside = names |> Ghul.Pipes.find(n => n.starts_with("../")) /\ is_for_agent then
+                let is_outside = (name: string) => !(project =~ "") /\ !Analysers.PROJECT_SOURCES.path_of(directory, name).starts_with("{project}/")
+
+                if let outside = names |> Ghul.Pipes.find(is_outside) /\ is_for_agent then
                     return Result.ERROR("can't use {shown}: an agent can only run a program whose sources are all in its directory, and {outside} isn't")
                 fi
 
-                undeclared = await project.undeclared(await sources.list(DEPENDENCIES) |> Ghul.Pipes.map(e => e.name))
+                undeclared = await found.undeclared(await sources.list(DEPENDENCIES) |> Ghul.Pipes.map(e => e.name))
             elif path.ends_with(".ghul") then
                 names.add(path.substring(end + 1))
             else
@@ -236,25 +271,25 @@ namespace Shell is
             fi
 
             // The code can be all there is.
-            if names.count == 0 /\ !code? then
+            if names.count == 0 /\ !added? then
                 return Result.ERROR("found no .ghul files in {shown}")
             fi
 
             await _copy(directory, names)!
 
-            if code? then
-                if code.contains("Gui") then
+            if added? then
+                if added.text.contains("Gui") then
                     _might_open_windows = true
                 fi
 
-                if let failed: Result.ERROR = await write_all(files, "{MODULE_BUILDS.SYSTEM}/{_sources}/{Runners.CODE}", Encoding.utf8.get_bytes(code) |> LIST()) then
+                if let failed: Result.ERROR = await write_all(files, "{MODULE_BUILDS.SYSTEM}/{_sources}/{added.name}", Encoding.utf8.get_bytes(added.text) |> LIST()) then
                     return Result.ERROR("can't write the code: {failed.error}")
                 fi
 
-                names.add(Runners.CODE)
+                names.add(added.name)
             fi
 
-            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => _copy_of(name)), code?, undeclared)
+            let quick = await builds.compile_program(LOADED, names |> Ghul.Pipes.map(name => _copy_of(name)), added?, undeclared)
 
             if quick? then
                 _show(quick.diagnostics |> Ghul.Pipes.map(d => _rendered(d)), say)
@@ -264,7 +299,7 @@ namespace Shell is
                 fi
             else
                 say(COMPILES_AGAIN)
-                await _build(path, names, code?, undeclared, say)!
+                await _build(path, names, added, undeclared, say)!
             fi
 
             return Result.OK(READY(path, directory, quick?))
@@ -330,17 +365,17 @@ namespace Shell is
         // there isn't a program afterwards.
         //
         // - path: the program's file or directory
-        // - is_evaluated: the same as for `MODULE_BUILDS.compile_program`
-        // - undeclared: the same
-        _build(path: string, names: LIST[string], is_evaluated: bool, undeclared: LIST[string], say: (string) -> void) -> Future[Result[unit, string]] is
+        // - added: the last of the source files, if it isn't the program's
+        // - undeclared: the same as for `MODULE_BUILDS.compile_program`
+        _build(path: string, names: LIST[string], added: ADDED_FILE?, undeclared: LIST[string], say: (string) -> void) -> Future[Result[unit, string]] is
             case await FileSystems.read_all(files, "{MODULE_BUILDS.SYSTEM}/{LIBRARIES}", MAX_BYTES)
             when failed: Result.ERROR then return Result.ERROR("can't read the compiler's arguments: {failed.error}")
             when ok: Result.OK then
                 let sources = names |> Ghul.Pipes.map(name => "{_copy_of(name)}\n") |> string()
                 let all = Encoding.utf8.get_string(ok.value |> ARRAY())
                 let libraries = if _might_open_windows then all else all.replace(OPENS_WINDOWS, "") fi
-                let for_code = if is_evaluated then await builds.read("{MODULE_BUILDS.SYSTEM}/{FOR_CODE}") ?? "" else "" fi
-                let options = if is_evaluated then "--suppress\n{MODULE_BUILDS.NOT_RUN}\n{for_code}" else "" fi
+                let for_code = if added? /\ added.is_from_agent then await builds.read("{MODULE_BUILDS.SYSTEM}/{FOR_CODE}") ?? "" else "" fi
+                let options = if added? then "--suppress\n{MODULE_BUILDS.NOT_RUN}\n{for_code}" else "" fi
                 let arguments = "{libraries}{options}{MODULE_BUILDS.undeclared_options(undeclared)}-o\n{own}{MADE}\n{sources}"
 
                 if let failed: Result.ERROR = await write_all(files, "{builds.directory}{ARGUMENTS}", Encoding.utf8.get_bytes(arguments) |> LIST()) then

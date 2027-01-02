@@ -732,7 +732,7 @@ stop(clock)
 for file in ls("programs") do write_line("{file.name}: {file.size}") od
 ```
 
-- `run` and `run_with_input` return a value with the program's exit status in `status`. That is null if the program was terminated or didn't start.
+- `run`, `run_with_input` and `test` return a value with the program's exit status in `status`. That is null if the program was terminated or didn't start.
 - `start`, `start_with_memory` and `monitor` return a value that you can pass to `stop`. Its `number` is null if the program didn't start.
 - `files` finds the files in a directory and in all those below it, `find_text` finds the lines in them that contain a text, and `table` writes any
   sequence of records as a table, as in `files("programs", "*.ghul") |> find_text("write") |> table()`. `ls` and `files` return the same type of record.
@@ -746,11 +746,16 @@ for file in ls("programs") do write_line("{file.name}: {file.size}") od
 - `:ls programs` calls `ls("programs")`. ghul-cli's REPL makes that call from the words after the name, with the types of the function's parameters, and
   the shell runs it like any other line. For this, the shell gives the REPL the functions of its libraries, of the programs and of the lines that you typed.
 - The shell writes the type of a value before the value, unless the declaration of that type has the attribute `@ShowWithoutType()`, which you can use
-  on your own types too. The value's static type decides this, which is the type that `:type` shows. The compiler reports its attributes with the type.
+  on your own types too. The value's static type decides this. `:type` shows that type. The compiler reports its attributes with the type.
 - If a parameter takes the path of a directory or of a program, it has the attribute `@DirectoryPath()` or `@ProgramPath()`. Tab then completes
   only those.
 
 `run_with_input("numbers.txt", "adds.ghul")` runs `adds.ghul` as `run` does, but the program reads its input from `numbers.txt`.
+
+`test("examples/timer")` runs a project's tests. `PROJECT_SOURCES.find_tests` (`session-manager/pool/project_sources.ghul`) finds the manifest with the section `test`.
+The shell compiles the source files that the manifest lists, as it does for `run`, with one more file. That file has a function with the pragma `@entry`, which runs instead of the program,
+and passes the tests that ghul-testing's `DISCOVERY` finds to its `RUNNER`. `DISCOVERY` uses reflection. The base program loads the tests as a module, so
+`get_types` has to list the types of modules too. Compilers before 98.8.1 don't add those.
 
 `start("examples/clock")` starts a program too, but doesn't wait for it to end, so you can start others or run lines in the meantime
 (`session-manager/starts.ghul` and `session-manager/started.ghul`). It shows the program's number. `started()` lists the programs that are still running, and `stop(1)` ends the one with
@@ -904,6 +909,8 @@ directory is inside another, the agent uses the handle of the inner one, so the 
 The agent can't start a process. It asks the service `runner` in the session manager for that (`session-manager/runners.ghul`). The runner can only run the program in the agent's directory, or code from the agent together with that program's source.
 The program gets a handle that can only read the directory. It also gets 64 MB of memory, and text input and output. It doesn't get the proxy. The runner
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
+
+The agent only has the tool `test` if the project has tests when the agent starts. The runner compiles and runs them as the shell's function `test` does, and terminates them after 60 seconds.
 
 For the agent's tool `evaluate`, the runner compiles the program's files with one more file, which has the code in a function with the pragma `@entry`. That function runs
 instead of the program's own entry function or top-level statements. The compiler process compiles all of this as one module, as it does for `run`. The code runs with the same limits as the
