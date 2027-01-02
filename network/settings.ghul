@@ -25,11 +25,12 @@ namespace Network is
     ///
     /// - proxy: the address of the computer that runs the proxy, and `port` is its UDP port
     /// - file_server: the address and the UDP port of a file server, and its key, or null if there isn't one
+    /// - remote: the same for the server that runs remote programs
     /// - screen_receiver: the address and the UDP port of the program that saves recordings of the screen, or null
     /// - ignored: the numbers of the lines that have a name that this version doesn't know
     struct Settings(
         interface: InterfaceSettings public, proxy: uint public, port: int public, file_server: (address: uint, port: int, key: LIST[ubyte])? public,
-        screen_receiver: (address: uint, port: int)? public, ignored: LIST[int] public
+        remote: (address: uint, port: int, key: LIST[ubyte])? public, screen_receiver: (address: uint, port: int)? public, ignored: LIST[int] public
     ) is
         /// The arguments for the network service.
         arguments: string[] => ["{address_text(interface.address)}/{interface.prefix_length}", address_text(interface.gateway), "{address_text(proxy)}:{port}"]
@@ -52,7 +53,7 @@ namespace Network is
         return null
     si
 
-    _NAMES: string[] => ["address", "gateway", "proxy", "file-server", "file-server-key", "screen-receiver"]
+    _NAMES: string[] => ["address", "gateway", "proxy", "file-server", "file-server-key", "remote-server", "remote-server-key", "screen-receiver"]
 
     // Part of a message about something that is missing, because its name could be misspelled. It doesn't have the text of the line, which
     // could be a key.
@@ -65,6 +66,8 @@ namespace Network is
     /// - `proxy`: the proxy's address and port, such as `192.0.2.2:4680`
     /// - `file-server`: the address and port of a file server, such as `192.0.2.2:4681`. This is optional
     /// - `file-server-key`: the file server's key, as 64 hexadecimal digits
+    /// - `remote-server`: the address and port of a server that runs remote programs, such as `192.0.2.2:4684`. This is optional
+    /// - `remote-server-key`: that server's key, as 64 hexadecimal digits
     /// - `screen-receiver`: the address and port of the program that saves recordings of the screen, such as `192.0.2.2:4682`. This is optional
     ///
     /// Empty lines, and lines that start with `#`, are ignored. So are lines with any other name, which could be for a newer version, but
@@ -75,6 +78,8 @@ namespace Network is
         let proxy: (address: uint, number: int)? mut = null
         let file_server: (address: uint, number: int)? mut = null
         let key: LIST[ubyte]? mut = null
+        let remote: (address: uint, number: int)? mut = null
+        let remote_key: LIST[ubyte]? mut = null
         let screen_receiver: (address: uint, number: int)? mut = null
         let names = SET[string]()
         let ignored = LIST[int]()
@@ -120,22 +125,26 @@ namespace Network is
             when "file-server" then
                 file_server = _address_and_number(value, ':', 65535)
                 is_right = file_server?
+            when "remote-server" then
+                remote = _address_and_number(value, ':', 65535)
+                is_right = remote?
             when "screen-receiver" then
                 screen_receiver = _address_and_number(value, ':', 65535)
                 is_right = screen_receiver?
             else
-                key = Requests.AUTHENTICATOR.parse_key(value)
+                let parsed = Requests.AUTHENTICATOR.parse_key(value)
 
                 // The message doesn't have the value, because it could be nearly right.
-                if !key? then
+                if !parsed? then
                     return Result.ERROR("line {number} doesn't have a key of 64 hexadecimal digits")
                 fi
 
+                if name =~ "file-server-key" then key = parsed else remote_key = parsed fi
                 is_right = true
             esac
 
             if !is_right then
-                let example = case name when "address" then "192.0.2.10/24" when "gateway" then "192.0.2.1" when "proxy" then "192.0.2.2:4680" when "file-server" then "192.0.2.2:4681" else "192.0.2.2:4682" esac
+                let example = case name when "address" then "192.0.2.10/24" when "gateway" then "192.0.2.1" when "proxy" then "192.0.2.2:4680" when "file-server" then "192.0.2.2:4681" when "remote-server" then "192.0.2.2:4684" else "192.0.2.2:4682" esac
 
                 return Result.ERROR("line {number} has {name} {value}, and it has to be like {example}")
             fi
@@ -147,6 +156,8 @@ namespace Network is
             return Result.ERROR("it doesn't have a proxy{_unknown(ignored)}")
         elif file_server? != key? then
             return Result.ERROR("it needs both file-server and file-server-key, or neither{_unknown(ignored)}")
+        elif remote? != remote_key? then
+            return Result.ERROR("it needs both remote-server and remote-server-key, or neither{_unknown(ignored)}")
         fi
 
         let interface = InterfaceSettings(own.address, own.number, gateway ?? 0u)
@@ -173,7 +184,14 @@ namespace Network is
             return Result.ERROR("the file server isn't on the local network, so it needs a gateway")
         fi
 
+        if remote? /\ interface.is_local(remote.address) /\ !interface.is_neighbor(remote.address) then
+            return Result.ERROR("the remote server's address isn't another computer's")
+        elif remote? /\ !gateway? /\ !interface.is_local(remote.address) then
+            return Result.ERROR("the remote server isn't on the local network, so it needs a gateway")
+        fi
+
         return Result.OK(Settings(interface, proxy.address, proxy.number, if file_server? /\ key? then (address = file_server.address, port = file_server.number, key = key) else null fi,
+            if remote? /\ remote_key? then (address = remote.address, port = remote.number, key = remote_key) else null fi,
             if screen_receiver? then (address = screen_receiver.address, port = screen_receiver.number) else null fi, ignored))
     si
 si

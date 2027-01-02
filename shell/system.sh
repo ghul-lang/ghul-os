@@ -21,7 +21,7 @@ mkdir -p "$built"
 
 "$here/../compiler/build.sh" "$built"
 building=()
-for folder in "$here" "$root"/{session-manager,services/terminal} "$root"/{explorer,monitor} "$root"/tools/{agent,edit,show}; do
+for folder in "$here" "$root"/{session-manager,services/terminal} "$root"/{explorer,monitor,remote/viewer} "$root"/tools/{agent,edit,show}; do
     RTTI=1 OPTIMISE=1 build_program "$built/$(basename "$folder")" "$folder" &
     building+=($!)
 done
@@ -35,6 +35,7 @@ cp "$built/terminal/program.elf" "$tree/terminal"
 cp "$built/session-manager/program.elf" "$tree/session-manager"
 cp "$built/explorer/program.elf" "$tree/explorer"
 cp "$built/monitor/program.elf" "$tree/monitor"
+cp "$built/viewer/program.elf" "$tree/remote-viewer"
 "$root/tools/agent/guides.sh" "$tree/guides"
 mkdir -p "$tree"/{cells,os/shell,os/services}
 cp -r "$root"/{format,connection,library,windows} "$tree/os"

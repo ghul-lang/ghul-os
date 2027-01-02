@@ -1,0 +1,53 @@
+// Opens programs that run on another computer.
+namespace Shell is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use Messages.SERVICE
+
+    /// Handles the call `remote("chrome")`, which opens a window for a program on the server in the network's settings.
+    ///
+    /// - services: the handles that only a viewer gets, or none if the settings don't have a server
+    class REMOTE_PROGRAMS(tools: TOOLS, started: STARTED_PROGRAMS, terminals: TERMINALS, services: LIST[(name: string, service: SERVICE)]) is
+        REMOTE: string static => "remote"
+        PATH: string static => "system/remote-viewer"
+
+        /// Whether this handles a call.
+        has(call: CALL) -> bool => call.name =~ REMOTE
+
+        /// Opens the window. Returns the reason if it can't.
+        open(call: CALL, caller: CALLER) -> Future[Result[unit, string]] is
+            if !terminals.has_screen then
+                return Result.ERROR("needs a screen")
+            elif services.count == 0 then
+                return Result.ERROR("needs a network card, and a remote-server in the network's settings")
+            elif call.arguments.count != 1 \/ call.arguments[0].length == 0 then
+                return Result.ERROR("needs the name of one program")
+            fi
+
+            await terminals.check_room()!
+
+            await tools.starter.make_room(terminals.expected_program_memory)
+
+            let name = call.arguments[0]
+            let run_directory = await started.make_run_directory()
+            let more = LIST[(name: string, service: SERVICE)](tools.others)
+
+            more.add_range(services)
+
+            // It doesn't need any files, so it only gets its own directory, which is empty.
+            let process = await tools.starter.begin(
+                PATH, [name], USES(run_directory.directory, false, 0w, 0w, started.console_for(run_directory)), more)
+
+            if let failed: Result.ERROR = process then
+                await started.give_up(run_directory)
+                return Result.ERROR(failed.error.why)
+            fi
+
+            started.add(run_directory, "{REMOTE} {name}", process!, null, StartedKind.PROGRAM, caller.say)
+            caller.number = run_directory.number
+
+            return Result.OK(unit())
+        si
+    si
+si
