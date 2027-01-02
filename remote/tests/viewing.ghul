@@ -77,6 +77,9 @@ as_pointer(m: Message) -> Message.POINTER? => if let p: Message.POINTER = m then
 /// A tile of 32 by 16 pixels with one color.
 plain_tile(number: int) -> Message => tile(number, 1, bytes("c0808080 3f3f3f3f3f3f3f3e"))
 
+/// The same with another color.
+other_tile(number: int) -> Message => tile(number, 1, bytes("c0404040 3f3f3f3f3f3f3f3e"))
+
 shows_pictures() is
     let t = TALK()
 
@@ -98,7 +101,7 @@ shows_pictures() is
     let s = t.sized(64, 32)
 
     t.say([Message.RECEIVED(1u), plain_tile(0)])
-    check("nothing to show before SHOW", !t.viewing.take_show() /\ s.has(0, 0, 32, 16, 0x80_8080u))
+    check("nothing to show before SHOW", !t.viewing.take_show() /\ s.has(0, 0, 32, 16, 0u))
     check("no report at once", !first(t.heard(), as_applied)?)
     check("a report is due", t.viewing.due == t.now + 5L)
     t.now = t.now + 5L
@@ -113,6 +116,7 @@ shows_pictures() is
 
     check("a report after SHOW", shown? /\ shown.newest == 5ul /\ shown.before[0] == 1ub)
     check("something to show", t.viewing.take_show() /\ !t.viewing.take_show())
+    check("the whole frame", s.has(0, 0, 32, 16, 0x80_8080u) /\ s.has(32, 0, 32, 16, 0x80_8080u))
 
     for i in 0..8 do t.say([plain_tile(2)]) od
 
@@ -129,7 +133,20 @@ shows_pictures() is
     t.viewing.take_show()
     t.viewing.arrived(old, t.now)
     check("a late tile is shown at once", t.viewing.take_show() /\ s.has(32, 16, 32, 16, 0x80_8080u))
-    check("no problems", !t.viewing.problem?)
+
+    // The next frame can arrive together with a SHOW. Nothing of it is drawn.
+    t.say([Message.SHOW(4u), other_tile(0)])
+    check("only whole frames", t.viewing.take_show() /\ s.has(0, 0, 32, 16, 0x80_8080u))
+
+    // A late tile waits for the frame that has started.
+    t.viewing.arrived(t.packet([other_tile(1)]), t.now)
+    check("nothing more to show", !t.viewing.take_show() /\ s.has(32, 0, 32, 16, 0x80_8080u))
+    t.say([Message.SHOW(5u)])
+    check("the next frame", t.viewing.take_show() /\ s.has(0, 0, 64, 16, 0x40_4040u))
+
+    // A frame that is too large to wait is drawn in parts.
+    for i in 0..2000 do t.say([Message.TILES(repeat(0ub, 1200) |> LIST(), 0, 1200)]) od
+    check("the parts of a large frame are drawn", t.viewing.problem?)
 si
 
 sends_input() is
@@ -218,13 +235,13 @@ refuses_what_is_wrong() is
 
     check("a packet from somebody else", t.viewing.arrived(repeat(3ub, 100) |> LIST(), t.now).count == 0 /\ !t.viewing.problem?)
     t.sized(64, 32)
-    t.say([tile(9, 0, LIST[ubyte]())])
+    t.say([tile(9, 0, LIST[ubyte]()), Message.SHOW(1u)])
     check("a tile outside the picture", t.viewing.problem?)
 
     let other = TALK()
 
     other.sized(64, 32)
-    other.say([Message.MOVES(1u, [Remote.Move(0, 0, 9, 9, 0, 0)] |> LIST())])
+    other.say([Message.MOVES(1u, [Remote.Move(0, 0, 9, 9, 0, 0)] |> LIST()), Message.SHOW(1u)])
     check("a move outside the picture", other.viewing.problem?)
 si
 

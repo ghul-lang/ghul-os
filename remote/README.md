@@ -25,6 +25,15 @@ Use the name that the program has in the server's settings:
 remote("browser")
 ```
 
+To set how large the program draws its text and everything else, add a percentage from 50 to 400. Without it, the scale is 100, or 167 on a screen that
+is at least 2560 pixels wide:
+
+```ghul
+remote("browser", 125)
+```
+
+A program that is already running keeps its scale.
+
 - **The window is like any other:** you can move it, resize it, minimize it and put it in a tile. The program draws at the window's size.
 - **Closing the window asks the program to close.** If the program asks you something first, such as whether to save, you can answer. Close the window
   again to leave the program without an answer.

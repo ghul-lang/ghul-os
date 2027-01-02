@@ -47,6 +47,9 @@ namespace Remote is
 
         _MAX_TEXT: int static => 0x10_0000
 
+        // How many bytes of a frame wait for its SHOW at most. The parts of a larger frame can get on the screen before the rest.
+        _MAX_WAITING: int static => 0x20_0000
+
         /// What draws the picture, or null until the program has set it.
         decoder: DECODER? public
 
@@ -61,6 +64,11 @@ namespace Remote is
         _newest: ulong
         _unreported: int
         _report_due: long
+
+        // The parts of the next frame, in the order that they arrived, with the numbers of their packets, and how many bytes they have. The
+        // display can draw any part of the window at any time, so the surface should only have whole frames.
+        _waiting: LIST[(number: ulong, message: Message)]
+        _waiting_bytes: int
 
         // The number of the packet that the last SHOW was in, and whether something has to be shown.
         _shown: ulong
@@ -88,6 +96,7 @@ namespace Remote is
             _ordered = SENDER()
             _arrived = RECEIVER()
             _applied = repeat(0ul, _REPORTED) |> LIST()
+            _waiting = LIST[(number: ulong, message: Message)]()
             _text = LIST[ubyte]()
             _keys = SET[int]()
             _buttons = SET[int]()
@@ -204,18 +213,22 @@ namespace Remote is
                     when tiles: Message.TILES then
                         has_picture = true
 
-                        if let to = decoder then
-                            if !to.tiles(opened.number, tiles) then problem = "a tile isn't right" fi
+                        if decoder? then
+                            _wait(opened.number, tiles, tiles.length)
+
                             // They are for a frame that is shown already.
-                            if opened.number < _shown then _has_show = true fi
+                            if opened.number < _shown /\ _waiting.count == 1 then
+                                _draw()
+                                _has_show = true
+                            fi
                         else
                             has_all = false
                         fi
                     when moves: Message.MOVES then
                         has_picture = true
 
-                        if let to = decoder then
-                            if !to.moves(opened.number, moves) then problem = "a move isn't right" fi
+                        if decoder? then
+                            _wait(opened.number, moves, 0)
                         else
                             has_all = false
                         fi
@@ -223,6 +236,7 @@ namespace Remote is
                         has_picture = true
 
                         if decoder? then
+                            _draw()
                             _has_show = true
                             _shown = max(_shown, opened.number)
                         else
@@ -248,6 +262,34 @@ namespace Remote is
             return result
         si
 
+        // Keeps a part of the picture until its frame is complete.
+        _wait(number: ulong, message: Message, length: int) is
+            _waiting.add((number, message))
+            _waiting_bytes = _waiting_bytes + length
+
+            if _waiting_bytes > _MAX_WAITING then _draw() fi
+        si
+
+        // Draws the parts of the picture that wait.
+        _draw() is
+            if let to = decoder then
+                for (number, message) in _waiting do
+                    case message
+                    when tiles: Message.TILES then if !to.tiles(number, tiles) then problem = "a tile isn't right" fi
+                    when moves: Message.MOVES then if !to.moves(number, moves) then problem = "a move isn't right" fi
+                    else
+                    esac
+                od
+            fi
+
+            _forget_waiting()
+        si
+
+        _forget_waiting() is
+            _waiting.clear()
+            _waiting_bytes = 0
+        si
+
         _handle(message: Message, number: ulong, changes: LIST[Change]) is
             case message
             when m: Message.OPENED then _size(m.width, m.height, number, changes)
@@ -269,6 +311,7 @@ namespace Remote is
 
         _size(width: int, height: int, number: ulong, changes: LIST[Change]) is
             decoder = null
+            _forget_waiting()
             _has_show = false
             _asked = 0L
 
