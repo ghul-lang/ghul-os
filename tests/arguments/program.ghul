@@ -20,6 +20,9 @@ STOP: word => -1w
 KERNEL: word => 0x10_0000w
 TIMES: int => 400
 
+// Why a call isn't made if it passes a handle that the process doesn't have. See src/messages.ghul.
+BAD_HANDLE: word => 1w
+
 // How many times at most, if the other process doesn't change the memory during a system call in the first TIMES.
 MAX_TIMES: int => 40_000
 LENGTH: int => 64
@@ -100,6 +103,10 @@ class CALLER(region: word) is
         od
     si
 
+    // Closes the handle for answering the call that was received last. Otherwise, the process would have too many handles after a
+    // while, and then it wouldn't receive any more calls.
+    _close_call() is SystemCalls.close(read[word](_buffer, 16)) si
+
     /// Sends bytes from an address that changes to one that only the kernel can use.
     call_with_address() is
         let sent mut = 0
@@ -119,6 +126,7 @@ class CALLER(region: word) is
                 Checkpoints.commit()
                 assert why == 0w else "a call wasn't made: {why}"
                 _receive(CALLED)
+                _close_call()
                 sent = sent + 1
                 wrong = wrong + (if _is_right(LENGTH) then 0 else 1 fi)
             fi
@@ -187,6 +195,14 @@ class CALLER(region: word) is
             let why = SystemCalls.call(_service, region + word(WORDS))
 
             _leave()
+
+            // The kernel doesn't copy the list in one step, so its copy can have some bytes of each handle. It has to refuse that, and both
+            // handles stay open.
+            if why == BAD_HANDLE then
+                assert SystemCalls.close(call) /\ SystemCalls.close(service) else "a handle was taken by a call that wasn't made"
+                continue
+            fi
+
             assert why == 0w else "a call wasn't made: {why}"
             _receive(CALLED)
 
@@ -194,6 +210,7 @@ class CALLER(region: word) is
             let has_service = SystemCalls.close(service)
 
             SystemCalls.close(read[word](_buffer, HANDLES_AT))
+            _close_call()
             services = services + (if has_call then 1 else 0 fi)
             wrong = wrong + (if has_service then 0 else 1 fi)
         od

@@ -30,6 +30,9 @@
 # - reserves: the memory of programs is charged to the ones that started them, and can be reserved
 # - intel-screen: how the kernel changes the size of the screen, with a simulated graphics card. This runs on Linux
 # - shares: programs share memory, and what happens to it when each one ends
+# - fuzz: processes make system calls with random arguments, which others change meanwhile. The kernel has to keep running, and a process that
+#   only checks its own memory mustn't find an error. FUZZ_SEED and FUZZ_SECONDS set the seed of the random numbers and how long it runs, and
+#   TIMEOUT has to be longer than that: FUZZ_SEED=7 FUZZ_SECONDS=600 TIMEOUT=700 ./test.sh smp-4-fuzz
 # - pieces: a program gets a block of memory in several pieces, if no free run is long enough
 # - slices: a process stops at its CPU time limit, even if interrupts used up a time slice before it ran
 # - assigns: a process assigns the serial port and a disk to its children
@@ -376,6 +379,12 @@ check() {
                  mapfile -t expected < "$here/tests/shares/expected" ;;
         arguments) file="$here/tests/kernels/arguments"; run="$here/tests/arguments"
                  mapfile -t expected < "$here/tests/arguments/expected" ;;
+        fuzz)    file="$out/kernels/fuzz"; run="$here/tests/fuzz"; disk="$out/disk.img"; memory=768
+                 # This is a copy, so that the seed can be different. It has the sources of the other kernels for tests.
+                 mkdir -p "$file"; cp "$here"/tests/kernels/fuzz/* "$file"
+                 sed 's|\.\./\.\./\.\./|../../../../../|g' "$here/tests/kernels/ghul-project.json" > "$out/kernels/ghul-project.json"
+                 sed -i "s/SEED: word => .*/SEED: word => ${FUZZ_SEED:-1}w/; s/SECONDS: word => .*/SECONDS: word => ${FUZZ_SECONDS:-10}w/" "$file/settings.ghul"
+                 mapfile -t expected < "$here/tests/fuzz/expected" ;;
         addresses)  file="$here/tests/kernels/addresses"; run="$here/tests/addresses"
                  mapfile -t expected < "$here/tests/addresses/expected" ;;
         undone)  file="$here/tests/kernels/undone"; run="$here/tests/undone"
@@ -683,7 +692,7 @@ export -f check
 
 names=("$@")
 if [[ ${#names[@]} == 0 ]]; then
-    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
+    names=(projects format bigint memory intel-screen fonts volume examples hello processors-{1,2,3,4} multiprocessor smp-{2,3,4,cores}-multiprocessor smp-{2,3,4}-{several,messages} smp-4-{starts,files,network,slices,fairness,arguments,fuzz} damaged several fairness messages console files starts reserves shares undone addresses pieces slices assigns network network-frames network-intel network-intel-frames network-protocols requests proxy proxy-stick proxy-services file-server mount dev-box recorder screen-stream image screen wide-screen shown windows two-windows groups shapes large-screen resizes pictures modules system saved fat stick pc pc-fault usb mouse wheel-setting tablet keys hangs processes shell-source crashes crashes-alone restarts pc-restarts failures log library calls links)
     for file in "$here"/tests/{works,stops,programs}/*/; do
         file="${file#"$here/tests/"}"
         names+=("${file%/}")

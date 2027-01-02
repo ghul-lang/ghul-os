@@ -1,0 +1,444 @@
+// The processes that tests/kernels/fuzz runs. The argument says which one this is. A process that a fuzzer started doesn't have one.
+use default
+use Ghul.Interop.read
+use Ghul.Interop.write
+use Checkpoints.Return
+
+PAGE: word => 4096w
+
+// See KernelText.LOG_LENGTH in src/kernel_text.ghul.
+LOG_LENGTH: word => 0x10_0000w
+
+// The layout of an event. See src/messages.ghul.
+CALLED: word => 1w
+HANDLES_AT: int => 64
+
+// The numbers that are most likely to go wrong: those around the limits of sizes, types and addresses.
+EDGES: word[] => [
+    0w, 1w, 2w, 7w, 8w, 15w, 16w, 31w, 64w, 255w, 256w, 1023w, 1024w, 4095w, 4096w, 4097w, 0xFFFFw, 0x1_0000w, 0x1_0001w, 0x10_0000w,
+    0x1F_FFFFw, 0x20_0000w, 0x400_0000w, 0x7FFF_FFFFw, 0x8000_0000w, 0xFFFF_FFFFw, 0x1_0000_0000w, 0x80_0000_0000w, 0xC0_0000_0000w,
+    0x7FFF_FFFF_F000w, 0x7FFF_FFFF_FFFFw, 0x8000_0000_0000w, -0x8000_0000_0000w, -4096w, -8w, -2w, -1w, 0x7FFF_FFFF_FFFF_FFFFw,
+    0x7FFF_FFFF_FFFF_F000w, -0x7FFF_FFFF_FFFF_FFFFw - 1w
+]
+
+// What a handle is for. The fuzzer keeps PLACES handles of each kind, and mostly passes the right kind to a call.
+PORT: int => 0
+SERVICE: int => 1
+ANSWER: int => 2
+CHILD: int => 3
+REGION: int => 4
+DEVICE: int => 5
+OTHER: int => 6
+PLACES: int => 8
+
+/// Makes system calls with random arguments.
+///
+/// - state: the memory that the kernel reads, which has the state of the random numbers
+/// - shared: memory that another process writes to as well
+class FUZZER(state: word, shared: word, length: word, image: word) is
+    // Handles that the process has or had, and memory that it has or had.
+    _handles: LIST[word]
+    _blocks: LIST[(address: word, length: word)]
+    _edges: word[]
+    _program: word
+    _program_length: word
+
+    // Memory for a whole log.
+    _log: word
+
+    // Whether the arguments of this call can be addresses that the process can't use. Most of those end the process, or roll it back, so
+    // there are few.
+    _is_wild: bool
+
+    init(..) is
+        _edges = EDGES
+        _handles = repeat(0w, (OTHER + 1) * PLACES) |> LIST()
+        _blocks = repeat((0w, 0w), 16) |> map(((a, b): (word, word)) => (address = a, length = b)) |> LIST()
+
+        let given = [("port", PORT), ("service", SERVICE), ("shared", REGION), ("disk", DEVICE), ("keyboard", DEVICE), ("screen", DEVICE), ("image", OTHER), ("view", OTHER), ("log", OTHER)]
+
+        for (i, (name, kind)) in given |> index() do
+            _handles[kind * PLACES + i % PLACES] = Program.handle(name)
+        od
+
+        let file = Processes.image(image)!.file("program")!
+
+        _log = SystemCalls.map_memory(LOG_LENGTH)
+        _program = file.address
+        _program_length = word(file.length)
+    si
+
+    // The next random number, from 0 to `count` - 1. This is xorshift64*.
+    _next(count: int) -> int is
+        let x mut = read[word](state, Layout.RANDOM)
+
+        x = x ^ (x >>> 12)
+        x = x ^ (x << 25)
+        x = x ^ (x >>> 27)
+        write(state, Layout.RANDOM, x)
+
+        int(((x * 0x2545_F491_4F6C_DD1Dw) >>> 33) % word(count))
+    si
+
+    _is_one_in(count: int) -> bool => _next(count) == 0
+
+    _edge() -> word is
+        let edge = _edges[_next(_edges.count)]
+
+        case _next(4)
+        when 0 then edge + word(_next(17) - 8)
+        when 1 then (word(_next(0x4000_0000)) << _next(34)) ^ word(_next(0x4000_0000))
+        else edge
+        esac
+    si
+
+    _number() -> word => if _is_one_in(5) then _edge() else word(_next(300)) fi
+
+    // A time in milliseconds that is short, except for a few.
+    _time() -> word => if _is_one_in(400) then _edge() else word(_next(3)) fi
+
+    // A handle that the process has or had, mostly of this kind.
+    _handle(kind: int) -> word is
+        let handle = _handles[if _is_one_in(4) then _next(_handles.count) else kind * PLACES + _next(PLACES) fi]
+
+        case _next(20)
+        when 0 then _edge()
+        when 1 then handle + 0x1_0000w
+        else handle
+        esac
+    si
+
+    _any_handle() -> word => _handle(_next(OTHER + 1))
+
+    _keep(kind: int, handle: word) is
+        if handle > 0w then
+            _handles[kind * PLACES + _next(PLACES)] = handle
+        fi
+    si
+
+    // An address with room for `size` bytes, unless this call is one of the few with wild ones.
+    _address(size: word) -> word is
+        if _is_wild /\ _is_one_in(2) then
+            return
+                case _next(5)
+                when 0 then _edge()
+                when 1 then shared + length - word(_next(64))
+                when 2 then shared - word(_next(64))
+                when 3 then _blocks[_next(_blocks.count)].address
+                else _program + word(_next(4096))
+                esac
+        fi
+
+        let room = length - size
+        let at = if room <= 0w then 0w else word(_next(0x4000_0000)) % room fi
+
+        // Most are near the start, so that the two processes often use the same ones.
+        shared + (if _is_one_in(4) then at else at % 2048w / 8w * 8w % (room + 1w) fi)
+    si
+
+    _size() -> word is
+        if _is_wild /\ _is_one_in(2) then
+            return _edge()
+        fi
+
+        case _next(8)
+        when 0 then word(_next(0x1_0001))
+        when 1 then 0w
+        else word(_next(200))
+        esac
+    si
+
+    // Writes the five words of a message, and returns their address.
+    _message() -> word is
+        let at = _address(40w)
+
+        if at < shared \/ at > shared + length - 40w then
+            return at
+        fi
+
+        let size = _size()
+        let count = if _is_wild then _next(20) elif _is_one_in(3) then _next(4) else 0 fi
+        let handles = _address(word(count) * 8w)
+
+        for i in 0..count do
+            _put(handles, i * 8, _any_handle())
+        od
+
+        _put(at, 0, word(_next(4)))
+        _put(at, 8, _address(size))
+        _put(at, 16, size)
+        _put(at, 24, handles)
+        _put(at, 32, word(count))
+        at
+    si
+
+    // Writes a word, if it is in the memory for that.
+    _put(address: word, offset: int, value: word) is
+        if address >= shared /\ address + word(offset) <= shared + length - 8w then
+            write(address, offset, value)
+        fi
+    si
+
+    // Describes a process to start. `Children.start` in the kernel says what the words are.
+    _process() -> word is
+        let at = _address(112w)
+        let count = if _is_one_in(3) then 1 else 0 fi
+        let names = _address(16w), handles = _address(16w)
+        let words = LIST[word]([
+            if _is_wild then _address(4096w) else _program fi, if _is_one_in(8) then _size() else _program_length fi, _address(64w),
+            if _is_one_in(8) then word(_next(64)) else 0w fi, if _is_one_in(4) then _edge() else 0x80_0000w fi, if _is_one_in(4) then _edge() else 0w fi,
+            names, word(count) * 2w, handles, word(count), if _is_one_in(4) then _edge() else word(_next(0x80_0000)) fi, _address(64w), word(_next(64)),
+            if _is_one_in(2) then _edge() else 0w fi
+        ])
+
+        _put(names, 0, 0x61w)
+        _put(handles, 0, _any_handle())
+
+        for (i, value) in words |> index() do
+            _put(at, i * 8, value)
+        od
+
+        at
+    si
+
+    _make(number: word, a: word, b: word, c: word) -> word is
+        let started = read[word](state, Layout.STARTED)
+
+        write(state, Layout.LAST, number)
+        write(state, Layout.LAST + 8, a)
+        write(state, Layout.LAST + 16, b)
+        write(state, Layout.LAST + 24, c)
+        write(state, Layout.STARTED, started + 1w)
+
+        if number >= 0x200w /\ number < 0x240w then
+            let count = Layout.COUNTS + int(number - 0x200w) * 8
+
+            write(state, count, read[word](state, count) + 1w)
+        fi
+
+        let result = SystemCalls.any(number, a, b, c)
+
+        write(state, Layout.RETURNED, read[word](state, Layout.RETURNED) + 1w)
+
+        if number >= 0x200w /\ number < 0x240w /\ result > 0w then
+            let worked = Layout.WORKED + int(number - 0x200w) * 8
+
+            write(state, worked, read[word](state, worked) + 1w)
+        fi
+
+        result
+    si
+
+    // Keeps the handles of an event, so that later calls use them. The other process can have changed them.
+    _keep_event(buffer: word) is
+        if buffer >= shared /\ buffer < shared + length - 256w then
+            if read[word](buffer, 0) == CALLED then
+                _keep(ANSWER, read[word](buffer, 16))
+            fi
+
+            _keep(_next(OTHER + 1), read[word](buffer, HANDLES_AT))
+        fi
+    si
+
+    // Changes one of the words near the start of the shared memory and changes it back, many times. If the other process is making a
+    // call that uses the word, the kernel can find a good value when it checks it and a bad one later.
+    _flip() is
+        let at = word(_next(256)) * 8w
+        let bad = _edge()
+        let good = read[word](shared + at, 0)
+
+        for i in 0..2000 do
+            write(shared + at, 0, bad)
+            write(shared + at, 0, good)
+        od
+    si
+
+    /// Makes one call, or changes the arguments of the other process's calls for a short time.
+    call() is
+        if _is_one_in(40) then
+            _flip()
+            return
+        fi
+
+        _is_wild = _is_one_in(300)
+
+        let number = if _is_one_in(2000) then 0x200 + _next(64) else _common() fi
+        let n = word(number)
+
+        case number
+        when 0x202 then if _is_one_in(20) then _make(n, _number(), 0w, 0w) fi
+        when 0x203 then
+            let size = if _is_one_in(3) then _edge() else word(_next(0x40_0000)) fi
+            let address = _make(n, size, 0w, 0w)
+
+            if address > 0w then
+                _blocks[_next(_blocks.count)] = (address = address, length = size)
+            fi
+        when 0x204 then
+            let block = _blocks[_next(_blocks.count)]
+
+            _make(n, if _is_wild then _edge() else block.address fi, if _is_one_in(10) then _edge() else block.length fi, 0w)
+        when 0x206 then _make(n, _time(), 0w, 0w)
+        when 0x208 then
+            let buffer = _address(0x1_1000w)
+
+            if _make(n, buffer, _time(), 0w) == 1w then
+                _keep_event(buffer)
+            fi
+        when 0x209 then _make(n, _handle(SERVICE), _message(), 0w)
+        when 0x20A then _make(n, _handle(ANSWER), _message(), 0w)
+        when 0x20B then _keep(PORT, _make(n, 0w, 0w, 0w))
+        when 0x20C then _keep(SERVICE, _make(n, _handle(PORT), _number(), 0w))
+        when 0x20E then
+            let size = _size()
+
+            _make(n, _number(), _address(size), size)
+        when 0x20F, 0x210, 0x22D then
+            let size = _size()
+
+            _make(n, _handle(if number == 0x22D then CHILD else DEVICE fi), _address(size), size)
+        when 0x218, 0x224, 0x22B, 0x22E then
+            let size = _size()
+
+            _keep(CHILD, _make(n, _process(), _address(size), size))
+        when 0x21A then _make(n, if _is_wild then _edge() elif _is_one_in(2) then word(_next(4)) else 0w fi, 0w, 0w)
+        when 0x21E then _make(n, if _is_one_in(2) then _program else _address(0x1000w) fi, if _is_one_in(2) then _program_length else word(_next(4096)) fi, _address(256w))
+        when 0x220 then
+            let place = _address(8w)
+            let size = if _is_one_in(4) then _edge() else word(_next(0x10_0000)) fi
+            let handle = _make(n, size, place, 0w)
+
+            if handle > 0w then
+                _keep(REGION, handle)
+
+                if place >= shared /\ place <= shared + length - 8w then
+                    _blocks[_next(_blocks.count)] = (address = read[word](place, 0), length = size)
+                fi
+            fi
+        when 0x21F, 0x221 then _make(n, _handle(if number == 0x221 then REGION else DEVICE fi), _address(32w), 0w)
+        when 0x216, 0x217, 0x21D then _make(n, _handle(CHILD), _number(), _number())
+        when 0x211, 0x212 then _make(n, _handle(DEVICE), if _is_one_in(3) then _number() else word(_next(5)) fi, 0w)
+        when 0x227, 0x228, 0x229, 0x22A then _make(n, _handle(DEVICE), word(_next(300)), word(_next(300)))
+        when 0x219, 0x233 then _make(n, _handle(OTHER), _number(), _number())
+        when 0x213 then _make(n, _handle(DEVICE), _number(), _address(8w))
+        when 0x226 then _make(n, _handle(DEVICE), _address(0x4000w), 0w)
+        when 0x223, 0x231 then
+            let count = if _is_one_in(10) then _edge() else word(_next(16)) fi
+
+            _make(n, _address(0x4000w), count, 0w)
+        when 0x22C then
+            let count = if _is_one_in(10) then _edge() else word(_next(16)) fi
+
+            _make(n, _address(0x8000w), count, _handle(OTHER))
+        when 0x234 then _make(n, _handle(OTHER), word(_next(3)), if _is_wild then _address(PAGE) else _log fi)
+        when 0x205 then _make(n, _address(1w), 0w, 0w)
+        when 0x22F, 0x230 then _make(n, _number(), 0w, 0w)
+        when 0x207, 0x222, 0x232, 0x21B then _make(n, _number(), _number(), _number())
+        else _make(n, if _is_one_in(4) then _number() else _any_handle() fi, _number(), _number())
+        esac
+    si
+
+    // The number of a call, with those that use memory, handles and messages more often.
+    _common() -> int =>
+        case _next(40)
+        when 0, 1, 2 then 0x203
+        when 3, 4, 5 then 0x204
+        when 6, 7, 8, 9, 10 then 0x209
+        when 11, 12, 13 then 0x20A
+        when 14, 15, 16, 17, 18 then 0x208
+        when 19 then 0x20B
+        when 20, 21 then 0x20C
+        when 22, 23 then 0x20D
+        when 24, 25 then 0x220
+        when 26, 27, 28 then 0x221
+        when 29 then 0x21A
+        when 30 then 0x21B
+        when 31 then 0x21C
+        when 32 then [0x218, 0x224, 0x22B, 0x22E][_next(4)]
+        when 33 then [0x216, 0x217, 0x21D, 0x22D][_next(4)]
+        else (let number = 0x202 + _next(0x33); if number == 0x215 then 0x203 else number fi)
+        esac
+si
+
+fuzz() is
+    let state = Shared.open(Messages.HANDLE(Program.handle("state")))!
+    let shared = Shared.open(Messages.HANDLE(Program.handle("shared")))!
+    let fuzzer = FUZZER(state.address, shared.address, shared.length, Program.handle("image"))
+
+    do
+        // Without a checkpoint, a call with an address that the process can't use ends the process. It can't make one while a process
+        // that it started is running.
+        Checkpoints.create(0w)
+
+        for i in 0..20 do
+            fuzzer.call()
+        od
+    od
+si
+
+// Writes numbers to its memory and checks them, and calls itself.
+check() is
+    let state = Shared.open(Messages.HANDLE(Program.handle("state")))!.address
+    let count = 0x8_0000
+    let memory = SystemCalls.map_memory(word(count) * 8w)
+    let buffer = SystemCalls.map_memory(0x1_1000w)
+    let message = SystemCalls.map_memory(PAGE)
+    let port = SystemCalls.open_port()
+    let service = SystemCalls.make_service(port, 77w)
+    let round mut = 0w
+
+    let fail = (what: string) is
+        write(state, Layout.ERRORS, read[word](state, Layout.ERRORS) + 1w)
+        write_line("checker: {what}")
+    si
+
+    do
+        for i in 0..count do
+            write(memory, i * 8, (word(i) + round) * 0x9E37_79B9w)
+        od
+
+        write(message, 0, 0w)
+        write(message, 8, memory)
+        write(message, 16, 64w)
+        write(message, 24, 0w)
+        write(message, 32, 0w)
+
+        if SystemCalls.call(service, message) != 0w then
+            fail("a call wasn't made")
+        elif !SystemCalls.wait(buffer, 2000w) \/ read[word](buffer, 0) != CALLED \/ read[word](buffer, 256) != round * 0x9E37_79B9w then
+            fail("a call didn't arrive")
+        else
+            SystemCalls.close(read[word](buffer, 16))
+        fi
+
+        let wrong mut = 0
+
+        for i in 0..count do
+            if read[word](memory, i * 8) != (word(i) + round) * 0x9E37_79B9w then
+                wrong = wrong + 1
+            fi
+        od
+
+        if wrong > 0 then
+            fail("{wrong} numbers changed")
+        fi
+
+        round = round + 1w
+        write(state, Layout.ROUNDS, round)
+    od
+si
+
+entry() is
+    if Program.arguments.count == 0 then
+        // A process that a fuzzer started. It has a checkpoint so that the fuzzer can roll it back.
+        Checkpoints.create(0w)
+
+        let until = SystemCalls.milliseconds() + 3w
+
+        while SystemCalls.milliseconds() < until do od
+    elif Program.arguments[0] =~ "checker" then
+        check()
+    elif Program.arguments[0] =~ "fuzzer" then
+        fuzz()
+    fi
+si

@@ -615,6 +615,7 @@ You can also put a program on the shell's disk as a tool, and call it from the p
 ./test.sh works/list links     # only these tests
 COLLECT_EVERY=1 ./test.sh      # collect garbage at every allocation, which is slow
 RACE_DELAY=100 ./test.sh       # wait for up to 100 microseconds at places where processors could race
+FUZZ_SECONDS=600 TIMEOUT=700 ./test.sh smp-4-fuzz  # make random system calls for 10 minutes
 files/test.sh                  # the file format, on Linux. format/, bigint/, fonts/, examples/, network/, requests/, proxy/, src/ and services/console/ have one too
 compiler/test.sh               # compile a program on the system
 shell/test.sh                  # type lines into the shell
