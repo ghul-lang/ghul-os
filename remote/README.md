@@ -1,14 +1,17 @@
 # remote programs
 
 A program that runs on a Linux computer, such as a web browser, can have a window in ghul-os. ghul-os shows the program's picture, and sends the
-program your keys, the pointer and the clipboard. [The server](server/README.md) runs only the programs in its settings.
+program your keys, the pointer and the clipboard. A server on the Linux computer runs the program, and it runs only the programs in its settings.
 
 Everything is encrypted, with a key that both computers have.
 
+**The server isn't in this repository yet.** Until it is, `remote` doesn't have anything to connect to. This directory has the protocol and
+ghul-os's side of it.
+
 ## setting it up
 
-Install and start the server on the Linux computer, as [its README](server/README.md) describes. Then add two lines to ghul-os's network settings, with
-the server's address and the 64 digits from the key file, and start ghul-os again:
+With a server running on the Linux computer, add two lines to ghul-os's network settings, with the server's address and its key, which is 64 hexadecimal
+digits. Then start ghul-os again:
 
 ```
 remote-server 192.0.2.2:4684

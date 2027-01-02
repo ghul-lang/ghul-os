@@ -540,6 +540,8 @@ ghul-os can show [a program that runs on your Linux computer](remote/README.md),
 remote("browser")
 ```
 
+It needs a server on the Linux computer, which isn't in this repository yet.
+
 ### recording the screen
 
 ghul-os can [record its screen](screen-stream/README.md) and send the recording to your Linux computer over the network. This also works on a real PC.
