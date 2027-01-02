@@ -46,15 +46,25 @@ namespace Kernel is
     ///
     /// The clock runs on when a virtual machine is paused, and the pause counts for the process that was running. That process then
     /// waits until the others have caught up. So the times can differ, but no process can be far behind the others, and the
-    /// scheduler can't have changed a virtual time by more than the process ran.
+    /// scheduler can't have changed a virtual time by more than the process ran. Each of these processes is in a group of its own, and the
+    /// scheduler compares the virtual times of the groups. After a long pause, it can reduce the one of the group that was running.
     check_shares(what: string, all: PROCESS[], milliseconds: word) is
         let ahead = all |> map(p => p.virtual_time - p.time) |> ARRAY()
+        let groups_ahead = all |> map(p => p.group.virtual_time - p.time) |> ARRAY()
         let had = times(all, milliseconds)
-        let is_counted = all |> index() |> all(p => p.value.virtual_time - p.value.time == ahead[p.index])
-        let virtual_times = all |> map(p => p.virtual_time) |> sort() |> ARRAY()
-        let behind = (virtual_times[all.count / 2] - virtual_times[0]) / 1000w
+        let is_counted =
+            all |> index() |> all(p =>
+                p.value.virtual_time - p.value.time == ahead[p.index] /\ p.value.group.virtual_time - p.value.time <= groups_ahead[p.index])
+        let behind = most_behind(all |> map(p => p.group.virtual_time))
 
         report("{what}, and equal shares", behind <= 40w /\ is_counted, "{had}, at most {behind} ms behind, counted {is_counted}")
+    si
+
+    /// Returns how many milliseconds the least of some virtual times is behind the one in the middle.
+    most_behind(times: Collections.Iterable[word]) -> word is
+        let sorted = times |> sort() |> ARRAY()
+
+        (sorted[sorted.count / 2] - sorted[0]) / 1000w
     si
 
     /// One process more than there are processors, so they move between them.
@@ -76,13 +86,17 @@ namespace Kernel is
         Processes.run_for(100w)
 
         let before = others |> map(p => p.time) |> ARRAY()
+        let lost mut = 0w
         let end = Clock.milliseconds + 1000w
 
         // On a busy computer, it can take longer than that to run enough of them.
         while Clock.milliseconds < end \/ count < 20 do
             let child = child_of(parent, "short")
 
+            let from = READING(Clock.microseconds, Clock.ticks)
+
             Processes.wait_for(child)
+            lost = lost + lost_since(from)
             short = short + child.time / 1000w
             count = count + 1
         od
@@ -90,7 +104,8 @@ namespace Kernel is
         let had = others |> index() |> map(p => (p.value.time - before[p.index]) / 1000w) |> ARRAY()
         let least = had |> reduce(had[0], (a, b) => if a < b then a else b fi)
 
-        report("short processes, one after another, don't get more", least * 5w > short * 4w, "{count} had {short} ms, the others {had}")
+        // A pause counts for the process that was running, and the scheduler only makes its group wait for a part of it.
+        report("short processes, one after another, don't get more", least * 5w > (short - lost / 1000w) * 4w, "{count} had {short} ms, the others {had}, and {lost} us of interrupts were lost")
         stop(others)
         Processes.terminate(parent)
     si
@@ -126,6 +141,9 @@ namespace Kernel is
 
     /// The time in microseconds, and how many times the timer had interrupted.
     struct READING(time: word public, ticks: word public)
+
+    /// Returns for how many microseconds since a reading the first processor's interrupts were lost, which is about how long it was paused.
+    lost_since(reading: READING) -> word => Clock.microseconds - reading.time - (Clock.ticks - reading.ticks) * 1000w
 
     /// A process that has had less time than the others doesn't wait for the end of their time slices.
     ///
@@ -164,9 +182,10 @@ namespace Kernel is
             readings.add(now)
         od
 
-        let average = (waits |> sum()) / word(waits.count)
+        // One long pause can change the average by several milliseconds, but not this.
+        let middle = (waits |> sort() |> ARRAY())[waits.count / 2]
 
-        report("a process that sleeps runs soon after it wakes", average < 2500w, "waited for {average} us on average, without the lost interrupts")
+        report("a process that sleeps runs soon after it wakes", middle < 2500w, "half of the waits were {middle} us or longer, without the lost interrupts")
         stop(others)
         Processes.terminate(sleeps)
     si
@@ -190,7 +209,9 @@ namespace Kernel is
 
         Processes.run_for(200w)
 
+        // It uses at most 200 ms in a second. If this has more, the virtual machine was paused while it ran.
         let alone = times([draws], 1000w)[0]
+        let needs = if alone < 200w then alone else 200w fi
         let family = start_family(50)
 
         // Let them all start.
@@ -201,27 +222,44 @@ namespace Kernel is
         let had = times([draws], 2000w)[0] / 2w
         let wait = (draws.waited - waited) / (draws.slices - slices + 1w)
 
-        report("a process that draws isn't slowed by 50 children of another", had * 10w > alone * 7w /\ wait < 4000w, "{had} ms in a second, {alone} alone, waited for {wait} us on average")
+        report("a process that draws isn't slowed by 50 children of another", had * 10w > needs * 7w /\ wait < 4000w, "{had} ms in a second, {alone} alone, waited for {wait} us on average")
         stop([draws])
         stop_family(family)
     si
 
-    /// A process and its children get one share between them, and each child gets as much as the others.
+    /// A process and its children get one share between them, and each child gets as much as the others. As in `check_shares`, this
+    /// compares virtual times, of the groups and of the children.
     children_share_equally() is
         let others = [start_one("computes") for i in 0..processors]
         let family = start_family(10)
 
+        // The scheduler can reduce a virtual time for a pause after the pause has ended, so this is before the first figures.
+        let from = READING(Clock.microseconds, Clock.ticks)
+
         Processes.run_for(300w)
 
+        let members = [family.parent] ++ family.children |> ARRAY()
+        let groups = [family.parent] ++ others |> map(p => p.group) |> ARRAY()
+        let ahead = family.children |> map(p => p.virtual_time - p.time) |> ARRAY()
+        let group_ahead = groups[0].virtual_time - (members |> map(p => p.time) |> sum())
         let had = times(others ++ family.children |> ARRAY(), 3000w)
         let theirs = had |> skip(processors) |> ARRAY()
         let together = theirs |> sum()
-        let others_least = had |> take(processors) |> reduce(had[0], (a, b) => if a < b then a else b fi)
-        let least = theirs |> reduce(theirs[0], (a, b) => if a < b then a else b fi)
+        let group_times = groups |> map(g => g.virtual_time) |> sort() |> ARRAY()
+        let apart = (group_times[group_times.count - 1] - group_times[0]) / 1000w
+        let behind = most_behind(family.children |> map(p => p.virtual_time))
+
+        // Without these, a group or a child that never ran would pass, because the scheduler moves up those that are far behind.
+        // Apart from the time that its processes ran for, the scheduler can only have changed the group's virtual time because of pauses. With
+        // several processors, this can't tell how long those were.
+        let changed = groups[0].virtual_time - (members |> map(p => p.time) |> sum()) - group_ahead
+        let lost = lost_since(from)
+        let is_group_counted = (processors > 1 \/ (changed <= lost + 40_000w /\ changed >= -40_000w - lost)) /\ (members |> all(p => p.group == groups[0]))
+        let is_counted = is_group_counted /\ (family.children |> index() |> all(p => p.value.virtual_time - p.value.time == ahead[p.index]))
 
         report(
-            "10 children together don't get more than one process", together * 4w < others_least * 5w /\ together * 5w > others_least * 4w /\ least * 20w > together,
-            "the children {theirs}, the others {had |> take(processors)}"
+            "10 children together don't get more than one process", apart <= 60w /\ behind <= 40w /\ is_counted,
+            "the children {theirs}, together {together}, at most {behind} ms behind, counted {is_counted}, the others {had |> take(processors)}, the groups {apart} ms apart, the group's changed by {changed} us, and {lost} us of interrupts lost"
         )
         stop(others)
         stop_family(family)
