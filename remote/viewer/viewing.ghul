@@ -1,0 +1,359 @@
+// The viewer's side of a session: what it sends, and what it does with what arrives. This doesn't use the kernel.
+namespace Remote is
+    use default
+
+    /// Something that the program with the window has to do.
+    union Change is
+        /// The picture has a size, for the first time or another one. Set `VIEWING.decoder` to a new decoder for it. Until then, parts of the
+        /// picture are lost, and the server sends them again.
+        ///
+        /// - first: what the decoder needs for its `first`
+        SIZED(width: int, height: int, first: ulong);
+        /// The program has another title.
+        TITLED(title: string);
+        /// The program copied a text.
+        COPIED(text: string);
+        /// The program isn't there any more, or didn't start.
+        ENDED(why: Ending, text: string);
+    si
+
+    /// The viewer's side of a session, after the handshake.
+    ///
+    /// Give each packet that arrives to `arrived`, and send what `packets` returns. Call `packets` after each change, and when it is `due`.
+    /// All times are in milliseconds, from any start.
+    ///
+    /// - session: the session
+    /// - started: the time now
+    class VIEWING(session: SESSION, started: long) is
+        // A packet reports the parts of the picture at the latest after this many, or this long after the first one.
+        _REPORT_AFTER: int static => 8
+        _REPORT_WAIT: long static => 5L
+
+        // The server ends a session if nothing arrives for 10 seconds.
+        _KEEP_ALIVE: long static => 1000L
+        _LOST_AFTER: long static => 10_000L
+
+        // The pointer's position is sent this often at most, because a mouse can report 1,000 positions a second.
+        _POINTER_WAIT: long static => 8L
+
+        // How long to wait for the answer to a size before asking again.
+        _SIZE_WAIT: long static => 2000L
+
+        // How many packets the server wants to know about, besides the newest.
+        _REPORTED: int static => 128
+
+        // How many bytes of a text go in one message.
+        _PART: int static => 1000
+
+        _MAX_TEXT: int static => 0x10_0000
+
+        /// What draws the picture, or null until the program has set it.
+        decoder: DECODER? public
+
+        /// What the server did wrong, or null. The session has to end then.
+        problem: string?
+
+        _ordered: SENDER
+        _arrived: RECEIVER
+
+        // The numbers of the packets that were applied: number n is at n modulo the count.
+        _applied: LIST[ulong]
+        _newest: ulong
+        _unreported: int
+        _report_due: long
+
+        // The number of the packet that the last SHOW was in, and whether something has to be shown.
+        _shown: ulong
+        _has_show: bool
+
+        _has_received: bool
+        _last_sent: long
+        _last_arrived: long
+
+        _pointer: (x: int, y: int)?
+        _pointer_number: uint
+        _pointer_due: long
+
+        // The size that the window should have, if the server doesn't know it, and when it was last asked for one. That is 0 if it has answered.
+        _wanted: (width: int, height: int)?
+        _asked: long
+
+        _text: LIST[ubyte]
+
+        // The keys and buttons that are down.
+        _keys: SET[int]
+        _buttons: SET[int]
+
+        init(..) is
+            _ordered = SENDER()
+            _arrived = RECEIVER()
+            _applied = repeat(0ul, _REPORTED) |> LIST()
+            _text = LIST[ubyte]()
+            _keys = SET[int]()
+            _buttons = SET[int]()
+            _last_arrived = started
+            _last_sent = started
+        si
+
+        /// Asks for a program. Call this once, first.
+        open(name: string, width: int, height: int, scale: int, rate: int, now: long) is
+            _ordered.add(Message.OPEN(width, height, scale, rate, name))
+            _asked = now
+        si
+
+        /// The user chose another size for the window.
+        resize(width: int, height: int) is _wanted = (width, height) si
+
+        /// A key was pressed, or is still held.
+        press(key: int, modifiers: int) is
+            _keys.add(key)
+            _ordered.add(Message.KEY(true, modifiers, key))
+        si
+
+        release(key: int, modifiers: int) is
+            _keys.remove(key)
+            _ordered.add(Message.KEY(false, modifiers, key))
+        si
+
+        button(is_down: bool, button: int, modifiers: int, x: int, y: int) is
+            if is_down then _buttons.add(button) else _buttons.remove(button) fi
+
+            // The message has the position too.
+            _pointer = null
+            _ordered.add(Message.BUTTON(is_down, button, modifiers, _near(x), _near(y)))
+        si
+
+        scroll(across: int, down: int, modifiers: int, x: int, y: int) is
+            _pointer = null
+            _ordered.add(Message.SCROLL(_near(across), _near(down), _near(x), _near(y), modifiers))
+        si
+
+        point(x: int, y: int) is _pointer = (x = _near(x), y = _near(y)) si
+
+        /// The window doesn't have the keyboard any more, so nothing is held.
+        release_all() is
+            for key in _keys |> LIST() do release(key, 0) od
+            for one in _buttons |> LIST() do button(false, one, 0, -1, -1) od
+        si
+
+        /// The user copied a text. This ignores one that is too long.
+        copy(text: string) is
+            let bytes = Text.Encoding.utf8.get_bytes(text)
+
+            if bytes.count > _MAX_TEXT then
+                return
+            fi
+
+            for start in 0..bytes.count / _PART + 1 |> map(i => i * _PART) do
+                let end = min(start + _PART, bytes.count)
+
+                _ordered.add(Message.CLIPBOARD(start + _PART > bytes.count, start..end |> map(i => bytes[i]) |> LIST()))
+            od
+        si
+
+        /// Asks the program to close.
+        close() is _ordered.add(Message.CLOSE) si
+
+        // A position that fits in a message.
+        _near(value: int) -> int => max(-32_000, min(32_000, value))
+
+        /// Whether the server hasn't sent anything for so long that it has ended the session too.
+        is_lost(now: long) -> bool => now - _last_arrived > _LOST_AFTER
+
+        /// Returns whether the window should show what has changed, and forgets that.
+        take_show() -> bool is
+            let result = _has_show
+
+            _has_show = false
+            return result
+        si
+
+        /// Whether so many parts of the picture have arrived that the server should know. Send the packets then, even if more have arrived.
+        has_report: bool => _unreported >= _REPORT_AFTER
+
+        /// Handles a packet. This ignores one that isn't from the server.
+        arrived(packet: LIST[ubyte], now: long) -> LIST[Change] is
+            let result = LIST[Change]()
+            let opened = session.open(packet)
+
+            if !opened? then
+                return result
+            fi
+
+            _last_arrived = now
+
+            let messages = read_messages(opened.messages)
+
+            if !messages? then
+                problem = "a packet has a message that isn't right"
+                return result
+            fi
+
+            let has_picture mut = false, has_all mut = true
+
+            for m in messages do
+                if m.number > 0u then
+                    _has_received = true
+
+                    for message in _arrived.arrived(m.number, m.message) do
+                        _handle(message, opened.number, result)
+                    od
+                else
+                    case m.message
+                    when received: Message.RECEIVED then _ordered.received(received.number)
+                    when tiles: Message.TILES then
+                        has_picture = true
+
+                        if let to = decoder then
+                            if !to.tiles(opened.number, tiles) then problem = "a tile isn't right" fi
+                            // They are for a frame that is shown already.
+                            if opened.number < _shown then _has_show = true fi
+                        else
+                            has_all = false
+                        fi
+                    when moves: Message.MOVES then
+                        has_picture = true
+
+                        if let to = decoder then
+                            if !to.moves(opened.number, moves) then problem = "a move isn't right" fi
+                        else
+                            has_all = false
+                        fi
+                    when _: Message.SHOW then
+                        has_picture = true
+
+                        if decoder? then
+                            _has_show = true
+                            _shown = max(_shown, opened.number)
+                        else
+                            has_all = false
+                        fi
+                    else
+                    esac
+                fi
+            od
+
+            // The server takes the newest number as applied.
+            if has_all then
+                _newest = max(_newest, opened.number)
+            fi
+
+            if has_picture /\ has_all then
+                if _unreported == 0 then _report_due = now + _REPORT_WAIT fi
+
+                _applied[int(opened.number % ulong(_REPORTED))] = opened.number
+                _unreported = _unreported + 1
+            fi
+
+            return result
+        si
+
+        _handle(message: Message, number: ulong, changes: LIST[Change]) is
+            case message
+            when m: Message.OPENED then _size(m.width, m.height, number, changes)
+            when m: Message.RESIZED then _size(m.width, m.height, number, changes)
+            when m: Message.TITLE then changes.add(Change.TITLED(m.title))
+            when m: Message.ENDED then changes.add(Change.ENDED(m.why, m.text))
+            when m: Message.CLIPBOARD then
+                _text.add_range(m.part)
+
+                if _text.count > _MAX_TEXT then
+                    problem = "the text that the program copied is too long"
+                elif m.is_last then
+                    changes.add(Change.COPIED(Text.Encoding.utf8.get_string(_text |> ARRAY())))
+                    _text.clear()
+                fi
+            else
+            esac
+        si
+
+        _size(width: int, height: int, number: ulong, changes: LIST[Change]) is
+            decoder = null
+            _has_show = false
+            _asked = 0L
+
+            // The user could have gone back to this size while the server changed to it.
+            if let wanted = _wanted /\ wanted.width == width /\ wanted.height == height then _wanted = null fi
+
+            changes.add(Change.SIZED(width, height, number))
+        si
+
+        /// Returns the packets to send now.
+        packets(now: long) -> LIST[LIST[ubyte]] is
+            let result = LIST[LIST[ubyte]]()
+            let bytes mut = LIST[ubyte]()
+
+            if let wanted = _wanted /\ (_asked == 0L \/ now - _asked >= _SIZE_WAIT) then
+                _ordered.add(Message.SIZE(wanted.width, wanted.height))
+                _wanted = null
+                _asked = max(now, 1L)
+            fi
+
+            if _has_received then
+                _has_received = false
+                write_message(bytes, Message.RECEIVED(_arrived.number), 0u)
+            fi
+
+            if _unreported > 0 /\ (_has_show \/ has_report \/ now >= _report_due) then
+                _unreported = 0
+                write_message(bytes, _report(), 0u)
+            fi
+
+            if let pointer = _pointer /\ now >= _pointer_due then
+                _pointer = null
+                _pointer_due = now + _POINTER_WAIT
+                _pointer_number = _pointer_number + 1u
+                write_message(bytes, Message.POINTER(_pointer_number, pointer.x, pointer.y), 0u)
+            fi
+
+            for m in _ordered.take(now) do
+                let next = LIST[ubyte]()
+
+                write_message(next, m.message, m.number)
+
+                if bytes.count + next.count > MAX_MESSAGES then
+                    result.add(session.seal(bytes))
+                    bytes = LIST[ubyte]()
+                fi
+
+                bytes.add_range(next)
+            od
+
+            if bytes.count > 0 \/ (result.count == 0 /\ now - _last_sent >= _KEEP_ALIVE) then
+                result.add(session.seal(bytes))
+            fi
+
+            if result.count > 0 then
+                _last_sent = now
+            fi
+
+            return result
+        si
+
+        _report() -> Message is
+            let bits = repeat(0ub, _REPORTED / 8) |> LIST()
+
+            for i in 0.._REPORTED do
+                let back = ulong(i) + 1ul
+
+                if _newest > back /\ _applied[int((_newest - back) % ulong(_REPORTED))] == _newest - back then
+                    bits[i / 8] = bits[i / 8] | (1ub << (i % 8))
+                fi
+            od
+
+            return Message.APPLIED(_newest, bits)
+        si
+
+        /// When to call `packets` next, if nothing changes before.
+        due: long is
+            let result mut = _last_sent + _KEEP_ALIVE
+
+            if _unreported > 0 then result = min(result, _report_due) fi
+            if _pointer? then result = min(result, _pointer_due) fi
+            if _wanted? then result = min(result, _asked + _SIZE_WAIT) fi
+            if let again = _ordered.due then result = min(result, again) fi
+
+            return result
+        si
+    si
+si
