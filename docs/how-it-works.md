@@ -333,8 +333,8 @@ on paths in it to the mount service. A program can use the files there like any 
 [A viewer](../remote/README.md) shows a program that runs on a Linux computer in a window. `remote("browser")` asks the session manager to start one
 (`session-manager/remote_programs.ghul`).
 
-If the network settings have the server's address and key, the first process gives the session manager two more handles: one for the network service, and
-`remote`, whose only operation returns the address and the key. The session manager passes both to each viewer and to no other process, so the programs
+If the network settings have a server's address and key, the first process gives the session manager two more handles: one for the network service, and
+`remote`, whose only operation returns the addresses and the keys of the servers. The session manager passes both to each viewer and to no other process, so the programs
 that you run still can't use the network.
 
 The viewer has a task that receives packets and decodes them into the window's surface, and another one for input, so what you type doesn't wait for

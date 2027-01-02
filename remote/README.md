@@ -17,6 +17,21 @@ remote-server-key <the key>
 
 In QEMU, the server's address is 10.0.2.2, and the settings are in the file `network` on the disk.
 
+### several servers
+
+You can have more than one server, such as one that runs browsers under an account of their own, and one that runs everything else under yours. Put
+each key below its server:
+
+```
+remote-server 192.0.2.2:4684
+remote-server-key <the first key>
+remote-server 192.0.2.2:4685
+remote-server-key <the second key>
+```
+
+ghul-os asks the servers in this order, and a program runs on the first server that has it. If a server doesn't answer, ghul-os waits for it and
+doesn't ask the next one, so a browser can't run under your own account because its server is down.
+
 ## opening a program
 
 Use the name that the program has in the server's settings:
@@ -47,7 +62,7 @@ A program that is already running keeps its scale.
 
 The viewer (`viewer/`) is a process for each window. It runs the session with the server, and decodes the picture into the window's surface.
 
-- **Only the viewer can use the network.** The session manager passes it handles for the network service and for the server's address and key, which the
+- **Only the viewer can use the network.** The session manager passes it handles for the network service and for the servers' addresses and keys, which the
   first process reads from the settings. The programs that you run don't get either.
 - **The handshake is `Noise_NNpsk0_25519_ChaChaPoly_SHA256`,** from the Noise Protocol Framework. Each session has new keys, so somebody who gets the
   shared key later can't decrypt what they recorded. The packets are encrypted with ChaCha20-Poly1305.

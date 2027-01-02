@@ -1,5 +1,5 @@
 // The viewer of a remote program, a process of its own. It shows the program's window and sends it what the user does. The argument is the
-// program's name in the settings of the server. A second one can be how large the program should draw, in percent. See README.md.
+// program's name in the settings of a server. A second one can be how large the program should draw, in percent. See README.md.
 //
 // It needs the services "display", "network" and "remote".
 use default
@@ -39,9 +39,15 @@ printable(text: string) -> string => text |> map(c => if c < ' ' \/ c == '\u007f
 /// A program's window, and the session with the server.
 ///
 /// - name: the program's name
+/// - servers: the servers, in the order to ask them for the program
 /// - scale: how large the program should draw, in percent
-class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, view: Displays.View, scale: int) is
+class VIEWER(name: string, servers: LIST[Remote.Server], socket: Sockets.UDP_SOCKET, view: Displays.View, scale: int) is
     _clock: Time.Stopwatch
+
+    // Which server this uses, whether that has started the program, and whether to ask the next one.
+    _at: int
+    _has_started: bool
+    _goes_on: bool
 
     // The session, or null while there isn't one.
     _viewing: Remote.VIEWING?
@@ -66,6 +72,8 @@ class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, vi
         _clock = Time.Stopwatch.start_new()
         done = Future[int]()
     si
+
+    _server: Remote.Server => servers[_at]
 
     _now: long => _clock.elapsed_milliseconds + 1L
 
@@ -99,11 +107,17 @@ class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, vi
 
             await _receive(viewing)
             _viewing = null
+
+            if _goes_on then
+                _goes_on = false
+                _at = _at + 1
+            fi
         od
     si
 
     // Returns a new session. This only returns null if the window is closed first.
     _connect() -> Future[Remote.SESSION?] is
+        let server = _server
         let caller = Remote.CALLER(server.key, Crypto.RandomNumberGenerator.get_bytes(32) |> LIST())
         let started = _now
         let has_said mut = false
@@ -137,7 +151,7 @@ class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, vi
         return null
     si
 
-    _is_from_server(datagram: Sockets.IncomingDatagram) -> bool => datagram.from == server.address /\ datagram.port == server.port
+    _is_from_server(datagram: Sockets.IncomingDatagram) -> bool => datagram.from == _server.address /\ datagram.port == _server.port
 
     _fail(why: string) is
         write_line("remote {name}: {why}")
@@ -170,6 +184,12 @@ class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, vi
                 return
             fi
 
+            if _goes_on then
+                // The server doesn't have to send its answer again.
+                await _send()
+                return
+            fi
+
             // The server can prepare the next frame while the display shows this one.
             let has_show = viewing.take_show()
 
@@ -186,6 +206,8 @@ class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, vi
     _change(viewing: Remote.VIEWING, change: Change) -> Future is
         case change
         when sized: Change.SIZED then
+            _has_started = true
+
             if sized.width != view.surface.width \/ sized.height != view.surface.height then
                 if let failed: Result.ERROR = await view.resize(Displays.Size(sized.width, sized.height)) then
                     _fail("the window can't have {sized.width} by {sized.height} pixels: {Connections.why(failed.error)}")
@@ -205,9 +227,13 @@ class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, vi
             if ended.why == Remote.Ending.EXITED then
                 _end(0)
             elif ended.why == Remote.Ending.NO_PROGRAM then
-                _fail("the server doesn't have a program with this name. {printable(ended.text)}")
+                // Only this answer makes it ask the next server. If a server doesn't answer, the program could be one that shouldn't run on
+                // another.
+                if !_has_started /\ _at + 1 < servers.count then _goes_on = true
+                elif servers.count > 1 then _fail("none of the servers has a program with this name")
+                else _fail("the server doesn't have a program with this name") fi
             else
-                _fail("the server can't start it. {printable(ended.text)}")
+                _fail("the server can't start it: {printable(ended.text)}")
             fi
         when _: Change.TITLED then
         esac
@@ -291,7 +317,7 @@ class VIEWER(name: string, server: Remote.Server, socket: Sockets.UDP_SOCKET, vi
         if let viewing = _viewing then
             for packet in viewing.packets(_now) do
                 // A packet that isn't sent is like one that is lost. If the service is gone, receiving reports it.
-                let _ = await socket.send(server.address, server.port, packet)
+                let _ = await socket.send(_server.address, _server.port, packet)
             od
 
             let due = viewing.due
@@ -316,7 +342,7 @@ si
 
 entry() -> Future[int] is
     let name = Program.arguments[0]
-    let server = (await Remote.server(Program.service(Remote.SERVICE)))!
+    let servers = (await Remote.servers(Program.service(Remote.SERVICE)))!.in_order
     let socket = (await (await Sockets.connect(Program.service("network")))!.open_udp(0))!
     let display = Program.service("display")
     let room = (await Displays.room(display))!
@@ -329,7 +355,7 @@ entry() -> Future[int] is
     (await view.take_scroll(true))!
 
     let scale = if Program.arguments.count > 1 then int.parse(Program.arguments[1]) else usual_scale(room.scale) fi
-    let viewer = VIEWER(name, server, socket, view, scale)
+    let viewer = VIEWER(name, servers, socket, view, scale)
 
     viewer.start()
 

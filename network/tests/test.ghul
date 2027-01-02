@@ -309,8 +309,19 @@ settings_files() is
 
     let with_remote = Network.parse_settings("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 192.0.2.3:4684\nremote-server-key {a_key}")
 
-    check("a server for remote programs", with_remote? /\ with_remote!.remote? /\ with_remote!.remote!.port == 4684 /\ with_remote!.remote!.key |> all(b => b == 15ub))
-    check("it isn't a file server", !with_remote!.file_server? /\ !without!.remote?)
+    check("a server for remote programs", with_remote? /\ with_remote!.remotes.count == 1 /\ with_remote!.remotes[0].port == 4684 /\ with_remote!.remotes[0].key |> all(b => b == 15ub))
+    check("it isn't a file server", !with_remote!.file_server? /\ without!.remotes.count == 0)
+
+    let other_key = repeat('a', 64) |> string()
+    let with_two = Network.parse_settings(
+        "address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 192.0.2.3:4684\nremote-server-key {a_key}\nremote-server 192.0.2.3:4685\nremote-server-key {other_key}")
+
+    check("two servers in their order", with_two? /\ with_two!.remotes.count == 2 /\ with_two!.remotes[0].port == 4684 /\ with_two!.remotes[1].port == 4685)
+    check("each has its own key", with_two!.remotes[0].key |> all(b => b == 15ub) /\ with_two!.remotes[1].key |> all(b => b == 0xAAub))
+
+    let key_first = Network.parse_settings("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server-key {a_key}\nremote-server 192.0.2.3:4684")
+
+    check("the key of the only server can be above it", key_first? /\ key_first!.remotes.count == 1)
 
     for (text, expected) in [
         ("", "it doesn't have an address"),
@@ -337,6 +348,8 @@ settings_files() is
         ("remote-server-key 0123", "line 1 doesn't have a key of 64 hexadecimal digits"),
         ("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 192.0.2.3:2", "it needs both remote-server and remote-server-key, or neither"),
         ("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 192.0.2.3:2\nfile-server-key {a_key}", "it needs both file-server and file-server-key, or neither"),
+        ("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 192.0.2.3:2\nremote-server 192.0.2.3:3\nremote-server-key {a_key}\nremote-server-key {a_key}", "each remote-server needs its remote-server-key below it, before the next remote-server"),
+        ("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 192.0.2.3:2\nremote-server-key {a_key}\nremote-server 192.0.2.3:3", "each remote-server needs its remote-server-key below it, before the next remote-server"),
         ("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 192.0.2.10:2\nremote-server-key {a_key}", "the remote server's address isn't another computer's"),
         ("address 192.0.2.10/24\nproxy 192.0.2.2:1\nremote-server 198.51.100.7:2\nremote-server-key {a_key}", "the remote server isn't on the local network, so it needs a gateway"),
         ("screen-receiver 192.0.2.3", "line 1 has screen-receiver 192.0.2.3, and it has to be like 192.0.2.2:4682"),

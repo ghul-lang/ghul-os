@@ -25,16 +25,24 @@ namespace Network is
     ///
     /// - proxy: the address of the computer that runs the proxy, and `port` is its UDP port
     /// - file_server: the address and the UDP port of a file server, and its key, or null if there isn't one
-    /// - remote: the same for the server that runs remote programs
+    /// - remotes: the same for each server that runs remote programs, in the order to ask them for one
     /// - screen_receiver: the address and the UDP port of the program that saves recordings of the screen, or null
     /// - ignored: the numbers of the lines that have a name that this version doesn't know
     struct Settings(
         interface: InterfaceSettings public, proxy: uint public, port: int public, file_server: (address: uint, port: int, key: LIST[ubyte])? public,
-        remote: (address: uint, port: int, key: LIST[ubyte])? public, screen_receiver: (address: uint, port: int)? public, ignored: LIST[int] public
+        remotes: LIST[(address: uint, port: int, key: LIST[ubyte])] public, screen_receiver: (address: uint, port: int)? public, ignored: LIST[int] public
     ) is
         /// The arguments for the network service.
         arguments: string[] => ["{address_text(interface.address)}/{interface.prefix_length}", address_text(interface.gateway), "{address_text(proxy)}:{port}"]
     si
+
+    // The names that a file can have more than once.
+    _REPEATED: string[] => ["remote-server", "remote-server-key"]
+
+    // Returns whether each key is below its server, and above the next one. With only one server, its key can be anywhere.
+    _are_paired(servers: LIST[(address: uint, number: int, line: int)], keys: LIST[(key: LIST[ubyte], line: int)]) -> bool =>
+        servers.count == keys.count /\ (servers.count < 2 \/ 0..servers.count |> all(i =>
+            servers[i].line < keys[i].line /\ (i + 1 == servers.count \/ keys[i].line < servers[i + 1].line)))
 
     // Returns the address and the number in a text such as `192.0.2.10/24`, or null if it doesn't have both.
     _address_and_number(text: string, separator: char, max: int) -> (address: uint, number: int)? is
@@ -67,7 +75,8 @@ namespace Network is
     /// - `file-server`: the address and port of a file server, such as `192.0.2.2:4681`. This is optional
     /// - `file-server-key`: the file server's key, as 64 hexadecimal digits
     /// - `remote-server`: the address and port of a server that runs remote programs, such as `192.0.2.2:4684`. This is optional
-    /// - `remote-server-key`: that server's key, as 64 hexadecimal digits
+    /// - `remote-server-key`: that server's key, as 64 hexadecimal digits. There can be several servers, with each key below its server. A program
+    ///   runs on the first one that has it
     /// - `screen-receiver`: the address and port of the program that saves recordings of the screen, such as `192.0.2.2:4682`. This is optional
     ///
     /// Empty lines, and lines that start with `#`, are ignored. So are lines with any other name, which could be for a newer version, but
@@ -78,8 +87,8 @@ namespace Network is
         let proxy: (address: uint, number: int)? mut = null
         let file_server: (address: uint, number: int)? mut = null
         let key: LIST[ubyte]? mut = null
-        let remote: (address: uint, number: int)? mut = null
-        let remote_key: LIST[ubyte]? mut = null
+        let remotes = LIST[(address: uint, number: int, line: int)]()
+        let remote_keys = LIST[(key: LIST[ubyte], line: int)]()
         let screen_receiver: (address: uint, number: int)? mut = null
         let names = SET[string]()
         let ignored = LIST[int]()
@@ -106,7 +115,7 @@ namespace Network is
 
             let (name, value) = (words[0], words[1])
 
-            if !names.add(name) then
+            if !names.add(name) /\ !(_REPEATED |> any(n => n =~ name)) then
                 return Result.ERROR("line {number} is a second {name}")
             fi
 
@@ -126,8 +135,10 @@ namespace Network is
                 file_server = _address_and_number(value, ':', 65535)
                 is_right = file_server?
             when "remote-server" then
-                remote = _address_and_number(value, ':', 65535)
-                is_right = remote?
+                if let (address, port) = _address_and_number(value, ':', 65535) then
+                    remotes.add((address, port, number))
+                    is_right = true
+                fi
             when "screen-receiver" then
                 screen_receiver = _address_and_number(value, ':', 65535)
                 is_right = screen_receiver?
@@ -139,7 +150,7 @@ namespace Network is
                     return Result.ERROR("line {number} doesn't have a key of 64 hexadecimal digits")
                 fi
 
-                if name =~ "file-server-key" then key = parsed else remote_key = parsed fi
+                if name =~ "file-server-key" then key = parsed else remote_keys.add((parsed, number)) fi
                 is_right = true
             esac
 
@@ -156,8 +167,10 @@ namespace Network is
             return Result.ERROR("it doesn't have a proxy{_unknown(ignored)}")
         elif file_server? != key? then
             return Result.ERROR("it needs both file-server and file-server-key, or neither{_unknown(ignored)}")
-        elif remote? != remote_key? then
-            return Result.ERROR("it needs both remote-server and remote-server-key, or neither{_unknown(ignored)}")
+        elif !_are_paired(remotes, remote_keys) then
+            return Result.ERROR(
+                if remotes.count < 2 /\ remote_keys.count < 2 then "it needs both remote-server and remote-server-key, or neither{_unknown(ignored)}"
+                else "each remote-server needs its remote-server-key below it, before the next remote-server{_unknown(ignored)}" fi)
         fi
 
         let interface = InterfaceSettings(own.address, own.number, gateway ?? 0u)
@@ -184,14 +197,16 @@ namespace Network is
             return Result.ERROR("the file server isn't on the local network, so it needs a gateway")
         fi
 
-        if remote? /\ interface.is_local(remote.address) /\ !interface.is_neighbor(remote.address) then
-            return Result.ERROR("the remote server's address isn't another computer's")
-        elif remote? /\ !gateway? /\ !interface.is_local(remote.address) then
-            return Result.ERROR("the remote server isn't on the local network, so it needs a gateway")
-        fi
+        for remote in remotes do
+            if interface.is_local(remote.address) /\ !interface.is_neighbor(remote.address) then
+                return Result.ERROR("the remote server's address isn't another computer's")
+            elif !gateway? /\ !interface.is_local(remote.address) then
+                return Result.ERROR("the remote server isn't on the local network, so it needs a gateway")
+            fi
+        od
 
         return Result.OK(Settings(interface, proxy.address, proxy.number, if file_server? /\ key? then (address = file_server.address, port = file_server.number, key = key) else null fi,
-            if remote? /\ remote_key? then (address = remote.address, port = remote.number, key = remote_key) else null fi,
+            0..remotes.count |> map(i => (address = remotes[i].address, port = remotes[i].number, key = remote_keys[i].key)) |> LIST(),
             if screen_receiver? then (address = screen_receiver.address, port = screen_receiver.number) else null fi, ignored))
     si
 si
