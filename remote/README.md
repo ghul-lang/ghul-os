@@ -1,7 +1,7 @@
 # remote programs
 
 A program that runs on a Linux computer, such as a web browser, can have a window in ghul-os. ghul-os shows the program's picture, and sends the
-program your keys, the pointer and the clipboard. [The server](server/README.md) runs the programs, and only the ones in its settings.
+program your keys, the pointer and the clipboard. [The server](server/README.md) runs only the programs in its settings.
 
 Everything is encrypted, with a key that both computers have.
 
@@ -39,12 +39,12 @@ remote("browser")
 The viewer (`viewer/`) is a process for each window. It runs the session with the server, and decodes the picture into the window's surface.
 
 - **Only the viewer can use the network.** The session manager passes it handles for the network service and for the server's address and key, which the
-  first process answers from the settings. The programs that you run don't get either.
+  first process reads from the settings. The programs that you run don't get either.
 - **The handshake is `Noise_NNpsk0_25519_ChaChaPoly_SHA256`,** from the Noise Protocol Framework. Each session has new keys, so somebody who gets the
   shared key later can't decrypt what they recorded. The packets are encrypted with ChaCha20-Poly1305.
 - **The picture is exact.** It is divided into tiles of 32 by 16 pixels, and the server sends the ones that change. If part of the picture has moved, as
   it does when you scroll, the server sends the move instead.
-- **The frame rate adapts.** The viewer acknowledges what it has decoded, and the server sends the next frame after that. A slow network or a slow
-  processor gets fewer frames, with a maximum of 30 a second.
+- **The frame rate adapts.** The viewer acknowledges what it has decoded, and the server sends the next frame after that. If the network or the
+  processor is slow, the server sends fewer frames, with a maximum of 30 a second.
 - **Keys, buttons and the clipboard arrive once and in order,** with sequence numbers and retransmission. For the pointer's position, only the newest counts.
-- **The viewer doesn't trust the server's data.** A message that would draw outside the picture ends the session.
+- **The viewer checks the server's data.** A message that would draw outside the picture ends the session.
