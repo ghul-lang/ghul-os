@@ -2,6 +2,9 @@
 //
 // A message is its type (1), its length (2) and that many bytes. The types from 16 to 47 are ordered: their bytes start with a number (4),
 // which goes up by 1 from 1 in each direction. See `SENDER` and `RECEIVER`.
+//
+// Messages about a window then have its number (2). A program only has one window for now, so that is always 0, and a message with another
+// number isn't right. The types 36 and 37 are kept for a window that opens or closes.
 namespace Remote is
     use default
 
@@ -88,6 +91,12 @@ namespace Remote is
     _FIRST_ORDERED: int => 16
     _LAST_ORDERED: int => 47
 
+    /// How many bytes the number of a window has. Each message that is about a window has one: POINTER, SIZE, KEY, BUTTON, SCROLL, CLOSE,
+    /// RESIZED, TITLE, MOVES, TILES and SHOW.
+    WINDOW_HEADER: int => 2
+
+    _has_window(kind: int) -> bool => kind == 3 \/ (kind >= 17 /\ kind <= 21) \/ kind == 33 \/ kind == 34 \/ (kind >= 48 /\ kind <= 50)
+
     /// Whether messages of this type have a number.
     _is_ordered(kind: int) -> bool => kind >= _FIRST_ORDERED /\ kind <= _LAST_ORDERED
 
@@ -128,6 +137,10 @@ namespace Remote is
 
         if _is_ordered(kind) then
             put(to, ulong(number), 4)
+        fi
+
+        if _has_window(kind) then
+            put(to, 0ul, WINDOW_HEADER)
         fi
 
         _write(to, message)
@@ -230,7 +243,9 @@ namespace Remote is
             let start = at + MESSAGE_HEADER
             let header = if _is_ordered(kind) then 4 else 0 fi
 
-            if length < header \/ length > from.count - start then
+            let window = if _has_window(kind) then WINDOW_HEADER else 0 fi
+
+            if length < header + window \/ length > from.count - start then
                 return null
             fi
 
@@ -240,7 +255,11 @@ namespace Remote is
                 return null
             fi
 
-            if let message = _read(kind, from, start + header, length - header) then
+            if window > 0 /\ get(from, start + header, window) != 0ul then
+                return null
+            fi
+
+            if let message = _read(kind, from, start + header + window, length - header - window) then
                 result.add(Numbered(number, message))
             else
                 return null
