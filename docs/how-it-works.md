@@ -126,9 +126,9 @@ the kernel lock, so other processes can run meanwhile. `tests/time-checkpoints` 
 
 A process can load a module into its own address space with `Modules.load` (`program/modules.ghul`), and run it. A module is an executable
 that can only run in a process that started with its base program. The compiler builds a module in the same way as its REPL builds a cell,
-which is a line that you type. The base program is the first cell. `build_modules` in `tools.sh` builds a base program and its modules. A
-module uses the process's heap, garbage collector, types and variables, and those of the modules that were loaded before it. An exception
-can pass from one to the other.
+which is a line that you type. To the compiler, the base program is the first cell. `build_modules` in `tools.sh` builds a base program and
+its modules. A module uses the process's heap, garbage collector, types and variables, and those of the modules that were loaded before it.
+An exception can pass from one to the other.
 
 The compiler links each module at a fixed address of its own. If something is already mapped at that address, the kernel refuses to load
 it, and the process stays as it was. A process can't unload a module, but rolling back to a checkpoint removes the modules that it loaded

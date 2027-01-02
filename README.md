@@ -113,7 +113,7 @@ If the machine doesn't have a virtio disk, add `DISK=out/shell.img` to the `buil
 what you save is lost when the machine stops. With `PC=1` and `SCREEN=gtk`, `run.sh` starts a machine without a serial port or the disk, as many
 PCs are.
 
-A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `build.sh` to change that, and `TIME_LIMIT` to stop the
+A real PC restarts a minute after the kernel stops. Set `RESTART_SECONDS` for `build.sh` to change that. Set `TIME_LIMIT` to stop the
 kernel after that many seconds. If the PC has more than 8 GB of memory, the kernel also keeps a log there, of its own text and what programs
 print. To read it, see [reading the system log](#reading-the-system-log). You can also read it from Linux after the restart, as `kept-log.sh`
 explains.
@@ -418,7 +418,7 @@ for line in previous_system_log()! |> filter(l => l.contains("error")) do
 od
 ```
 
-The system only keeps a log on a computer with more than 8 GB of memory. On other computers, both functions say that there isn't a log and return
+The system only keeps a log on a computer with more than 8 GB of memory. On other computers, both functions print that there isn't a log, and return
 `null`. To see the text there as the system writes it, use the console. The log is in memory, and holds the last 1 MB of text. You can read the
 previous log after a restart, but not after the computer was turned off.
 
