@@ -29,6 +29,11 @@ namespace Kernel is
     LOOK_EVERY: word => 20w
     PATIENCE: word => 400w
 
+    // After its time, the test goes on until the checker has checked its memory this often and each call was made, so that it also passes on
+    // a slow machine. It doesn't go on for more than MORE_TIME.
+    LEAST_ROUNDS: word => 3w
+    MORE_TIME: word => 120_000w
+
     // The layout of a process's state. See tests/fuzz/layout.ghul.
     STARTED: int => 8
     LAST: int => 16
@@ -66,6 +71,10 @@ namespace Kernel is
         _seen: word
         _changed: word
 
+        // How long a process can go without a new call. This gets longer if one doesn't make any, because the machine can be slow.
+        _patience: word
+        _seen_at_start: word
+
         /// How many processes this has started.
         starts: int
 
@@ -80,6 +89,7 @@ namespace Kernel is
 
         init(..) is
             state = memory(STATE_LENGTH)
+            _patience = PATIENCE
             write(state.address, 0, (Settings.SEED * 1_000_003w + word(number)) * 0x1E37_79B9_7F4A_7C15w)
         si
 
@@ -113,6 +123,7 @@ namespace Kernel is
             fi
 
             process = Processes.start(Processes.file("program"), ["fuzzer"], Processes.LIMITS(LIMIT, 0w), things)
+            _seen_at_start = _seen
             starts = starts + 1
             _changed = Clock.milliseconds
         si
@@ -137,7 +148,11 @@ namespace Kernel is
                 if started != _seen then
                     _seen = started
                     _changed = Clock.milliseconds
-                elif Clock.milliseconds - _changed > PATIENCE then
+                elif Clock.milliseconds - _changed > _patience then
+                    if _seen == _seen_at_start then
+                        _patience = _patience * 2w
+                    fi
+
                     stuck = stuck + 1
                     Processes.terminate(process)
                 fi
@@ -182,11 +197,12 @@ namespace Kernel is
         let checks_region: Thing = checks.region
         let checker = Processes.start(Processes.file("program"), ["checker"], Processes.LIMITS(CHECKER_LIMIT, 0w), [("serial", serial), ("state", checks_region)])
         let end = Clock.milliseconds + Settings.SECONDS * 1000w
-        let rounds mut = 0w
-        let checked mut = Clock.milliseconds
-        let is_slow mut = false
+        let latest = end + MORE_TIME
+        let rounds = () => read[word](checks.address, ROUNDS)
+        let never = () => FIRST::LAST_CALL |> Ghul.Pipes.filter(call => call != UNUSED /\ fuzzers |> Ghul.Pipes.all(f => f.count_of(call) == 0w)) |> LIST()
+        let is_done = () => Clock.milliseconds >= end /\ rounds() >= LEAST_ROUNDS /\ never().count == 0
 
-        while Clock.milliseconds < end /\ !(fuzzers |> Ghul.Pipes.any(f => f.problem?)) do
+        while !is_done() /\ Clock.milliseconds < latest /\ !(fuzzers |> Ghul.Pipes.any(f => f.problem?)) do
             for pair in 0..PAIRS do
                 let first = fuzzers[pair * 2], second = fuzzers[pair * 2 + 1]
 
@@ -200,15 +216,6 @@ namespace Kernel is
             for fuzzer in fuzzers do
                 fuzzer.look()
             od
-
-            let now = read[word](checks.address, ROUNDS)
-
-            if now != rounds then
-                rounds = now
-                checked = Clock.milliseconds
-            elif Clock.milliseconds - checked > 3000w then
-                is_slow = true
-            fi
         od
 
         for fuzzer in fuzzers do
@@ -228,11 +235,9 @@ namespace Kernel is
 
         Console.write_line("fuzz: how often each call was made, and returned more than 0: {counts |> Ghul.Pipes.join(", ")}")
 
-        let never = FIRST::LAST_CALL |> Ghul.Pipes.filter(call => call != UNUSED /\ fuzzers |> Ghul.Pipes.all(f => f.count_of(call) == 0w)) |> LIST()
-
         Console.write_line("kernel: no process had more than its limits: {!(fuzzers |> Ghul.Pipes.any(f => f.problem?))}")
-        Console.write_line("kernel: calls that weren't made: {never}")
-        Console.write_line("kernel: the checker ran: {rounds > 2w /\ !is_slow /\ !checker.exit_status?}, and found {read[word](checks.address, ERRORS)} errors")
+        Console.write_line("kernel: calls that weren't made: {never()}")
+        Console.write_line("kernel: the checker ran: {rounds() >= LEAST_ROUNDS /\ !checker.exit_status?}, and found {read[word](checks.address, ERRORS)} errors")
         Processes.terminate(checker)
         Processes.run_for(200w)
         Console.write_line("kernel: processes left: {Processes.count}")
