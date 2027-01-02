@@ -1,0 +1,86 @@
+// Runs the system as `src` does, and terminates its services one at a time, to test that the first process starts them again.
+namespace Kernel is
+    use Ghul.Pipes.any
+    use Ghul.Pipes.find
+    use Ghul.Pipes.index
+
+    // How long the program runs before a service ends, in milliseconds.
+    BEFORE: word => 500w
+    // How long it can take to start the services again.
+    MAX_START: int => 20_000
+
+    run() is
+        try_ending(["display", "disk", "files"])
+        try_ending(["console"])
+        Console.write_line("kernel: works")
+    si
+
+    // Starts the first process, and terminates each of the processes with these names once the program is running.
+    try_ending(names: string[]) is
+        let first = start()
+        let program: Processes.PROCESS? mut = null
+
+        for name in names do
+            program = wait_for_program(first, program)
+            Processes.run_for(BEFORE)
+
+            if let process = named(name) then
+                Console.write_line("kernel: terminates {name}")
+                Processes.terminate(process)
+            fi
+        od
+
+        if names.count < 3 then
+            wait_for_program(first, program)
+            Processes.run_for(BEFORE)
+            Processes.terminate(first)
+        fi
+
+        Processes.wait_for(first)
+        Console.write_line("kernel: the first process has ended, and {Processes.count} others are running")
+    si
+
+    named(name: string) -> Processes.PROCESS? => Processes.all |> find(p => p.name =~ name)
+
+    // Waits until the program runs, and it isn't `before`. Returns it, or null if the first process ends or that takes too long.
+    wait_for_program(first: Processes.PROCESS, before: Processes.PROCESS?) -> Processes.PROCESS? is
+        for i in 0..MAX_START / 10 do
+            if first.exit_status? then
+                return null
+            elif let program = named("program") /\ program != before then
+                return program
+            fi
+
+            Processes.run_for(10w)
+        od
+
+        Console.write_line("kernel: the program wasn't started")
+        null
+    si
+
+    start() -> Processes.PROCESS is
+        let port = Serial.DEVICE(true)
+
+        port.is_shown = true
+
+        let serial: Messages.Thing = port
+        let image: Messages.Thing = Images.VIEW()
+        let processes: Messages.Thing = ProcessList.VIEW()
+        let handles = Collections.LIST[(name: string, thing: Messages.Thing)]([("serial", serial), ("image", image), ("processes", processes)])
+
+        if let screen: Messages.Thing = Screen.find() then
+            handles.add(("screen", screen))
+        fi
+
+        for (i, device) in Devices.all() |> index() do
+            let thing: Messages.Thing = device
+
+            handles.add(("device{i}", thing))
+        od
+
+        let result = Processes.start(Processes.file("first"), [], Processes.LIMITS(Memory.free_bytes / 8w * 7w, 0w), handles)
+
+        result.name = "first"
+        result
+    si
+si

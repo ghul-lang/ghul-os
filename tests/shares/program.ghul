@@ -12,6 +12,9 @@ OTHER: word => 0x30_0000w
 
 allowed() -> word => SystemCalls.any(0x214w, 0w, 0w, 0w)
 
+/// Whether a process is charged for `length` bytes, and for page tables. Each maps 2 MB, and there can be one more for the end.
+is_charged(amount: word, length: word) -> bool => amount >= length /\ amount <= length + (length / 0x20_0000w + 2w) * Memory.PAGE
+
 /// Writes a different number to the start of each page, from `value` up.
 fill(address: word, value: int) is
     for i in 0..int(LENGTH / Memory.PAGE) do
@@ -32,7 +35,7 @@ first() -> Future is
     let before = allowed()
     let region = Shared.make(LENGTH)!
 
-    write_line("first: starts empty: {read[word](region.address, 0) == 0w}, counts: {before - allowed() == LENGTH}")
+    write_line("first: starts empty: {read[word](region.address, 0) == 0w}, counts: {is_charged(before - allowed(), LENGTH)}")
     fill(region.address, 100)
     refusals()
 
@@ -78,7 +81,7 @@ first() -> Future is
     Checkpoints.create(0w)
     SystemCalls.unmap_memory(region.address, LENGTH)
     Checkpoints.commit()
-    write_line("first: unmapped: {allowed() == with_it + LENGTH}")
+    write_line("first: unmapped: {is_charged(allowed() - with_it, LENGTH)}")
 
     let place = SystemCalls.map_memory(Memory.PAGE)
     let again = SystemCalls.map_shared(region.handle.value, place)
@@ -98,8 +101,8 @@ second(others: Messages.SERVICE) -> Future is
     let before = allowed()
     let region = Shared.open(handle)!
 
-    write_line("second: the first wrote: {has(region.address, 100)}, counts: {before - allowed() == LENGTH}, length: {region.length == LENGTH}")
-    write_line("second: the same again: {Shared.open(handle)!.address == region.address}, {before - allowed() == LENGTH}")
+    write_line("second: the first wrote: {has(region.address, 100)}, counts: {is_charged(before - allowed(), LENGTH)}, length: {region.length == LENGTH}")
+    write_line("second: the same again: {Shared.open(handle)!.address == region.address}, {is_charged(before - allowed(), LENGTH)}")
     fill(region.address, 200)
     (await others.call([]))!
 
@@ -112,7 +115,9 @@ second(others: Messages.SERVICE) -> Future is
     write_line("second: unmapped: {SystemCalls.unmap_memory(region.address, Memory.PAGE)}, {SystemCalls.unmap_memory(region.address, LENGTH)}, {allowed() + Memory.PAGE == before}")
     write_line("second: gone: {SystemCalls.map_shared(handle.value, place) == 0w}")
     Console.flush()
-    write(region.address, 0, 1)
+
+    // This process can have been given memory again at the start of it since.
+    write(region.address + LENGTH - Memory.PAGE, 0, 1)
 si
 
 entry() -> Future is

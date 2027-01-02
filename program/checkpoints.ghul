@@ -7,9 +7,11 @@ namespace Checkpoints is
     union Return is
         /// The process has made the checkpoint. It can undo what it does after this.
         CREATED;
-        /// The process can't make a checkpoint. It is waiting for a process that it started, it has a device, or there
-        /// isn't enough memory.
-        REFUSED;
+        /// The process can't make a checkpoint.
+        ///
+        /// - why: the reason, such as "there isn't enough memory"
+        /// - is_short: whether the reason is that there isn't enough memory
+        REFUSED(why: string, is_short: bool);
         /// The process rolled back because it called `roll_back` with this value.
         ASKED(value: int);
         /// The process exited with this status, and rolled back instead.
@@ -33,9 +35,13 @@ namespace Checkpoints is
         let result = SystemCalls.checkpoint(milliseconds)
         let value = int(result & 0xFFFF_FFFFw)
 
-        if result < 0w then
-            return Return.REFUSED
-        fi
+        // The numbers are those in the kernel's src/checkpoints.ghul.
+        case result
+        when -1w then return Return.REFUSED("there isn't enough memory", true)
+        when -2w then return Return.REFUSED("it has a device, or a process that it started is still running", false)
+        when -3w then return Return.REFUSED("there isn't enough memory for the page tables that a checkpoint needs", true)
+        else
+        esac
 
         case int(result >> 32)
         when 0 then Return.CREATED

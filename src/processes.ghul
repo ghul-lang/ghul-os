@@ -65,7 +65,8 @@ namespace Processes is
     /// - length: its length in bytes
     /// - continues: whether it belongs to the same block as the one before it. The pieces of a block are always next to each other
     ///   in a list, in the order of their addresses
-    struct MAPPING(address: word, physical: word, length: word, continues: bool)
+    /// - is_protected: whether the process had it when it last made a checkpoint, so that `PageTables.protect` was called for it
+    struct MAPPING(address: word, physical: word, length: word, continues: bool, is_protected: bool)
 
     /// An executable in the kernel's memory, or in the running process's.
     ///
@@ -95,11 +96,19 @@ namespace Processes is
         /// The shared regions that it uses. `used` includes them.
         shared_mappings: Collections.LIST[Shared.MAPPING]
 
-        /// The address that the next memory it asks for will have. An address isn't used again after its memory is
-        /// freed.
-        next: word public
+        /// The addresses that it can have more memory at.
+        addresses: ADDRESSES
 
-        /// How many bytes of memory it is using: its own, and what it is charged for the processes that it started.
+        // How many bytes of page tables aren't charged to it. A small process doesn't need more.
+        FREE_TABLES: word static => 4w * Memory.PAGE
+
+        // How many bytes it is charged for its page tables.
+        _charged_tables: word
+
+        /// If the last memory that it asked for would have fitted without page tables, how many bytes of them it needed. Otherwise 0.
+        refused_tables: word public
+
+        /// How many bytes of memory it is using: its own with its page tables, and what it is charged for the processes that it started.
         /// Change this only with `charge` and `uncharge`.
         used: word
 
@@ -219,7 +228,7 @@ namespace Processes is
             name = ""
             mappings = Collections.LIST[MAPPING]()
             shared_mappings = Collections.LIST[Shared.MAPPING]()
-            next = HEAP_START
+            addresses = ADDRESSES(HEAP_START, STACK_START - 0x1_0000w)
             handles = Messages.HANDLES()
             events = Collections.QUEUE[Messages.EVENT]()
             given = Collections.LIST[(name: string, handle: word)]()
@@ -382,7 +391,8 @@ namespace Processes is
         si
 
         /// Puts its events in order when it rolls back to its checkpoint. It drops the answers to calls that the
-        /// process made after the checkpoint. The process receives the events in `notified` again, before the others.
+        /// process made after the checkpoint, and the events for services that it made after that. The process receives the events in
+        /// `notified` again, before the others.
         ///
         /// - notified: the events that it received after the checkpoint and has to receive again, in order
         roll_back(notified: Collections.LIST[Messages.EVENT]) is
@@ -410,6 +420,12 @@ namespace Processes is
                     fi
 
                     event.drop()
+                elif let service = event.service /\ service.is_undone then
+                    if event.kind == Messages.CALLED then
+                        _refuse(event)
+                    else
+                        service.port.services = service.port.services - 1
+                    fi
                 else
                     events.enqueue(event)
                 fi
@@ -429,13 +445,90 @@ namespace Processes is
             fi
         si
 
-        /// Whether it can have `length` more bytes. That depends on its limit and those of the processes above it, on how
-        /// much memory is free, and on the addresses that it has left.
-        has_room_for(length: word) -> bool is
-            let size = (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
+        /// Whether it can have `length` more bytes, without the page tables for them. That depends on its limit and those of the processes
+        /// above it, and on how much memory is free.
+        has_room_for(length: word) -> bool => length > 0w /\ _has_room(length, _rounded(length))
 
-            length > 0w /\ size >= length /\ size <= left /\ Memory.free_bytes >= RESERVE /\ size <= Memory.free_bytes - RESERVE /\
-                size <= STACK_START - 0x1_0000w - next
+        // Whether it can have the page tables for a mapping, besides `size` bytes that it isn't charged for yet. If not, this records how much
+        // they needed. The arguments are those of `PageTables.map`, and the memory has been allocated already.
+        _has_room_for_tables(size: word, address: word, physical: word, length: word) -> bool => _has_room_for_tables(size, tables.needed_for(address, physical, length))
+
+        _has_room_for_tables(size: word, needed: word) -> bool is
+            if needed == 0w \/ (size + needed <= left /\ needed <= Memory.free_bytes - RESERVE) then
+                return true
+            fi
+
+            refused_tables = needed
+            false
+        si
+
+        // Charges it for the page tables that it has now. Call this after any change to them.
+        _charge_tables() is
+            let now = if tables.size > FREE_TABLES then tables.size - FREE_TABLES else 0w fi
+
+            if now != _charged_tables then
+                _change_used(now - _charged_tables)
+                _charged_tables = now
+            fi
+        si
+
+        /// Whether it can have the page tables that it needs to make a checkpoint.
+        has_room_to_protect() -> bool is
+            let needed mut = 0w
+
+            for mapping in mappings do
+                if !mapping.is_protected then
+                    needed = needed + tables.needed_to_protect(mapping.address, mapping.length)
+                fi
+            od
+
+            _has_room_for_tables(0w, needed)
+        si
+
+        /// Protects the memory that it has got since its last checkpoint. It mustn't be running.
+        protect_new() is
+            for i in 0..mappings.count do
+                let m = mappings[i]
+
+                if !m.is_protected then
+                    tables.protect(m.address, m.length)
+                    mappings[i] = MAPPING(m.address, m.physical, m.length, m.continues, true)
+                fi
+            od
+
+            _charge_tables()
+        si
+
+        /// Lets it use the addresses again that it has freed since its checkpoint, and frees their page tables. Call this when it
+        /// commits its changes.
+        ///
+        /// - before: what `addresses.next` was at the checkpoint
+        commit_addresses(before: word) is
+            let end = addresses.next
+
+            for (address, length) in addresses.commit() do
+                tables.free_unused(address, length)
+            od
+
+            // While it could roll back, the page tables for what it freed stayed.
+            tables.free_unused(before, end - before)
+
+            _charge_tables()
+        si
+
+        /// Goes back to the addresses that it had at its checkpoint. Call this when its memory is mapped as it was then. It mustn't be
+        /// running.
+        ///
+        /// - before: what `addresses.next` was at the checkpoint
+        /// - loaded: the memory for the executables that it has loaded since
+        roll_back_addresses(before: word, loaded: Collections.Iterable[MAPPING]) is
+            for mapping in loaded do
+                tables.free_unused(mapping.address, mapping.length)
+            od
+
+            tables.free_unused(before, addresses.next - before)
+            addresses.roll_back()
+            _charge_tables()
         si
 
         /// Lets it use a shared region, and returns the address that it finds the region at. If it is already using
@@ -452,11 +545,13 @@ namespace Processes is
                 return 0w
             fi
 
-            let address = map(region.physical, region.length, Machine.Access.USER_READ_WRITE)
+            let address = _map(region.physical, region.length, region.length, Machine.Access.USER_READ_WRITE)
 
-            region.retain()
-            shared_mappings.add(Shared.MAPPING(address, region))
-            charge(region.length)
+            if address != 0w then
+                region.retain()
+                shared_mappings.add(Shared.MAPPING(address, region))
+                charge(region.length)
+            fi
 
             address
         si
@@ -478,12 +573,17 @@ namespace Processes is
             let size = _rounded(length)
             let physical = if _has_room(length, size) then Memory.allocate_pages(size) else 0w fi
 
-            if physical != 0w then
-                charge(size)
-                mappings.add(MAPPING(address, physical, size, false))
-                tables.map(address, physical, size, access)
+            if physical == 0w then
+                return 0w
+            elif !_has_room_for_tables(size, address, physical, size) then
+                Memory.free_pages(physical, size)
+                return 0w
             fi
 
+            charge(size)
+            mappings.add(MAPPING(address, physical, size, false, false))
+            tables.map(address, physical, size, access)
+            _charge_tables()
             physical
         si
 
@@ -504,8 +604,21 @@ namespace Processes is
                 return false
             fi
 
+            // This can count a table twice, if it has the end of one piece and the start of the next.
+            let needed mut = 0w
+
+            for piece in pieces do
+                needed = needed + tables.needed_for(piece.address, piece.physical, piece.length)
+            od
+
+            if !_has_room_for_tables(size, needed) then
+                _free_pieces(pieces)
+                return false
+            fi
+
             // This comes first, so that what others are allowed to use is right while the lock is free.
-            charge(size)
+            charge(size + needed)
+            _charged_tables = _charged_tables + needed
 
             for piece in pieces do
                 if piece.length >= MIN_UNLOCKED then
@@ -520,6 +633,7 @@ namespace Processes is
                 tables.map(piece.address, piece.physical, piece.length, access)
             od
 
+            _charge_tables()
             true
         si
 
@@ -540,18 +654,21 @@ namespace Processes is
                 let physical = if result.count < MAX_PIECES then Memory.allocate_uncleared_pages(length) else 0w fi
 
                 if physical == 0w then
-                    for piece in result do
-                        Memory.free_pages(piece.physical, piece.length)
-                    od
-
+                    _free_pieces(result)
                     return null
                 fi
 
-                result.add(MAPPING(address + done, physical, length, done > 0w))
+                result.add(MAPPING(address + done, physical, length, done > 0w, false))
                 done = done + length
             od
 
             result
+        si
+
+        _free_pieces(pieces: Collections.LIST[MAPPING]) is
+            for piece in pieces do
+                Memory.free_pages(piece.physical, piece.length)
+            od
         si
 
         /// Frees all but the first `count` blocks of its memory. Loading an executable uses this to undo what it did
@@ -560,7 +677,9 @@ namespace Processes is
             while mappings.count > count do
                 let mapping = mappings[mappings.count - 1]
 
-                unmap(mapping.address, mapping.length)
+                _unmap_own(mapping.address, mapping.length)
+                tables.free_unused(mapping.address, mapping.length)
+                _charge_tables()
                 mappings.remove_at(mappings.count - 1)
                 Memory.free_pages(mapping.physical, mapping.length)
                 uncharge(mapping.length)
@@ -568,32 +687,56 @@ namespace Processes is
         si
 
         /// Lets it use memory that doesn't belong to it, such as a device's registers. Returns the address that it
-        /// finds the memory at.
+        /// finds the memory at, or 0 if there isn't enough memory for the page tables.
         ///
         /// - physical: the physical address
         /// - length: how many bytes, which has to be a multiple of `Memory.PAGE`
         /// - access: how the process can use it
-        map(physical: word, length: word, access: Machine.Access) -> word is
-            let address = next
+        map(physical: word, length: word, access: Machine.Access) -> word => _map(physical, length, 0w, access)
 
-            next = next + length
+        // Does that, and checks that it can have `size` bytes besides the page tables.
+        _map(physical: word, length: word, size: word, access: Machine.Access) -> word is
+            refused_tables = 0w
+
+            let address = addresses.take(length)
+
+            if address == 0w then
+                return 0w
+            elif !_has_room_for_tables(size, address, physical, length) then
+                addresses.give(address, length)
+                return 0w
+            fi
+
             tables.map(address, physical, length, access)
-
+            _charge_tables()
             address
         si
 
         /// Removes a mapping that `map` made. If another processor is running the process, that one can use the mapping until
         /// it gets the interrupt that this sends, so don't free the memory.
         unmap(address: word, length: word) is
-            let at mut = 0w
-
-            while at < length do
-                tables.unmap(address + at)
-                at = at + Memory.PAGE
-            od
-
             if let other = processor /\ other != Processors.this then
+                // That processor can also use the page tables until then, so they stay, and so do the addresses.
+                tables.clear(address, length)
                 Machine.interrupt_processor(other.id)
+            else
+                _unmap_own(address, length)
+                addresses.give(address, length)
+            fi
+        si
+
+        // Removes the mappings of a range of addresses. No other processor can be running the process.
+        _unmap_own(address: word, length: word) is
+            tables.clear(address, length)
+
+            if processor? then
+                tables.forget(address, length)
+            fi
+
+            // If it can roll back, it needs the page tables again then. There might not be memory for new ones.
+            if !(checkpoint? /\ checkpoint.is_active) then
+                tables.free_unused(address, length)
+                _charge_tables()
             fi
         si
 
@@ -617,12 +760,8 @@ namespace Processes is
                         return false
                     fi
 
-                    let at mut = 0w
-
-                    while at < size do
-                        tables.unmap(address + at)
-                        at = at + Memory.PAGE
-                    od
+                    _unmap_own(address, size)
+                    addresses.give(address, size)
 
                     for _ in i..end do
                         let piece = mappings[i]
@@ -835,7 +974,7 @@ namespace Processes is
             fi
 
             // The process can free this memory like any other.
-            let at = if length == 0w then 0w else process.next fi
+            let at = if length == 0w then 0w else process.addresses.take((length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE) fi
 
             if length > 0w then
                 let held = process.add(at, length, Machine.Access.USER_READ_WRITE)
@@ -844,7 +983,6 @@ namespace Processes is
                     throw Executable.EXCEPTION("there isn't enough memory")
                 fi
 
-                process.next = at + (length + Memory.PAGE - 1w) / Memory.PAGE * Memory.PAGE
                 SchedulerTimes.copy(arguments, held, length)
             fi
 

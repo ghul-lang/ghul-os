@@ -1,6 +1,7 @@
 // The first process. It is the only one that the kernel starts, and it can use every device and the processes in the
 // kernel's image. It starts the display, console, disk and file services from there. Then it reads the file `start` on
 // the disk, and starts the process that this names. When that process exits, this one exits too, and the machine stops.
+// If a service ends, this process ends the others and the process that the disk names, and starts all of them again.
 // If the kernel's image has a disk in it, the system uses that one and leaves the machine's own disks alone. Otherwise,
 // it uses the first virtio disk. If there is a second one, or a USB stick with the file ghul-os.files, the files on that are
 // in the directory `saved`. The network's settings are in the file `network` on the disk, or ghul-os.network on a USB stick
@@ -66,14 +67,141 @@ FOR_OTHERS: word => 2w
 // The number in the recorder's handle for the display service, which is the only one that can record the screen.
 FOR_RECORDER: word => 3w
 
+/// The services that this process has started, and the process that the disk names. If one of the services ends, the processes that use it
+/// have handles that don't work any more, and the kernel can't give them others. So they all have to end and start again, with a new
+/// one of these.
+class SYSTEM is
+    _services: LIST[Processes.PROCESS]
+    _session: Processes.PROCESS?
+    _is_ending: bool
+
+    /// Which service has ended and how, or null if all of them are running.
+    failure: string?
+
+    /// The service for the disk in the kernel's image, or null if it isn't running.
+    disk: DISK_IN_MEMORY? public
+
+    /// The console, once that has started.
+    terminal: Terminals.Terminal? public
+
+    /// The directory of the file service, once that has started.
+    files: FileSystems.Directory? public
+
+    init(disk: DISK_IN_MEMORY?) is
+        _services = LIST[Processes.PROCESS]()
+        self.disk = disk
+    si
+
+    /// Adds a service. It ends when `end` is called.
+    add(name: string, process: Processes.PROCESS) is
+        _services.add(process)
+        watch(name, process)
+    si
+
+    /// Ends the process that the disk names if a service ends, without adding that service.
+    watch(name: string, process: Processes.PROCESS) is Concurrency.detach(_wait_for(name, process)) si
+
+    _wait_for(name: string, process: Processes.PROCESS) -> Future is
+        let status = await process.wait()
+
+        if !_is_ending /\ !failure? then
+            failure = case status
+            when e: Processes.ExitStatus.EXITED then "the {name} service exited with status {e.status}"
+            when t: Processes.ExitStatus.TERMINATED then "the {name} service was terminated"
+            esac
+
+            if process == disk?.process then
+                disk = null
+            fi
+
+            _session?.terminate()
+        fi
+    si
+
+    /// Adds the process that the disk names, and waits for it to exit.
+    run_session(process: Processes.PROCESS) -> Future[Processes.ExitStatus] is
+        _session = process
+
+        if failure? then
+            process.terminate()
+        fi
+
+        return await process.wait()
+    si
+
+    /// Returns which service has ended, or null. When a service ends, the calls to it fail before this process is told that it has
+    /// ended, so this waits for that. Call it when something has failed.
+    find_failure() -> Future[string?] is
+        await Concurrency.sleep(100)
+        return failure
+    si
+
+    /// Saves the changes to the files if the file service still works, and ends all the processes. When this returns, this process
+    /// has their devices and memory again.
+    end() -> Future is
+        _is_ending = true
+
+        if let process = _session then
+            process.terminate()
+            await process.wait()
+        fi
+
+        if let directory = files then
+            await Concurrency.timeout(MAX_SAVING, () => directory.save())
+        fi
+
+        for process in _services do
+            process.terminate()
+        od
+
+        for process in _services do
+            await process.wait()
+        od
+    si
+si
+
+/// Counts how often services and programs fail.
+class FAILURES is
+    _clock: Time.Stopwatch
+    _times: LIST[long]
+
+    /// Whether there have been too many in a minute to start anything again.
+    are_too_many: bool
+
+    init() is
+        _clock = Time.Stopwatch.start_new()
+        _times = LIST[long]()
+    si
+
+    /// Counts one more.
+    add() is
+        let now = _clock.elapsed_milliseconds
+
+        _times.add(now)
+
+        while now - _times[0] > MINUTE do
+            _times.remove_at(0)
+        od
+
+        are_too_many = _times.count >= MAX_FAILURES
+    si
+si
+
+/// The disk service for the disk in the kernel's image. It has what was written to the disk, so it keeps running when the others start again.
+class DISK_IN_MEMORY(process: Processes.PROCESS, service: SERVICE)
+
+/// Returns the limits for a service that uses `memory` bytes, with room for its page tables. Each 2 MB needs 4 KB of them, and the display
+/// service also needs them for two framebuffers.
+limits(memory: word) -> Processes.LIMITS => Processes.LIMITS(memory + memory / 256w, 0w)
+
 /// Starts a service from the kernel's image. Returns two handles for it: one for this process, and one for the
 /// others.
-start_service(image: Processes.IMAGE, name: string, memory: word, services: Iterable[(name: string, service: SERVICE)], assigned: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
-    start_service_on(PORT.open(), image, name, [], memory, services, assigned)
+start_service(system: SYSTEM, image: Processes.IMAGE, name: string, memory: word, services: Iterable[(name: string, service: SERVICE)], assigned: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
+    start_service_on(system, PORT.open(), image, name, [], memory, services, assigned)
 si
 
 /// Does the same with a port for it that is open already.
-start_service_on(port: PORT, image: Processes.IMAGE, name: string, arguments: string[], memory: word, services: Iterable[(name: string, service: SERVICE)], assigned: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
+start_service_on(system: SYSTEM, port: PORT, image: Processes.IMAGE, name: string, arguments: string[], memory: word, services: Iterable[(name: string, service: SERVICE)], assigned: Iterable[(name: string, handle: word)]) -> (own: SERVICE, others: SERVICE) is
     let own = port.service(FOR_THIS)
     let others = port.service(FOR_OTHERS)
     let file = image.file(name)
@@ -82,9 +210,10 @@ start_service_on(port: PORT, image: Processes.IMAGE, name: string, arguments: st
         throw Ghul.Exception("the kernel's image has no {name}")
     fi
 
-    if let failed: Result.ERROR = Processes.start(file, arguments, Processes.LIMITS(memory, 0w), services, [(name = "port", port = port)], assigned) then
-        throw Ghul.Exception("{name} wasn't started: {failed.error.why}")
-    fi
+    case Processes.start(file, arguments, limits(memory), services, [(name = "port", port = port)], assigned)
+    when ok: Result.OK then system.add(name, ok.value)
+    when failed: Result.ERROR then throw Ghul.Exception("{name} wasn't started: {failed.error.why}")
+    esac
 
     (own, others)
 si
@@ -127,7 +256,7 @@ si
 
 /// Starts the network service. It gets all the NICs that it can use, and uses the first that has a link. Returns its handle and the one for
 /// the proxy, with the settings, or why the service wasn't started.
-start_network(file: Processes.FILE, text: string) -> Result[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string] is
+start_network(system: SYSTEM, file: Processes.FILE, text: string) -> Result[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string] is
     let cards = devices() |> filter(d => NETWORK_CARDS |> any(k => k == SystemCalls.read_device(d, 0w))) |> LIST()
 
     if cards.count == 0 then
@@ -145,21 +274,23 @@ start_network(file: Processes.FILE, text: string) -> Result[(network: SERVICE, p
     let result = (network = port.service(FOR_OTHERS), proxy = proxy.service(FOR_OTHERS), settings = settings!)
 
     let started = Processes.start(
-        file, settings!.arguments, Processes.LIMITS(NETWORK_MEMORY, 0w),
+        file, settings!.arguments, limits(NETWORK_MEMORY),
         LIST[(name: string, service: SERVICE)](), [(name = "port", port = port), (name = "proxy", port = proxy)], cards |> index() |> map((i, c) => (name = "device{i}", handle = c))
     )
 
-    if let failed: Result.ERROR = started then
-        return Result.ERROR("the network service wasn't started: {failed.error.why}")
-    fi
-
-    Result.OK(result)
+    case started
+    when ok: Result.OK then
+        system.add("network", ok.value)
+        Result.OK(result)
+    when failed: Result.ERROR then
+        Result.ERROR("the network service wasn't started: {failed.error.why}")
+    esac
 si
 
 /// Starts the mount service for the file server in the settings, and adds its directory to the files. Returns why it can't, or null.
 ///
 /// - files: this process's handle for the file service
-start_mount(image: Processes.IMAGE, console: SERVICE, network: SERVICE, files: SERVICE, settings: Network.Settings) -> Future[string?] is
+start_mount(system: SYSTEM, image: Processes.IMAGE, console: SERVICE, network: SERVICE, files: SERVICE, settings: Network.Settings) -> Future[string?] is
     let server = settings.file_server
 
     if !server? then
@@ -168,7 +299,7 @@ start_mount(image: Processes.IMAGE, console: SERVICE, network: SERVICE, files: S
         return "the kernel's image doesn't have the mount service"
     fi
 
-    let (own, others) = start_service(image, "mount", MOUNT_MEMORY, [(name = "console", service = console), (name = "network", service = network)], LIST[(name: string, handle: word)]())
+    let (own, others) = start_service(system, image, "mount", MOUNT_MEMORY, [(name = "console", service = console), (name = "network", service = network)], LIST[(name: string, handle: word)]())
 
     // The key isn't one of the process's arguments, because a program can ask for those of any process.
     if let failed: Result.ERROR = await Mounts.use_server(own, Mounts.Server(server.address, server.port, server.key)) then
@@ -185,12 +316,12 @@ si
 ///
 /// - display: the recorder's handle for the display service
 /// - surface: how many bytes the screen has
-start_recorder(image: Processes.IMAGE, console: SERVICE, network: SERVICE, display: SERVICE?, surface: word, settings: Network.Settings) -> SERVICE? is
+start_recorder(system: SYSTEM, image: Processes.IMAGE, console: SERVICE, network: SERVICE, display: SERVICE?, surface: word, settings: Network.Settings) -> SERVICE? is
     if let receiver = settings.screen_receiver, shown_by = display /\ image.file(RECORDER)? then
         let arguments = ["{Network.address_text(receiver.address)}:{receiver.port}"]
 
         return start_service_on(
-            PORT.open(), image, RECORDER, arguments, RECORDER_MEMORY + surface * 2w,
+            system, PORT.open(), image, RECORDER, arguments, RECORDER_MEMORY + surface * 2w,
             [(name = "console", service = console), (name = "network", service = network), (name = "display", service = shown_by)],
             LIST[(name: string, handle: word)]()).others
     fi
@@ -198,21 +329,36 @@ start_recorder(image: Processes.IMAGE, console: SERVICE, network: SERVICE, displ
     return null
 si
 
-/// Starts the disk service for the disk in the kernel's image, and returns the handle that this process has for it.
-start_disk_in_image(image: Processes.IMAGE, console: SERVICE, length: word) -> SERVICE is
+/// Starts the disk service for the disk in the kernel's image.
+start_disk_in_image(image: Processes.IMAGE, console: SERVICE, file: Processes.FILE) -> DISK_IN_MEMORY is
+    let length = word(file.length)
     let available = Memory.allowed() / 8w
 
     // The service needs memory for the blocks that are written.
     let changes = if length < available then length else available fi
 
-    start_service(image, "disk", DISK_MEMORY + changes, [(name = "console", service = console)], [(name = "image", handle = Program.handle("image"))]).own
+    let port = PORT.open()
+    let service = port.service(FOR_THIS)
+
+    let started = Processes.start(
+        image.file("disk")!, [], limits(DISK_MEMORY + changes), [(name = "console", service = console)], [(name = "port", port = port)],
+        [(name = "image", handle = Program.handle("image"))]
+    )
+
+    case started
+    when ok: Result.OK then DISK_IN_MEMORY(ok.value, service)
+    when failed: Result.ERROR then throw Ghul.Exception("disk wasn't started: {failed.error.why}")
+    esac
 si
 
 /// Starts a disk service for each of the machine's disks that the system uses, and returns the handles for them, with the
 /// names that the file service knows them by.
-start_disks(image: Processes.IMAGE, console: SERVICE) -> LIST[(name: string, service: SERVICE)] is
-    if let in_image = image.file(DISK_IN_IMAGE) then
-        return [(name = "disk", service = start_disk_in_image(image, console, word(in_image.length)))] |> LIST()
+///
+/// - system: where to add the services. It has the service for the disk in the kernel's image, if that disk is there
+start_disks(system: SYSTEM, image: Processes.IMAGE, console: SERVICE) -> LIST[(name: string, service: SERVICE)] is
+    if let disk = system.disk then
+        system.watch("disk", disk.process)
+        return [(name = "disk", service = disk.service)] |> LIST()
     fi
 
     let disks = devices() |> filter(d => SystemCalls.read_device(d, 0w) == DISK) |> take(2) |> LIST()
@@ -224,7 +370,7 @@ start_disks(image: Processes.IMAGE, console: SERVICE) -> LIST[(name: string, ser
     let result = LIST[(name: string, service: SERVICE)]()
 
     for disk in disks do
-        let service = start_service(image, "disk", DISK_MEMORY, [(name = "console", service = console)], [(name = "device", handle = disk)]).own
+        let service = start_service(system, image, "disk", DISK_MEMORY, [(name = "console", service = console)], [(name = "device", handle = disk)]).own
 
         result.add((name = if result.count == 0 then "disk" else "saved" fi, service = service))
     od
@@ -278,16 +424,19 @@ si
 /// The exit status of a process that shouldn't be started again.
 GAVE_UP: int => 4
 
-/// How many times in one minute a process can fail before it isn't started again.
+/// If services and programs fail this many times in one minute, nothing is started again.
 MAX_FAILURES: int => 3
 MINUTE: long => 60_000L
+
+/// How long to wait for the file service to save the changes before the services end, in milliseconds.
+MAX_SAVING: int => 5_000
 
 /// Starts the process that the file `start` names, and waits for it to exit. Returns how it ended. The first line of the file has the path
 /// of the program and its arguments. If the second line is `restart`, the process is started again when it fails.
 ///
 /// - terminal: the console, to say why the process is started again
 start_from_disk(
-    files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)], terminal: Terminals.Terminal
+    system: SYSTEM, failures: FAILURES, files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)], terminal: Terminals.Terminal
 ) -> Future[string] is
     let text = await FileSystems.read_all(files, "start", 0x1000)
 
@@ -303,26 +452,18 @@ start_from_disk(
     fi
 
     let restarts = lines.count > 1 /\ lines[1].trim() =~ "restart"
-    let clock = Time.Stopwatch.start_new()
-    let failures = LIST[long]()
 
     do
-        let ended = await start_program(files, services, words)
+        let ended = await start_program(system, files, services, words)
 
-        if !restarts \/ !ended.has_failed then
+        if !restarts \/ !ended.has_failed \/ (await system.find_failure())? then
             return ended.how
         fi
 
-        let now = clock.elapsed_milliseconds
+        failures.add()
 
-        failures.add(now)
-
-        while now - failures[0] > MINUTE do
-            failures.remove_at(0)
-        od
-
-        if failures.count == MAX_FAILURES then
-            return "{ended.how}, and it failed {MAX_FAILURES} times in a minute"
+        if failures.are_too_many then
+            return ended.how
         fi
 
         (await terminal.write(Terminals.Line("first: {ended.how}. It starts again, but the programs that were running have ended", Terminals.Style.PLAIN, null)))!
@@ -336,7 +477,7 @@ si
 ///
 /// - words: the path of the program, and its arguments
 start_program(
-    files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)], words: LIST[string]
+    system: SYSTEM, files: FileSystems.Directory, services: Iterable[(name: string, service: SERVICE)], words: LIST[string]
 ) -> Future[(how: string, has_failed: bool)] is
     let entry = await files.about(words[0])
 
@@ -380,15 +521,20 @@ start_program(
     return case started
     when failed: Result.ERROR then (how = "{words[0]} wasn't started: {failed.error.why}", has_failed = false)
     when ok: Result.OK then
-        case await ok.value.wait()
+        case await system.run_session(ok.value)
         when e: Processes.ExitStatus.EXITED then (how = "{words[0]} exited with status {e.status}", has_failed = e.status != 0 /\ e.status != GAVE_UP)
         when s: Processes.ExitStatus.TERMINATED then (how = "{words[0]} was terminated", has_failed = true)
         esac
     esac
 si
 
-entry() -> Future is
-    let image = Processes.image(Program.handle("image"))!
+/// Starts the services and the process that the disk names, and waits for that process to exit. Returns why it ended.
+///
+/// - system: where to add the services
+/// - failures: the failures so far
+/// - image: the executables in the kernel's image
+/// - before: why everything starts again, or null if this is the first time
+run(system: SYSTEM, failures: FAILURES, image: Processes.IMAGE, before: string?) -> Future[string] is
     let for_console = LIST[(name: string, service: SERVICE)]()
     let for_others = LIST[(name: string, service: SERVICE)]()
     let surface mut = 0w
@@ -405,7 +551,7 @@ entry() -> Future is
         for_recorder = port.service(FOR_RECORDER)
 
         let (own_display, others_display) = start_service_on(
-            port, image, "display", [], DISPLAY_MEMORY + surfaces * surface, LIST[(name: string, service: SERVICE)](), assigned
+            system, port, image, "display", [], DISPLAY_MEMORY + surfaces * surface, LIST[(name: string, service: SERVICE)](), assigned
         )
 
         shown_by = own_display
@@ -414,7 +560,7 @@ entry() -> Future is
     fi
 
     let (console, others_console) = start_service(
-        image, "console", CONSOLE_MEMORY + Terminals.MAX_PICTURE_BYTES + surface, for_console, [(name = "serial", handle = Program.handle("serial"))]
+        system, image, "console", CONSOLE_MEMORY + Terminals.MAX_PICTURE_BYTES + surface, for_console, [(name = "serial", handle = Program.handle("serial"))]
     )
 
     for_others.add((name = "console", service = others_console))
@@ -435,75 +581,140 @@ entry() -> Future is
         fi
 
         for controller in devices() |> filter(d => SystemCalls.read_device(d, 8w) >> 8 == USB) do
-            controllers.add(start_service(image, "usb", USB_MEMORY, for_usb, [(name = "device", handle = controller)]))
+            controllers.add(start_service(system, image, "usb", USB_MEMORY, for_usb, [(name = "device", handle = controller)]))
         od
     fi
 
     let terminal = (await Terminals.connect(console))!
-    let how mut = ""
 
-    try
-        let for_files = start_disks(image, others_console)
+    system.terminal = terminal
 
-        if !(for_files |> any(d => d.name =~ "saved")) then
-            if let stick = await find_stick(controllers) then
-                for_files.add((name = "saved", service = stick))
+    if before? then
+        (await terminal.write(Terminals.Line("first: {before}. The services start again, but the programs that were running have ended", Terminals.Style.PLAIN, null)))!
+    fi
+
+    if let file = image.file(DISK_IN_IMAGE) /\ !system.disk? then
+        system.disk = start_disk_in_image(image, others_console, file)
+    fi
+
+    let for_files = start_disks(system, image, others_console)
+
+    if !(for_files |> any(d => d.name =~ "saved")) then
+        if let stick = await find_stick(controllers) then
+            for_files.add((name = "saved", service = stick))
+        fi
+    fi
+
+    if image.file(DISK_IN_IMAGE)? then
+        let what = if for_files.count > 1 then "only what you save in saved/ is kept" else "what you save is lost" fi
+
+        (await terminal.write(Terminals.Line("first: the disk is in memory, so {what} when the machine stops", Terminals.Style.PLAIN, null)))!
+    fi
+
+    await set_local_time(controllers)
+    for_files.add((name = "console", service = others_console))
+
+    let (own_files, files) = start_service(system, image, "files", files_memory(), for_files, LIST[(name: string, handle: word)]())
+    let directory = (await FileSystems.connect(own_files))!
+
+    system.files = directory
+
+    for_others.add((name = "files", service = files))
+
+    if let file = image.file("network") then
+        let settings = if image.file(DISK_IN_IMAGE)? then await settings_on_stick(controllers) else Result.OK[string, string](await settings_on_disk(directory)) fi
+
+        let started = case settings
+        when text: Result.OK then start_network(system, file, text.value)
+        when failed: Result.ERROR then Result.ERROR[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string](failed.error)
+        esac
+
+        case started
+        when ok: Result.OK then
+            for_others.add((name = "proxy", service = ok.value.proxy))
+
+            for line in ok.value.settings.ignored do
+                (await terminal.write(Terminals.Line("first: line {line} of the network settings is ignored, because this version doesn't know its name", Terminals.Style.PLAIN, null)))!
+            od
+
+            if let why = await start_mount(system, image, others_console, ok.value.network, own_files, ok.value.settings) then
+                (await terminal.write(Terminals.Line("first: the files of the file server can't be used, because {why}", Terminals.Style.PLAIN, null)))!
             fi
-        fi
 
-        if image.file(DISK_IN_IMAGE)? then
-            let what = if for_files.count > 1 then "only what you save in saved/ is kept" else "what you save is lost" fi
+            if let recorder = start_recorder(system, image, others_console, ok.value.network, for_recorder, surface, ok.value.settings) then
+                for_others.add((name = RECORDER, service = recorder))
+            fi
+        when failed: Result.ERROR then
+            (await terminal.write(Terminals.Line("first: programs can't use the network, because {failed.error}", Terminals.Style.PLAIN, null)))!
+        esac
+    fi
 
-            (await terminal.write(Terminals.Line("first: the disk is in memory, so {what} when the machine stops", Terminals.Style.PLAIN, null)))!
-        fi
+    let how = await start_from_disk(system, failures, directory, for_others, terminal)
 
-        await set_local_time(controllers)
-        for_files.add((name = "console", service = others_console))
-
-        let (own_files, files) = start_service(image, "files", files_memory(), for_files, LIST[(name: string, handle: word)]())
-        let directory = (await FileSystems.connect(own_files))!
-
-        for_others.add((name = "files", service = files))
-
-        if let file = image.file("network") then
-            let settings = if image.file(DISK_IN_IMAGE)? then await settings_on_stick(controllers) else Result.OK[string, string](await settings_on_disk(directory)) fi
-
-            let started = case settings
-            when text: Result.OK then start_network(file, text.value)
-            when failed: Result.ERROR then Result.ERROR[(network: SERVICE, proxy: SERVICE, settings: Network.Settings), string](failed.error)
-            esac
-
-            case started
-            when ok: Result.OK then
-                for_others.add((name = "proxy", service = ok.value.proxy))
-
-                for line in ok.value.settings.ignored do
-                    (await terminal.write(Terminals.Line("first: line {line} of the network settings is ignored, because this version doesn't know its name", Terminals.Style.PLAIN, null)))!
-                od
-
-                if let why = await start_mount(image, others_console, ok.value.network, own_files, ok.value.settings) then
-                    (await terminal.write(Terminals.Line("first: the files of the file server can't be used, because {why}", Terminals.Style.PLAIN, null)))!
-                fi
-
-                if let recorder = start_recorder(image, others_console, ok.value.network, for_recorder, surface, ok.value.settings) then
-                    for_others.add((name = RECORDER, service = recorder))
-                fi
-            when failed: Result.ERROR then
-                (await terminal.write(Terminals.Line("first: programs can't use the network, because {failed.error}", Terminals.Style.PLAIN, null)))!
-            esac
-        fi
-
-        how = await start_from_disk(directory, for_others, terminal)
-
-        // Save the changes to the disk, because the machine is about to stop.
+    // Save the changes to the disk, because the machine is about to stop.
+    if !system.failure? then
         if let failed: Result.ERROR = await directory.save() then
-            how = "{how}, and what was changed can't be saved: {failed.error}"
+            return "{how}, and what was changed can't be saved: {failed.error}"
         fi
-    catch e: Ghul.Exception
-        how = e.message
-    yrt
+    fi
 
-    // Wait for the console to answer. By then it has written everything before this, and it stops when this process
-    // exits.
-    (await terminal.write(Terminals.Line("first: {how}", Terminals.Style.PLAIN, null)))!
+    return how
+si
+
+/// Writes a line to the console, or to the serial port if the console doesn't work. When this returns, the console has written everything
+/// before the line too. It stops when this process exits.
+say(terminal: Terminals.Terminal?, text: string) -> Future is
+    if let console = terminal then
+        if (await console.write(Terminals.Line(text, Terminals.Style.PLAIN, null)))? then
+            return
+        fi
+    fi
+
+    Console.write_to(null)
+    write_line(text)
+si
+
+entry() -> Future is
+    let image = Processes.image(Program.handle("image"))!
+    let failures = FAILURES()
+    let before: string? mut = null
+    let disk: DISK_IN_MEMORY? mut = null
+
+    do
+        let system = SYSTEM(disk)
+        let how: string? mut = null
+        let why mut = ""
+
+        try
+            how = await run(system, failures, image, before)
+        catch e: Ghul.Exception
+            why = e.message
+        yrt
+
+        // A call to a service that has ended can be why that failed.
+        let failure = if how? then system.failure else await system.find_failure() fi
+
+        if failure? then
+            failures.add()
+        fi
+
+        if !failure? \/ failures.are_too_many then
+            let end = failure ?? how ?? why
+
+            await say(system.terminal, "first: {end}")
+
+            if failures.are_too_many then
+                // The kernel shows its own text again when this process exits, so the reason has to be there. This process can only write to
+                // the serial port itself once the console has ended.
+                await system.end()
+                await say(null, "first: the system has stopped, because something failed {MAX_FAILURES} times in a minute. The last time, {end}")
+            fi
+
+            return
+        fi
+
+        await system.end()
+        before = failure
+        disk = system.disk
+    od
 si

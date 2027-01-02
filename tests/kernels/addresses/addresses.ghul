@@ -1,0 +1,93 @@
+// Runs a process that maps and unmaps memory again and again. That must not leave it with fewer addresses, or the kernel with less
+// memory.
+namespace Kernel is
+    LARGE_PAGE: word => 0x20_0000w
+    GIGABYTE: word => 0x4000_0000w
+
+    run() is
+        check_page_tables()
+        run_processes()
+    si
+
+    _is_wrong: bool
+
+    check(is_right: bool, what: string) is
+        if !is_right then
+            _is_wrong = true
+            Console.write_line("kernel: wrong: {what}")
+        fi
+    si
+
+    // Maps memory in page tables that no process uses. Nothing reads or writes the memory.
+    check_page_tables() is
+        let tables = Processes.kernel_tables.for_process()
+        let start = Processes.HEAP_START
+
+        // Maps a range, and checks that `needed_for` says how much larger that makes the page tables.
+        let try_map = (address: word, physical: word, length: word, count: int) is
+            let before = tables.size
+            let needed = tables.needed_for(address, physical, length)
+
+            tables.map(address, physical, length, Machine.Access.USER_READ_WRITE)
+            check(needed == word(count) * Memory.PAGE, "{length} bytes at {address - start} need {needed / Memory.PAGE} page tables and not {count}")
+            check(tables.size - before == needed, "{length} bytes at {address - start} got {(tables.size - before) / Memory.PAGE} page tables")
+        si
+
+        let try_clear = (address: word, length: word, count: int) is
+            let before = tables.size
+
+            tables.clear(address, length)
+            tables.free_unused(address, length)
+            check(before - tables.size == word(count) * Memory.PAGE, "clearing {length} bytes at {address - start} freed {(before - tables.size) / Memory.PAGE} page tables and not {count}")
+        si
+
+        // The first page needs a table of each level. A large page then doesn't need one, unless its memory isn't aligned.
+        try_map(start, Memory.PAGE, Memory.PAGE, 3)
+        try_map(start + LARGE_PAGE, 0w, LARGE_PAGE, 0)
+        try_map(start + LARGE_PAGE * 2w, Memory.PAGE, LARGE_PAGE, 1)
+        try_map(start + GIGABYTE - Memory.PAGE, 0w, Memory.PAGE * 2w, 3)
+        check(tables.needed_to_protect(start, GIGABYTE * 2w) == Memory.PAGE, "protecting a large page needs a page table")
+
+        // Clearing part of a large page needs a table too, and then the rest is still there.
+        let before = tables.size
+
+        tables.clear(start + LARGE_PAGE, Memory.PAGE)
+        check(tables.size - before == Memory.PAGE, "half a large page doesn't have a page table")
+        check(!tables.allows_user(start + LARGE_PAGE, 1w, true) /\ tables.allows_user(start + LARGE_PAGE + Memory.PAGE, LARGE_PAGE - Memory.PAGE, true), "the rest of a large page has gone")
+        check(tables.needed_to_protect(start, GIGABYTE * 2w) == 0w, "there is still a large page")
+
+        try_clear(start + LARGE_PAGE, LARGE_PAGE, 1)
+        try_clear(start + LARGE_PAGE * 2w, LARGE_PAGE - Memory.PAGE, 0)
+        try_clear(start + LARGE_PAGE * 3w - Memory.PAGE, Memory.PAGE, 1)
+        check(tables.allows_user(start, Memory.PAGE, true), "the first page has gone")
+        try_clear(start, GIGABYTE * 2w, 5)
+        tables.release()
+        Console.write_line("kernel: the page tables are {if _is_wrong then "wrong" else "right" fi}")
+    si
+
+    run_processes() is
+        let port = Messages.PORT()
+        let port_thing: Messages.Thing = port
+        let service: Messages.Thing = Messages.SERVICE(port, 1w)
+        let holder = start("holder", 0x200_0000w, ("port", port_thing))
+        let before = Memory.free_bytes + Memory.used
+        let mapper = start("mapper", 0x100_0000w, ("holder", service))
+
+        Processes.run_for(3_000w)
+
+        // This includes what the two processes use themselves.
+        let lost = before - Memory.free_bytes - Memory.used
+
+        Console.write_line("kernel: {if lost < 0x200_0000w then "has its memory" else "lost {lost / 0x10_0000w} MB, and the process says that it uses {mapper.used / 0x10_0000w} MB" fi}")
+        Processes.wait_for(mapper)
+        Processes.terminate(holder)
+        Processes.wait_for(start("undoer", 0x100_0000w, ("holder", service)))
+        Console.write_line("kernel: works")
+    si
+
+    start(role: string, memory: word, given: (string, Messages.Thing)) -> Processes.PROCESS is
+        let serial: Messages.Thing = Serial.DEVICE(false)
+
+        Processes.start(Processes.file("program"), [role], Processes.LIMITS(memory, 0w), [("serial", serial), given])
+    si
+si

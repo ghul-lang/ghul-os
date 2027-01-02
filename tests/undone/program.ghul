@@ -1,0 +1,128 @@
+// The processes that tests/kernels/undone runs. The argument says which one this is.
+use default
+use Ghul.Interop.read
+use Ghul.Interop.write
+use Checkpoints.Return
+
+// The layout of an event, and its kinds. See src/messages.ghul.
+CALLED: word => 1w
+UNREACHABLE: word => 4w
+HANDLES_AT: int => 64
+
+make_buffer() -> word => SystemCalls.map_memory(0x1_1000w)
+
+// Writes the five words that describe a message with one byte, and with a handle if that isn't 0. Returns their address.
+message(tag: word, handle: word) -> word is
+    let words = SystemCalls.map_memory(Memory.PAGE)
+
+    write(words, 0, tag)
+    write(words, 8, words + 64w)
+    write(words, 16, 1w)
+    write(words, 24, words + 128w)
+    write(words, 32, if handle == 0w then 0w else 1w fi)
+    write(words, 128, handle)
+    words
+si
+
+// Starts this program again, without a memory limit of its own. Returns the handle, or the length of the reason as a negative number.
+start_again(role: string) -> (handle: word, why: string) is
+    let file = Processes.image(Program.handle("image"))!.file("program")!
+    let words = SystemCalls.map_memory(Memory.PAGE)
+    let why = SystemCalls.map_memory(Memory.PAGE)
+    let texts = Arguments.encode(Arguments.TOP, [role])
+    let arguments = SystemCalls.map_memory(word(texts.count))
+
+    Arguments.put(texts, arguments)
+    write(words, 0, file.address)
+    write(words, 8, word(file.length))
+    write(words, 16, arguments)
+    write(words, 24, word(texts.count))
+
+    let handle = SystemCalls.start_reserving(words, why, 0x100w)
+
+    (handle, if handle < 0w then [char(read[ubyte](why, i)) for i in 0..int(-handle)] |> string() else "it started" fi)
+si
+
+// Makes and closes handles and undoes that, and then makes as many as it can have.
+parent() is
+    if let m: Return.CREATED = Checkpoints.create(0w) then
+        for i in 0..200 do
+            SystemCalls.close(SystemCalls.open_port())
+        od
+
+        Checkpoints.roll_back(0)
+    fi
+
+    while SystemCalls.open_port() != 0w do od
+
+    let (_, why) = start_again("child")
+
+    write_line("parent: starts a child: {why}")
+si
+
+// Answers a call with a service, and undoes that it made the service. Then it makes another one with the same number.
+server() is
+    let port = Program.handle("port")
+    let buffer = make_buffer()
+
+    if let m: Return.CREATED = Checkpoints.create(0w) then
+        SystemCalls.wait(buffer, -1w)
+        SystemCalls.reply(read[word](buffer, 16), message(0w, SystemCalls.make_service(port, 2w)))
+
+        // The client makes its first call in this time.
+        SystemCalls.sleep(300w)
+        Checkpoints.roll_back(0)
+    fi
+
+    let other = SystemCalls.make_service(port, 2w)
+
+    // The client has ended when this gets the event for service 1.
+    let number mut = 0w
+
+    while number != 1w do
+        assert SystemCalls.wait(buffer, 3_000w) else "the client didn't end"
+        number = read[word](buffer, 24)
+        write_line("server: {if read[word](buffer, 0) == CALLED then "called" elif read[word](buffer, 0) == UNREACHABLE then "unreachable" else "something else" fi}: {number}")
+    od
+
+    write_line("server: another event: {SystemCalls.wait(buffer, 200w)}, still has service 2: {SystemCalls.close(other)}")
+si
+
+client() is
+    let buffer = make_buffer()
+
+    SystemCalls.call(Program.handle("service"), message(5w, 0w))
+    SystemCalls.wait(buffer, -1w)
+
+    let given = read[word](buffer, HANDLES_AT)
+    let early = SystemCalls.call(given, message(6w, 0w))
+    let is_told = SystemCalls.wait(buffer, 1_000w)
+
+    write_line("client: called before the server rolled back: {early}, and got an event: {is_told}, {read[word](buffer, 0)}, {read[word](buffer, 24)}")
+    SystemCalls.sleep(300w)
+    write_line("client: calls after that: {SystemCalls.call(given, message(7w, 0w))}")
+si
+
+// Makes services and closes them, and receives the event for each.
+closes() is
+    let port = SystemCalls.open_port()
+    let buffer = make_buffer()
+
+    Checkpoints.create(0w)
+
+    do
+        SystemCalls.close(SystemCalls.make_service(port, 1w))
+        SystemCalls.wait(buffer, 0w)
+    od
+si
+
+entry() is
+    case Program.arguments[0]
+    when "parent" then parent()
+    when "server" then server()
+    when "client" then client()
+    when "closes" then closes()
+    else
+        do SystemCalls.sleep(1_000w) od
+    esac
+si

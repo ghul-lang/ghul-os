@@ -1,0 +1,129 @@
+// Which addresses of a process are free, so that a process that maps and unmaps memory again and again doesn't run out of them.
+namespace Processes is
+    /// The addresses that a process can have memory at, apart from those of its executable and its stack. Addresses can be used again once
+    /// the process has freed the memory there.
+    ///
+    /// - next: the lowest address that the process has never used
+    /// - end: the first address after those that it can use
+    class ADDRESSES(next: word public, end: word) is
+        // Ranges below `next` that can be used again, in order. There are always used addresses between two of them.
+        _free: Collections.LIST[(address: word, length: word)]
+
+        // While the process can roll back: what `next` and `_free` were at the checkpoint, and the ranges below that `next` that have been
+        // freed since. The process needs those again if it rolls back. `_free` only has ranges above them.
+        _checkpoint: word
+        _free_before: Collections.LIST[(address: word, length: word)]
+        _held: Collections.LIST[(address: word, length: word)]
+
+        init(..) is
+            _free = Collections.LIST[(address: word, length: word)]()
+            _free_before = Collections.LIST[(address: word, length: word)]()
+            _held = Collections.LIST[(address: word, length: word)]()
+        si
+
+        /// Returns the address of a range that isn't in use, or 0 if there isn't one that is long enough.
+        ///
+        /// - length: its length in bytes, which has to be a multiple of `Memory.PAGE`
+        take(length: word) -> word is
+            for i in 0.._free.count do
+                let (address, free) = _free[i]
+
+                if free > length then
+                    _free[i] = (address = address + length, length = free - length)
+                    return address
+                elif free == length then
+                    _free.remove_at(i)
+                    return address
+                fi
+            od
+
+            if length > end - next then
+                return 0w
+            fi
+
+            let result = next
+
+            next = next + length
+            result
+        si
+
+        /// Lets a range be used again. If the process had it at a checkpoint that it can roll back to, this is only once the process commits
+        /// its changes.
+        give(address: word, length: word) is
+            if address < _checkpoint then
+                _held.add((address = address, length = length))
+            else
+                _join(address, length)
+            fi
+        si
+
+        /// Keeps what is in use now, because the process has made a checkpoint. Until it rolls back or commits, `take` only returns
+        /// addresses from `next` up.
+        hold() is
+            _checkpoint = next
+            _free_before = _free
+            _free = Collections.LIST[(address: word, length: word)]()
+        si
+
+        /// Lets all the ranges that aren't in use be used again, and returns those that the process had at the checkpoint.
+        commit() -> Collections.LIST[(address: word, length: word)] is
+            let result = _held
+            let since = _free
+
+            _checkpoint = 0w
+            _held = Collections.LIST[(address: word, length: word)]()
+            _free = _free_before
+            _free_before = Collections.LIST[(address: word, length: word)]()
+
+            for (address, length) in since do
+                _join(address, length)
+            od
+
+            for (address, length) in result do
+                _join(address, length)
+            od
+
+            result
+        si
+
+        /// Goes back to the addresses that were in use at the checkpoint.
+        roll_back() is
+            next = _checkpoint
+            _checkpoint = 0w
+            _free = _free_before
+            _free_before = Collections.LIST[(address: word, length: word)]()
+            _held.clear()
+        si
+
+        // Adds a range to the free ones, and joins it to those that it touches.
+        _join(address: word, length: word) is
+            let start mut = address
+            let stop mut = address + length
+            let at mut = 0
+
+            while at < _free.count /\ _free[at].address + _free[at].length < start do
+                at = at + 1
+            od
+
+            while at < _free.count /\ _free[at].address <= stop do
+                let (before, size) = _free[at]
+
+                if before < start then
+                    start = before
+                fi
+
+                if before + size > stop then
+                    stop = before + size
+                fi
+
+                _free.remove_at(at)
+            od
+
+            if stop == next then
+                next = start
+            else
+                _free.insert(at, (address = start, length = stop - start))
+            fi
+        si
+    si
+si

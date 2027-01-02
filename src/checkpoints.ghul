@@ -22,12 +22,13 @@ namespace Checkpoints is
     use Processes.PROCESS
 
     // What the CHECKPOINT system call returns. When a process makes a checkpoint, the call returns CREATED, or
-    // NO_MEMORY or IS_BUSY if it couldn't. When the process rolls back, the call returns again with one of the others,
+    // NO_MEMORY, IS_BUSY or NO_TABLES if it couldn't. When the process rolls back, the call returns again with one of the others,
     // which is the reason. EXITED, ASKED and FAULTED have a number in their low 32 bits: the exit status, the number that the
     // process chose, or one of the faults below.
     CREATED: word => 0w
     NO_MEMORY: word => -1w
     IS_BUSY: word => -2w
+    NO_TABLES: word => -3w
     EXITED: word => 0x1_0000_0000w
     ASKED: word => 0x2_0000_0000w
     FAULTED: word => 0x3_0000_0000w
@@ -120,7 +121,6 @@ namespace Checkpoints is
             _removed_shared_mappings = Collections.LIST[Shared.MAPPING]()
             _loaded = Collections.LIST[Processes.MAPPING]()
             _notified = Collections.LIST[Messages.EVENT]()
-            process.tables.protect(Processes.STACK_START, Processes.STACK_SIZE)
         si
 
         /// Whether the process has run for longer than the time that it set when it made the checkpoint.
@@ -134,18 +134,10 @@ namespace Checkpoints is
             commit()
             _end_written()
 
-            for mapping in process.mappings do
-                if mapping.address >= _next /\ mapping.address < Processes.STACK_START then
-                    process.tables.protect(mapping.address, mapping.length)
-                fi
-            od
-
-            for mapping in _loaded do
-                process.tables.protect(mapping.address, mapping.length)
-            od
-
+            process.protect_new()
+            process.addresses.hold()
             _loaded.clear()
-            _next = process.next
+            _next = process.addresses.next
             _null_handler = process.null_handler
             _until = if milliseconds == 0w then 0w else process.time + milliseconds * 1000w fi
             Machine.copy(process.state, _state, Memory.PAGE)
@@ -163,6 +155,7 @@ namespace Checkpoints is
                 process.handles.commit()
                 _drop_copies()
                 _free_removed()
+                process.commit_addresses(_next)
                 _drop_notified()
             fi
         si
@@ -232,9 +225,7 @@ namespace Checkpoints is
                 process.tables.clear(mapping.address, mapping.length)
             od
 
-            _loaded.clear()
-            process.tables.clear(_next, process.next - _next)
-            process.next = _next
+            process.tables.clear(_next, process.addresses.next - _next)
 
             if process.image >= _next then
                 process.image = 0w
@@ -254,6 +245,8 @@ namespace Checkpoints is
             od
 
             _removed_shared_mappings.clear()
+            process.roll_back_addresses(_next, _loaded)
+            _loaded.clear()
             is_restoring = _written != 0w
             process.handles.roll_back()
             process.roll_back(_notified)
@@ -498,6 +491,8 @@ namespace Checkpoints is
             IS_BUSY
         elif Memory.free_bytes < Processes.RESERVE then
             NO_MEMORY
+        elif !process.has_room_to_protect() then
+            NO_TABLES
         else
             CREATED
         fi

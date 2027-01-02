@@ -1,0 +1,120 @@
+// The processes that tests/kernels/addresses runs. The argument says which one this is.
+use default
+use Concurrency.Future
+use Messages.MESSAGE
+
+// The kernel can't map this much with only entries for 2 MB.
+LENGTH: word => 0x20_1000w
+MILLISECONDS: word => 4_000w
+
+holder() -> Future is
+    let region = Shared.make(LENGTH)!
+
+    (await Program.port("port").receive())!.reply(MESSAGE([], [region.handle]))
+
+    do SystemCalls.sleep(1_000w) od
+si
+
+mapper(others: Messages.SERVICE) -> Future is
+    let handle = (await others.call([]))!.handles[0].value
+    let place = SystemCalls.map_memory(Memory.PAGE)
+    let first = SystemCalls.map_shared(handle, place)
+    let last mut = first
+    let times mut = 0
+    let end = SystemCalls.milliseconds() + MILLISECONDS
+
+    SystemCalls.unmap_memory(first, LENGTH)
+
+    while SystemCalls.milliseconds() < end do
+        let address = SystemCalls.map_shared(handle, place)
+
+        if address == 0w then
+            write_line("mapper: can't map the region any more, after {times} times")
+            Console.flush()
+            SystemCalls.sleep(MILLISECONDS)
+        else
+            SystemCalls.unmap_memory(address, LENGTH)
+            last = address
+            times = times + 1
+        fi
+    od
+
+    write_line("mapper: {if last - first < 0x1000_0000w then "has the same addresses" else "used {(last - first) / 0x4000_0000w} GB of addresses, {times} times" fi}")
+si
+
+// How much memory the process is using, by its own limit.
+used(limit: word) -> word => limit - SystemCalls.any(0x214w, 1w, 0w, 0w)
+
+// Frees memory and maps more while it can roll back, and then rolls back or commits. After that, what it freed is back or can be used
+// again.
+undoer() is
+    let limit = SystemCalls.any(0x214w, 1w, 0w, 0w)
+    let kept = SystemCalls.map_memory(LENGTH)
+    let problems mut = 0
+
+    Ghul.Interop.write(kept, 0, 42w)
+
+    for step in 0..100 do
+        let case_ = step % 2
+
+        case Checkpoints.create(0w)
+        when c: Checkpoints.Return.CREATED then
+            SystemCalls.unmap_memory(kept, LENGTH)
+
+            // The same addresses each time, which aren't those that it had at the checkpoint.
+            let first = SystemCalls.map_memory(LENGTH)
+
+            SystemCalls.unmap_memory(first, LENGTH)
+
+            for i in 0..20 do
+                let next = SystemCalls.map_memory(LENGTH)
+
+                if next != first \/ next == kept then problems = problems + 1 fi
+
+                SystemCalls.unmap_memory(next, LENGTH)
+            od
+
+            if case_ == 0 then
+                Checkpoints.roll_back(problems)
+            else
+                Checkpoints.commit()
+
+                // It can have the addresses again now.
+                if SystemCalls.map_memory(LENGTH) != kept then problems = problems + 1 fi
+
+                Ghul.Interop.write(kept, 0, 42w)
+            fi
+        when a: Checkpoints.Return.ASKED then
+            problems = problems + a.value
+
+            if Ghul.Interop.read[word](kept, 0) != 42w then problems = problems + 1 fi
+        else
+            problems = problems + 1
+        esac
+
+        // Each step has to end with as much memory as the one before it.
+        if step == 9 then _used = used(limit) fi
+        if step > 9 /\ used(limit) != _used then problems = problems + 1 fi
+    od
+
+    SystemCalls.unmap_memory(kept, LENGTH)
+
+    // All that is left is too much if the page tables count.
+    let all = SystemCalls.any(0x214w, 1w, 0w, 0w) / Memory.PAGE * Memory.PAGE
+    let is_refused = SystemCalls.map_memory(all) == 0w
+    let tables = SystemCalls.any(0x214w, 4w, 0w, 0w)
+
+    if !is_refused \/ tables == 0w \/ SystemCalls.map_memory(all - tables) == 0w then problems = problems + 1 fi
+
+    write_line("undoer: {problems} problems")
+si
+
+_used: word
+
+entry() -> Future is
+    case Program.arguments[0]
+    when "holder" then await holder()
+    when "undoer" then undoer()
+    else await mapper(Program.service("holder"))
+    esac
+si
