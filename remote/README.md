@@ -1,0 +1,50 @@
+# remote programs
+
+A program that runs on a Linux computer, such as a web browser, can have a window in ghul-os. ghul-os shows the program's picture, and sends the
+program your keys, the pointer and the clipboard. [The server](server/README.md) runs the programs, and only the ones in its settings.
+
+Everything is encrypted, with a key that both computers have.
+
+## setting it up
+
+Install and start the server on the Linux computer, as [its README](server/README.md) describes. Then add two lines to ghul-os's network settings, with
+the server's address and the 64 digits from the key file, and start ghul-os again:
+
+```
+remote-server 192.0.2.2:4684
+remote-server-key <the key>
+```
+
+In QEMU, the server's address is 10.0.2.2, and the settings are in the file `network` on the disk.
+
+## opening a program
+
+Use the name that the program has in the server's settings:
+
+```ghul
+remote("browser")
+```
+
+- **The window is like any other:** you can move it, resize it, minimize it and put it in a tile. The program draws at the window's size.
+- **Closing the window asks the program to close.** If the program asks you something first, such as whether to save, you can answer. Close the window
+  again to leave the program without an answer.
+- **If the connection fails,** the window stays, and connects again when the server responds. The program keeps running on the server.
+- **The clipboard is shared while the window has the keyboard.** The program gets the text that you copied in ghul-os when you click its window, so don't
+  open a program that you don't trust with that.
+- **Each program has one window for now.** Another window that the program opens is part of the same picture.
+- There isn't any sound.
+
+## how it works
+
+The viewer (`viewer/`) is a process for each window. It runs the session with the server, and decodes the picture into the window's surface.
+
+- **Only the viewer can use the network.** The session manager passes it handles for the network service and for the server's address and key, which the
+  first process answers from the settings. The programs that you run don't get either.
+- **The handshake is `Noise_NNpsk0_25519_ChaChaPoly_SHA256`,** from the Noise Protocol Framework. Each session has new keys, so somebody who gets the
+  shared key later can't decrypt what they recorded. The packets are encrypted with ChaCha20-Poly1305.
+- **The picture is exact.** It is divided into tiles of 32 by 16 pixels, and the server sends the ones that change. If part of the picture has moved, as
+  it does when you scroll, the server sends the move instead.
+- **The frame rate adapts.** The viewer acknowledges what it has decoded, and the server sends the next frame after that. A slow network or a slow
+  processor gets fewer frames, with a maximum of 30 a second.
+- **Keys, buttons and the clipboard arrive once and in order,** with sequence numbers and retransmission. For the pointer's position, only the newest counts.
+- **The viewer doesn't trust the server's data.** A message that would draw outside the picture ends the session.

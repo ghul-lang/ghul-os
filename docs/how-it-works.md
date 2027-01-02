@@ -328,6 +328,19 @@ on paths in it to the mount service. A program can use the files there like any 
 - **The server writes a new file beside the old one and then renames it,** so a reader never gets part of a file.
 - **After a request times out, the mount service fails every operation at once,** and tries the server again each second. That way, programs don't wait for each file in turn.
 
+### programs on another computer
+
+[A viewer](../remote/README.md) shows a program that runs on a Linux computer in a window. `remote("browser")` asks the session manager to start one
+(`session-manager/remote_programs.ghul`).
+
+If the network settings have the server's address and key, the first process gives the session manager two more handles: one for the network service, and
+`remote`, whose only operation returns the address and the key. The session manager passes both to each viewer and to no other process, so the programs
+that you run still can't use the network.
+
+The viewer has a task that receives packets and decodes them into the window's surface, and another one for input, so what you type doesn't wait for
+the picture. It blocks until a packet, an input or a timer arrives. `receive_all` returns all the datagrams that are waiting, so many packets need only one call
+to the network service.
+
 ### HTTP requests through a proxy
 
 The network service has a second port, `proxy`. A process with a handle for it can send requests to HTTP services through
@@ -980,7 +993,7 @@ Every shell is a process with a session process of its own for its lines. The se
 (`session-manager/operations.ghul`), with operations that start, stop and roll back a process, and compile a program. `shell/remote.ghul` calls them. When a shell
 exits, its connection closes, and the session manager terminates the processes that it started for that shell.
 
-The session manager also handles `start`, `started`, `stop`, `edit`, `explore`, `agent` and `shell`, because the programs that they open
+The session manager also handles `start`, `started`, `stop`, `edit`, `explore`, `remote`, `agent` and `shell`, because the programs that they open
 belong to all the shells (`session-manager/shared_calls.ghul`). A shell sends its current directory and its search path with the call, and shows the text that the
 session manager returns.
 
