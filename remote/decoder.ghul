@@ -1,0 +1,311 @@
+// The viewer's picture: it puts the tiles and the moves from a server into memory. This doesn't use the kernel.
+//
+// The other side isn't trusted, so a message that would reach outside the picture, or that doesn't fill a tile exactly, is refused. Packets can
+// arrive late or in another order, and then what they have can be older than what is there. That is left out.
+namespace Remote is
+    use default
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    /// A rectangle in a picture, in pixels.
+    struct Area(left: int public, top: int public, width: int public, height: int public);
+
+    /// Decodes into a picture in memory. Each pixel is 4 bytes, and the last of them gets 0.
+    ///
+    /// - address: where its first pixel is
+    /// - line: how many bytes there are from one line to the next
+    /// - width, height: its size in pixels
+    /// - has_red_first: whether the first byte of a pixel is red, and not blue
+    /// - first: the number of the packet that the picture's size was in. Those before it are for an older picture
+    class DECODER(address: word, line: int, width: int, height: int, has_red_first: bool, first: ulong) is
+        _HALF: int static => TILE_HEIGHT / 2
+
+        _columns: int
+        _rows: int
+        _table: VECTOR[uint]
+
+        // The number of the packet that the upper and the lower half of each tile are from.
+        _from: VECTOR[ulong]
+
+        // Packets up to this one are older than the last move, or than this picture.
+        _first: ulong
+
+        // The number of the last message with moves that was applied, and the pixels that one moves, two in each.
+        _moves: uint
+        _moving: VECTOR[word]?
+
+        // The columns with changes in each row of tiles: the first, and the one after the last.
+        _start: VECTOR[int]
+        _end: VECTOR[int]
+
+        init(..) is
+            _columns = columns(width)
+            _rows = rows(height)
+            _table = repeat(0u) |> VECTOR(64)
+            _from = repeat(0ul) |> VECTOR(_columns * _rows * 2)
+            _start = repeat(_columns) |> VECTOR(_rows)
+            _end = repeat(0) |> VECTOR(_rows)
+        si
+
+        /// Decodes the tiles of a message. Returns false if they aren't right.
+        ///
+        /// - number: the number of their packet
+        tiles(number: ulong, message: Message.TILES) -> bool is
+            if number <= _first then return true fi
+
+            let bytes = message.bytes, end = message.start + message.length
+            let at mut = message.start
+
+            while at < end do
+                if end - at < TILE_HEADER then return false fi
+
+                let tile = int(get(bytes, at, 2)), encoding = int(bytes[at + 2]), length = int(get(bytes, at + 3, 2))
+
+                at = at + TILE_HEADER
+
+                if length > end - at \/ !_tile(number, tile, encoding, bytes, at, length) then return false fi
+
+                at = at + length
+            od
+
+            return true
+        si
+
+        _tile(number: ulong, tile: int, encoding: int, bytes: LIST[ubyte], start: int, length: int) -> bool is
+            if tile >= _columns * _rows then return false fi
+
+            let column = tile % _columns, row = tile / _columns
+            let halves = encoding & (UPPER_HALF | LOWER_HALF), kind = encoding & \(UPPER_HALF | LOWER_HALF)
+            let is_lower = halves == LOWER_HALF
+            let left = column * TILE_WIDTH, top = row * TILE_HEIGHT + (if is_lower then _HALF else 0 fi)
+            let across = min(TILE_WIDTH, width - left), down = min(if halves == 0 then TILE_HEIGHT else _HALF fi, height - top)
+
+            if halves == (UPPER_HALF | LOWER_HALF) \/ down <= 0 then return false fi
+
+            let at = tile * 2 + (if is_lower then 1 else 0 fi)
+            let has_upper = _from[at] < number, has_lower = halves == 0 /\ _from[at + 1] < number
+
+            // A whole tile can be older than one of the halves and newer than the other. Then it is left out, and the server sends it again: it
+            // never sends the two at once, unless it thinks that this one is lost.
+            if !has_upper \/ (halves == 0 /\ !has_lower) then return true fi
+
+            let to = address + word(top) * word(line) + word(left * 4)
+
+            if !(if kind == RAW then _raw(to, across, down, bytes, start, length) elif kind == OPERATIONS then _operations(to, across, down, bytes, start, length) else false fi) then
+                return false
+            fi
+
+            _from[at] = number
+            if halves == 0 then _from[at + 1] = number fi
+            _changed(row, column, column + 1)
+
+            return true
+        si
+
+        _raw(to: word, across: int, down: int, bytes: LIST[ubyte], start: int, length: int) -> bool is
+            if length != across * down * 3 then return false fi
+
+            let at mut = start
+
+            for y in 0..down do
+                let row = to + word(y) * word(line)
+
+                for x in 0..across do
+                    write(row, x * 4, _pixel(bytes, at))
+                    at = at + 3
+                od
+            od
+
+            return true
+        si
+
+        // Returns the pixel for the color at a place.
+        _pixel(bytes: LIST[ubyte], at: int) -> uint =>
+            if has_red_first then uint(bytes[at]) | (uint(bytes[at + 1]) << 8) | (uint(bytes[at + 2]) << 16)
+            else (uint(bytes[at]) << 16) | (uint(bytes[at + 1]) << 8) | uint(bytes[at + 2]) fi
+
+        _operations(to: word, across: int, down: int, bytes: LIST[ubyte], start: int, length: int) -> bool is
+            let end = start + length
+            let at mut = start, x mut = 0, y mut = 0, last mut = 0u
+            let row mut = to
+
+            for i in 0..64 do _table[i] = 0u od
+
+            while at < end do
+                let operation = int(bytes[at]), kind = operation >> 6
+                let count mut = (operation & 0x3F) + 1
+
+                at = at + 1
+
+                if y >= down then return false fi
+
+                if kind >= 2 then
+                    if kind == 2 then
+                        last = _table[operation & 0x3F]
+                    else
+                        if end - at < 3 then return false fi
+
+                        let color = uint(get(bytes, at, 3))
+
+                        last = _pixel(bytes, at)
+                        _table[int((color * 2654435761u) >> 26)] = last
+                        at = at + 3
+                    fi
+
+                    write(row, x * 4, last)
+                    x = x + 1
+
+                    if x == across then
+                        x = 0
+                        y = y + 1
+                        row = row + word(line)
+                    fi
+
+                    continue
+                fi
+
+                if kind == 1 /\ y == 0 then return false fi
+
+                while count > 0 do
+                    if y >= down then return false fi
+
+                    let stop = min(across, x + count)
+
+                    count = count - (stop - x)
+
+                    if kind == 0 then
+                        while x < stop do
+                            write(row, x * 4, last)
+                            x = x + 1
+                        od
+                    else
+                        let above = row - word(line)
+
+                        while x < stop do
+                            write(row, x * 4, read[uint](above, x * 4))
+                            x = x + 1
+                        od
+
+                        last = read[uint](row, (stop - 1) * 4)
+                    fi
+
+                    if x == across then
+                        x = 0
+                        y = y + 1
+                        row = row + word(line)
+                    fi
+                od
+            od
+
+            return y == down
+        si
+
+        /// Moves parts of the picture, unless that message was applied before. Returns false if they aren't right.
+        ///
+        /// - number: the number of their packet
+        moves(number: ulong, message: Message.MOVES) -> bool is
+            if number <= _first then return true fi
+
+            _first = number
+
+            if message.number <= _moves then return true fi
+
+            _moves = message.number
+
+            let tiles mut = 0
+
+            for m in message.moves do
+                let across = _across(m), down = _down(m)
+                let left = m.left * TILE_WIDTH + m.across, top = m.top * TILE_HEIGHT + m.down
+
+                if m.width == 0 \/ m.height == 0 \/ m.left + m.width > _columns \/ m.top + m.height > _rows then return false fi
+                if left < 0 \/ top < 0 \/ left + across > width \/ top + down > height then return false fi
+
+                // No tile can be filled twice, so this is the most that they can have together.
+                tiles = tiles + m.width * m.height
+                if tiles > _columns * _rows then return false fi
+            od
+
+            // Read everything before writing anything, because a move doesn't see what another one wrote.
+            let moving = _moving ?? repeat(0w) |> VECTOR(_columns * _rows * (TILE_WIDTH / 2) * TILE_HEIGHT)
+            let at mut = 0
+
+            _moving = moving
+
+            for m in message.moves do
+                let across = _across(m)
+
+                for y in 0..(_down(m)) do
+                    let from = _place(m.left * TILE_WIDTH + m.across, m.top * TILE_HEIGHT + m.down + y)
+
+                    for x in 0..across / 2 do moving[at + x] = read[word](from, x * 8) od
+                    at = at + across / 2
+
+                    if across % 2 != 0 then
+                        moving[at] = word(read[uint](from, (across - 1) * 4))
+                        at = at + 1
+                    fi
+                od
+            od
+
+            at = 0
+
+            for m in message.moves do
+                let across = _across(m)
+
+                for y in 0..(_down(m)) do
+                    let to = _place(m.left * TILE_WIDTH, m.top * TILE_HEIGHT + y)
+
+                    for x in 0..across / 2 do write(to, x * 8, moving[at + x]) od
+                    at = at + across / 2
+
+                    if across % 2 != 0 then
+                        write(to, (across - 1) * 4, uint(moving[at] & 0xFFFF_FFFFw))
+                        at = at + 1
+                    fi
+                od
+
+                for row in m.top..m.top + m.height do _changed(row, m.left, m.left + m.width) od
+            od
+
+            return true
+        si
+
+        // How many pixels of a move are in the picture.
+        _across(m: Move) -> int => min(m.width * TILE_WIDTH, width - m.left * TILE_WIDTH)
+        _down(m: Move) -> int => min(m.height * TILE_HEIGHT, height - m.top * TILE_HEIGHT)
+
+        _place(x: int, y: int) -> word => address + word(y) * word(line) + word(x * 4)
+
+        _changed(row: int, start: int, end: int) is
+            _start[row] = min(_start[row], start)
+            _end[row] = max(_end[row], end)
+        si
+
+        /// Returns rectangles that have everything that has changed since the last call.
+        take_changes() -> LIST[Area] is
+            let result = LIST[Area]()
+
+            for row in 0.._rows do
+                let start = _start[row], end = _end[row]
+
+                if start >= end then continue fi
+
+                let top = row * TILE_HEIGHT, left = start * TILE_WIDTH
+                let across = min(end * TILE_WIDTH, width) - left, down = min(TILE_HEIGHT, height - top)
+                let last = if result.count > 0 then result[result.count - 1] else Area(0, 0, 0, 0) fi
+
+                if last.left == left /\ last.width == across /\ last.top + last.height == top then
+                    result[result.count - 1] = Area(left, last.top, across, last.height + down)
+                else
+                    result.add(Area(left, top, across, down))
+                fi
+
+                _start[row] = _columns
+                _end[row] = 0
+            od
+
+            return result
+        si
+    si
+si

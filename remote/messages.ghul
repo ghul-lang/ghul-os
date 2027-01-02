@@ -252,9 +252,28 @@ namespace Remote is
         return result
     si
 
+    _read_moves(from: LIST[ubyte], start: int, length: int) -> Message is
+        let moves = LIST[Move]()
+
+        for at in 0..(length - 4) / 12 |> map(i => start + 4 + i * 12) do
+            moves.add(
+                Move(
+                    int(get(from, at, 2)), int(get(from, at + 2, 2)), int(get(from, at + 4, 2)), int(get(from, at + 6, 2)), _signed(from, at + 8),
+                    _signed(from, at + 10)))
+        od
+
+        return Message.MOVES(uint(get(from, start, 4)), moves)
+    si
+
+    _signed(from: LIST[ubyte], at: int) -> int is
+        let value = int(get(from, at, 2))
+
+        return if value >= 0x8000 then value - 0x1_0000 else value fi
+    si
+
     _read(kind: int, from: LIST[ubyte], start: int, length: int) -> Message? is
         let unsigned = (at: int, size: int) => int(get(from, start + at, size))
-        let signed = (at: int) => (let value = unsigned(at, 2); if value >= 0x8000 then value - 0x1_0000 else value fi)
+        let signed = (at: int) => _signed(from, start + at)
         let rest = (at: int) => at..length |> map(i => from[start + i]) |> LIST()
         let is_size = (width: int, height: int) => width > 0 /\ width <= MAX_SIZE /\ height > 0 /\ height <= MAX_SIZE
 
@@ -305,15 +324,7 @@ namespace Remote is
                 when 3ub then Message.ENDED(Ending.NO_PROGRAM, _text(rest(1)))
                 else null
                 esac
-            when 48 then
-                if (length - 4) % 12 == 0 then
-                    Message.MOVES(
-                        uint(get(from, start, 4)),
-                        0..(length - 4) / 12
-                            |> map(i => 4 + i * 12)
-                            |> map(at => Move(unsigned(at, 2), unsigned(at + 2, 2), unsigned(at + 4, 2), unsigned(at + 6, 2), signed(at + 8), signed(at + 10)))
-                            |> LIST())
-                else null fi
+            when 48 then if (length - 4) % 12 == 0 then _read_moves(from, start, length) else null fi
             when 49 then Message.TILES(from, start, length)
             when 50 then Message.SHOW(uint(get(from, start, 4)))
             else Message.UNKNOWN(kind)
