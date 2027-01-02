@@ -104,7 +104,7 @@ as --defsym PROGRAM=1 "$root/machine/x86-64/session/session.s" -o "$tree/parts/s
 
 cd "$tree"
 {
-    # Remove the arguments for the object files, because only the first cell has those, and the address, because the
+    # Remove the arguments for the object files, because only the base program has those, and the address, because the
     # shell gives each line its own. Turn optimization off, because a line usually runs only once, and because the
     # functions that an exception went through would be missing from the list that the shell shows.
     sed -e '/^--native-input$/,+1d' -e '/^--x86-base$/,+1d' -e '/^--optimise$/{n;s/.*/0/}' arguments
@@ -116,11 +116,11 @@ cd "$tree"
     printf '%s\n' "${options[@]}"
     find "${folders[@]}" os/{format,connection,library,services,windows,shell,libraries} -name '*.ghul' | sort
 } > library-arguments
-# Every session runs in the same first cell. The compiler that stays running reads what that defines only once, so each
+# Every session runs in the same base program. The compiler that stays running reads what that defines only once, so each
 # line has to have the same option.
 { printf '%s\n' --cell-link 0 --x86-base "$PROGRAM_BASE" --first-cell-symbols cells/start.symbols; cat library-arguments; } > server-arguments
 
-# Compile the first cell, which is the program that loads the lines. Optimize it, because the lines and the programs
+# Compile the base program, which is the program that loads the lines. Optimize it, because the lines and the programs
 # use its code of the libraries. The compiler also reports what the shell's libraries have, for the shell to read.
 objects=()
 for file in parts/*.o; do objects+=(--native-input "$file"); done

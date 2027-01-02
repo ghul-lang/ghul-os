@@ -30,7 +30,7 @@ namespace Shell is
     /// - own: does what those ask for
     /// - file_names: completes the paths of files
     class SESSION_LINES(
-        files: FileSystems.Directory, tools: TOOLS, builds: CELL_BUILDS, analyser: SESSION_ANALYSER, programs: PROGRAM_CALLS, library: LIBRARY,
+        files: FileSystems.Directory, tools: TOOLS, builds: MODULE_BUILDS, analyser: SESSION_ANALYSER, programs: PROGRAM_CALLS, library: LIBRARY,
         own: LINE_CALLS, file_names: FILE_NAMES
     ): Ghul.Repl.CommandHost is
         // The limits for a compiler that is started only for one line. That happens if the compiler that stays
@@ -61,7 +61,7 @@ namespace Shell is
         _program_source: string
         _program_cells: Collections.SET[string]
 
-        // The source of each cell that the text can use: the first cell, and those in `_cells`.
+        // The source of each cell that the text can use: the base program, and those in `_cells`.
         _sources: MAP[string, string]
 
         // The cells that you have run, by their numbers.
@@ -82,13 +82,13 @@ namespace Shell is
             _notebook = NOTEBOOK()
             _sources = MAP[string, string]()
             commands = Ghul.Repl.CELL_COMMANDS(self)
-            _process = SESSION_PROCESS(tools, CELL_BUILDS.FIRST_CELL, what => programs.run(what), what => own.run(what))
+            _process = SESSION_PROCESS(tools, MODULE_BUILDS.BASE_PROGRAM, what => programs.run(what), what => own.run(what))
             _program_source = ""
             _program_cells = Collections.SET[string]()
             _output = OUTPUT()
             _cells = LIST[string]()
             _placed = LIST[(line: CELL_REQUEST, address: word)]()
-            _next_address = CELL_BUILDS.FIRST
+            _next_address = MODULE_BUILDS.FIRST
         si
 
         _new_session() -> Ghul.Repl.SESSION is
@@ -200,7 +200,7 @@ namespace Shell is
             _program_source = ""
             _program_cells.clear()
             _placed.clear()
-            _next_address = CELL_BUILDS.FIRST
+            _next_address = MODULE_BUILDS.FIRST
         si
 
         complete(text: string, line: int, column: int) -> Future[Collections.List[ANALYSIS_COMPLETION]?] is
@@ -313,14 +313,14 @@ namespace Shell is
 
         // Returns the session's files and some text, or null if they can't be read.
         _files_for(request: CELL_REQUEST) -> Future[QUESTION_FILES?] is
-            if !_sources.contains_key(CELL_BUILDS.START) then
-                case await builds.read("{CELL_BUILDS.FIRST_CELL}.ghul")
-                when ok: Result.OK then _sources[CELL_BUILDS.START] = ok.value
+            if !_sources.contains_key(MODULE_BUILDS.START) then
+                case await builds.read("{MODULE_BUILDS.BASE_PROGRAM}.ghul")
+                when ok: Result.OK then _sources[MODULE_BUILDS.START] = ok.value
                 when failed: Result.ERROR then return null
                 esac
             fi
 
-            let texts = LIST[(path: string, source: string)]([(path = CELL_BUILDS.FIRST_SOURCE, source = _sources[CELL_BUILDS.START])])
+            let texts = LIST[(path: string, source: string)]([(path = MODULE_BUILDS.BASE_SOURCE, source = _sources[MODULE_BUILDS.START])])
 
             for name in _cells do
                 texts.add((path = builds.source_of(name), source = _sources[name]))
@@ -433,7 +433,7 @@ namespace Shell is
             fi
 
             _placed.add((line = request, address = _next_address))
-            _next_address = await end_of(files, builds.path_of(request.name)) ?? _next_address + CELL_BUILDS.APART
+            _next_address = await end_of(files, builds.path_of(request.name)) ?? _next_address + MODULE_BUILDS.APART
 
             let report = await _report(request.name)
 
@@ -488,7 +488,7 @@ namespace Shell is
         // Shows the function that threw an exception, and the functions that called it, up to the line.
         _show_places(all: LIST[long]) -> Future is
             // Leave out the functions that called the line, because those are part of the session's program.
-            let count = (0..all.count |> Ghul.Pipes.filter(i => all[i] >= long(CELL_BUILDS.FIRST)) |> Ghul.Pipes.max() ?? -1) + 1
+            let count = (0..all.count |> Ghul.Pipes.filter(i => all[i] >= long(MODULE_BUILDS.FIRST)) |> Ghul.Pipes.max() ?? -1) + 1
             let places = all |> Ghul.Pipes.take(count) |> LIST()
             let shown = LIST[string?](places |> Ghul.Pipes.map(p => cast string?(null)))
             let lines = places |> Ghul.Pipes.map(p => (_placed |> Ghul.Pipes.count(line => long(line.address) <= p)) - 1) |> LIST()
@@ -497,7 +497,7 @@ namespace Shell is
                 let here = 0..count |> Ghul.Pipes.filter(i => lines[i] == line) |> LIST()
                 let cell = if line < 0 then "" else _placed[line].line.name fi
                 let label = if line < 0 then "" else Ghul.Repl.cell_label_for(_session.label_of(_placed[line].line.index)) fi
-                let names = await functions_at(files, if line < 0 then CELL_BUILDS.FIRST_CELL else builds.path_of(cell) fi, here |> Ghul.Pipes.map(i => places[i]) |> LIST())
+                let names = await functions_at(files, if line < 0 then MODULE_BUILDS.BASE_PROGRAM else builds.path_of(cell) fi, here |> Ghul.Pipes.map(i => places[i]) |> LIST())
 
                 for i in 0..here.count do
                     if let name = names[i] then
@@ -541,7 +541,7 @@ namespace Shell is
         _compile(request: CELL_REQUEST) -> Future[(is_made: bool, diagnostics: LIST[Ghul.Repl.CELL_DIAGNOSTIC], problem: string?)] is
             let none = LIST[Ghul.Repl.CELL_DIAGNOSTIC]()
 
-            let sources = LIST[string]([CELL_BUILDS.FIRST_SOURCE])
+            let sources = LIST[string]([MODULE_BUILDS.BASE_SOURCE])
 
             sources.add_range(_cells |> Ghul.Pipes.map(name => builds.source_of(name)))
             sources.add(builds.source_of(request.name))
@@ -569,11 +569,11 @@ namespace Shell is
 
             await tools.starter.make_room(PROGRAMS.EXPECTED_BUILD_MEMORY)
 
-            let uses = USES(CELL_BUILDS.SYSTEM, true, 0w, BUILD_MILLISECONDS, _output.service)
+            let uses = USES(MODULE_BUILDS.SYSTEM, true, 0w, BUILD_MILLISECONDS, _output.service)
 
             uses.name = "compiler: a line"
 
-            let built = await tools.start("{CELL_BUILDS.SYSTEM}/compiler", ["@{builds.arguments}"], uses)
+            let built = await tools.start("{MODULE_BUILDS.SYSTEM}/compiler", ["@{builds.arguments}"], uses)
             let written = diagnostics_in(_output.take())
 
             // What the compiler wrote is then only that it ran out of memory.

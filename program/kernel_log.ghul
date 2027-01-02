@@ -1,0 +1,103 @@
+// Reads the log that the kernel keeps in memory, which has the kernel's own text and what processes wrote to the serial port.
+namespace KernelLog is
+    use Ghul.Interop.read
+
+    /// The name of the service handle that gives a process the right to read the logs.
+    HANDLE: string => "log"
+
+    // The layout is in the kernel's `KernelText`.
+    LENGTH: word => 0x10_0000w
+    HEADER: int => 32
+    TEXT: long => 0x10_0000L - 32L
+
+    /// The maximum number of bytes of text in a part.
+    MAX_PART: int => 30_000
+
+    /// A part of a log.
+    ///
+    /// - text: whole lines, unless a line is longer than a part
+    /// - next: what to give `read_part` for the part after this one
+    /// - is_last: whether the log doesn't have more text now
+    /// - started: when the kernel started, in seconds since the start of 1970, or 0 if it stopped before it read the date
+    /// - is_damaged: whether the memory changed after the kernel wrote the log
+    struct PART(text: string public, next: long public, is_last: bool public, started: long public, is_damaged: bool public);
+
+    /// Reads a part of a log. Returns null if the kernel doesn't have that log, or if this process doesn't have the right to read it.
+    ///
+    /// - is_previous: whether to read the log of the previous start
+    /// - from: 0 for the first part, or the last part's `next`
+    read_part(is_previous: bool, from: long) -> PART? is
+        let copy = SystemCalls.map_memory(LENGTH)
+
+        assert copy != 0w else "there isn't enough memory for the log"
+
+        let result =
+            if SystemCalls.read_log(Program.handle(HANDLE), is_previous, copy) then _part(copy, from)
+            else null
+            fi
+
+        SystemCalls.unmap_memory(copy, LENGTH)
+        result
+    si
+
+    _part(copy: word, from: long) -> PART? is
+        let written = long(read[word](copy, 8))
+        let sum mut = 0L
+
+        if written < 0L then
+            return null
+        fi
+
+        let oldest = if written > TEXT then written - TEXT else 0L fi
+
+        for i in oldest..written do
+            sum = sum + long(_byte(copy, i))
+        od
+
+        let start mut = if from < oldest then oldest else from fi
+
+        // The oldest line could have lost its start, and so could its first character.
+        if start == oldest /\ oldest > 0L then
+            while start < written /\ _byte(copy, start) != 10ub do
+                start = start + 1L
+            od
+
+            start = if start < written then start + 1L else oldest fi
+        fi
+
+        let end = _end_of_part(copy, start, written)
+        let text = Text.Encoding.utf8.get_string([_byte(copy, i) for i in start..end])
+
+        return PART(text, end, end >= written, long(read[word](copy, 24)), sum != long(read[word](copy, 16)))
+    si
+
+    _end_of_part(copy: word, start: long, written: long) -> long is
+        let limit = start + long(MAX_PART)
+
+        if limit >= written then
+            return if start < written then written else start fi
+        fi
+
+        let end mut = limit
+
+        while end > start /\ _byte(copy, end - 1L) != 10ub do
+            end = end - 1L
+        od
+
+        if end > start then
+            return end
+        fi
+
+        // The line is longer than a part, so end this one where a character starts.
+        end = limit
+
+        while end > limit - 3L /\ (_byte(copy, end) & 0xC0ub) == 0x80ub do
+            end = end - 1L
+        od
+
+        end
+    si
+
+    // Each byte is at its number modulo the length of the text, so that the log has the last of it.
+    _byte(copy: word, number: long) -> ubyte => read[ubyte](copy, HEADER + int(number % TEXT))
+si

@@ -1,0 +1,60 @@
+// Reads the log of this start and that of the previous one. After the first start, the test resets the machine, which leaves the memory
+// as it was.
+use default
+
+// Returns the whole log, or null if there isn't one.
+read_log(is_previous: bool) -> string? is
+    let text = Text.StringBuilder()
+    let next mut = 0L
+
+    do
+        let part = KernelLog.read_part(is_previous, next)
+
+        if !part? then
+            return null
+        fi
+
+        assert !part.is_damaged else "the log is damaged"
+
+        text.append(part.text)
+        next = part.next
+
+        if part.is_last then
+            return text.to_string()
+        fi
+    od
+si
+
+// The kernel writes this to the log, and `read_log` then needs more than one part.
+fill() is
+    for i in 1::1000 do
+        write_line("line {i} of the log, which has to be long enough for two parts")
+    od
+si
+
+is_whole(log: string) -> bool =>
+    log.contains("starting: the kernel") /\ log.contains("line 1 of the log,") /\ log.contains("line 1000 of the log,")
+
+let buffer = SystemCalls.map_memory(KernelLog.LENGTH)
+
+write_line("without the right: {SystemCalls.read_log(0w, false, buffer)} {SystemCalls.read_log(Program.handle("files"), false, buffer)}")
+
+fill()
+Console.flush()
+
+// The console writes to the serial port in its own time.
+let own mut = read_log(false)!
+
+while !own.contains("line 1000 of the log,") do
+    await Concurrency.sleep(50)
+    own = read_log(false)!
+od
+
+write_line("this start: {is_whole(own)}")
+
+if let previous = read_log(true) then
+    write_line("the previous start: {is_whole(previous)}, and it didn't have one before it: {previous.contains("waiting for a reset")}")
+else
+    write_line("waiting for a reset")
+    await Concurrency.sleep(100_000)
+fi

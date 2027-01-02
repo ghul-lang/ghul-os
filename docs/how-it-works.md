@@ -46,8 +46,7 @@ The compiler runs as several processes, and the session manager and the shell na
 | `compiler: a line` | compiles a line and exits, if the build server can't |
 
 At most once a minute, and only if processes have used the processor for at least 3 seconds since the last time, the kernel writes three lines
-that start with `scheduler:` to the log that stays in memory when a PC restarts (`src/scheduler_times.ghul`). `kept-log.sh` explains how to read
-it from Linux. The lines say for how long 0, 1, 2 or more processes could run at once, how
+that start with `scheduler:` to the [log](#the-log) (`src/scheduler_times.ghul`). The lines say for how long 0, 1, 2 or more processes could run at once, how
 long processes waited after they became ready, and how long the kernel itself ran. The kernel's time is divided into messages, switches
 between processes, clearing and copying memory, and the rest. If several processors run processes, there is another line for each processor.
 It includes how long the processor waited for the kernel lock.
@@ -125,16 +124,17 @@ the kernel lock, so other processes can run meanwhile. `tests/time-checkpoints` 
 
 ### dynamic loading
 
-A process can load an executable into its own address space with `Modules.load` (`program/modules.ghul`), and run it. The compiler has
-to build the two as cells of one session, which is how ghūl's REPL compiles the lines that you type. The program that the process started
-with is the first cell. `build_modules` in `tools.sh` does that. The code that is loaded uses the process's heap, garbage collector, types
-and variables, and those of the code that was loaded before it. An exception can pass from one to the other.
+A process can load a module into its own address space with `Modules.load` (`program/modules.ghul`), and run it. A module is an executable
+that can only run in a process that started with its base program. The compiler builds a module in the same way as its REPL builds a cell,
+which is a line that you type. To the compiler, the base program is the first cell. `build_modules` in `tools.sh` builds a base program and
+its modules. A module uses the process's heap, garbage collector, types and variables, and those of the modules that were loaded before it.
+An exception can pass from one to the other.
 
-The compiler links each executable at a fixed address of its own. If something is already mapped at that address, the kernel refuses to load
-it, and the process stays as it was. A process can't unload code, but rolling back to a checkpoint removes what it loaded after the
-checkpoint.
+The compiler links each module at a fixed address of its own. If something is already mapped at that address, the kernel refuses to load
+it, and the process stays as it was. A process can't unload a module, but rolling back to a checkpoint removes the modules that it loaded
+after the checkpoint.
 
-The first cell includes more of the runtime library than other programs do, because later cells can use any of it. Some of that library
+The base program includes more of the runtime library than other programs do, because modules can use any of it. Some of that library
 calls functions that this system doesn't have, such as those for sockets. If a process calls one, it terminates with an error that names the
 function (`machine/x86-64/session/session.s`).
 
@@ -328,8 +328,8 @@ This code doesn't use the kernel either. `requests/tests` runs both sides on Lin
 ## booting
 
 The kernel starts one process, `services/first` (`src/system/system.ghul`), which is the system's init process. The kernel gives it the
-serial port, the framebuffer, the keyboard, the mouse, every device that it found, and a view of the executables in the kernel's image. The
-init process:
+serial port, the framebuffer, the keyboard, the mouse, every device that it found, a view of the executables in the kernel's image, and the rights to list all processes
+and to read the log. The init process:
 
 1. starts the display, the console, the disk driver and the file system from the image, and assigns them their devices. It doesn't start the
    display if there isn't a framebuffer
@@ -717,7 +717,7 @@ functions.
 
 `cd`, `ls`, `run`, `exit` and the shell's other functions are in a source library, `shell/libraries/shell`. A second one, `shell/libraries/tools`, has
 `files`, `find_text`, `cat` and `table`. `shell/system.sh` compiles every library in `shell/libraries`
-into the first cell, and each line can use their functions and types without a `use`. The rest of the shell doesn't contain a list of them. It reads
+into the base program, and each line can use their functions and types without a `use`. The rest of the shell doesn't contain a list of them. It reads
 their names, parameters and doc comments from a report about the libraries (`shell/library.ghul`), which the compiler writes.
 
 To add a function, write it in one of the files there and build the system again. To add a library, make a folder beside `shell`, with a
@@ -777,8 +777,8 @@ disk.
 A program runs in a process of its own, separate from the lines that you type, so what it defines is gone when it exits.
 
 `run` uses the compiler process that stays running, so it doesn't wait for the libraries to compile. The result only has the program's own
-code. The shell then starts another process from the executable that the lines run in, which has the code of the libraries. That process
-loads your program and runs it (`shell/cells/sessions.ghul`).
+code. The shell then starts another process from the base program, which has the code of the libraries. Your program is a module, and that
+process loads it and runs it (`shell/cells/sessions.ghul`).
 
 The session manager keeps the compiled programs in memory until the system restarts, up to 32 MB of them. After a restart, the first start of
 each program compiles it again. If you run a program again from the same shell, or
@@ -802,9 +802,9 @@ still stop a program by pressing Ctrl-C in its window, because that doesn't need
 The compiler process doesn't read the libraries again for each line. The session manager checks whether a file in the libraries' directories has
 changed, and restarts the compiler process if one has.
 
-One process runs all the lines (`shell/cells/sessions.ghul`). It loads each line into itself, so later lines can use the functions, types and
+One process runs all the lines (`shell/cells/sessions.ghul`). Each line is a cell, and the process loads it as a module, so later lines can use the functions, types and
 variables that a line defined, including open files and functions in variables. The session library of ghūl's REPL works out what each line
-uses from the earlier ones (`shell/session_lines.ghul`), and `shell/cell_builds.ghul` writes the compiler's arguments. `ghul` fetches the library and the editor from the
+uses from the earlier ones (`shell/session_lines.ghul`), and `shell/module_builds.ghul` writes the compiler's arguments. `ghul` fetches the library and the editor from the
 [ghul-cli repository](https://github.com/ghul-lang/ghul-cli) when you build the shell.
 
 If a line throws an exception, the shell shows the message and the functions that it went through. What the line did before the exception
@@ -906,7 +906,7 @@ The program gets a handle that can only read the directory. It also gets 64 MB o
 terminates it after 10 seconds. The runner runs one program at a time, because all the agents compile to the same files.
 
 For the agent's tool `evaluate`, the runner compiles the program's files with one more file, which has the code in a function with the pragma `@entry`. That function runs
-instead of the program's own entry function or top-level statements. The compiler process compiles all of this as one cell, as it does for `run`. The code runs with the same limits as the
+instead of the program's own entry function or top-level statements. The compiler process compiles all of this as one module, as it does for `run`. The code runs with the same limits as the
 program, and the runner doesn't keep anything between calls. If the code's value is a picture, the code writes a PNG file in its `/tmp`, and the agent reads the file from the runner in parts,
 because it doesn't fit in one message. The agent only sends the picture to the model if the proxy's settings say that the model accepts images.
 
@@ -987,6 +987,20 @@ kernel panic: an exception wasn't caught
 
 `run.sh` adds the names. To unwind the stack and find exception handlers, the kernel uses the unwind tables that the compiler writes for each
 function (`common/unwinder.ghul`). It reports CPU faults in the same way.
+
+## the log
+
+If the computer has free memory at address 8 GB, the kernel keeps a log there, in a ring buffer of 1 MB (`src/kernel_text.ghul`). The log has the
+kernel's own text, and what processes write to the serial port, which includes the text on the console. A PC usually keeps what is in its memory when
+it restarts. So when the kernel starts, it checks whether that memory has the log of the previous start, and copies that to the next 1 MB before it
+starts a new one.
+
+To read a log, a process needs the handle `log` (`program/kernel_log.ghul`). The init process gives it to the session manager only, which reads the
+log for the shell's functions `system_log()` and `previous_system_log()`. Other programs, including those that the coding agent runs, don't get it,
+because the log can have text that other programs wrote. A log has a checksum, so that the reader can tell whether the memory changed after the kernel
+wrote it.
+
+`kept-log.sh` explains how to read the log from Linux.
 
 ## building
 

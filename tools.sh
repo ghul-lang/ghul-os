@@ -261,12 +261,12 @@ make_object() {
 # the compiler's own code generator and linker. This can't check which functions allocate.
 #
 # These variables are options:
-# - CELL: the compiler's options for a cell of a session
+# - CELL: the compiler's options for a base program or a module, which it builds as cells
 # - FILE: a different name for program.elf
 compile_without_llvm() {
     local directory="$1" library; shift
     find_library
-    # The compiler writes files about a cell beside its program, and the next cell needs them. So don't keep cells.
+    # The compiler writes files about a module beside it, and the next module needs them. So don't keep modules.
     if [[ -n "${CELL:-}" ]]; then
         make_without_llvm "$directory/${FILE:-program.elf}" "$@"
     else
@@ -356,25 +356,25 @@ build_program_here() {
         mv "$directory/linking.elf" "$directory/program.elf"
 }
 
-# build_modules <directory> <program> <line>...: builds a program as the first cell of a session, and each line as a
-# cell that the program can load while it runs. The program is program.elf, and each line's file has the name of its
-# source. Each line can use the program and the lines before it. The 256 MB from PROGRAM_BASE are for the program
-# itself, and the lines come after that.
+# build_modules <directory> <program> <module>...: builds a base program, and each source after it as a
+# module that the program can load while it runs. The base program is program.elf, and each module's file has the name of its
+# source. Each module can use the base program and the modules before it. The 256 MB from PROGRAM_BASE are for the base program
+# itself, and the modules come after that.
 build_modules() {
-    local directory="$1" cells=("$2") system=() sources file line count=0; shift 2
-    CELL="--cell-link 0" WITHOUT_LLVM=1 build_program "$directory" "${cells[@]}" "$root/machine/x86-64/session/session.s" || return 1
+    local directory="$1" modules=("$2") system=() sources file module count=0; shift 2
+    CELL="--cell-link 0" WITHOUT_LLVM=1 build_program "$directory" "${modules[@]}" "$root/machine/x86-64/session/session.s" || return 1
 
     read_manifest "$root" || return 1
     for file in "${sources[@]}"; do
         [[ "$file" == "$root"/@(format|connection)/* ]] || system+=("$file")
     done
 
-    for line in "$@"; do
-        cells+=("$line")
+    for module in "$@"; do
+        modules+=("$module")
         count=$((count + 1))
-        LIBRARIES="common program bigint machine/x86-64/common" CELL="--cell-link $count" FILE="$(basename "$line" .ghul).elf" \
+        LIBRARIES="common program bigint machine/x86-64/common" CELL="--cell-link $count" FILE="$(basename "$module" .ghul).elf" \
             PROGRAM_BASE="$(printf '0x%x' $((PROGRAM_BASE + 0x10000000 + count * 0x1000000)))" \
-            compile_without_llvm "$directory" -- "${system[@]}" "${cells[@]}" || return 1
+            compile_without_llvm "$directory" -- "${system[@]}" "${modules[@]}" || return 1
     done
 }
 
