@@ -129,6 +129,10 @@ machine_workspace:
 address machine_image_start, image_base
 address machine_code_start, code_start
 address machine_code_end, code_end
+address machine_constants_start, constants_start
+address machine_constants_end, constants_end
+address machine_call_information, call_information
+address machine_call_information_end, call_information_end
 
 address machine_call_table, call_table
 address machine_throw_null_reference, null_reference_used

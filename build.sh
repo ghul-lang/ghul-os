@@ -100,7 +100,7 @@ if other="$(readelf -SW "$out/kernel.elf" | grep ' AX ' | grep -v ' \.text ')"; 
     exit 1
 fi
 
-objcopy -j .text -j .data -j .eh_frame -j .eh_frame_hdr -j .rela -j .reloc \
+objcopy -j .text -j .constants -j .data -j .eh_frame -j .eh_frame_hdr -j .rela -j .reloc \
     -I elf64-x86-64 -O efi-app-x86_64 "$out/kernel.elf" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 
 echo "built $out/esp/EFI/BOOT/BOOTX64.EFI ($(stat -c %s "$out/esp/EFI/BOOT/BOOTX64.EFI") bytes)"

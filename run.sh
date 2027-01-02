@@ -106,7 +106,7 @@ fi
 
 kind="q35,accel=$accelerator"
 # Leave out svm, because QEMU writes a warning about it on an Intel processor.
-processor=qemu64,-svm,+rdrand
+processor="${PROCESSOR:-qemu64,-svm,+rdrand,+smep,+umip}"
 stopper=(-device isa-debug-exit,iobase=0x501,iosize=4)
 if [[ "${PC:-}" == 1 ]]; then
     [[ -n "${TYPE:-}${SCREEN:-}" ]] || { echo "run: PC=1 needs TYPE or SCREEN" >&2; exit 1; }
